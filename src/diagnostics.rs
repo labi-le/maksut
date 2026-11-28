@@ -114,27 +114,18 @@ pub(crate) fn source_user_diagnostic(
         .copied()
         .unwrap_or(diagnostic)
 }
-pub(crate) fn format_failure_context(url: &Url, events: &[FailureDiagnostic]) -> String {
+/// `[источник: host]` only: the failure chain belongs in the journal and the
+/// logs, not in a chat message read by every group member.
+pub(crate) fn format_failure_context(url: &Url) -> String {
     let host = url
         .host_str()
         .unwrap_or("")
         .trim_start_matches("www.")
         .trim_start_matches("m.");
-    let mut steps: Vec<String> = Vec::new();
-    for ev in events {
-        let label = match ev.exit_code {
-            Some(code) => format!("{}:{}({})", ev.stage, ev.detail, code),
-            None => format!("{}:{}", ev.stage, ev.detail),
-        };
-        if steps.last() != Some(&label) {
-            steps.push(label);
-        }
-    }
-    match (host.is_empty(), steps.len() > 1) {
-        (false, true) => format!(" [источник: {host}; цепочка: {}]", steps.join(" -> ")),
-        (false, false) => format!(" [источник: {host}]"),
-        (true, true) => format!(" [цепочка: {}]", steps.join(" -> ")),
-        (true, false) => String::new(),
+    if host.is_empty() {
+        String::new()
+    } else {
+        format!(" [источник: {host}]")
     }
 }
 
@@ -258,6 +249,6 @@ pub(crate) async fn report_incomplete_delivery(
             cfg.max_media_bytes,
         ));
     }
-    warning.push_str(&format_failure_context(url, &events));
+    warning.push_str(&format_failure_context(url));
     let _ = crate::rich_message::send_quiet_message(bot, chat_id, warning).await;
 }

@@ -422,7 +422,7 @@ pub(crate) async fn handle_message(
             } else {
                 user_errors::diagnostic_message(shown, cfg.max_media_bytes)
             };
-            reply.push_str(&format_failure_context(&url, &failure.events));
+            reply.push_str(&format_failure_context(&url));
             let _ = crate::rich_message::send_quiet_message(&bot, message.chat.id, reply).await;
             return Ok(());
         }
@@ -455,7 +455,7 @@ pub(crate) async fn handle_message(
             return Ok(());
         }
         let mut reply = user_errors::diagnostic_message(shown, cfg.max_media_bytes);
-        reply.push_str(&format_failure_context(&url, &events));
+        reply.push_str(&format_failure_context(&url));
         let _ = crate::rich_message::send_quiet_message(&bot, message.chat.id, reply).await;
         return Ok(());
     }
