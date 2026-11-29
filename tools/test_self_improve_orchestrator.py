@@ -227,6 +227,59 @@ class ApprovalTests(unittest.TestCase):
                 (pathlib.Path(tmp) / "queue" / "tmp" / "propose-bob-issue.md").exists()
             )
 
+    def test_missing_gh_auth_names_the_missing_token(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            module = load(tmp)
+            module.run = lambda *args, **kwargs: type(
+                "P",
+                (),
+                {
+                    "returncode": 4,
+                    "stdout": "",
+                    "stderr": "To use GitHub CLI in automation, set the GH_TOKEN environment variable.",
+                },
+            )()
+            with self.assertRaises(module.IssueError) as caught:
+                module.create_issue({"id": "propose-bob", "goal": "добавь кнопку"})
+            self.assertIn("GH_TOKEN", caught.exception.reason)
+
+    def test_other_gh_failure_reports_the_exit_code(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            module = load(tmp)
+            module.run = lambda *args, **kwargs: type(
+                "P", (), {"returncode": 1, "stdout": "", "stderr": "HTTP 502"}
+            )()
+            with self.assertRaises(module.IssueError) as caught:
+                module.create_issue({"id": "propose-bob", "goal": "добавь кнопку"})
+            self.assertIn("1", caught.exception.reason)
+
+    def test_approval_records_why_the_issue_was_not_created(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            module = load(tmp)
+            module.status(
+                {"id": "propose-bob", "chat_id": 10, "goal": "x", "requested_by": 42},
+                "proposed",
+                "x",
+            )
+            (pathlib.Path(tmp) / "queue" / "approvals" / "propose-bob.json").write_text(
+                json.dumps({"id": "propose-bob", "requested_by": 42})
+            )
+            module.run = lambda *args, **kwargs: type(
+                "P",
+                (),
+                {
+                    "returncode": 4,
+                    "stdout": "",
+                    "stderr": "gh: To use GitHub CLI in automation, set the GH_TOKEN environment variable.",
+                },
+            )()
+            module.process_approvals()
+            value = json.loads(
+                (pathlib.Path(tmp) / "queue" / "outbox" / "propose-bob.json").read_text()
+            )
+            self.assertEqual(value["status"], "failed")
+            self.assertIn("GH_TOKEN", value["summary"])
+
     def test_approval_title_from_the_bot_wins_over_the_goal(self):
         with tempfile.TemporaryDirectory() as tmp:
             module = load(tmp)

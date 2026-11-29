@@ -131,6 +131,21 @@ def issue_title(task: dict) -> str:
     return title[:TITLE_LIMIT].rstrip(" .,:;—-")
 
 
+class IssueError(Exception):
+    """Secret-free reason `gh issue create` failed, safe to show in chat."""
+
+    def __init__(self, reason: str):
+        super().__init__(reason)
+        self.reason = reason
+
+
+def issue_failure_reason(proc) -> str:
+    detail = " ".join((proc.stderr or "").split()).lower()
+    if proc.returncode == 4 or "gh_token" in detail or "not logged" in detail:
+        return "gh не авторизован: нет GH_TOKEN"
+    return f"gh завершился с кодом {proc.returncode}"
+
+
 def create_issue(task: dict) -> str:
     body_path = QUEUE / "tmp" / f"{task['id']}-issue.md"
     body_path.parent.mkdir(parents=True, exist_ok=True)
@@ -171,14 +186,18 @@ def create_issue(task: dict) -> str:
         )
     except (OSError, subprocess.SubprocessError) as error:
         log(f"task {task['id']}: issue creation error: {type(error).__name__}")
-        return ""
+        raise IssueError("gh не запустился") from None
     finally:
         body_path.unlink(missing_ok=True)
     if proc.returncode != 0:
-        log(f"task {task['id']}: issue creation failed")
-        return ""
+        detail = " ".join((proc.stderr or "").split())[:300]
+        log(f"task {task['id']}: issue creation failed rc={proc.returncode} stderr={detail}")
+        raise IssueError(issue_failure_reason(proc))
     url = (proc.stdout or "").strip().splitlines()[-1] if (proc.stdout or "").strip() else ""
-    return url if url.startswith("https://github.com/") else ""
+    if not url.startswith("https://github.com/"):
+        log(f"task {task['id']}: issue creation returned no url")
+        raise IssueError("gh не вернул ссылку на issue")
+    return url
 
 
 def propose(task: dict) -> None:
@@ -244,6 +263,13 @@ def process_approvals() -> None:
             task["title"] = title
         try:
             issue_url = create_issue(task)
+        except IssueError as error:
+            status(
+                value,
+                "failed",
+                f"не удалось создать issue на GitHub ({error.reason})",
+            )
+            continue
         except Exception as error:
             log(f"task {task_id}: {type(error).__name__}")
             issue_url = ""

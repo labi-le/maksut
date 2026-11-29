@@ -104,11 +104,12 @@ impl JevClient {
             .await
         {
             Ok(response) => response,
-            Err(_) => {
+            Err(error) => {
                 tracing::warn!(
                     host = self.url.host_str(),
                     question = question.name,
                     elapsed_ms = elapsed_ms(started),
+                    error = %error,
                     "jev request failed"
                 );
                 return None;
