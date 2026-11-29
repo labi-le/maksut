@@ -139,6 +139,23 @@ class IssueError(Exception):
         self.reason = reason
 
 
+def gh_env() -> dict:
+    """Environment for `gh`: systemd injects GITHUB_TOKEN from the repo `.env`,
+    so when that drifts the same file still holds the token `gh` needs."""
+    env = dict(os.environ)
+    if not (env.get("GH_TOKEN") or env.get("GITHUB_TOKEN")):
+        try:
+            lines = (REPO / ".env").read_text().splitlines()
+        except OSError:
+            lines = []
+        for line in lines:
+            key, _, value = line.partition("=")
+            if key.strip() in ("GITHUB_TOKEN", "GH_TOKEN") and value.strip():
+                env["GH_TOKEN"] = value.strip()
+                break
+    return env
+
+
 def issue_failure_reason(proc) -> str:
     detail = " ".join((proc.stderr or "").split()).lower()
     if proc.returncode == 4 or "gh_token" in detail or "not logged" in detail:
@@ -183,6 +200,7 @@ def create_issue(task: dict) -> str:
             ],
             timeout=60,
             check=False,
+            env=gh_env(),
         )
     except (OSError, subprocess.SubprocessError) as error:
         log(f"task {task['id']}: issue creation error: {type(error).__name__}")

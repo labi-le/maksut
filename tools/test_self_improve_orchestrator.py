@@ -4,6 +4,7 @@ import os
 import pathlib
 import tempfile
 import unittest
+from unittest import mock
 
 
 def load(tmp):
@@ -252,6 +253,33 @@ class ApprovalTests(unittest.TestCase):
             with self.assertRaises(module.IssueError) as caught:
                 module.create_issue({"id": "propose-bob", "goal": "добавь кнопку"})
             self.assertIn("1", caught.exception.reason)
+
+    def test_gh_uses_the_repo_env_token_when_the_service_env_drifted(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            module = load(tmp)
+            repo = pathlib.Path(tmp) / "repo"
+            repo.mkdir(parents=True, exist_ok=True)
+            (repo / ".env").write_text("BOT_TOKEN=x\nGITHUB_TOKEN=repo-env-token\n")
+            captured = {}
+
+            def fake_run(args, **kwargs):
+                captured.update(kwargs.get("env") or {})
+                return type(
+                    "P",
+                    (),
+                    {
+                        "returncode": 0,
+                        "stdout": "https://github.com/labi-le/maksut/issues/9\n",
+                        "stderr": "",
+                    },
+                )()
+
+            module.run = fake_run
+            with mock.patch.dict(
+                module.os.environ, {"GH_TOKEN": "", "GITHUB_TOKEN": ""}, clear=False
+            ):
+                module.create_issue({"id": "propose-bob", "goal": "добавь кнопку"})
+            self.assertEqual(captured.get("GH_TOKEN"), "repo-env-token")
 
     def test_approval_records_why_the_issue_was_not_created(self):
         with tempfile.TemporaryDirectory() as tmp:
