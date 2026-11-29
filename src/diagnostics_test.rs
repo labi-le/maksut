@@ -37,6 +37,14 @@ fn stderr_categories_are_specific_and_never_copy_secrets() {
             "WARNING: [youtube] abc: Fresh cookies may be needed.\n[download] Got error: Read timed out. (read timeout=15.0)",
             "Timeout",
         ),
+        (
+            "WARNING: [youtube] abc: The provided YouTube account cookies are no longer valid.\n[download] Got error: Read timed out. (read timeout=15.0). Giving up after 2 retries",
+            "Timeout",
+        ),
+        (
+            "ERROR: [youtube] abc: The provided YouTube account cookies are no longer valid.",
+            "Cookies expired",
+        ),
     ] {
         assert_eq!(stderr_detail(line), expected, "{line}");
     }

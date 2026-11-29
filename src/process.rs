@@ -10,6 +10,12 @@ pub(crate) struct DownloadProcess {
 }
 
 pub(crate) fn stderr_detail(text: &str) -> &'static str {
+    // Precedence matters more than any single needle. A concrete transport,
+    // format, size, or limit failure outranks yt-dlp's soft cookie hint,
+    // because YouTube prints that hint on any rejected account session,
+    // including downloads that actually died from a stalled CDN. The hint in
+    // turn outranks a bare HTTP status: an invalid-session warning next to a
+    // 403 is an expired jar, while a 403 without the warning is not.
     for (needle, label) in [
         (
             "Sign in to confirm you’re not a bot",
@@ -22,24 +28,33 @@ pub(crate) fn stderr_detail(text: &str) -> &'static str {
         ("Sign in to confirm your age", "Age verification required"),
         ("age-restricted", "Age verification required"),
         ("Login required", "Authentication required"),
-        ("cookies are no longer valid", "Cookies expired"),
-        ("cookies have expired", "Cookies expired"),
-        ("cookies are expired", "Cookies expired"),
-        ("Cookies expired", "Cookies expired"),
-        ("HTTP Error 401", "Authentication required"),
-        ("HTTP Error 403", "HTTP 403"),
-        ("HTTP Error 404", "HTTP 404"),
-        ("HTTP Error 429", "HTTP 429"),
+        ("does not pass filter", "Video filtered"),
+        ("larger than max-filesize", "Size limit"),
+        ("exceeds max-filesize", "Size limit"),
+        ("Requested format is not available", "Format unavailable"),
+        ("Requested format not available", "Format unavailable"),
+        ("Read timed out", "Timeout"),
+        ("read timed out", "Timeout"),
+        ("timed out", "Timeout"),
+        ("Connection reset by peer", "Network error"),
+        ("Connection aborted", "Network error"),
+        ("EOF occurred", "Network error"),
+        ("Temporary failure in name resolution", "Network error"),
         ("HTTP Error 500", "HTTP 500"),
         ("HTTP Error 502", "HTTP 502"),
         ("HTTP Error 503", "HTTP 503"),
         ("HTTP Error 504", "HTTP 504"),
-        ("does not pass filter", "Video filtered"),
-        ("larger than max-filesize", "Size limit"),
-        ("exceeds max-filesize", "Size limit"),
-        ("Read timed out", "Timeout"),
-        ("read timed out", "Timeout"),
-        ("timed out", "Timeout"),
+        ("HTTP Error 5", "HTTP 5xx"),
+        ("cookies are no longer valid", "Cookies expired"),
+        ("cookies have expired", "Cookies expired"),
+        ("cookies are expired", "Cookies expired"),
+        ("Cookies expired", "Cookies expired"),
+        ("Fresh cookies", "Cookies expired"),
+        ("HTTP Error 401", "Authentication required"),
+        ("HTTP Error 403", "HTTP 403"),
+        ("HTTP Error 404", "HTTP 404"),
+        ("HTTP Error 429", "HTTP 429"),
+        ("HTTP Error ", "HTTP error"),
         ("This video is private", "Private video"),
         (
             "Your IP address is blocked from accessing this post",
@@ -61,12 +76,6 @@ pub(crate) fn stderr_detail(text: &str) -> &'static str {
         ("available in your country", "Region blocked"),
         ("This video is not available", "Video unavailable"),
         ("Video unavailable", "Video unavailable"),
-        ("Requested format is not available", "Format unavailable"),
-        ("Requested format not available", "Format unavailable"),
-        ("Connection reset by peer", "Network error"),
-        ("Connection aborted", "Network error"),
-        ("EOF occurred", "Network error"),
-        ("Temporary failure in name resolution", "Network error"),
         ("Unable to download video data", "Download interrupted"),
         ("The download is incomplete", "Download interrupted"),
         ("Postprocessing:", "Processing failed"),
@@ -77,19 +86,10 @@ pub(crate) fn stderr_detail(text: &str) -> &'static str {
         ("Unable to extract", "Extractor failed"),
         ("Unable to download webpage", "Webpage unavailable"),
         ("Unable to download API page", "API unavailable"),
-        // `Fresh cookies` is checked last so yt-dlp's generic YouTube hint
-        // never masks a specific HTTP, timeout, network, or extractor failure.
-        ("Fresh cookies", "Cookies expired"),
     ] {
         if text.contains(needle) {
             return label;
         }
-    }
-    if text.contains("HTTP Error 5") {
-        return "HTTP 5xx";
-    }
-    if text.contains("HTTP Error ") {
-        return "HTTP error";
     }
     "Download failed"
 }

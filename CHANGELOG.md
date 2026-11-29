@@ -19,6 +19,7 @@
 - YouTube Shorts and other vertical videos download again: the bot no longer forces yt-dlp's `web_embedded` player client, whose SABR-only formats failed with `Requested format is not available`
 - YouTube videos whose whole download used to end in a stall, a needless cookie refresh and «Сайт не выдал подходящий видеопоток» now arrive: the bundled yt-dlp is 2026.11.23, whose JavaScript challenge solver matches the current player script
 - A feature request whose GitHub issue could not be opened now names the reason («gh не авторизован: нет GH_TOKEN», the `gh` exit code) instead of the bare «не удалось создать issue на GitHub»
+- A YouTube download that stalls on a slow stream no longer reports «Сессия авторизации истекла» and no longer requests a cookie refresh: a concrete timeout or network error now wins over yt-dlp's generic cookie hint
 - A TikTok short link no longer fails when DNS lists an unreachable Akamai address first: the retry rotates the pinned address order instead of redialing the address that just exhausted its connect budget
 - Videos whose best stream overflows the Bot API size cap are now delivered at a smaller resolution instead of the bot reporting that the post has no media
 - Preserved the active speaker's group follow-up window across other participants' replies to each other, recognized short conjunction follow-up questions (`а мышление`, `и память`), stopped matching `а ты не пиздишь` as a stop command, and lowered `llm.request_timeout_secs` to 25 s so wedged upstream sessions fail over faster
