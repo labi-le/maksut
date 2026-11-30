@@ -283,12 +283,15 @@ pub(crate) async fn download_videos_attempt(
     if filter_applied {
         // yt-dlp rejects live/upcoming and overlong entries before opening a
         // media stream. This is the backstop when the metadata probe fails.
+        // Ten retries is yt-dlp's own default, and the outer download deadline
+        // still bounds the whole attempt: two retries abandoned a Short whose
+        // next connection finished in six seconds.
         cmd.arg("--match-filter")
             .arg(youtube_duration_filter())
             .arg("--socket-timeout")
             .arg("15")
             .arg("--retries")
-            .arg("2");
+            .arg("10");
     }
     if image_source(url).is_some() {
         cmd.arg("--ignore-no-formats-error");

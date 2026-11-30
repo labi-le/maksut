@@ -193,6 +193,7 @@ printf '%s\n' "$dir/result.mp4" > "$manifest"
     assert!(download_args.contains("-f\n136+140\n--merge-output-format\nmp4\n"));
     assert!(!download_args.contains("player_client"));
     assert!(download_args.contains("--match-filter\n!is_live & duration <= 1020\n"));
+    assert!(download_args.contains("--socket-timeout\n15\n--retries\n10\n"));
     let cookie_arg = |args: &str| {
         args.lines()
             .skip_while(|line| *line != "--cookies")
