@@ -256,7 +256,9 @@ where
     let mut last_failure: Option<AttemptFailure<E>> = None;
     loop {
         if attempt_index > 0
-            && deadline.saturating_duration_since(time::Instant::now()).is_zero()
+            && deadline
+                .saturating_duration_since(time::Instant::now())
+                .is_zero()
         {
             // Budget exhausted before the attempt: the operation must not start.
             if let Some(failure) = last_failure.take() {

@@ -4,14 +4,22 @@ WORKDIR /app
 ENV CARGO_REGISTRIES_CRATES_IO_PROTOCOL=sparse \
     CARGO_INCREMENTAL=0
 COPY Cargo.toml Cargo.lock ./
+COPY maksut-macros/Cargo.toml ./maksut-macros/Cargo.toml
 RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
     --mount=type=cache,target=/usr/local/cargo/git,sharing=locked \
-    mkdir src \
+    mkdir -p maksut-macros/src src \
+    && printf '// placeholder\n' > maksut-macros/src/lib.rs \
+    && printf 'fn main() {}\n' > src/main.rs \
+    && cargo build --release --locked --bin maksut \
+    && rm -rf src maksut-macros/src target/release/maksut target/release/deps/maksut* target/release/.fingerprint/maksut-* \
+    && mkdir -p src maksut-macros/src \
+    && printf '// placeholder\n' > maksut-macros/src/lib.rs \
     && printf 'fn main() {}\n' > src/main.rs \
     && cargo build --release --locked --bin maksut \
     && rm -rf src target/release/maksut target/release/deps/maksut* target/release/.fingerprint/maksut-*
 COPY docs/communication-guide.md ./docs/communication-guide.md
 COPY src ./src
+COPY maksut-macros ./maksut-macros
 RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
     --mount=type=cache,target=/usr/local/cargo/git,sharing=locked \
     touch src/main.rs \

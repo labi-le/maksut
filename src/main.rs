@@ -28,6 +28,7 @@ mod retry;
 pub(crate) use config::*;
 pub(crate) use config_sections::*;
 pub(crate) use log_fields::*;
+pub(crate) use maksut_macros::retryable;
 pub(crate) use retry::*;
 
 mod media_cache;
@@ -377,6 +378,10 @@ mod research_registry_test;
 #[cfg(test)]
 mod research_test;
 #[cfg(test)]
+mod retry_macro_test;
+#[cfg(test)]
+mod retry_test;
+#[cfg(test)]
 mod router_test;
 #[cfg(test)]
 mod self_improve_test;
@@ -384,8 +389,6 @@ mod self_improve_test;
 mod stickers_test;
 #[cfg(test)]
 mod test_support;
-#[cfg(test)]
-mod retry_test;
 #[cfg(test)]
 mod tool_registry_test;
 #[cfg(test)]

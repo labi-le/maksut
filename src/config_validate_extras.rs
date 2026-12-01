@@ -233,12 +233,7 @@ impl RetryPolicy {
             )?;
         }
         if let Some(window) = self.attempt_window_ms {
-            count(
-                &format!("{prefix}.attempt_window_ms"),
-                window,
-                1,
-                120_000,
-            )?;
+            count(&format!("{prefix}.attempt_window_ms"), window, 1, 120_000)?;
         }
         Ok(())
     }
