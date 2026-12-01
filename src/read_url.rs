@@ -170,13 +170,12 @@ pub(crate) enum Hop {
 #[retryable(plan = ReadUrl, at_least_once)]
 pub(crate) async fn read_once(
     ctx: AttemptCtx,
-    deadline: time::Instant,
+    _deadline: time::Instant,
     url: &Url,
     client: &reqwest::Client,
     accept: &'static HeaderValue,
 ) -> Result<Hop, AttemptFailure<ReadUrlError>> {
-    let _ = ctx;
-    let remaining = deadline.saturating_duration_since(time::Instant::now());
+    let remaining = ctx.deadline.saturating_duration_since(time::Instant::now());
     if remaining.is_zero() {
         return Err(AttemptFailure::stop(ReadUrlError::Timeout, "timeout"));
     }
@@ -227,7 +226,7 @@ pub(crate) async fn read_once(
         .and_then(|value| value.to_str().ok())
         .unwrap_or("")
         .to_owned();
-    let remaining = deadline.saturating_duration_since(time::Instant::now());
+    let remaining = ctx.deadline.saturating_duration_since(time::Instant::now());
     if remaining.is_zero() {
         return Err(AttemptFailure::stop(ReadUrlError::Timeout, "timeout"));
     }

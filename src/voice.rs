@@ -347,12 +347,12 @@ async fn download(bot: &Bot, attachment: &VoiceAttachment) -> Result<Vec<u8>, Vo
 
 #[retryable(plan = TelegramFile, at_least_once)]
 async fn voice_once(
-    _ctx: AttemptCtx,
-    deadline: time::Instant,
+    ctx: AttemptCtx,
+    _deadline: time::Instant,
     bot: &Bot,
     attachment: &VoiceAttachment,
 ) -> Result<Vec<u8>, AttemptFailure<DownloadError>> {
-    let remaining = deadline.saturating_duration_since(time::Instant::now());
+    let remaining = ctx.deadline.saturating_duration_since(time::Instant::now());
     if remaining.is_zero() {
         return Err(AttemptFailure::stop(DownloadError::Transient, "deadline"));
     }

@@ -109,7 +109,7 @@ pub(crate) async fn fetch_until(
     let mut current = url;
     let mut redirects = 0usize;
     loop {
-        let hop = run(policy, Category::AtLeastOnce, deadline, |_ctx| {
+        let hop = run(policy, Category::AtLeastOnce, deadline, |ctx| {
             let current = current.clone();
             let cookie_origin = cookie_origin.clone();
             async move {
@@ -119,7 +119,7 @@ pub(crate) async fn fetch_until(
                     cookie,
                     cookie_origin.as_ref(),
                     max_bytes,
-                    deadline,
+                    ctx.deadline,
                 )
                 .await;
                 match result {

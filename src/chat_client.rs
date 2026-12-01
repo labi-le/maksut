@@ -362,7 +362,7 @@ fn completion_body(
 #[retryable(plan = Llm, at_least_once)]
 async fn completion_once(
     ctx: AttemptCtx,
-    deadline: time::Instant,
+    _deadline: time::Instant,
     chat: &ChatConfig,
     request: &CompletionRequest<'_>,
     with_tools: bool,
@@ -378,10 +378,7 @@ async fn completion_once(
         .map_err(|_| AttemptFailure::stop(CompleteError::Failed, "endpoint"))?;
     let payload = body.to_string();
     llm_request_built(request.messages.len(), payload.len(), request.temperature);
-    let remaining = ctx
-        .deadline
-        .min(deadline)
-        .saturating_duration_since(time::Instant::now());
+    let remaining = ctx.deadline.saturating_duration_since(time::Instant::now());
     if remaining.is_zero() {
         return Err(AttemptFailure::stop(CompleteError::Timeout, "deadline"));
     }
@@ -431,10 +428,7 @@ async fn completion_once(
             AttemptFailure::stop(failure, "status")
         });
     }
-    let remaining = ctx
-        .deadline
-        .min(deadline)
-        .saturating_duration_since(time::Instant::now());
+    let remaining = ctx.deadline.saturating_duration_since(time::Instant::now());
     if remaining.is_zero() {
         return Err(AttemptFailure::stop(CompleteError::Timeout, "deadline"));
     }

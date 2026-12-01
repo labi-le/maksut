@@ -112,7 +112,7 @@ pub(crate) async fn embed_texts(
 #[retryable(plan = Llm, at_least_once)]
 async fn embedding_once(
     ctx: AttemptCtx,
-    deadline: time::Instant,
+    _deadline: time::Instant,
     chat: &ChatConfig,
     url: &Url,
     payload: &str,
@@ -120,7 +120,7 @@ async fn embedding_once(
     max_bytes: usize,
 ) -> Result<Vec<Vec<f32>>, AttemptFailure<String>> {
     let policy = &config().retry.llm;
-    let budget = ctx.deadline.min(deadline);
+    let budget = ctx.deadline;
     let remaining = budget.saturating_duration_since(time::Instant::now());
     if remaining.is_zero() {
         return Err(AttemptFailure::stop(

@@ -288,7 +288,7 @@ fn attempt_outcome(
         diagnostic: result
             .diagnostic
             .unwrap_or_else(|| FailureDiagnostic::new("yt-dlp", detail)),
-        events: Vec::new(),
+        events: result.events.clone(),
     });
     if interrupted {
         // Resuming only helps the partial file; a recorded skip is evidence the

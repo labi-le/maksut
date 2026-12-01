@@ -243,13 +243,13 @@ async fn download_file_bytes(bot: &Bot, file_id: &FileId, max_bytes: u64) -> Opt
 
 #[retryable(plan = TelegramFile, at_least_once)]
 async fn file_once(
-    _ctx: AttemptCtx,
-    deadline: time::Instant,
+    ctx: AttemptCtx,
+    _deadline: time::Instant,
     bot: &Bot,
     file_id: &FileId,
     max_bytes: u64,
 ) -> Result<Vec<u8>, AttemptFailure<DownloadImageError>> {
-    let remaining = deadline.saturating_duration_since(time::Instant::now());
+    let remaining = ctx.deadline.saturating_duration_since(time::Instant::now());
     if remaining.is_zero() {
         return Err(AttemptFailure::stop(
             DownloadImageError::Transient,
