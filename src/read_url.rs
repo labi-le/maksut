@@ -91,7 +91,7 @@ pub(crate) async fn read(raw: &str) -> Result<ReadPage, ReadUrlError> {
     let mut redirects = 0usize;
     let mut http_fallback_tried = false;
     let mut pinned: Option<(String, reqwest::Client)> = None;
-    'fetch: loop {
+    loop {
         validate_url(&url).inspect_err(
  |error| tracing::warn!(host = url.host_str(), error = ?error, "read_url target rejected"),
  )?;
@@ -216,7 +216,7 @@ pub(crate) async fn read_once(
     if !status.is_success() {
         let policy = &config().retry.read_url;
         let error = ReadUrlError::Http(status.as_u16());
-        if policy.retry_status(status.as_u16()) {
+        if policy.retry_statuses.contains(&status.as_u16()) {
             return Err(AttemptFailure::retry(error, "http"));
         }
         return Err(AttemptFailure::stop(error, "http"));

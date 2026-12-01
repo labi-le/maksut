@@ -16,38 +16,6 @@ pub(crate) struct RetryPolicy {
 }
 
 impl RetryPolicy {
-    /// `attempt` is the zero-based index of the try that just failed.
-    pub(crate) fn should_retry(&self, attempt: u32) -> bool {
-        attempt.saturating_add(1) < self.attempts
-    }
-
-    pub(crate) fn retry_status(&self, status: u16) -> bool {
-        self.retry_statuses.contains(&status)
-    }
-
-    /// Sleeps the exponential backoff without crossing `deadline`. Returns
-    /// false when the budget is exhausted, so the caller stops retrying.
-    pub(crate) async fn backoff(&self, attempt: u32, deadline: time::Instant) -> bool {
-        let left = deadline.saturating_duration_since(time::Instant::now());
-        if left.is_zero() {
-            tracing::debug!(
-                attempt = attempt + 1,
-                remaining_ms = 0,
-                "retry budget exhausted"
-            );
-            return false;
-        }
-        let delay = self.delay(attempt).min(left);
-        tracing::debug!(
-            attempt = attempt + 1,
-            delay_ms = u64::try_from(delay.as_millis()).unwrap_or(u64::MAX),
-            remaining_ms = u64::try_from(left.as_millis()).unwrap_or(u64::MAX),
-            "retry backoff"
-        );
-        time::sleep(delay).await;
-        true
-    }
-
     pub(crate) fn delay(&self, attempt: u32) -> Duration {
         let factor = 1u64 << attempt.min(16);
         let millis = self

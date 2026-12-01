@@ -242,7 +242,7 @@ pub(crate) fn retryable(policy: &RetryPolicy, error: &FetchError) -> bool {
     match error.category {
         FetchCategory::Http => error
             .status
-            .is_some_and(|status| policy.retry_status(status)),
+            .is_some_and(|status| policy.retry_statuses.contains(&status)),
         FetchCategory::Transport => policy.retry_transport,
         FetchCategory::Timeout
         | FetchCategory::TooLarge

@@ -384,6 +384,8 @@ mod retry_test;
 #[cfg(test)]
 mod router_test;
 #[cfg(test)]
+mod search_retry_test;
+#[cfg(test)]
 mod self_improve_test;
 #[cfg(test)]
 mod stickers_test;

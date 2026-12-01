@@ -1648,6 +1648,37 @@ async fn empty_reasoning_reply_retries_without_reasoning() {
 }
 
 #[tokio::test]
+async fn last_attempt_status_reaches_the_caller() {
+    let llm = mock_server_with_statuses(vec![
+        (503, "{}".into()),
+        (503, "{}".into()),
+        (503, "{}".into()),
+    ])
+    .await;
+    let config = ChatConfig::new(
+        llm.url.clone(),
+        "key".into(),
+        "deepseek-v4.1-flash".into(),
+        llm.url.clone(),
+        SearchProvider::DuckDuckGo,
+        None,
+    );
+    let messages = [serde_json::json!({"role": "user", "content": "привет"})];
+    let request = crate::CompletionRequest::new(&messages, true, 100);
+    let error = config
+        .complete_with(&request, false, false)
+        .await
+        .err()
+        .unwrap();
+    assert!(
+        matches!(error, CompleteError::Status(503)),
+        "last HTTP status must keep its variant: {error:?}"
+    );
+    assert_eq!(llm.requests.lock().unwrap().len(), 3);
+    llm.task.abort();
+}
+
+#[tokio::test]
 async fn auto_mode_sends_the_resolved_tier() {
     let llm = mock_server(vec![
         r#"{"choices":[{"message":{"role":"assistant","content":"ок"}}]}"#.into(),

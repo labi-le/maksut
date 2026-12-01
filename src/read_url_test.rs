@@ -1,6 +1,6 @@
 use crate::prelude::*;
 use crate::read_url::*;
-use crate::test_support::{mock_server_with_statuses, MockServer};
+use crate::test_support::mock_server_with_statuses;
 
 #[test]
 fn validates_only_public_http_urls() {
@@ -461,7 +461,7 @@ fn telegram_channel_post_rewrite_and_extractor_isolate_target_post_media() {
     assert!(!slice_203.contains("0:13"), "{slice_203}");
 }
 
-fn direct_client(url: &Url) -> reqwest::Client {
+fn direct_client(_url: &Url) -> reqwest::Client {
     reqwest::Client::builder()
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())

@@ -100,78 +100,90 @@ pub(crate) async fn embed_texts(
     };
     url.set_path(&format!("{}/embeddings", url.path().trim_end_matches('/')));
     let payload = json!({"model": model, "input": inputs}).to_string();
-    let policy = &config().retry.llm;
+    let attempts = config().retry.llm.attempts;
     let max_bytes = config().memory.embedding_max_response_bytes;
     let deadline = time::Instant::now()
-        + Duration::from_secs(config().llm.request_timeout_secs).saturating_mul(policy.attempts);
-    let mut attempt = 0u32;
-    loop {
-        let remaining = deadline.saturating_duration_since(time::Instant::now());
-        if remaining.is_zero() {
-            return Err("embeddings timeout".into());
-        }
-        let request = chat
-            .http
-            .post(url.clone())
-            .bearer_auth(&chat.api_key)
-            .header("content-type", "application/json")
-            .body(payload.clone());
-        let response = match time::timeout(remaining, request.send()).await {
-            Ok(Ok(response)) => response,
-            Ok(Err(_)) => {
-                if policy.retry_transport && policy.should_retry(attempt) {
-                    if !policy.backoff(attempt, deadline).await {
-                        return Err("embeddings timeout".into());
-                    }
-                    attempt += 1;
-                    continue;
-                }
-                return Err("embeddings transport".into());
-            }
-            Err(_) => {
-                if policy.retry_transport && policy.should_retry(attempt) {
-                    if !policy.backoff(attempt, deadline).await {
-                        return Err("embeddings timeout".into());
-                    }
-                    attempt += 1;
-                    continue;
-                }
-                return Err("embeddings timeout".into());
-            }
-        };
-        let status = response.status();
-        if !status.is_success() {
-            if policy.retry_status(status.as_u16()) && policy.should_retry(attempt) {
-                if !policy.backoff(attempt, deadline).await {
-                    return Err(format!("embeddings HTTP {}", status.as_u16()));
-                }
-                attempt += 1;
-                continue;
-            }
-            return Err(format!("embeddings HTTP {}", status.as_u16()));
-        }
-        let remaining = deadline.saturating_duration_since(time::Instant::now());
-        if remaining.is_zero() {
-            return Err("embeddings timeout".into());
-        }
-        let bytes = match time::timeout(remaining, response.bytes()).await {
-            Ok(Ok(bytes)) => bytes,
-            Ok(Err(_)) | Err(_) => {
-                if policy.retry_transport && policy.should_retry(attempt) {
-                    if !policy.backoff(attempt, deadline).await {
-                        return Err("embeddings timeout".into());
-                    }
-                    attempt += 1;
-                    continue;
-                }
-                return Err("embeddings transport".into());
-            }
-        };
-        if bytes.len() > max_bytes {
-            return Err("embeddings response too large".into());
-        }
-        return parse_embeddings(&bytes, inputs.len());
+        + Duration::from_secs(config().llm.request_timeout_secs).saturating_mul(attempts);
+    embedding_once(deadline, chat, &url, &payload, inputs.len(), max_bytes)
+        .await
+        .map_err(|failure| failure.error)
+}
+
+#[retryable(plan = Llm, at_least_once)]
+async fn embedding_once(
+    ctx: AttemptCtx,
+    deadline: time::Instant,
+    chat: &ChatConfig,
+    url: &Url,
+    payload: &str,
+    inputs_len: usize,
+    max_bytes: usize,
+) -> Result<Vec<Vec<f32>>, AttemptFailure<String>> {
+    let policy = &config().retry.llm;
+    let budget = ctx.deadline.min(deadline);
+    let remaining = budget.saturating_duration_since(time::Instant::now());
+    if remaining.is_zero() {
+        return Err(AttemptFailure::stop(
+            "embeddings timeout".into(),
+            "deadline",
+        ));
     }
+    let request = chat
+        .http
+        .post(url.clone())
+        .bearer_auth(&chat.api_key)
+        .header("content-type", "application/json")
+        .body(payload.to_owned());
+    let response = match time::timeout(remaining, request.send()).await {
+        Ok(Ok(response)) => response,
+        Ok(Err(_)) => {
+            return Err(if policy.retry_transport {
+                AttemptFailure::retry("embeddings transport".into(), "transport")
+            } else {
+                AttemptFailure::stop("embeddings transport".into(), "transport")
+            });
+        }
+        Err(_) => {
+            return Err(if policy.retry_transport {
+                AttemptFailure::retry("embeddings timeout".into(), "timeout")
+            } else {
+                AttemptFailure::stop("embeddings timeout".into(), "timeout")
+            });
+        }
+    };
+    let status = response.status();
+    if !status.is_success() {
+        let failure = format!("embeddings HTTP {}", status.as_u16());
+        return Err(if policy.retry_statuses.contains(&status.as_u16()) {
+            AttemptFailure::retry(failure, "status")
+        } else {
+            AttemptFailure::stop(failure, "status")
+        });
+    }
+    let remaining = budget.saturating_duration_since(time::Instant::now());
+    if remaining.is_zero() {
+        return Err(AttemptFailure::stop(
+            "embeddings timeout".into(),
+            "deadline",
+        ));
+    }
+    let bytes = match time::timeout(remaining, response.bytes()).await {
+        Ok(Ok(bytes)) => bytes,
+        Ok(Err(_)) | Err(_) => {
+            return Err(if policy.retry_transport {
+                AttemptFailure::retry("embeddings transport".into(), "body")
+            } else {
+                AttemptFailure::stop("embeddings transport".into(), "body")
+            });
+        }
+    };
+    if bytes.len() > max_bytes {
+        return Err(AttemptFailure::stop(
+            "embeddings response too large".into(),
+            "too_large",
+        ));
+    }
+    parse_embeddings(&bytes, inputs_len).map_err(|reason| AttemptFailure::stop(reason, "parse"))
 }
 
 /// Indexes unflagged messages directly into Qdrant through `qdrant_index::sync_chat_points`.

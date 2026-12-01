@@ -177,11 +177,6 @@ fn retry_backoff_grows_then_caps() {
     assert_eq!(policy.delay(0), Duration::from_millis(100));
     assert_eq!(policy.delay(1), Duration::from_millis(200));
     assert_eq!(policy.delay(2), Duration::from_millis(250));
-    assert!(policy.should_retry(0));
-    assert!(policy.should_retry(3));
-    assert!(!policy.should_retry(4));
-    assert!(policy.retry_status(503));
-    assert!(!policy.retry_status(404));
 }
 
 #[test]
