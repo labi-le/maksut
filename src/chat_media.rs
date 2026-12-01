@@ -1,4 +1,6 @@
 use crate::prelude::*;
+use crate::retry::{AttemptCtx, AttemptFailure, Category};
+use crate::retryable;
 use crate::RouterMode;
 
 #[derive(Clone)]
@@ -229,18 +231,46 @@ pub(crate) async fn download_raw_file(
 }
 
 async fn download_file_bytes(bot: &Bot, file_id: &FileId, max_bytes: u64) -> Option<Vec<u8>> {
-    for attempt in 0..2u8 {
-        match download_bytes_once(bot, file_id, max_bytes).await {
-            Ok(bytes) => return Some(bytes),
-            Err(DownloadImageError::Permanent) => return None,
-            Err(DownloadImageError::Transient) if attempt == 0 => {
-                time::sleep(Duration::from_millis(150)).await;
-            }
-            Err(DownloadImageError::Transient) => {}
+    let deadline = time::Instant::now() + Duration::from_secs(60);
+    match file_once(deadline, bot, file_id, max_bytes).await {
+        Ok(bytes) => Some(bytes),
+        Err(_) => {
+            tracing::warn!("Chat attachment download failed");
+            None
         }
     }
-    tracing::warn!("Chat attachment download failed after 2 attempts");
-    None
+}
+
+#[retryable(plan = TelegramFile, at_least_once)]
+async fn file_once(
+    _ctx: AttemptCtx,
+    deadline: time::Instant,
+    bot: &Bot,
+    file_id: &FileId,
+    max_bytes: u64,
+) -> Result<Vec<u8>, AttemptFailure<DownloadImageError>> {
+    let remaining = deadline.saturating_duration_since(time::Instant::now());
+    if remaining.is_zero() {
+        return Err(AttemptFailure::stop(
+            DownloadImageError::Transient,
+            "deadline",
+        ));
+    }
+    match time::timeout(remaining, download_bytes_once(bot, file_id, max_bytes)).await {
+        Ok(Ok(bytes)) => Ok(bytes),
+        Ok(Err(DownloadImageError::Transient)) => Err(AttemptFailure::retry(
+            DownloadImageError::Transient,
+            "transient",
+        )),
+        Ok(Err(DownloadImageError::Permanent)) => Err(AttemptFailure::stop(
+            DownloadImageError::Permanent,
+            "permanent",
+        )),
+        Err(_) => Err(AttemptFailure::retry(
+            DownloadImageError::Transient,
+            "timeout",
+        )),
+    }
 }
 
 async fn download_bytes_once(

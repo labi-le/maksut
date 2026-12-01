@@ -1,3 +1,5 @@
+use crate::retry::{AttemptCtx, AttemptFailure};
+use crate::retryable;
 use crate::*;
 use teloxide::types::Audio;
 
@@ -333,18 +335,37 @@ enum DownloadError {
 }
 
 async fn download(bot: &Bot, attachment: &VoiceAttachment) -> Result<Vec<u8>, VoiceError> {
-    for attempt in 0..2u8 {
-        match download_once(bot, attachment).await {
-            Ok(bytes) => return Ok(bytes),
-            Err(DownloadError::Permanent) => break,
-            Err(DownloadError::Transient) if attempt == 0 => {
-                time::sleep(Duration::from_millis(150)).await;
-            }
-            Err(DownloadError::Transient) => break,
+    let deadline = time::Instant::now() + Duration::from_secs(60);
+    match voice_once(deadline, bot, attachment).await {
+        Ok(bytes) => Ok(bytes),
+        Err(_) => {
+            tracing::warn!("Voice download failed");
+            Err(VoiceError::Download)
         }
     }
-    tracing::warn!("Voice download failed");
-    Err(VoiceError::Download)
+}
+
+#[retryable(plan = TelegramFile, at_least_once)]
+async fn voice_once(
+    _ctx: AttemptCtx,
+    deadline: time::Instant,
+    bot: &Bot,
+    attachment: &VoiceAttachment,
+) -> Result<Vec<u8>, AttemptFailure<DownloadError>> {
+    let remaining = deadline.saturating_duration_since(time::Instant::now());
+    if remaining.is_zero() {
+        return Err(AttemptFailure::stop(DownloadError::Transient, "deadline"));
+    }
+    match time::timeout(remaining, download_once(bot, attachment)).await {
+        Ok(Ok(bytes)) => Ok(bytes),
+        Ok(Err(DownloadError::Transient)) => {
+            Err(AttemptFailure::retry(DownloadError::Transient, "transient"))
+        }
+        Ok(Err(DownloadError::Permanent)) => {
+            Err(AttemptFailure::stop(DownloadError::Permanent, "permanent"))
+        }
+        Err(_) => Err(AttemptFailure::retry(DownloadError::Transient, "timeout")),
+    }
 }
 
 async fn download_once(bot: &Bot, attachment: &VoiceAttachment) -> Result<Vec<u8>, DownloadError> {
