@@ -1,4 +1,6 @@
 use crate::prelude::*;
+use crate::retry::{AttemptCtx, AttemptFailure, Category};
+use crate::retryable;
 use crate::settings::Settings;
 use crate::{UsageSite, KIND_FEATURE_TITLE};
 
@@ -405,43 +407,43 @@ pub(crate) async fn improvement_notifier(bot: Bot, cfg: Arc<Settings>) {
     }
 }
 
+#[retryable(plan = Delivery, at_most_once)]
+async fn update_once(
+    _ctx: AttemptCtx,
+    _deadline: time::Instant,
+    bot: &Bot,
+    chat_id: i64,
+    chunk: &str,
+    markup: &Option<teloxide::types::InlineKeyboardMarkup>,
+) -> Result<(), AttemptFailure<teloxide::RequestError>> {
+    let mut request = bot
+        .send_message(ChatId(chat_id), chunk.to_owned())
+        .disable_notification(true);
+    if let Some(markup) = markup.clone() {
+        request = request.reply_markup(markup);
+    }
+    request
+        .await
+        .map(|_| ())
+        .map_err(crate::rich_message::delivery_failure)
+}
+
 async fn send_update(
     bot: &Bot,
     chat_id: i64,
     text: &str,
     markup: Option<teloxide::types::InlineKeyboardMarkup>,
 ) -> bool {
+    let deadline = crate::rich_message::delivery_deadline();
     for (index, chunk) in crate::chat_text::split_message(text)
         .into_iter()
         .enumerate()
     {
-        let mut delivered = false;
-        for attempt in 0..2u8 {
-            let mut request = bot
-                .send_message(ChatId(chat_id), chunk.clone())
-                .disable_notification(true);
-            if index == 0 {
-                if let Some(markup) = markup.clone() {
-                    request = request.reply_markup(markup);
-                }
-            }
-            match request.await {
-                Ok(_) => {
-                    delivered = true;
-                    break;
-                }
-                Err(err) => {
-                    if attempt == 0 {
-                        if let Some(delay) = crate::rich_message::retryable_telegram_error(&err) {
-                            time::sleep(delay).await;
-                            continue;
-                        }
-                    }
-                    return false;
-                }
-            }
-        }
-        if !delivered {
+        let chunk_markup = (index == 0).then(|| markup.clone()).flatten();
+        if update_once(deadline, bot, chat_id, &chunk, &chunk_markup)
+            .await
+            .is_err()
+        {
             return false;
         }
     }

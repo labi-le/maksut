@@ -1,5 +1,22 @@
+use crate::retryable;
 use crate::*;
 use tracing::Instrument;
+
+#[retryable(plan = Delivery, at_most_once)]
+async fn sticker_once(
+    _ctx: AttemptCtx,
+    _deadline: time::Instant,
+    bot: &Bot,
+    chat_id: ChatId,
+    reply_to: MessageId,
+    file_id: &FileId,
+) -> Result<Message, AttemptFailure<teloxide::RequestError>> {
+    bot.send_sticker(chat_id, InputFile::file_id(file_id.clone()))
+        .reply_parameters(ReplyParameters::new(reply_to).allow_sending_without_reply())
+        .disable_notification(true)
+        .await
+        .map_err(crate::rich_message::delivery_failure)
+}
 
 async fn record_assistant_reply(
     pool: &SqlitePool,
@@ -47,37 +64,19 @@ pub(crate) async fn deliver_chat_reply(
     }
     let mut delivered = false;
     if let Some(id) = &reply.sticker {
-        for attempt in 0..2u8 {
-            match bot
-                .send_sticker(message.chat.id, InputFile::file_id(id.clone()))
-                .reply_parameters(ReplyParameters::new(message.id).allow_sending_without_reply())
-                .disable_notification(true)
-                .await
-            {
-                Ok(s) => {
-                    delivered = true;
-                    let uid = message.from.as_ref().map_or(UserId(0), |u| u.id);
-                    record_assistant_reply(
-                        &cfg.database,
-                        message.chat.id,
-                        uid,
-                        "[стикер]",
-                        s.id.0,
-                        crate::memory::FLAG_JUNK,
-                    )
-                    .await;
-                    break;
-                }
-                Err(err) => {
-                    if attempt == 0 {
-                        if let Some(delay) = crate::rich_message::retryable_telegram_error(&err) {
-                            time::sleep(delay).await;
-                            continue;
-                        }
-                    }
-                    break;
-                }
-            }
+        let deadline = crate::rich_message::delivery_deadline();
+        if let Ok(s) = sticker_once(deadline, bot, message.chat.id, message.id, id).await {
+            delivered = true;
+            let uid = message.from.as_ref().map_or(UserId(0), |u| u.id);
+            record_assistant_reply(
+                &cfg.database,
+                message.chat.id,
+                uid,
+                "[стикер]",
+                s.id.0,
+                crate::memory::FLAG_JUNK,
+            )
+            .await;
         }
     }
     let markup = reply

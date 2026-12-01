@@ -465,6 +465,7 @@ fn expand(item: &ItemFn, args: &Args) -> syn::Result<TokenStream> {
 
     let vis = &item.vis;
     let expansion = quote! {
+        #[allow(clippy::too_many_arguments)]
         async fn #body_fn(#(#body_params_full),*) #return_ty {
             #body
         }

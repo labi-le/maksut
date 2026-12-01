@@ -1049,6 +1049,162 @@ async fn telegram_bot_client_drops_idle_pooled_socket_after_idle_timeout() {
     server.abort();
 }
 
+#[cfg(unix)]
+fn timeout_bot(address: SocketAddr, timeout: Duration) -> Bot {
+    let client = reqwest::Client::builder()
+        .timeout(timeout)
+        .build()
+        .expect("test Bot client");
+    Bot::with_client("123:timeout-token", client)
+        .set_api_url(Url::parse(&format!("http://{address}/")).unwrap())
+}
+
+/// Accepts requests, records the method, and never answers, so every call ends
+/// in the client timeout.
+#[cfg(unix)]
+async fn hanging_telegram_api(
+    timeout: Duration,
+) -> (
+    Bot,
+    Arc<tokio::sync::Mutex<Vec<String>>>,
+    tokio::task::JoinHandle<()>,
+) {
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+        .await
+        .unwrap();
+    let address = listener.local_addr().unwrap();
+    let methods = Arc::new(tokio::sync::Mutex::new(Vec::new()));
+    let record = Arc::clone(&methods);
+    let server = tokio::spawn(async move {
+        loop {
+            let Ok((mut stream, _)) = listener.accept().await else {
+                return;
+            };
+            let record = Arc::clone(&record);
+            tokio::spawn(async move {
+                let (head, _) = read_bot_api_request(&mut stream).await;
+                let method = head
+                    .split_whitespace()
+                    .nth(1)
+                    .unwrap_or_default()
+                    .rsplit('/')
+                    .next()
+                    .unwrap_or_default()
+                    .to_ascii_lowercase();
+                record.lock().await.push(method);
+                time::sleep(Duration::from_secs(60)).await;
+            });
+        }
+    });
+    (timeout_bot(address, timeout), methods, server)
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn delivery_timeout_is_not_retried() {
+    let (bot, methods, server) = hanging_telegram_api(Duration::from_millis(300)).await;
+    assert!(!crate::rich_message::send_quiet_message(&bot, ChatId(1), "warning").await);
+    assert_eq!(
+        methods.lock().await.as_slice(),
+        ["sendmessage"],
+        "a timed-out send is ambiguous and must not be replayed"
+    );
+    server.abort();
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn delivery_retry_after_retries_once() {
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+        .await
+        .unwrap();
+    let address = listener.local_addr().unwrap();
+    let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let counter = Arc::clone(&calls);
+    let server = tokio::spawn(async move {
+        loop {
+            let Ok((mut stream, _)) = listener.accept().await else {
+                return;
+            };
+            let _ = read_bot_api_request(&mut stream).await;
+            let attempt = counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let body = if attempt == 0 {
+                r#"{"ok":false,"error_code":429,"description":"Too Many Requests: retry after 1","parameters":{"retry_after":1}}"#
+            } else {
+                r#"{"ok":true,"result":{"message_id":99,"date":1700000000,"chat":{"id":1,"type":"private"}}}"#
+            };
+            let headers = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            stream.write_all(headers.as_bytes()).await.unwrap();
+        }
+    });
+    let bot = timeout_bot(address, Duration::from_secs(5));
+    assert!(crate::rich_message::send_quiet_message(&bot, ChatId(1), "warning").await);
+    assert_eq!(
+        calls.load(std::sync::atomic::Ordering::SeqCst),
+        2,
+        "a rate-limited send retries once after the pause"
+    );
+    server.abort();
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn rich_response_loss_does_not_fall_back_to_plain_text() {
+    let (bot, methods, server) = hanging_telegram_api(Duration::from_millis(300)).await;
+    let reply = ChatReply {
+        text: "а".repeat(5000),
+        proposed_feature: true,
+        ..Default::default()
+    };
+    let delivered = crate::rich_message::deliver_reply_text(
+        &bot,
+        ChatId(1),
+        MessageId(7),
+        "привет",
+        false,
+        None,
+        &reply,
+    )
+    .await;
+    assert_eq!(delivered, None);
+    assert_eq!(
+        methods.lock().await.as_slice(),
+        ["sendrichmessage"],
+        "a lost rich response must not become a plain send"
+    );
+    server.abort();
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn video_upload_timeout_does_not_fall_back_to_document() {
+    let (bot, methods, server) = hanging_telegram_api(Duration::from_millis(300)).await;
+    let result = crate::delivery::send_single_media(
+        &bot,
+        ChatId(1),
+        InputFile::memory(vec![0u8; 32]),
+        MediaKind::Video,
+        "caption",
+        SendPolicy {
+            max_bytes: 1_000_000,
+            allow_document_fallback: true,
+            allow_retry: true,
+            deadline: time::Instant::now() + Duration::from_secs(30),
+        },
+    )
+    .await;
+    assert!(result.is_err());
+    assert_eq!(
+        methods.lock().await.as_slice(),
+        ["sendvideo"],
+        "a timed-out upload is ambiguous and must not be resent as a document"
+    );
+    server.abort();
+}
+
 #[test]
 fn research_attachment_markup_is_rejected_before_upload() {
     assert!(crate::attachment_send::reject_markup("text/html; charset=UTF-8").is_err());
