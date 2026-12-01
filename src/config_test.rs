@@ -172,6 +172,7 @@ fn retry_backoff_grows_then_caps() {
         max_backoff_ms: 250,
         retry_statuses: vec![503],
         retry_transport: true,
+        attempt_window_ms: None,
     };
     assert_eq!(policy.delay(0), Duration::from_millis(100));
     assert_eq!(policy.delay(1), Duration::from_millis(200));
@@ -212,4 +213,34 @@ fn garage_bounds_are_validated() {
     assert!(cfg.validate().unwrap_err().contains("garage.endpoint"));
     cfg.garage.endpoint = "http://garage:3900".into();
     cfg.validate().unwrap();
+}
+
+#[test]
+fn new_retry_plans_have_bounded_defaults() {
+    let retry = Config::default().retry;
+    assert_eq!(retry.download.attempts, 2);
+    assert_eq!(retry.download.attempt_window_ms, Some(45_000));
+    assert_eq!(retry.download_fallback.attempts, 1);
+    assert_eq!(retry.delivery.attempts, 2);
+    assert_eq!(retry.telegram_file.attempts, 2);
+}
+
+#[test]
+fn retry_attempt_window_is_validated() {
+    let mut cfg = Config::default();
+    cfg.retry.download.attempt_window_ms = Some(0);
+    assert!(cfg
+        .validate()
+        .unwrap_err()
+        .contains("retry.download.attempt_window_ms"));
+}
+
+#[test]
+fn every_new_retry_plan_is_validated() {
+    let mut cfg = Config::default();
+    cfg.retry.delivery.attempts = 0;
+    assert!(cfg
+        .validate()
+        .unwrap_err()
+        .contains("retry.delivery.attempts"));
 }

@@ -45,6 +45,7 @@ fn retry_matches_policy_statuses_and_the_transport_flag() {
         max_backoff_ms: 1,
         retry_statuses: vec![429, 500],
         retry_transport: true,
+        attempt_window_ms: None,
     };
     for status in [429, 500] {
         assert!(
@@ -102,6 +103,7 @@ fn retry_policy() -> RetryPolicy {
         max_backoff_ms: 1,
         retry_statuses: vec![429],
         retry_transport: false,
+        attempt_window_ms: None,
     }
 }
 

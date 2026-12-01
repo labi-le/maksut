@@ -191,7 +191,11 @@ impl RetrySettings {
     pub(crate) fn validate(&self) -> Result<(), String> {
         self.llm.validate("retry.llm")?;
         self.read_url.validate("retry.read_url")?;
-        self.search.validate("retry.search")
+        self.search.validate("retry.search")?;
+        self.download.validate("retry.download")?;
+        self.download_fallback.validate("retry.download_fallback")?;
+        self.delivery.validate("retry.delivery")?;
+        self.telegram_file.validate("retry.telegram_file")
     }
 }
 
@@ -226,6 +230,14 @@ impl RetryPolicy {
                 u64::from(*status),
                 100,
                 599,
+            )?;
+        }
+        if let Some(window) = self.attempt_window_ms {
+            count(
+                &format!("{prefix}.attempt_window_ms"),
+                window,
+                1,
+                120_000,
             )?;
         }
         Ok(())
