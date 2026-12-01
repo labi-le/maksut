@@ -1,5 +1,6 @@
 use crate::prelude::*;
 use crate::read_url::*;
+use crate::test_support::{mock_server_with_statuses, MockServer};
 
 #[test]
 fn validates_only_public_http_urls() {
@@ -458,4 +459,90 @@ fn telegram_channel_post_rewrite_and_extractor_isolate_target_post_media() {
     assert!(slice_203.contains("Медиа: [стикер]"), "{slice_203}");
     assert!(slice_203.contains("Forwarded from Maksut"), "{slice_203}");
     assert!(!slice_203.contains("0:13"), "{slice_203}");
+}
+
+fn direct_client(url: &Url) -> reqwest::Client {
+    reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(10))
+        .build()
+        .unwrap()
+}
+
+#[tokio::test]
+async fn read_once_retries_a_429_then_succeeds() {
+    let server = mock_server_with_statuses(vec![
+        (429, "rate limited".into()),
+        (200, "<html><body><p>hello</p></body></html>".into()),
+    ])
+    .await;
+    let client = direct_client(&server.url);
+    let page = read_once(
+        time::Instant::now() + Duration::from_secs(5),
+        &server.url,
+        &client,
+        &crate::read_url::READ_URL_ACCEPT,
+    )
+    .await;
+    assert!(page.is_ok(), "{:?}", page.err());
+    let requests = server.requests.lock().unwrap();
+    assert_eq!(requests.len(), 2, "expected one retry after the 429");
+    server.task.abort();
+}
+
+#[tokio::test]
+async fn read_once_returns_the_last_error_when_the_budget_is_exhausted() {
+    let server = mock_server_with_statuses(vec![
+        (429, "rate limited".into()),
+        (429, "rate limited".into()),
+    ])
+    .await;
+    let client = direct_client(&server.url);
+    let result = read_once(
+        time::Instant::now() + Duration::from_secs(5),
+        &server.url,
+        &client,
+        &crate::read_url::READ_URL_ACCEPT,
+    )
+    .await;
+    let failure = result.expect_err("429s must exhaust the budget");
+    assert!(
+        matches!(failure.error, ReadUrlError::Http(429)),
+        "{:?}",
+        failure.error
+    );
+    server.task.abort();
+}
+
+#[tokio::test]
+async fn read_once_follows_a_redirect_to_a_fresh_budget() {
+    use tokio::net::TcpListener;
+    let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let task = tokio::spawn(async move {
+        loop {
+            let Ok((mut stream, _)) = listener.accept().await else {
+                break;
+            };
+            let _ = tokio::io::AsyncReadExt::read(&mut stream, &mut [0u8; 1024]).await;
+            let response = "HTTP/1.1 302 Found\r\nContent-Length: 0\r\nConnection: close\r\nLocation: http://example.com/final\r\n\r\n";
+            let _ = tokio::io::AsyncWriteExt::write_all(&mut stream, response.as_bytes()).await;
+        }
+    });
+    let url = Url::parse(&format!("http://{address}/start")).unwrap();
+    let client = direct_client(&url);
+    let page = read_once(
+        time::Instant::now() + Duration::from_secs(5),
+        &url,
+        &client,
+        &crate::read_url::READ_URL_ACCEPT,
+    )
+    .await;
+    let hop = page.unwrap();
+    match hop {
+        Hop::Redirect(next) => assert!(next.path().ends_with("/final"), "{next}"),
+        Hop::Page(_, _) => panic!("expected a redirect"),
+    }
+    task.abort();
 }

@@ -463,6 +463,7 @@ fn expand(item: &ItemFn, args: &Args) -> syn::Result<TokenStream> {
         Category::AtMostOnce => quote! { Category::AtMostOnce },
     };
 
+    let vis = &item.vis;
     let expansion = quote! {
         async fn #body_fn(#(#body_params_full),*) #return_ty {
             #body
@@ -471,7 +472,7 @@ fn expand(item: &ItemFn, args: &Args) -> syn::Result<TokenStream> {
         #(#attrs)*
         #[allow(non_snake_case)]
         #[allow(clippy::too_many_arguments)]
-        async fn #fn_name(#(#wrapper_params),*) #return_ty {
+        #vis async fn #fn_name(#(#wrapper_params),*) #return_ty {
             fn __maksut_assert_copy<T: Copy>(_: &T) {}
             #(#copy_asserts)*
             crate::retry::run(
