@@ -385,6 +385,8 @@ mod stickers_test;
 #[cfg(test)]
 mod test_support;
 #[cfg(test)]
+mod retry_test;
+#[cfg(test)]
 mod tool_registry_test;
 #[cfg(test)]
 mod torrent_test;

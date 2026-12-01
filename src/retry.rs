@@ -1,4 +1,5 @@
 use crate::*;
+use std::future::Future;
 
 /// Network retry policy. `attempts` counts the first try, so `1` disables
 /// retries. Backoff grows as `base * 2^(n-1)`, capped at `max`.
@@ -133,5 +134,173 @@ impl RetryPolicy {
             retry_transport: false,
             attempt_window_ms: None,
         }
+    }
+}
+
+/// `AtLeastOnce` operations are idempotent; `AtMostOnce` ones must not replay a
+/// possibly-delivered request.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Category {
+    AtLeastOnce,
+    AtMostOnce,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum RetryDecision {
+    Stop,
+    Retry,
+    KeepState,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct AttemptFailure<E> {
+    pub(crate) error: E,
+    pub(crate) detail: &'static str,
+    pub(crate) decision: RetryDecision,
+    pub(crate) ambiguous: bool,
+    pub(crate) retry_after: Option<Duration>,
+}
+
+impl<E> AttemptFailure<E> {
+    pub(crate) fn stop(error: E, detail: &'static str) -> Self {
+        Self {
+            error,
+            detail,
+            decision: RetryDecision::Stop,
+            ambiguous: false,
+            retry_after: None,
+        }
+    }
+
+    pub(crate) fn retry(error: E, detail: &'static str) -> Self {
+        Self {
+            error,
+            detail,
+            decision: RetryDecision::Retry,
+            ambiguous: false,
+            retry_after: None,
+        }
+    }
+
+    pub(crate) fn keep_state(error: E, detail: &'static str) -> Self {
+        Self {
+            error,
+            detail,
+            decision: RetryDecision::KeepState,
+            ambiguous: false,
+            retry_after: None,
+        }
+    }
+
+    pub(crate) fn ambiguous(mut self) -> Self {
+        self.ambiguous = true;
+        self
+    }
+
+    pub(crate) fn after(mut self, wait: Duration) -> Self {
+        self.retry_after = Some(wait);
+        self
+    }
+}
+
+/// What the driver hands to one attempt. `restart` is true when the previous
+/// attempt's state was thrown away; `deadline` is capped by the plan window.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct AttemptCtx {
+    pub(crate) attempt: u32,
+    pub(crate) restart: bool,
+    pub(crate) deadline: time::Instant,
+}
+
+/// The closed set of plans; the attribute name maps to exactly one policy.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Plan {
+    Llm,
+    ReadUrl,
+    Search,
+    Download,
+    DownloadFallback,
+    Delivery,
+    TelegramFile,
+}
+
+impl Plan {
+    pub(crate) fn settings(self, retry: &RetrySettings) -> &RetryPolicy {
+        match self {
+            Plan::Llm => &retry.llm,
+            Plan::ReadUrl => &retry.read_url,
+            Plan::Search => &retry.search,
+            Plan::Download => &retry.download,
+            Plan::DownloadFallback => &retry.download_fallback,
+            Plan::Delivery => &retry.delivery,
+            Plan::TelegramFile => &retry.telegram_file,
+        }
+    }
+}
+
+/// Owns the attempt counter, backoff, shared deadline and category rule. The
+/// attempt is never interrupted by the driver: only the operation knows how
+/// to kill its own processes, stop its own body reader, or close its socket.
+pub(crate) async fn run<T, E, F, Fut>(
+    plan: &RetryPolicy,
+    category: Category,
+    deadline: time::Instant,
+    mut attempt: F,
+) -> Result<T, AttemptFailure<E>>
+where
+    F: FnMut(AttemptCtx) -> Fut,
+    Fut: Future<Output = Result<T, AttemptFailure<E>>>,
+{
+    let mut restart = false;
+    let mut attempt_index = 0u32;
+    let mut last_failure: Option<AttemptFailure<E>> = None;
+    loop {
+        if attempt_index > 0
+            && deadline.saturating_duration_since(time::Instant::now()).is_zero()
+        {
+            // Budget exhausted before the attempt: the operation must not start.
+            if let Some(failure) = last_failure.take() {
+                return Err(failure);
+            }
+        }
+        let window = plan.attempt_window_ms.map(Duration::from_millis);
+        let attempt_deadline = window
+            .map(|w| deadline.min(time::Instant::now() + w))
+            .unwrap_or(deadline);
+        let ctx = AttemptCtx {
+            attempt: attempt_index,
+            restart,
+            deadline: attempt_deadline,
+        };
+        let failure = match attempt(ctx).await {
+            Ok(value) => return Ok(value),
+            Err(failure) => failure,
+        };
+        tracing::debug!(
+            attempt = attempt_index + 1,
+            detail = failure.detail,
+            decision = ?failure.decision,
+            remaining_ms = u64::try_from(
+                deadline.saturating_duration_since(time::Instant::now()).as_millis()
+            ).unwrap_or(u64::MAX),
+            "retry attempt failed"
+        );
+        let keep = failure.decision != RetryDecision::Stop;
+        let ambiguous_at_most_once = category == Category::AtMostOnce && failure.ambiguous;
+        if !keep || ambiguous_at_most_once {
+            return Err(failure);
+        }
+        let left = deadline.saturating_duration_since(time::Instant::now());
+        if attempt_index + 1 >= plan.attempts || left.is_zero() {
+            return Err(failure);
+        }
+        let wait = failure
+            .retry_after
+            .unwrap_or_else(|| plan.delay(attempt_index))
+            .min(left);
+        restart = failure.decision != RetryDecision::KeepState;
+        last_failure = Some(failure);
+        time::sleep(wait).await;
+        attempt_index += 1;
     }
 }
