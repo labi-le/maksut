@@ -1,7 +1,7 @@
 use crate::browser::USER_AGENT;
 use crate::prelude::*;
 use crate::read_url::{pinned_public_client, validate_url, ReadUrlError};
-use crate::retry::RetryPolicy;
+use crate::retry::{run, AttemptFailure, Category, RetryPolicy};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum FetchCategory {
@@ -109,19 +109,33 @@ pub(crate) async fn fetch_until(
     let mut current = url;
     let mut redirects = 0usize;
     loop {
-        // The single retry gate: calling `attempt_once` directly here would
-        // silently drop the configured budget.
-        let hop = retry_attempts(policy, deadline, || {
-            attempt_once(
-                &current,
-                accept,
-                cookie,
-                cookie_origin.as_ref(),
-                max_bytes,
-                deadline,
-            )
+        let hop = run(policy, Category::AtLeastOnce, deadline, |_ctx| {
+            let current = current.clone();
+            let cookie_origin = cookie_origin.clone();
+            async move {
+                let result = attempt_once(
+                    &current,
+                    accept,
+                    cookie,
+                    cookie_origin.as_ref(),
+                    max_bytes,
+                    deadline,
+                )
+                .await;
+                match result {
+                    Ok(hop) => Ok(hop),
+                    Err(error) => {
+                        if retryable(policy, &error) {
+                            Err(AttemptFailure::retry(error, "fetch retry"))
+                        } else {
+                            Err(AttemptFailure::stop(error, "fetch failed"))
+                        }
+                    }
+                }
+            }
         })
-        .await?;
+        .await
+        .map_err(|failure| failure.error)?;
         match hop {
             Hop::Body { body, content_type } => {
                 return Ok(Fetched {
@@ -143,40 +157,6 @@ pub(crate) async fn fetch_until(
                 // A redirect is progress, not a failure: the next URL starts
                 // with a fresh retry budget instead of inheriting the hop's.
                 current = next;
-            }
-        }
-    }
-}
-
-/// Runs one attempt function under the retry policy. Kept generic so a test can
-/// pin the 429-then-success and 429-then-error sequences without a socket.
-pub(crate) async fn retry_attempts<F, Fut, T>(
-    policy: &RetryPolicy,
-    deadline: time::Instant,
-    mut attempt_fn: F,
-) -> Result<T, FetchError>
-where
-    F: FnMut() -> Fut,
-    Fut: std::future::Future<Output = Result<T, FetchError>>,
-{
-    let mut attempt = 0u32;
-    loop {
-        match attempt_fn().await {
-            Ok(value) => return Ok(value),
-            Err(error) => {
-                if !retryable(policy, &error) || !policy.should_retry(attempt) {
-                    return Err(error);
-                }
-                tracing::debug!(
-                    attempt = attempt + 1,
-                    host = error.host.as_deref().unwrap_or_default(),
-                    status = ?error.status,
-                    "fetch retry"
-                );
-                if !policy.backoff(attempt, deadline).await {
-                    return Err(error);
-                }
-                attempt += 1;
             }
         }
     }

@@ -1,6 +1,6 @@
 use crate::bounded_fetch::{fetch_until, retryable, FetchCategory, FetchError};
 use crate::prelude::*;
-use crate::retry::RetryPolicy;
+use crate::retry::{run, AttemptFailure, Category, RetryPolicy};
 
 fn error(category: FetchCategory, status: Option<u16>) -> FetchError {
     FetchError {
@@ -108,53 +108,61 @@ fn retry_policy() -> RetryPolicy {
 }
 
 #[tokio::test]
-async fn retry_attempts_retries_a_429_then_succeeds() {
+async fn fetch_retries_a_429_then_succeeds() {
     let calls = std::cell::Cell::new(0u32);
     let deadline = time::Instant::now() + Duration::from_secs(1);
-    let result: Result<u8, FetchError> =
-        crate::bounded_fetch::retry_attempts(&retry_policy(), deadline, || {
-            let call = calls.get();
-            calls.set(call + 1);
-            async move {
-                if call == 0 {
-                    Err(error(FetchCategory::Http, Some(429)))
+    let policy = retry_policy();
+    let result: Result<u8, _> = run(&policy, Category::AtLeastOnce, deadline, |_ctx| {
+        let call = calls.get();
+        calls.set(call + 1);
+        let retry = retryable(&policy, &error(FetchCategory::Http, Some(429)));
+        async move {
+            if call == 0 {
+                let error = error(FetchCategory::Http, Some(429));
+                if retry {
+                    Err(AttemptFailure::retry(error, "fetch retry"))
                 } else {
-                    Ok(7)
+                    Err(AttemptFailure::stop(error, "fetch failed"))
                 }
+            } else {
+                Ok(7)
             }
-        })
-        .await;
+        }
+    })
+    .await;
     assert_eq!(result.expect("second attempt must succeed"), 7);
     assert_eq!(calls.get(), 2);
 }
 
 #[tokio::test]
-async fn retry_attempts_stops_after_the_policy_budget() {
+async fn fetch_stops_after_the_policy_budget() {
     let calls = std::cell::Cell::new(0u32);
     let deadline = time::Instant::now() + Duration::from_secs(1);
-    let result: Result<u8, FetchError> =
-        crate::bounded_fetch::retry_attempts(&retry_policy(), deadline, || {
-            calls.set(calls.get() + 1);
-            async move { Err(error(FetchCategory::Http, Some(429))) }
-        })
-        .await;
+    let policy = retry_policy();
+    let result: Result<u8, _> = run(&policy, Category::AtLeastOnce, deadline, |_ctx| {
+        calls.set(calls.get() + 1);
+        let error = error(FetchCategory::Http, Some(429));
+        async move { Err(AttemptFailure::retry(error, "fetch retry")) }
+    })
+    .await;
     assert_eq!(
-        result.expect_err("both attempts must fail").status,
+        result.expect_err("both attempts must fail").error.status,
         Some(429)
     );
     assert_eq!(calls.get(), 2);
 }
 
 #[tokio::test]
-async fn retry_attempts_does_not_retry_a_404() {
+async fn fetch_does_not_retry_a_404() {
     let calls = std::cell::Cell::new(0u32);
     let deadline = time::Instant::now() + Duration::from_secs(1);
-    let result: Result<u8, FetchError> =
-        crate::bounded_fetch::retry_attempts(&retry_policy(), deadline, || {
-            calls.set(calls.get() + 1);
-            async move { Err(error(FetchCategory::Http, Some(404))) }
-        })
-        .await;
-    assert_eq!(result.expect_err("404 must fail").status, Some(404));
+    let policy = retry_policy();
+    let result: Result<u8, _> = run(&policy, Category::AtLeastOnce, deadline, |_ctx| {
+        calls.set(calls.get() + 1);
+        let error = error(FetchCategory::Http, Some(404));
+        async move { Err(AttemptFailure::stop(error, "fetch failed")) }
+    })
+    .await;
+    assert_eq!(result.expect_err("404 must fail").error.status, Some(404));
     assert_eq!(calls.get(), 1);
 }
