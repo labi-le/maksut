@@ -37,29 +37,33 @@ pub(crate) async fn download_videos(
     } else {
         None
     };
-    let first_deadline = if selected_format.is_some() {
-        (time::Instant::now() + Duration::from_secs(45)).min(deadline)
-    } else {
-        deadline
+    let mut first = match attempt_result(
+        download_selected(deadline, url, cfg, dir, selected_format.as_deref()).await,
+    ) {
+        Ok(result) => result,
+        Err(failure) => {
+            tracing::error!(
+                host = url.host_str(),
+                stage = "yt-dlp",
+                "video download failed"
+            );
+            return Err(*failure.error);
+        }
     };
-    let (mut first, interrupted) =
-        download_videos_attempt(url, cfg, dir, first_deadline, selected_format.as_deref())
-            .await
-            .map_err(|reason| {
-                tracing::error!(
-                    host = url.host_str(),
-                    stage = "yt-dlp",
-                    "video download failed"
-                );
-                DownloadFailure::new(reason, "yt-dlp", "Download failed")
-            })?;
     if let Some(diagnostic) = first.diagnostic {
         trace_event(&mut first.events, diagnostic);
     }
+    let interrupted = timed_out(&first);
     if is_auth_retry_candidate(&first, interrupted) {
-        let retried =
-            retry_after_cookie_refresh(url, cfg, dir, deadline, selected_format.as_deref(), first)
-                .await;
+        let retried = retry_after_cookie_refresh(
+            url,
+            cfg,
+            dir,
+            deadline,
+            Rung::Selected(selected_format.as_deref()),
+            first,
+        )
+        .await;
         finish(retried.selection.files.len());
         return Ok(retried);
     }
@@ -74,23 +78,16 @@ pub(crate) async fn download_videos(
         && disk_usage_async(dir).await.is_ok_and(|usage| usage > 0)
         && retryable_output(dir, cfg.max_media_bytes).await
     {
-        if let Err(reason) = clear_failed_attempt(dir).await {
-            return Err(DownloadFailure {
-                reason,
-                diagnostic: FailureDiagnostic::new("yt-dlp", "Download failed"),
-                events: first.events,
-            });
-        }
-        let bounded = size_bounded_formats(cfg.max_media_bytes);
-        match download_videos_attempt(url, cfg, dir, deadline, Some(&bounded)).await {
-            Ok((mut result, result_interrupted)) => {
+        match attempt_result(download_bounded(deadline, url, cfg, dir).await) {
+            Ok(mut result) => {
                 if let Some(diagnostic) = result.diagnostic {
                     trace_event(&mut first.events, diagnostic);
                 }
                 result.events = first.events;
-                if is_auth_retry_candidate(&result, result_interrupted) {
+                if is_auth_retry_candidate(&result, timed_out(&result)) {
                     result =
-                        retry_after_cookie_refresh(url, cfg, dir, deadline, None, result).await;
+                        retry_after_cookie_refresh(url, cfg, dir, deadline, Rung::Bounded, result)
+                            .await;
                 }
                 finish(result.selection.files.len());
                 return Ok(result);
@@ -116,42 +113,29 @@ pub(crate) async fn download_videos(
         finish(first.selection.files.len());
         return Ok(first);
     }
-    if let Err(reason) = clear_failed_attempt(dir).await {
-        return Err(DownloadFailure {
-            reason,
-            diagnostic: FailureDiagnostic::new("yt-dlp", "Download failed"),
-            events: first.events,
-        });
-    }
-    if time::Instant::now() >= deadline {
-        finish(first.selection.files.len());
-        return Ok(first);
-    }
     trace_event(
         &mut first.events,
         FailureDiagnostic::new("format", "Fallback started"),
     );
-    let (mut fallback, fallback_interrupted) =
-        match download_videos_attempt(url, cfg, dir, deadline, None).await {
-            Ok(fallback) => fallback,
-            Err(reason) => {
-                trace_event(
-                    &mut first.events,
-                    FailureDiagnostic::new("format", "Fallback failed"),
-                );
-                return Err(DownloadFailure {
-                    reason,
-                    diagnostic: FailureDiagnostic::new("yt-dlp", "Download failed"),
-                    events: first.events,
-                });
-            }
-        };
+    let mut fallback = match attempt_result(download_bounded(deadline, url, cfg, dir).await) {
+        Ok(result) => result,
+        Err(failure) => {
+            trace_event(
+                &mut first.events,
+                FailureDiagnostic::new("format", "Fallback failed"),
+            );
+            let mut error = *failure.error;
+            error.events = first.events;
+            return Err(error);
+        }
+    };
     if let Some(diagnostic) = fallback.diagnostic {
         trace_event(&mut first.events, diagnostic);
     }
     fallback.events = first.events;
-    if is_auth_retry_candidate(&fallback, fallback_interrupted) {
-        fallback = retry_after_cookie_refresh(url, cfg, dir, deadline, None, fallback).await;
+    if is_auth_retry_candidate(&fallback, timed_out(&fallback)) {
+        fallback =
+            retry_after_cookie_refresh(url, cfg, dir, deadline, Rung::Bounded, fallback).await;
     }
     finish(fallback.selection.files.len());
     Ok(fallback)
@@ -175,12 +159,18 @@ fn is_auth_retry_candidate(result: &DownloadResult, interrupted: bool) -> bool {
             .is_some_and(|diagnostic| is_cookie_auth_detail(diagnostic.detail))
 }
 
+#[derive(Clone, Copy)]
+enum Rung<'a> {
+    Selected(Option<&'a str>),
+    Bounded,
+}
+
 async fn retry_after_cookie_refresh(
     url: &Url,
     cfg: &Settings,
     dir: &Path,
     deadline: time::Instant,
-    selected_format: Option<&str>,
+    rung: Rung<'_>,
     mut attempt: DownloadResult,
 ) -> DownloadResult {
     if cfg.cookies_file.is_some()
@@ -194,27 +184,15 @@ async fn retry_after_cookie_refresh(
                 &mut attempt.events,
                 FailureDiagnostic::new("retry", "Started"),
             );
-            match download_videos_attempt(url, cfg, dir, deadline, selected_format).await {
-                Ok((mut retry, _)) => {
-                    if let Some(diagnostic) = retry.diagnostic {
-                        trace_event(&mut attempt.events, diagnostic);
-                    }
-                    if !retry.process_ok || retry.selection.files.is_empty() {
-                        retry.diagnostic = attempt.diagnostic;
-                    }
-                    retry.events = attempt.events;
-                    return retry;
-                }
-                Err(reason) => trace_event(
+            let outcome = match rung {
+                Rung::Selected(format) => download_selected(deadline, url, cfg, dir, format).await,
+                Rung::Bounded => download_bounded(deadline, url, cfg, dir).await,
+            };
+            match attempt_result(outcome) {
+                Ok(retry) => return adopt_retry(attempt, retry),
+                Err(failure) => trace_event(
                     &mut attempt.events,
-                    FailureDiagnostic::new(
-                        "retry",
-                        if reason == "Не удалось запустить yt-dlp" {
-                            "Launch failed"
-                        } else {
-                            "Attempt failed"
-                        },
-                    ),
+                    FailureDiagnostic::new("retry", failure.detail),
                 ),
             }
         } else {
@@ -227,7 +205,153 @@ async fn retry_after_cookie_refresh(
     attempt
 }
 
-pub(crate) async fn download_videos_attempt(
+/// Keeps the first attempt's diagnostic when the retry produced nothing usable.
+fn adopt_retry(mut attempt: DownloadResult, mut retry: DownloadResult) -> DownloadResult {
+    if let Some(diagnostic) = retry.diagnostic {
+        trace_event(&mut attempt.events, diagnostic);
+    }
+    if !retry.process_ok || retry.selection.files.is_empty() {
+        retry.diagnostic = attempt.diagnostic;
+    }
+    retry.events = attempt.events;
+    retry
+}
+
+fn is_operational(detail: &str) -> bool {
+    matches!(
+        detail,
+        "Launch failed" | "Attempt failed" | "Preparation failed"
+    )
+}
+
+/// Operational failures never produced a yt-dlp result, so they stay errors.
+fn attempt_result(
+    outcome: Result<DownloadResult, AttemptFailure<Box<DownloadFailure>>>,
+) -> Result<DownloadResult, AttemptFailure<Box<DownloadFailure>>> {
+    match outcome {
+        Ok(result) => Ok(result),
+        Err(failure) if is_operational(failure.detail) => Err(failure),
+        Err(failure) => Ok(failed_result(*failure.error)),
+    }
+}
+
+fn timed_out(result: &DownloadResult) -> bool {
+    !result.process_ok
+        && result
+            .diagnostic
+            .is_some_and(|diagnostic| diagnostic.detail == "Timeout")
+}
+
+fn failed_result(failure: DownloadFailure) -> DownloadResult {
+    DownloadResult {
+        selection: Selection {
+            files: Vec::new(),
+            skipped: 0,
+            size_skipped: 0,
+            limit_skipped: 0,
+        },
+        description: None,
+        file_descriptions: Vec::new(),
+        process_ok: false,
+        limited: false,
+        twitter_photos_failed: false,
+        diagnostic: Some(failure.diagnostic),
+        events: failure.events,
+    }
+}
+
+fn attempt_outcome(
+    attempt: Result<(DownloadResult, bool), String>,
+) -> Result<DownloadResult, AttemptFailure<Box<DownloadFailure>>> {
+    let (result, interrupted) = match attempt {
+        Ok(value) => value,
+        Err(reason) => {
+            let detail = if reason == "Не удалось запустить yt-dlp" {
+                "Launch failed"
+            } else {
+                "Attempt failed"
+            };
+            return Err(AttemptFailure::stop(
+                Box::new(DownloadFailure::new(reason, "yt-dlp", "Download failed")),
+                detail,
+            ));
+        }
+    };
+    if !result.selection.files.is_empty() {
+        return Ok(result);
+    }
+    let detail = result
+        .diagnostic
+        .map_or("Download failed", |diagnostic| diagnostic.detail);
+    let failure = Box::new(DownloadFailure {
+        reason: "Не удалось скачать видео".into(),
+        diagnostic: result
+            .diagnostic
+            .unwrap_or_else(|| FailureDiagnostic::new("yt-dlp", detail)),
+        events: Vec::new(),
+    });
+    if interrupted {
+        // Resuming only helps the partial file; a recorded skip is evidence the
+        // ladder must see, and another attempt cannot unskip it.
+        return if result.selection.skipped == 0 {
+            Err(AttemptFailure::keep_state(failure, "Timeout"))
+        } else {
+            Ok(result)
+        };
+    }
+    if is_cookie_auth_detail(detail) {
+        return Err(AttemptFailure::stop(failure, detail));
+    }
+    if result.limited {
+        return Err(AttemptFailure::stop(failure, "Temporary storage limit"));
+    }
+    if !result.process_ok {
+        return Err(AttemptFailure::stop(failure, detail));
+    }
+    Ok(result)
+}
+
+pub(crate) async fn download_selected_attempt(
+    deadline: time::Instant,
+    url: &Url,
+    cfg: &Settings,
+    dir: &Path,
+    format: Option<&str>,
+) -> Result<DownloadResult, AttemptFailure<Box<DownloadFailure>>> {
+    attempt_outcome(download_videos_attempt(url, cfg, dir, deadline, format).await)
+}
+
+#[retryable(plan = Download, at_least_once)]
+async fn download_selected(
+    ctx: AttemptCtx,
+    _deadline: time::Instant,
+    url: &Url,
+    cfg: &Settings,
+    dir: &Path,
+    format: Option<&str>,
+) -> Result<DownloadResult, AttemptFailure<Box<DownloadFailure>>> {
+    download_selected_attempt(ctx.deadline, url, cfg, dir, format).await
+}
+
+#[retryable(plan = DownloadFallback, at_least_once)]
+async fn download_bounded(
+    ctx: AttemptCtx,
+    _deadline: time::Instant,
+    url: &Url,
+    cfg: &Settings,
+    dir: &Path,
+) -> Result<DownloadResult, AttemptFailure<Box<DownloadFailure>>> {
+    if let Err(reason) = clear_failed_attempt(dir).await {
+        return Err(AttemptFailure::stop(
+            Box::new(DownloadFailure::new(reason, "yt-dlp", "Download failed")),
+            "Preparation failed",
+        ));
+    }
+    let bounded = size_bounded_formats(cfg.max_media_bytes);
+    download_selected_attempt(ctx.deadline, url, cfg, dir, Some(&bounded)).await
+}
+
+async fn download_videos_attempt(
     url: &Url,
     cfg: &Settings,
     dir: &Path,

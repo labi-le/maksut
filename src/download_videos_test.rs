@@ -73,12 +73,14 @@ case "$all" in
   *"filesize<="*)
     printf '%s\n' bounded >> '{0}/calls'
     printf '%s\n' "$all" > '{0}/bounded-args'
+    if [ -e "$dir/result.mp3" ] || [ -e "$dir/result.mp3.part" ]; then printf present > '{0}/bounded-saw-previous'; fi
     printf mp4 > "$dir/result.mp4"
     printf '%s\n' "$dir/result.mp4" > "$manifest"
     ;;
   *)
     printf '%s\n' first >> '{0}/calls'
     printf audio > "$dir/result.mp3"
+    printf fragment > "$dir/result.mp3.part"
     ;;
 esac
 exit 0
@@ -105,4 +107,165 @@ exit 0
             .count(),
         2
     );
+    assert!(
+        !root.path().join("bounded-saw-previous").exists(),
+        "the size fallback must start from an empty directory"
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_link_without_a_probe_downloads_with_the_default_chain() {
+    let root = tempfile::tempdir().unwrap();
+    let script = format!(
+        r#"#!/bin/sh
+# CUSTOM_METADATA
+for arg in "$@"; do
+  printf '%s\n' "$arg" >> '{0}/args'
+done
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --output) shift; dir=${{1%/*}} ;;
+    --print-to-file) shift; shift; manifest=$1 ;;
+  esac
+  shift
+done
+printf video > "$dir/link.mp4"
+printf '%s\n' "$dir/link.mp4" > "$manifest"
+"#,
+        root.path().display()
+    );
+    let cfg = fake_settings(root.path(), &script).await;
+    let url = allowed_url("https://www.instagram.com/p/example/").unwrap();
+    let work = tempfile::tempdir_in(root.path()).unwrap();
+    let result = download_videos(&url, &cfg, work.path(), Duration::from_secs(3))
+        .await
+        .unwrap();
+    assert!(result.process_ok);
+    assert_eq!(result.selection.files.len(), 1);
+    assert_eq!(result.selection.files[0].kind, MediaKind::Video);
+    let args = fs::read_to_string(root.path().join("args")).unwrap();
+    assert!(args.contains("-f\nbv+ba/b[acodec!=none]/ba\n"), "{args}");
+    assert!(!args.contains("-f\n\n"), "{args}");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn an_auth_failure_does_not_retry_the_selected_format() {
+    let root = tempfile::tempdir().unwrap();
+    let source = root.path().join("mounted-cookies.txt");
+    fs::write(&source, cookie_refresh_jar(false)).unwrap();
+    let script = format!(
+        r#"#!/bin/sh
+# CUSTOM_METADATA
+for arg in "$@"; do
+  if [ "$arg" = --dump-single-json ]; then
+    printf '%s\n' '{{"live_status":"not_live","duration":20,"formats":[{{"format_id":"18","ext":"mp4","vcodec":"avc1.42001e","acodec":"mp4a.40.2","width":640,"height":360,"filesize":20}}]}}'
+    exit 0
+  fi
+done
+printf 'attempt\n' >> '{0}/attempts'
+printf '%s\n' 'ERROR: [youtube] abc: The provided YouTube cookies are no longer valid.' >&2
+exit 1
+"#,
+        root.path().display()
+    );
+    let mut cfg = fake_settings(root.path(), &script).await;
+    cfg.cookies_file = Some(source);
+    let work = tempfile::tempdir_in(root.path()).unwrap();
+    let result = download_videos(
+        &allowed_url("https://youtu.be/abc").unwrap(),
+        &cfg,
+        work.path(),
+        Duration::from_secs(3),
+    )
+    .await
+    .unwrap();
+    assert!(!result.process_ok);
+    assert!(result.selection.files.is_empty());
+    assert_eq!(
+        result.diagnostic.map(|diagnostic| diagnostic.detail),
+        Some("Cookies expired")
+    );
+    assert_eq!(
+        fs::read_to_string(root.path().join("attempts")).unwrap(),
+        "attempt\n",
+        "an auth failure must reach the refresh branch instead of another attempt"
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn an_interrupted_selected_attempt_resumes_the_partial_file() {
+    let root = tempfile::tempdir().unwrap();
+    let script = format!(
+        r#"#!/bin/sh
+# CUSTOM_METADATA
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --output) shift; dir=${{1%/*}} ;;
+    --print-to-file) shift; shift; manifest=$1 ;;
+  esac
+  shift
+done
+count=$(cat '{0}/attempts' 2>/dev/null || printf 0)
+count=$((count + 1))
+printf '%s\n' "$count" > '{0}/attempts'
+if [ "$count" = 1 ]; then
+  printf fragment > "$dir/link.mp4.part"
+  sleep 30 &
+  printf '%s\n' "$!" > '{0}/descendant.pid'
+  wait
+  exit 1
+fi
+[ -e "$dir/link.mp4.part" ] || exit 7
+printf video > "$dir/link.mp4"
+printf '%s\n' "$dir/link.mp4" > "$manifest"
+"#,
+        root.path().display()
+    );
+    let cfg = fake_settings(root.path(), &script).await;
+    let url = allowed_url("https://www.instagram.com/p/resume/").unwrap();
+    let work = tempfile::tempdir_in(root.path()).unwrap();
+    let policy = RetryPolicy {
+        attempts: 2,
+        base_backoff_ms: 1,
+        max_backoff_ms: 1,
+        retry_statuses: Vec::new(),
+        retry_transport: false,
+        attempt_window_ms: Some(200),
+    };
+    let cfg = &cfg;
+    let url = &url;
+    let dir = work.path();
+    let result =
+        crate::retry::run(
+            &policy,
+            Category::AtLeastOnce,
+            time::Instant::now() + Duration::from_secs(5),
+            |ctx| async move {
+                download_selected_attempt(ctx.deadline, url, cfg, dir, Some("18")).await
+            },
+        )
+        .await
+        .unwrap();
+    assert!(result.process_ok);
+    assert_eq!(result.selection.files.len(), 1);
+    assert_eq!(result.selection.files[0].kind, MediaKind::Video);
+    assert_eq!(fs::read(&result.selection.files[0].path).unwrap(), b"video");
+    assert_eq!(
+        fs::read_to_string(root.path().join("attempts")).unwrap(),
+        "2\n",
+        "the interrupted attempt must be replayed"
+    );
+    assert!(
+        work.path().join("link.mp4.part").exists(),
+        "the interrupted attempt must keep the partial file"
+    );
+    let pid: i32 = fs::read_to_string(root.path().join("descendant.pid"))
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    assert_descendant_stopped(pid).await;
 }
