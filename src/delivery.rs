@@ -173,9 +173,10 @@ async fn send_kind_once(
     };
     // A retry must fit the measured upload duration plus the backoff; the
     // driver only checks that some time is left.
-    let retry_fits =
-        time::Instant::now() + started.elapsed() + config().retry.delivery.delay(ctx.attempt)
-            < ctx.deadline;
+    let wait = failure
+        .retry_after
+        .unwrap_or_else(|| config().retry.delivery.delay(ctx.attempt));
+    let retry_fits = time::Instant::now() + started.elapsed() + wait < ctx.deadline;
     if failure.decision == RetryDecision::Retry && !retry_fits {
         return Err(AttemptFailure::stop(failure.error, failure.detail));
     }
