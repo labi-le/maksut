@@ -30,16 +30,6 @@ pub(crate) struct Args {
     pub(crate) category: Category,
 }
 
-const VALID_PLANS: &[&str] = &[
-    "Llm",
-    "ReadUrl",
-    "Search",
-    "Download",
-    "DownloadFallback",
-    "Delivery",
-    "TelegramFile",
-];
-
 /// Parses the attribute arguments: comma-separated items, each either
 /// `plan = <Variant>` or a bare `at_least_once` / `at_most_once` flag.
 pub(crate) fn parse_args(input: proc_macro2::TokenStream) -> syn::Result<Args> {
@@ -93,12 +83,8 @@ pub(crate) fn parse_args(input: proc_macro2::TokenStream) -> syn::Result<Args> {
                         ));
                     }
                 };
-                let name = ident.to_string();
-                if !VALID_PLANS.contains(&name.as_str()) {
-                    return Err(syn::Error::new(
-                        ident.span(),
-                        format!("unknown retry plan `{name}`; expected one of: {VALID_PLANS:?}"),
-                    ));
+                if plan.is_some() {
+                    return Err(syn::Error::new(ident.span(), "duplicate `plan` argument"));
                 }
                 plan = Some(ident);
                 i += 1;
@@ -165,6 +151,18 @@ pub(crate) fn validate_signature(item: &ItemFn) -> syn::Result<()> {
         return Err(syn::Error::new_spanned(
             &item.sig,
             "`#[retryable]` requires an `async fn`",
+        ));
+    }
+    if item.sig.unsafety.is_some() {
+        return Err(syn::Error::new_spanned(
+            &item.sig,
+            "`#[retryable]` does not support `unsafe fn`",
+        ));
+    }
+    if item.sig.generics.where_clause.is_some() {
+        return Err(syn::Error::new_spanned(
+            &item.sig.generics.where_clause,
+            "`#[retryable]` does not support `where` clauses",
         ));
     }
     if !item.sig.generics.params.is_empty() {
@@ -465,14 +463,11 @@ fn expand(item: &ItemFn, args: &Args) -> syn::Result<TokenStream> {
 
     let vis = &item.vis;
     let expansion = quote! {
-        #[allow(clippy::too_many_arguments)]
         async fn #body_fn(#(#body_params_full),*) #return_ty {
             #body
         }
 
         #(#attrs)*
-        #[allow(non_snake_case)]
-        #[allow(clippy::too_many_arguments)]
         #vis async fn #fn_name(#(#wrapper_params),*) #return_ty {
             fn __maksut_assert_copy<T: Copy>(_: &T) {}
             #(#copy_asserts)*

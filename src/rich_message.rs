@@ -249,32 +249,40 @@ pub(crate) async fn deliver_reply_text(
     first_id.map(|id| (id, out))
 }
 
+struct ChunkRequest<'a> {
+    bot: &'a Bot,
+    chat_id: ChatId,
+    reply_to: MessageId,
+    text: &'a str,
+    first: bool,
+    markup: &'a Option<teloxide::types::InlineKeyboardMarkup>,
+    html: bool,
+}
+
 #[retryable(plan = Delivery, at_most_once)]
 async fn chunk_once(
     _ctx: AttemptCtx,
     _deadline: time::Instant,
-    bot: &Bot,
-    chat_id: ChatId,
-    reply_to: MessageId,
-    text: &str,
-    first: bool,
-    markup: &Option<teloxide::types::InlineKeyboardMarkup>,
-    html: bool,
+    request: &ChunkRequest<'_>,
 ) -> Result<Message, AttemptFailure<teloxide::RequestError>> {
-    let mut request = if html {
-        bot.send_message(chat_id, text.to_owned())
+    let mut request_builder = if request.html {
+        request
+            .bot
+            .send_message(request.chat_id, request.text.to_owned())
             .parse_mode(ParseMode::Html)
     } else {
-        bot.send_message(chat_id, text.to_owned())
+        request
+            .bot
+            .send_message(request.chat_id, request.text.to_owned())
     };
-    if first {
-        request =
-            request.reply_parameters(ReplyParameters::new(reply_to).allow_sending_without_reply());
-        if let Some(markup) = markup.clone() {
-            request = request.reply_markup(markup);
+    if request.first {
+        request_builder = request_builder
+            .reply_parameters(ReplyParameters::new(request.reply_to).allow_sending_without_reply());
+        if let Some(markup) = request.markup.clone() {
+            request_builder = request_builder.reply_markup(markup);
         }
     }
-    request
+    request_builder
         .disable_notification(true)
         .await
         .map_err(delivery_failure)
@@ -292,11 +300,16 @@ pub(crate) async fn send_chat_chunk(
 ) -> Option<i32> {
     let deadline = delivery_deadline();
     if let Some(html) = render_telegram_html(chunk) {
-        match chunk_once(
-            deadline, bot, chat_id, reply_to, &html, first, &markup, true,
-        )
-        .await
-        {
+        let request = ChunkRequest {
+            bot,
+            chat_id,
+            reply_to,
+            text: &html,
+            first,
+            markup: &markup,
+            html: true,
+        };
+        match chunk_once(deadline, &request).await {
             Ok(message) => return Some(message.id.0),
             Err(failure) if !failure.ambiguous && parse_entities_rejected(&failure.error) => {}
             Err(failure) => {
@@ -305,11 +318,16 @@ pub(crate) async fn send_chat_chunk(
             }
         }
     }
-    match chunk_once(
-        deadline, bot, chat_id, reply_to, chunk, first, &markup, false,
-    )
-    .await
-    {
+    let request = ChunkRequest {
+        bot,
+        chat_id,
+        reply_to,
+        text: chunk,
+        first,
+        markup: &markup,
+        html: false,
+    };
+    match chunk_once(deadline, &request).await {
         Ok(message) => Some(message.id.0),
         Err(failure) => {
             log_send_failure("sendMessage plain failed", &failure.error);

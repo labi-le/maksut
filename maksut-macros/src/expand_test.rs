@@ -50,6 +50,21 @@ fn rejects_self() {
 }
 
 #[test]
+fn rejects_unsafe_fn() {
+    let item = fn_of("async unsafe fn f(ctx: AttemptCtx, deadline: time::Instant) -> u32 { 0 }");
+    let err = validate_signature(&item).unwrap_err();
+    assert!(err.to_string().contains("unsafe"), "{err}");
+}
+
+#[test]
+fn rejects_where_clause() {
+    let item =
+        fn_of("async fn f(ctx: AttemptCtx, deadline: time::Instant) -> u32 where u32: Copy { 0 }");
+    let err = validate_signature(&item).unwrap_err();
+    assert!(err.to_string().contains("where"), "{err}");
+}
+
+#[test]
 fn rejects_generic_parameters() {
     let item = fn_of("async fn f<T>(ctx: AttemptCtx, deadline: time::Instant, x: T) -> u32 { 0 }");
     let err = validate_signature(&item).unwrap_err();

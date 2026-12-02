@@ -269,3 +269,103 @@ printf '%s\n' "$dir/link.mp4" > "$manifest"
         .unwrap();
     assert_descendant_stopped(pid).await;
 }
+
+#[test]
+fn the_plan_window_only_caps_the_selected_format() {
+    let plan = time::Instant::now() + Duration::from_secs(45);
+    let overall = time::Instant::now() + Duration::from_secs(300);
+    assert_eq!(attempt_deadline(true, plan, overall), plan);
+    assert_eq!(attempt_deadline(false, plan, overall), overall);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_full_disk_stops_the_ladder_without_starting_the_fallback() {
+    let root = tempfile::tempdir().unwrap();
+    let script = format!(
+        r#"#!/bin/sh
+printf '%s\n' call >> '{0}/calls'
+sleep 5
+"#,
+        root.path().display()
+    );
+    let cfg = fake_settings(root.path(), &script).await;
+    let work = tempfile::tempdir_in(root.path()).unwrap();
+    fs::write(work.path().join("filler"), vec![0u8; 10_000]).unwrap();
+    let url = allowed_url("https://www.instagram.com/p/example/").unwrap();
+    let result = download_videos(&url, &cfg, work.path(), Duration::from_secs(3))
+        .await
+        .unwrap();
+    assert!(result.limited);
+    assert!(result.selection.files.is_empty());
+    assert_eq!(
+        result.diagnostic.map(|diagnostic| diagnostic.detail),
+        Some("Temporary storage limit")
+    );
+    assert_eq!(
+        fs::read_to_string(root.path().join("calls"))
+            .unwrap()
+            .lines()
+            .count(),
+        1,
+        "a storage limit must not launch the size fallback"
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_failed_selected_format_falls_back_to_the_default_chain() {
+    let root = tempfile::tempdir().unwrap();
+    let script = format!(
+        r#"#!/bin/sh
+# CUSTOM_METADATA
+for arg in "$@"; do
+  if [ "$arg" = --dump-single-json ]; then
+    printf '%s\n' '{{"live_status":"not_live","duration":20,"formats":[{{"format_id":"18","ext":"mp4","vcodec":"avc1.42001e","acodec":"mp4a.40.2","width":640,"height":360,"filesize":20}}]}}'
+    exit 0
+  fi
+done
+printf '%s\n' "$*" >> '{0}/attempts'
+all="$*"
+dir=
+manifest=
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --output) shift; dir=${{1%/*}} ;;
+    --print-to-file) shift; shift; manifest=$1 ;;
+  esac
+  shift
+done
+case "$all" in
+  *"-f 18"*)
+    printf junk > "$dir/first-junk"
+    exit 1 ;;
+  *)
+    printf video > "$dir/fallback.mp4"
+    printf '%s\n' "$dir/fallback.mp4" > "$manifest"
+    printf '%s\t%s\t%s\n' "$dir/fallback.mp4" "" ""
+    exit 0 ;;
+esac
+"#,
+        root.path().display()
+    );
+    let mut cfg = fake_settings(root.path(), &script).await;
+    cfg.max_media_bytes = 200_000;
+    let work = tempfile::tempdir_in(root.path()).unwrap();
+    let result = download_videos(
+        &allowed_url("https://youtu.be/abc").unwrap(),
+        &cfg,
+        work.path(),
+        Duration::from_secs(5),
+    )
+    .await
+    .unwrap();
+    assert!(result.process_ok);
+    assert_eq!(result.selection.files.len(), 1);
+    let attempts = fs::read_to_string(root.path().join("attempts")).unwrap();
+    let lines: Vec<&str> = attempts.lines().collect();
+    assert_eq!(lines.len(), 2, "{attempts}");
+    assert!(lines[0].contains("-f 18"), "{attempts}");
+    assert!(lines[1].contains("-f bv"), "{attempts}");
+    assert!(!lines[1].contains("filesize<="), "{attempts}");
+}

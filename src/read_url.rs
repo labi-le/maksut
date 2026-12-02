@@ -179,6 +179,7 @@ pub(crate) async fn read_once(
     if remaining.is_zero() {
         return Err(AttemptFailure::stop(ReadUrlError::Timeout, "timeout"));
     }
+    let retry_transport = config().retry.read_url.retry_transport;
     let per_attempt = Duration::from_secs(config().read_url.timeout_secs);
     let request = navigation_headers(
         client.get(url.clone()),
@@ -189,11 +190,25 @@ pub(crate) async fn read_once(
         Ok(Ok(response)) => response,
         Ok(Err(error)) => {
             if error.is_timeout() {
-                return Err(AttemptFailure::retry(ReadUrlError::Timeout, "transport"));
+                return Err(transport_failure(
+                    retry_transport,
+                    ReadUrlError::Timeout,
+                    "transport",
+                ));
             }
-            return Err(AttemptFailure::retry(ReadUrlError::Network, "transport"));
+            return Err(transport_failure(
+                retry_transport,
+                ReadUrlError::Network,
+                "transport",
+            ));
         }
-        Err(_) => return Err(AttemptFailure::retry(ReadUrlError::Timeout, "timeout")),
+        Err(_) => {
+            return Err(transport_failure(
+                retry_transport,
+                ReadUrlError::Timeout,
+                "timeout",
+            ))
+        }
     };
     let status = response.status();
     if status.is_redirection() {
@@ -238,13 +253,31 @@ pub(crate) async fn read_once(
         }
         Ok(Err(error)) => {
             if matches!(error, ReadUrlError::Network | ReadUrlError::Timeout) {
-                return Err(AttemptFailure::retry(error, "body"));
+                return Err(transport_failure(retry_transport, error, "body"));
             }
             return Err(AttemptFailure::stop(error, "body"));
         }
-        Err(_) => return Err(AttemptFailure::retry(ReadUrlError::Timeout, "body")),
+        Err(_) => {
+            return Err(transport_failure(
+                retry_transport,
+                ReadUrlError::Timeout,
+                "body",
+            ))
+        }
     };
     Ok(Hop::Page(content_type, body))
+}
+
+pub(crate) fn transport_failure(
+    retry_transport: bool,
+    error: ReadUrlError,
+    detail: &'static str,
+) -> AttemptFailure<ReadUrlError> {
+    if retry_transport {
+        AttemptFailure::retry(error, detail)
+    } else {
+        AttemptFailure::stop(error, detail)
+    }
 }
 
 fn parse_url(raw: &str) -> Result<Url, ReadUrlError> {

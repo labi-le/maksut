@@ -312,16 +312,11 @@ impl ChatConfig {
         let per_attempt = Duration::from_secs(config().llm.request_timeout_secs);
         let attempts = config().retry.llm.attempts;
         let deadline = time::Instant::now() + per_attempt.saturating_mul(attempts);
-        completion_once(
-            deadline,
-            self,
-            request,
-            with_tools,
-            with_reasoning,
-            per_attempt,
-        )
-        .await
-        .map_err(|failure| failure.error)
+        let body = completion_body(self, request, with_tools, with_reasoning).to_string();
+        llm_request_built(request.messages.len(), body.len(), request.temperature);
+        completion_once(deadline, self, &body, with_reasoning, per_attempt)
+            .await
+            .map_err(|failure| failure.error)
     }
 
     pub(crate) async fn web_search_with(&self, q: &str, rec: Option<&str>, lim: usize) -> String {
@@ -364,20 +359,16 @@ async fn completion_once(
     ctx: AttemptCtx,
     _deadline: time::Instant,
     chat: &ChatConfig,
-    request: &CompletionRequest<'_>,
-    with_tools: bool,
+    body: &str,
     with_reasoning: bool,
     per_attempt: Duration,
 ) -> Result<Completion, AttemptFailure<CompleteError>> {
     let policy = &config().retry.llm;
     let max_bytes = config().llm.max_response_bytes;
     let started = time::Instant::now();
-    let body = completion_body(chat, request, with_tools, with_reasoning);
     let endpoint = chat
         .endpoint()
         .map_err(|_| AttemptFailure::stop(CompleteError::Failed, "endpoint"))?;
-    let payload = body.to_string();
-    llm_request_built(request.messages.len(), payload.len(), request.temperature);
     let remaining = ctx.deadline.saturating_duration_since(time::Instant::now());
     if remaining.is_zero() {
         return Err(AttemptFailure::stop(CompleteError::Timeout, "deadline"));
@@ -388,7 +379,7 @@ async fn completion_once(
         .post(endpoint)
         .bearer_auth(&chat.api_key)
         .header("content-type", "application/json")
-        .body(payload);
+        .body(body.to_owned());
     let response = match time::timeout(attempt_timeout, sent.send()).await {
         Ok(Ok(response)) => response,
         Ok(Err(err)) => {

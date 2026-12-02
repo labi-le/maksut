@@ -100,6 +100,29 @@ async fn count_transport_attempts(retry_transport: bool) -> u32 {
 }
 
 #[tokio::test]
+async fn transport_failure_through_search_once_is_retried() {
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+        .await
+        .unwrap();
+    let address = listener.local_addr().unwrap();
+    let accepted = Arc::new(AtomicU32::new(0));
+    let counter = accepted.clone();
+    let task = tokio::spawn(async move {
+        loop {
+            let Ok((stream, _)) = listener.accept().await else {
+                break;
+            };
+            counter.fetch_add(1, Ordering::SeqCst);
+            drop(stream);
+        }
+    });
+    let url = Url::parse(&format!("http://{address}/")).unwrap();
+    assert!(tavily(&url).await.is_err());
+    assert_eq!(accepted.load(Ordering::SeqCst), 2);
+    task.abort();
+}
+
+#[tokio::test]
 async fn transport_failure_without_retry_runs_once() {
     assert_eq!(count_transport_attempts(false).await, 1);
 }

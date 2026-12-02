@@ -1,7 +1,8 @@
 use crate::browser::USER_AGENT;
 use crate::prelude::*;
 use crate::read_url::{pinned_public_client, validate_url, ReadUrlError};
-use crate::retry::{run, AttemptFailure, Category, RetryPolicy};
+use crate::retry::{AttemptCtx, AttemptFailure, Category, RetryPolicy};
+use crate::retryable;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum FetchCategory {
@@ -101,39 +102,45 @@ pub(crate) async fn fetch_until(
     max_bytes: usize,
     deadline: time::Instant,
 ) -> Result<Fetched, FetchError> {
+    fetch_until_with(
+        url,
+        accept,
+        cookie,
+        max_bytes,
+        deadline,
+        ClientSource::Pinned(std::marker::PhantomData),
+    )
+    .await
+}
+
+/// `fetch_until` with an injectable client source: production pins every hop
+/// to a public IPv4, while tests resolve a public name to a local mock server.
+pub(crate) async fn fetch_until_with(
+    url: Url,
+    accept: &'static str,
+    cookie: Option<&str>,
+    max_bytes: usize,
+    deadline: time::Instant,
+    source: ClientSource<'_>,
+) -> Result<Fetched, FetchError> {
     let settings = &config().read_url;
-    let policy = &config().retry.read_url;
     let cookie_origin = url
         .host_str()
         .map(|host| (host.to_ascii_lowercase(), url.scheme().to_owned()));
     let mut current = url;
     let mut redirects = 0usize;
     loop {
-        let hop = run(policy, Category::AtLeastOnce, deadline, |ctx| {
-            let current = current.clone();
-            let cookie_origin = cookie_origin.clone();
-            async move {
-                let result = attempt_once(
-                    &current,
-                    accept,
-                    cookie,
-                    cookie_origin.as_ref(),
-                    max_bytes,
-                    ctx.deadline,
-                )
-                .await;
-                match result {
-                    Ok(hop) => Ok(hop),
-                    Err(error) => {
-                        if retryable(policy, &error) {
-                            Err(AttemptFailure::retry(error, "fetch retry"))
-                        } else {
-                            Err(AttemptFailure::stop(error, "fetch failed"))
-                        }
-                    }
-                }
-            }
-        })
+        let hop = fetch_hop(
+            deadline,
+            FetchHop {
+                url: &current,
+                accept,
+                cookie,
+                cookie_origin: cookie_origin.as_ref(),
+                max_bytes,
+                source,
+            },
+        )
         .await
         .map_err(|failure| failure.error)?;
         match hop {
@@ -167,6 +174,83 @@ enum Hop {
     Redirect(Url),
 }
 
+/// Where a fetch attempt gets its HTTP client. Production resolves and pins a
+/// public IPv4 on every attempt; a test can inject a client that maps a public
+/// name to a local mock server without touching the SSRF guard in production.
+#[derive(Clone, Copy)]
+pub(crate) enum ClientSource<'a> {
+    Pinned(std::marker::PhantomData<&'a ()>),
+    #[cfg(test)]
+    Fixed(&'a reqwest::Client),
+}
+
+impl ClientSource<'_> {
+    async fn client(
+        self,
+        url: &Url,
+        deadline: time::Instant,
+    ) -> Result<reqwest::Client, FetchError> {
+        match self {
+            Self::Pinned(_) => time::timeout(remaining(deadline, url)?, pinned_public_client(url))
+                .await
+                .map_err(|_| timeout_error(url))?
+                .map_err(|error| FetchError::new(client_category(&error), error.message()).at(url)),
+            #[cfg(test)]
+            Self::Fixed(client) => Ok(client.clone()),
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct FetchHop<'a> {
+    url: &'a Url,
+    accept: &'static str,
+    cookie: Option<&'a str>,
+    cookie_origin: Option<&'a (String, String)>,
+    max_bytes: usize,
+    source: ClientSource<'a>,
+}
+
+#[retryable(plan = ReadUrl, at_least_once)]
+async fn fetch_hop(
+    ctx: AttemptCtx,
+    _deadline: time::Instant,
+    hop: FetchHop<'_>,
+) -> Result<Hop, AttemptFailure<FetchError>> {
+    let result = match hop.source.client(hop.url, ctx.deadline).await {
+        Ok(client) => {
+            attempt_once(
+                hop.url,
+                hop.accept,
+                hop.cookie,
+                hop.cookie_origin,
+                hop.max_bytes,
+                ctx.deadline,
+                &client,
+            )
+            .await
+        }
+        Err(error) => Err(error),
+    };
+    match result {
+        Ok(hop) => Ok(hop),
+        Err(error) => {
+            tracing::debug!(
+                host = hop.url.host_str(),
+                path = hop.url.path(),
+                status = error.status,
+                category = ?error.category,
+                "fetch hop failed"
+            );
+            if retryable(&config().retry.read_url, &error) {
+                Err(AttemptFailure::retry(error, "fetch retry"))
+            } else {
+                Err(AttemptFailure::stop(error, "fetch failed"))
+            }
+        }
+    }
+}
+
 async fn attempt_once(
     url: &Url,
     accept: &'static str,
@@ -174,13 +258,10 @@ async fn attempt_once(
     cookie_origin: Option<&(String, String)>,
     max_bytes: usize,
     deadline: time::Instant,
+    client: &reqwest::Client,
 ) -> Result<Hop, FetchError> {
     validate_url(url)
         .map_err(|error| FetchError::new(FetchCategory::InvalidUrl, error.message()).at(url))?;
-    let client = time::timeout(remaining(deadline, url)?, pinned_public_client(url))
-        .await
-        .map_err(|_| timeout_error(url))?
-        .map_err(|error| FetchError::new(client_category(&error), error.message()).at(url))?;
     let mut request = client
         .get(url.clone())
         .header(reqwest::header::ACCEPT, accept)

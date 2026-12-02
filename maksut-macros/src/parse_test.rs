@@ -25,9 +25,9 @@ fn rejects_string_literal_plan() {
 }
 
 #[test]
-fn rejects_unknown_plan_variant() {
-    let err = parse("plan = NotAPlan, at_least_once").unwrap_err();
-    assert!(err.to_string().contains("unknown retry plan"), "{err}");
+fn rejects_duplicate_plan() {
+    let err = parse("plan = Llm, plan = Search, at_least_once").unwrap_err();
+    assert!(err.to_string().contains("duplicate `plan`"), "{err}");
 }
 
 #[test]

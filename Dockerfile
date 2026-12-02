@@ -11,12 +11,7 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
     && printf '// placeholder\n' > maksut-macros/src/lib.rs \
     && printf 'fn main() {}\n' > src/main.rs \
     && cargo build --release --locked --bin maksut \
-    && rm -rf src maksut-macros/src target/release/maksut target/release/deps/maksut* target/release/.fingerprint/maksut-* \
-    && mkdir -p src maksut-macros/src \
-    && printf '// placeholder\n' > maksut-macros/src/lib.rs \
-    && printf 'fn main() {}\n' > src/main.rs \
-    && cargo build --release --locked --bin maksut \
-    && rm -rf src target/release/maksut target/release/deps/maksut* target/release/.fingerprint/maksut-*
+    && rm -rf src maksut-macros/src target/release/maksut target/release/deps/maksut* target/release/.fingerprint/maksut-*
 COPY docs/communication-guide.md ./docs/communication-guide.md
 COPY src ./src
 COPY maksut-macros ./maksut-macros

@@ -1,6 +1,21 @@
 use crate::prelude::*;
 use crate::read_url::*;
+use crate::retry::RetryDecision;
 use crate::test_support::mock_server_with_statuses;
+
+#[test]
+fn retry_transport_flag_gates_transport_failures() {
+    assert_eq!(
+        transport_failure(true, ReadUrlError::Network, "transport").decision,
+        RetryDecision::Retry
+    );
+    for error in [ReadUrlError::Network, ReadUrlError::Timeout] {
+        assert_eq!(
+            transport_failure(false, error, "transport").decision,
+            RetryDecision::Stop
+        );
+    }
+}
 
 #[test]
 fn validates_only_public_http_urls() {

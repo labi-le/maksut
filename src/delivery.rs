@@ -117,9 +117,11 @@ pub(crate) async fn send_single_media(
     } else {
         time::Instant::now()
     };
+    let started = time::Instant::now();
     match send_kind_once(retry_deadline, bot, chat_id, &input, kind, caption).await {
         Ok(message) => Ok(DeliveryReceipt { kind, message }),
         Err(failure) => {
+            let elapsed = started.elapsed();
             let ambiguous = failure.ambiguous;
             let error = failure.error;
             if ambiguous {
@@ -130,7 +132,7 @@ pub(crate) async fn send_single_media(
                 user_errors::rejected_media_upload(&error)
                     || (kind == MediaKind::Video
                         && user_errors::upload_retry(&error)
-                        && time::Instant::now() < policy.deadline)
+                        && time::Instant::now() + elapsed < policy.deadline)
             });
             if let Some(input) = fallback {
                 tracing::warn!(kind = ?kind, "media upload failed, sending as document");
