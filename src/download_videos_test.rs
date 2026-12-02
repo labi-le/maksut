@@ -369,3 +369,64 @@ esac
     assert!(lines[1].contains("-f bv"), "{attempts}");
     assert!(!lines[1].contains("filesize<="), "{attempts}");
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_failed_size_bounded_fallback_still_tries_the_default_chain() {
+    let root = tempfile::tempdir().unwrap();
+    let script = format!(
+        r#"#!/bin/sh
+# CUSTOM_METADATA
+for arg in "$@"; do
+  if [ "$arg" = --dump-single-json ]; then
+    printf '%s\n' '{{"live_status":"not_live","duration":20,"formats":[{{"format_id":"18","ext":"mp4","vcodec":"avc1.42001e","acodec":"mp4a.40.2","width":640,"height":360,"filesize":20}}]}}'
+    exit 0
+  fi
+done
+printf '%s\n' "$*" >> '{0}/attempts'
+all="$*"
+dir=
+manifest=
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --output) shift; dir=${{1%/*}} ;;
+    --print-to-file) shift; shift; manifest=$1 ;;
+  esac
+  shift
+done
+case "$all" in
+  *"-f 18"*)
+    printf junk > "$dir/first-junk"
+    exit 0 ;;
+  *"filesize<="*)
+    printf junk > "$dir/bounded-junk"
+    exit 0 ;;
+  *)
+    printf video > "$dir/default.mp4"
+    printf '%s\n' "$dir/default.mp4" > "$manifest"
+    printf '%s\t%s\t%s\n' "$dir/default.mp4" "" ""
+    exit 0 ;;
+esac
+"#,
+        root.path().display()
+    );
+    let mut cfg = fake_settings(root.path(), &script).await;
+    cfg.max_media_bytes = 200_000;
+    let work = tempfile::tempdir_in(root.path()).unwrap();
+    let result = download_videos(
+        &allowed_url("https://youtu.be/abc").unwrap(),
+        &cfg,
+        work.path(),
+        Duration::from_secs(5),
+    )
+    .await
+    .unwrap();
+    assert!(result.process_ok);
+    assert_eq!(result.selection.files.len(), 1);
+    let attempts = fs::read_to_string(root.path().join("attempts")).unwrap();
+    let lines: Vec<&str> = attempts.lines().collect();
+    assert_eq!(lines.len(), 3, "{attempts}");
+    assert!(lines[0].contains("-f 18"), "{attempts}");
+    assert!(lines[1].contains("filesize<="), "{attempts}");
+    assert!(lines[2].contains("-f bv"), "{attempts}");
+}

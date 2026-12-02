@@ -83,20 +83,34 @@ pub(crate) async fn download_videos(
                 if let Some(diagnostic) = result.diagnostic {
                     trace_event(&mut first.events, diagnostic);
                 }
-                result.events = first.events;
                 if is_auth_retry_candidate(&result, timed_out(&result)) {
                     result =
                         retry_after_cookie_refresh(url, cfg, dir, deadline, Rung::Bounded, result)
                             .await;
                 }
-                finish(result.selection.files.len());
-                return Ok(result);
+                // The size-bounded chain is a preference, not a dead end: if it
+                // produced nothing usable, the default chain still runs.
+                if !result.selection.files.is_empty() || result.limited || timed_out(&result) {
+                    result.events = first.events;
+                    finish(result.selection.files.len());
+                    return Ok(result);
+                }
+                trace_event(
+                    &mut first.events,
+                    FailureDiagnostic::new("format", "Size fallback failed"),
+                );
+                let fallback = default_fallback(url, cfg, dir, deadline, first).await?;
+                finish(fallback.selection.files.len());
+                return Ok(fallback);
             }
             Err(_) => {
                 trace_event(
                     &mut first.events,
                     FailureDiagnostic::new("format", "Size fallback failed"),
                 );
+                let fallback = default_fallback(url, cfg, dir, deadline, first).await?;
+                finish(fallback.selection.files.len());
+                return Ok(fallback);
             }
         }
     }
@@ -113,6 +127,20 @@ pub(crate) async fn download_videos(
         finish(first.selection.files.len());
         return Ok(first);
     }
+    let fallback = default_fallback(url, cfg, dir, deadline, first).await?;
+    finish(fallback.selection.files.len());
+    Ok(fallback)
+}
+
+/// The default chain is the last rung: it runs after a failed selected format
+/// and after a failed size-bounded chain, with the caller's whole budget.
+async fn default_fallback(
+    url: &Url,
+    cfg: &Settings,
+    dir: &Path,
+    deadline: time::Instant,
+    mut first: DownloadResult,
+) -> Result<DownloadResult, DownloadFailure> {
     trace_event(
         &mut first.events,
         FailureDiagnostic::new("format", "Fallback started"),
@@ -138,7 +166,6 @@ pub(crate) async fn download_videos(
             retry_after_cookie_refresh(url, cfg, dir, deadline, Rung::Selected(None), fallback)
                 .await;
     }
-    finish(fallback.selection.files.len());
     Ok(fallback)
 }
 

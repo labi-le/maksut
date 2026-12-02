@@ -44,6 +44,22 @@ async fn rejected_status_is_not_retried() {
     server.task.abort();
 }
 
+#[tokio::test]
+async fn an_exhausted_429_cools_the_engine_down() {
+    let server = mock_server_with_statuses(vec![(429, "{}".into()), (429, "{}".into())]).await;
+    let client = client(&server.url);
+    assert!(client
+        .tavily_search(&server.url, "key", "query", 5, None)
+        .await
+        .is_err());
+    assert!(
+        client.is_engine_cooled_down(SearchProvider::Tavily),
+        "the exhausted 429 must set the engine cooldown"
+    );
+    assert_eq!(server.requests.lock().unwrap().len(), 2);
+    server.task.abort();
+}
+
 async fn count_transport_attempts(retry_transport: bool) -> u32 {
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
         .await
