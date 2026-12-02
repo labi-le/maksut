@@ -1,21 +1,4 @@
-use crate::retryable;
 use crate::*;
-
-#[retryable(plan = Delivery, at_most_once)]
-async fn sticker_once(
-    _ctx: AttemptCtx,
-    _deadline: time::Instant,
-    bot: &Bot,
-    chat_id: ChatId,
-    reply_to: MessageId,
-    file_id: &FileId,
-) -> Result<Message, AttemptFailure<teloxide::RequestError>> {
-    bot.send_sticker(chat_id, InputFile::file_id(file_id.clone()))
-        .reply_parameters(ReplyParameters::new(reply_to).allow_sending_without_reply())
-        .disable_notification(true)
-        .await
-        .map_err(crate::rich_message::delivery_failure)
-}
 
 /// Replies with the sticker for the first standalone «да»/«нет» in the message.
 /// Only the owner can trigger actions; other participants are read-only.
@@ -63,7 +46,10 @@ async fn reply_with_sticker(bot: &Bot, message: &Message, cfg: &Settings, text: 
         return false;
     }
     let deadline = crate::rich_message::delivery_deadline();
-    if let Ok(sent) = sticker_once(deadline, bot, message.chat.id, message.id, file_id).await {
+    if let Ok(sent) =
+        crate::chat_delivery::sticker_once(deadline, bot, message.chat.id, message.id, file_id)
+            .await
+    {
         let _ = crate::memory::record_message(
             &cfg.database,
             RecordMessage::new(message.chat.id, 0, "максут", "assistant", "[стикер]")

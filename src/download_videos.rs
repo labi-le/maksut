@@ -83,6 +83,9 @@ pub(crate) async fn download_videos(
                 if let Some(diagnostic) = result.diagnostic {
                     trace_event(&mut first.events, diagnostic);
                 }
+                // The first attempt's journal must ride on the bounded result so
+                // a cookie refresh preserves its retry steps.
+                result.events = first.events;
                 if is_auth_retry_candidate(&result, timed_out(&result)) {
                     result =
                         retry_after_cookie_refresh(url, cfg, dir, deadline, Rung::Bounded, result)
@@ -90,11 +93,18 @@ pub(crate) async fn download_videos(
                 }
                 // The size-bounded chain is a preference, not a dead end: if it
                 // produced nothing usable, the default chain still runs.
-                if !result.selection.files.is_empty() || result.limited || timed_out(&result) {
-                    result.events = first.events;
+                if !result.selection.files.is_empty()
+                    || result.limited
+                    || (timed_out(&result)
+                        && deadline.saturating_duration_since(time::Instant::now())
+                            < Duration::from_secs(15))
+                {
                     finish(result.selection.files.len());
                     return Ok(result);
                 }
+                // The bounded chain failed; hand its journal back so the default
+                // chain keeps every diagnostic.
+                first.events = result.events;
                 trace_event(
                     &mut first.events,
                     FailureDiagnostic::new("format", "Size fallback failed"),

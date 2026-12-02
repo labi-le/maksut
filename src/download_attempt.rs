@@ -122,14 +122,6 @@ pub(crate) async fn download_selected(
     dir: &Path,
     format: Option<&str>,
 ) -> Result<DownloadResult, AttemptFailure<Box<DownloadFailure>>> {
-    if ctx.restart {
-        if let Err(reason) = clear_failed_attempt(dir).await {
-            return Err(AttemptFailure::stop(
-                Box::new(DownloadFailure::new(reason, "yt-dlp", "Download failed")),
-                "Preparation failed",
-            ));
-        }
-    }
     // The 45s attempt window belongs to the selected-format probe; a generic
     // chain has no probe and must keep the caller's whole media budget.
     download_selected_attempt(

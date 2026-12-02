@@ -36,7 +36,7 @@ pub(crate) fn recency_tavily(recency: &str) -> Option<&'static str> {
 #[retryable(plan = Search, at_least_once)]
 pub(crate) async fn search_once(
     ctx: AttemptCtx,
-    _deadline: time::Instant,
+    deadline: time::Instant,
     build: &(dyn Fn() -> reqwest::RequestBuilder + Sync),
 ) -> Result<reqwest::Response, AttemptFailure<SearchFailure>> {
     let policy = &config().retry.search;
@@ -50,7 +50,9 @@ pub(crate) async fn search_once(
             // 429 is the engine's cooldown signal: the last attempt returns the
             // response so the caller can note the cooldown; earlier attempts
             // still retry a transient status within the plan budget.
-            if policy.retry_statuses.contains(&status.as_u16()) && ctx.attempt + 1 < policy.attempts
+            if policy.retry_statuses.contains(&status.as_u16())
+                && ctx.attempt + 1 < policy.attempts
+                && time::Instant::now() + policy.delay(ctx.attempt) < deadline
             {
                 Err(AttemptFailure::retry(failure, "status"))
             } else {

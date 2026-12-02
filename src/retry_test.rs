@@ -33,44 +33,6 @@ async fn run_stops_after_the_attempt_budget() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn retry_sets_restart_and_keep_state_does_not() {
-    let policy = policy(2, None);
-    let restarts = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
-    let restarts_clone = restarts.clone();
-    let deadline = time::Instant::now() + Duration::from_secs(5);
-    let _ = retry::run::<u32, _, _, _>(&policy, Category::AtLeastOnce, deadline, move |ctx| {
-        let restarts = restarts_clone.clone();
-        async move {
-            restarts.lock().unwrap().push(ctx.restart);
-            if ctx.attempt == 0 {
-                Err(AttemptFailure::<u32>::retry(1, "transient"))
-            } else {
-                Ok(2u32)
-            }
-        }
-    })
-    .await;
-    assert_eq!(*restarts.lock().unwrap(), vec![false, true]);
-
-    let restarts = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
-    let restarts_clone = restarts.clone();
-    let deadline = time::Instant::now() + Duration::from_secs(5);
-    let _ = retry::run::<u32, _, _, _>(&policy, Category::AtLeastOnce, deadline, move |ctx| {
-        let restarts = restarts_clone.clone();
-        async move {
-            restarts.lock().unwrap().push(ctx.restart);
-            if ctx.attempt == 0 {
-                Err(AttemptFailure::<u32>::keep_state(1, "timeout"))
-            } else {
-                Ok(2u32)
-            }
-        }
-    })
-    .await;
-    assert_eq!(*restarts.lock().unwrap(), vec![false, false]);
-}
-
-#[tokio::test(start_paused = true)]
 async fn at_most_once_stops_ambiguous_and_retries_safe_failures() {
     let policy = policy(2, None);
     let calls = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));

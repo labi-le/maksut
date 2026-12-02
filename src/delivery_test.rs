@@ -1325,3 +1325,34 @@ async fn throttled_photo_fails_without_leaving_a_file() {
     assert!(!failure.reason.is_empty());
     assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 0);
 }
+
+#[tokio::test]
+async fn a_video_retry_must_fit_the_media_deadline() {
+    let fixture = FeatureFixture::new(&["mp4"], "exit 0").await;
+    fixture.api.reject_next(FeatureReply::Disconnect).await;
+    let result = crate::delivery::send_single_media(
+        &fixture.api.bot,
+        ChatId(1),
+        InputFile::memory(vec![0u8; 32]),
+        MediaKind::Video,
+        "caption",
+        SendPolicy {
+            max_bytes: 1_000_000,
+            allow_document_fallback: false,
+            allow_retry: true,
+            deadline: time::Instant::now() + Duration::from_millis(1),
+        },
+    )
+    .await;
+    assert!(result.is_err());
+    let requests = fixture.api.snapshot().await;
+    let media: Vec<_> = requests
+        .iter()
+        .filter(|request| request.is_media())
+        .collect();
+    assert_eq!(
+        media.len(),
+        1,
+        "the 200 ms backoff cannot fit a 1 ms media deadline"
+    );
+}

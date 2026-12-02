@@ -3,7 +3,7 @@ use crate::*;
 use tracing::Instrument;
 
 #[retryable(plan = Delivery, at_most_once)]
-async fn sticker_once(
+pub(crate) async fn sticker_once(
     _ctx: AttemptCtx,
     _deadline: time::Instant,
     bot: &Bot,

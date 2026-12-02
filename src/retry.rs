@@ -171,12 +171,10 @@ impl<E> AttemptFailure<E> {
     }
 }
 
-/// What the driver hands to one attempt. `restart` is true when the previous
-/// attempt's state was thrown away; `deadline` is capped by the plan window.
+/// What the driver hands to one attempt; `deadline` is capped by the plan window.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct AttemptCtx {
     pub(crate) attempt: u32,
-    pub(crate) restart: bool,
     pub(crate) deadline: time::Instant,
 }
 
@@ -219,7 +217,6 @@ where
     F: FnMut(AttemptCtx) -> Fut,
     Fut: Future<Output = Result<T, AttemptFailure<E>>>,
 {
-    let mut restart = false;
     let mut attempt_index = 0u32;
     let mut last_failure: Option<AttemptFailure<E>> = None;
     loop {
@@ -239,7 +236,6 @@ where
             .unwrap_or(deadline);
         let ctx = AttemptCtx {
             attempt: attempt_index,
-            restart,
             deadline: attempt_deadline,
         };
         let failure = match attempt(ctx).await {
@@ -268,7 +264,6 @@ where
             .retry_after
             .unwrap_or_else(|| plan.delay(attempt_index))
             .min(left);
-        restart = failure.decision != RetryDecision::KeepState;
         last_failure = Some(failure);
         time::sleep(wait).await;
         attempt_index += 1;

@@ -156,7 +156,7 @@ pub(crate) async fn send_single_media(
 
 #[retryable(plan = Delivery, at_most_once)]
 async fn send_kind_once(
-    _ctx: AttemptCtx,
+    ctx: AttemptCtx,
     _deadline: time::Instant,
     bot: &Bot,
     chat_id: ChatId,
@@ -164,9 +164,22 @@ async fn send_kind_once(
     kind: MediaKind,
     caption: &str,
 ) -> Result<Message, AttemptFailure<teloxide::RequestError>> {
-    send_kind(bot, chat_id, InputFile::clone(input), kind, caption)
+    let started = time::Instant::now();
+    let result = send_kind(bot, chat_id, InputFile::clone(input), kind, caption)
         .await
-        .map_err(delivery_failure)
+        .map_err(delivery_failure);
+    let Err(failure) = result else {
+        return result;
+    };
+    // A retry must fit the measured upload duration plus the backoff; the
+    // driver only checks that some time is left.
+    let retry_fits =
+        time::Instant::now() + started.elapsed() + config().retry.delivery.delay(ctx.attempt)
+            < ctx.deadline;
+    if failure.decision == RetryDecision::Retry && !retry_fits {
+        return Err(AttemptFailure::stop(failure.error, failure.detail));
+    }
+    Err(failure)
 }
 
 async fn send_kind(
