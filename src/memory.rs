@@ -1,4 +1,5 @@
 use crate::*;
+use core::iter;
 
 pub(crate) const FLAG_INJECTION: i64 = 1;
 pub(crate) const FLAG_SECRET: i64 = 2;
@@ -18,7 +19,7 @@ pub(crate) struct ChatMessage {
 pub(crate) fn unix_now() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .map(|elapsed| elapsed.as_secs() as i64)
+        .map(|elapsed| i64::try_from(elapsed.as_secs()).unwrap_or(i64::MAX))
         .unwrap_or(0)
 }
 
@@ -78,7 +79,7 @@ pub(crate) async fn ignore_active(
 ) -> Result<bool, sqlx::Error> {
     let active: Option<i64> =
         sqlx::query_scalar("SELECT 1 FROM ignored_users WHERE user_id = ? AND until > ? LIMIT 1")
-            .bind(user_id.0 as i64)
+            .bind(i64::try_from(user_id.0).unwrap_or(i64::MAX))
             .bind(now)
             .fetch_optional(pool)
             .await?;
@@ -108,7 +109,7 @@ pub(crate) async fn ignore_user(
          WHERE ignored_users.until <= excluded.created_at \
          RETURNING user_id",
     )
-    .bind(user_id.0 as i64)
+    .bind(i64::try_from(user_id.0).unwrap_or(i64::MAX))
     .bind(now + config().memory.ignore_secs)
     .bind(IGNORE_REASON)
     .bind(now)
@@ -244,15 +245,13 @@ pub(crate) async fn load_memory(
     .await?;
     let (mut selected, mut chars, history) = (Vec::new(), 0, rows.len());
     for (author_id, author_name, role, text, mkind, desc) in rows {
-        let text = match mkind.as_deref() {
-            Some(k) => crate::media_describe::compose_media_search_text(
-                k,
-                &text,
-                desc.as_deref().unwrap_or(""),
-            ),
+        let search_text = match mkind.as_deref() {
+            Some(k) => {
+                media_describe::compose_media_search_text(k, &text, desc.as_deref().unwrap_or(""))
+            }
             None => text,
         };
-        let line = format_line(&author_name, author_id, &text);
+        let line = format_line(&author_name, author_id, &search_text);
         chars += line.chars().count();
         if chars > config().memory.recent_max_chars && !selected.is_empty() {
             break;
@@ -261,14 +260,14 @@ pub(crate) async fn load_memory(
             author_id,
             author_name,
             role,
-            text,
+            text: search_text,
         });
         if selected.len() >= config().memory.recent_messages {
             break;
         }
     }
     selected.reverse();
-    let summary = summary
+    let trimmed_summary = summary
         .map(|(value,)| value)
         .filter(|value| !value.trim().is_empty());
     tracing::debug!(
@@ -276,10 +275,10 @@ pub(crate) async fn load_memory(
         history,
         selected = selected.len(),
         chars,
-        has_summary = summary.is_some(),
+        has_summary = trimmed_summary.is_some(),
         "memory loaded"
     );
-    Ok((summary, selected))
+    Ok((trimmed_summary, selected))
 }
 
 pub(crate) async fn burst_already_answered(
@@ -300,7 +299,10 @@ pub(crate) async fn burst_already_answered(
     else {
         return false;
     };
-    let (uid, mid) = (user_id.0 as i64, i64::from(message_id));
+    let (uid, mid) = (
+        i64::try_from(user_id.0).unwrap_or(i64::MAX),
+        i64::from(message_id),
+    );
     let fresh = |t: i64| now.saturating_sub(t) <= 60;
     let Some(curr_idx) = rows
         .iter()
@@ -340,11 +342,11 @@ pub(crate) fn format_line_with_owner(
 }
 
 pub(crate) fn validate_summary(summary: &str) -> Result<String, String> {
-    let summary = summary.trim();
-    if summary.is_empty() {
+    let trimmed = summary.trim();
+    if trimmed.is_empty() {
         return Err("empty summary".into());
     }
-    let lowered = summary.to_lowercase();
+    let lowered = trimmed.to_lowercase();
     if lowered.contains("http://") || lowered.contains("https://") {
         return Err("summary contains a URL".into());
     }
@@ -364,7 +366,7 @@ pub(crate) fn validate_summary(summary: &str) -> Result<String, String> {
     if REJECT.iter().any(|marker| lowered.contains(marker)) {
         return Err("summary contains instructions".into());
     }
-    Ok(summary
+    Ok(trimmed
         .chars()
         .take(config().memory.summary_max_chars)
         .collect())
@@ -378,7 +380,7 @@ pub(crate) async fn compact_chat(pool: &SqlitePool, chat_id: i64) -> Result<bool
     .bind(config().memory.load_limit)
     .fetch_all(pool)
     .await
-    .map_err(|_| "database".to_string())?;
+    .map_err(|error| format!("database: {error}"))?;
     if rows.is_empty() {
         return Ok(false);
     }
@@ -409,12 +411,12 @@ pub(crate) async fn compact_chat(pool: &SqlitePool, chat_id: i64) -> Result<bool
     let mut selected = Vec::new();
     let mut log = String::new();
     for (id, author_id, author_name, role, text, _created_at) in candidates {
-        let text: String = text
+        let trimmed_text: String = text
             .chars()
             .take(config().memory.compact_message_chars)
             .collect();
         let shown_id = if role == "assistant" { 0 } else { author_id };
-        let line = format_line(&author_name, shown_id, &text);
+        let line = format_line(&author_name, shown_id, &trimmed_text);
         if selected.len() >= config().memory.compact_batch_messages
             || (!log.is_empty()
                 && log.chars().count() + line.chars().count() + 1
@@ -434,14 +436,17 @@ pub(crate) async fn compact_chat(pool: &SqlitePool, chat_id: i64) -> Result<bool
             .bind(chat_id)
             .fetch_optional(pool)
             .await
-            .map_err(|_| "database".to_string())?;
+            .map_err(|error| format!("database: {error}"))?;
     let previous = previous_raw
         .as_ref()
-        .and_then(|(raw,)| crate::snapcompact::parse_stored_archive(raw));
-    let archive = crate::snapcompact::build_snap_archive(previous.as_ref(), &log);
-    let summary = serde_json::to_string(&archive).map_err(|_| "serialize".to_string())?;
+        .and_then(|(raw,)| snapcompact::parse_stored_archive(raw));
+    let archive = snapcompact::build_snap_archive(previous.as_ref(), &log);
+    let summary = serde_json::to_string(&archive).map_err(|error| format!("serialize: {error}"))?;
     let through = *selected.iter().max().unwrap_or(&0);
-    let mut tx = pool.begin().await.map_err(|_| "database".to_string())?;
+    let mut tx = pool
+        .begin()
+        .await
+        .map_err(|error| format!("database: {error}"))?;
     sqlx::query(
         "INSERT INTO chat_summaries (chat_id, summary, through_message_id, updated_at) VALUES (?, ?, ?, ?) ON CONFLICT(chat_id) DO UPDATE SET summary = excluded.summary, through_message_id = excluded.through_message_id, updated_at = excluded.updated_at",
     )
@@ -451,9 +456,9 @@ pub(crate) async fn compact_chat(pool: &SqlitePool, chat_id: i64) -> Result<bool
     .bind(now)
     .execute(&mut *tx)
     .await
-    .map_err(|_| "database".to_string())?;
+    .map_err(|error| format!("database: {error}"))?;
     for chunk in selected.chunks(100) {
-        let placeholders = std::iter::repeat_n("?", chunk.len())
+        let placeholders = iter::repeat_n("?", chunk.len())
             .collect::<Vec<_>>()
             .join(",");
         let query =
@@ -468,9 +473,11 @@ pub(crate) async fn compact_chat(pool: &SqlitePool, chat_id: i64) -> Result<bool
         request
             .execute(&mut *tx)
             .await
-            .map_err(|_| "database".to_string())?;
+            .map_err(|error| format!("database: {error}"))?;
     }
-    tx.commit().await.map_err(|_| "database".to_string())?;
+    tx.commit()
+        .await
+        .map_err(|error| format!("database: {error}"))?;
     Ok(true)
 }
 
@@ -480,7 +487,7 @@ pub(crate) async fn memory_compactor(cfg: Arc<Settings>) {
             Ok(_) => {}
             Err(error) => tracing::warn!(error = %error, "ignore cleanup failed"),
         }
-        match crate::usage::prune(&cfg.database, unix_now()).await {
+        match prune(&cfg.database, unix_now()).await {
             Ok(_) => {}
             Err(error) => tracing::warn!("Usage cleanup failed: {error}"),
         }

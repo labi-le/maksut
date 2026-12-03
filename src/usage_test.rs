@@ -30,24 +30,24 @@ fn tool_call(name: &str, arguments: Value) -> Value {
 #[test]
 fn parses_provider_usage_shapes() {
     let openai = json!({"usage": {
-        "prompt_tokens": 1200,
-        "completion_tokens": 300,
-        "total_tokens": 1500,
-        "prompt_tokens_details": {"cached_tokens": 200},
-        "completion_tokens_details": {"reasoning_tokens": 50},
+        "prompt_tokens": 1200_i32,
+        "completion_tokens": 300_i32,
+        "total_tokens": 1500_i32,
+        "prompt_tokens_details": {"cached_tokens": 200_i32},
+        "completion_tokens_details": {"reasoning_tokens": 50_i32},
     }});
     assert_eq!(
         Usage::from_response(&openai),
         Some(tokens(1200, 300, 200, 50))
     );
 
-    let alternate = json!({"usage": {"input_tokens": 10, "output_tokens": 5}});
+    let alternate = json!({"usage": {"input_tokens": 10_i32, "output_tokens": 5_i32}});
     assert_eq!(Usage::from_response(&alternate), Some(tokens(10, 5, 0, 0)));
 
-    let total_only = json!({"usage": {"total_tokens": 42}});
+    let total_only = json!({"usage": {"total_tokens": 42_i32}});
     assert_eq!(Usage::from_response(&total_only), Some(tokens(42, 0, 0, 0)));
 
-    let split_fallback = json!({"usage": {"completion_tokens": 4, "total_tokens": 10}});
+    let split_fallback = json!({"usage": {"completion_tokens": 4_i32, "total_tokens": 10_i32}});
     assert_eq!(
         Usage::from_response(&split_fallback),
         Some(tokens(6, 4, 0, 0))
@@ -82,38 +82,47 @@ fn usage_config_bounds_are_validated() {
     cfg.usage.retention_days = 0;
     assert!(cfg.validate().unwrap_err().contains("usage.retention_days"));
 
-    let mut cfg = Config::default();
-    cfg.usage.retention_days = 3651;
-    assert!(cfg.validate().unwrap_err().contains("usage.retention_days"));
-
-    let mut cfg = Config::default();
-    cfg.usage.input_price_per_m = -0.1;
+    let mut long_retention_cfg = Config::default();
+    long_retention_cfg.usage.retention_days = 3651;
     assert!(
-        cfg.validate()
+        long_retention_cfg
+            .validate()
+            .unwrap_err()
+            .contains("usage.retention_days")
+    );
+
+    let mut input_price_cfg = Config::default();
+    input_price_cfg.usage.input_price_per_m = -0.1_f64;
+    assert!(
+        input_price_cfg
+            .validate()
             .unwrap_err()
             .contains("usage.input_price_per_m")
     );
 
-    let mut cfg = Config::default();
-    cfg.usage.cached_input_price_per_m = f64::INFINITY;
+    let mut cached_price_cfg = Config::default();
+    cached_price_cfg.usage.cached_input_price_per_m = f64::INFINITY;
     assert!(
-        cfg.validate()
+        cached_price_cfg
+            .validate()
             .unwrap_err()
             .contains("usage.cached_input_price_per_m")
     );
 
-    let mut cfg = Config::default();
-    cfg.usage.output_price_per_m = f64::NAN;
+    let mut output_price_cfg = Config::default();
+    output_price_cfg.usage.output_price_per_m = f64::NAN;
     assert!(
-        cfg.validate()
+        output_price_cfg
+            .validate()
             .unwrap_err()
             .contains("usage.output_price_per_m")
     );
 
-    let mut cfg = Config::default();
-    cfg.chat.usage_stats_calls_per_reply = 0;
+    let mut calls_cfg = Config::default();
+    calls_cfg.chat.usage_stats_calls_per_reply = 0;
     assert!(
-        cfg.validate()
+        calls_cfg
+            .validate()
             .unwrap_err()
             .contains("chat.usage_stats_calls_per_reply")
     );
@@ -124,7 +133,7 @@ async fn completion_returns_provider_usage() {
     let server = mock_server(vec![
         json!({
             "choices": [{"message": {"role": "assistant", "content": "ok"}}],
-            "usage": {"prompt_tokens": 10, "completion_tokens": 3, "total_tokens": 13},
+            "usage": {"prompt_tokens": 10_i32, "completion_tokens": 3_i32, "total_tokens": 13_i32},
         })
         .to_string(),
     ])
@@ -160,7 +169,7 @@ async fn records_and_reports_spend_for_one_chat() {
         .record(&pool, "test-model", KIND_CHAT, None)
         .await;
 
-    let report = crate::usage::report(
+    let summary = report(
         &pool,
         UsageQuery {
             chat_id: chat.0,
@@ -171,17 +180,17 @@ async fn records_and_reports_spend_for_one_chat() {
     )
     .await
     .unwrap();
-    assert_eq!(report["totals"]["requests"], 2);
-    assert_eq!(report["totals"]["input_tokens"], 1000);
-    assert_eq!(report["totals"]["output_tokens"], 1000);
-    assert_eq!(report["totals"]["cost_usd"], "$0.0014");
-    assert_eq!(report["truncated"], false);
-    assert_eq!(report["users"][0]["user_id"], 8);
-    assert_eq!(report["users"][0]["cost_usd"], "$0.0011");
-    assert_eq!(report["users"][1]["user_id"], 7);
-    assert_eq!(report["users"][1]["cost_usd"], "$0.0003");
+    assert_eq!(summary["totals"]["requests"], 2_i32);
+    assert_eq!(summary["totals"]["input_tokens"], 1000_i32);
+    assert_eq!(summary["totals"]["output_tokens"], 1000_i32);
+    assert_eq!(summary["totals"]["cost_usd"], "$0.0014");
+    assert_eq!(summary["truncated"], false);
+    assert_eq!(summary["users"][0]["user_id"], 8_i32);
+    assert_eq!(summary["users"][0]["cost_usd"], "$0.0011");
+    assert_eq!(summary["users"][1]["user_id"], 7_i32);
+    assert_eq!(summary["users"][1]["cost_usd"], "$0.0003");
 
-    let filtered = crate::usage::report(
+    let filtered = report(
         &pool,
         UsageQuery {
             chat_id: chat.0,
@@ -192,9 +201,9 @@ async fn records_and_reports_spend_for_one_chat() {
     )
     .await
     .unwrap();
-    assert_eq!(filtered["totals"]["requests"], 1);
+    assert_eq!(filtered["totals"]["requests"], 1_i32);
     assert_eq!(filtered["users"].as_array().unwrap().len(), 1);
-    assert_eq!(filtered["users"][0]["user_id"], 7);
+    assert_eq!(filtered["users"][0]["user_id"], 7_i32);
 }
 
 #[tokio::test]
@@ -207,7 +216,7 @@ async fn scopes_chat_reports_and_prunes_retention() {
         .record(&pool, "test-model", KIND_CHAT, Some(tokens(0, 10, 0, 0)))
         .await;
 
-    let one_chat = crate::usage::report(
+    let one_chat = report(
         &pool,
         UsageQuery {
             chat_id: -1,
@@ -218,11 +227,11 @@ async fn scopes_chat_reports_and_prunes_retention() {
     )
     .await
     .unwrap();
-    assert_eq!(one_chat["totals"]["requests"], 1);
-    assert_eq!(one_chat["totals"]["input_tokens"], 100);
+    assert_eq!(one_chat["totals"]["requests"], 1_i32);
+    assert_eq!(one_chat["totals"]["input_tokens"], 100_i32);
     assert!(one_chat.get("chats").is_none());
 
-    let all_chats = crate::usage::report(
+    let all_chats = report(
         &pool,
         UsageQuery {
             chat_id: -1,
@@ -233,7 +242,7 @@ async fn scopes_chat_reports_and_prunes_retention() {
     )
     .await
     .unwrap();
-    assert_eq!(all_chats["totals"]["requests"], 2);
+    assert_eq!(all_chats["totals"]["requests"], 2_i32);
     assert_eq!(all_chats["chats"].as_array().unwrap().len(), 2);
 
     sqlx::query(
@@ -251,7 +260,7 @@ async fn scopes_chat_reports_and_prunes_retention() {
     .unwrap();
 
     // A wider request cannot see rows that retention already discards.
-    let retained = crate::usage::report(
+    let retained = report(
         &pool,
         UsageQuery {
             chat_id: -1,
@@ -262,11 +271,11 @@ async fn scopes_chat_reports_and_prunes_retention() {
     )
     .await
     .unwrap();
-    assert_eq!(retained["days"], 90);
-    assert_eq!(retained["totals"]["requests"], 1);
-    assert_eq!(retained["totals"]["input_tokens"], 100);
+    assert_eq!(retained["days"], 90_i32);
+    assert_eq!(retained["totals"]["requests"], 1_i32);
+    assert_eq!(retained["totals"]["input_tokens"], 100_i32);
 
-    let pruned = crate::usage::prune(&pool, unix_now()).await.unwrap();
+    let pruned = prune(&pool, unix_now()).await.unwrap();
     assert_eq!(pruned, 1);
 }
 
@@ -284,14 +293,14 @@ async fn caps_grouped_rows_but_keeps_full_totals() {
         user_id: None,
         all_chats: false,
     };
-    let exact = crate::usage::report(&pool, query).await.unwrap();
+    let exact = report(&pool, query).await.unwrap();
     assert_eq!(exact["users"].as_array().unwrap().len(), 20);
     assert_eq!(exact["truncated"], false);
 
     site(-1, 21, "участник")
         .record(&pool, "test-model", KIND_CHAT, Some(tokens(10, 0, 0, 0)))
         .await;
-    let capped = crate::usage::report(
+    let capped = report(
         &pool,
         UsageQuery {
             chat_id: -1,
@@ -303,8 +312,8 @@ async fn caps_grouped_rows_but_keeps_full_totals() {
     .await
     .unwrap();
     assert_eq!(capped["users"].as_array().unwrap().len(), 20);
-    assert_eq!(capped["totals"]["requests"], 21);
-    assert_eq!(capped["totals"]["input_tokens"], 210);
+    assert_eq!(capped["totals"]["requests"], 21_i32);
+    assert_eq!(capped["totals"]["input_tokens"], 210_i32);
     assert_eq!(capped["truncated"], true);
 }
 
@@ -349,15 +358,15 @@ async fn usage_tool_keeps_other_chats_private_and_honors_budget() {
     let mut member_state = ToolState::new(false, false);
     let member: Value =
         serde_json::from_str(&run_tool_call(&call, &ctx, &mut member_state).await).unwrap();
-    assert_eq!(member["chat_id"], -1);
-    assert_eq!(member["totals"]["requests"], 1);
+    assert_eq!(member["chat_id"], -1_i32);
+    assert_eq!(member["totals"]["requests"], 1_i32);
     assert!(member.get("chats").is_none());
 
     let owner_ctx = ToolContext { owner: true, ..ctx };
     let mut owner_state = ToolState::new(false, false);
     let owner: Value =
         serde_json::from_str(&run_tool_call(&call, &owner_ctx, &mut owner_state).await).unwrap();
-    assert_eq!(owner["totals"]["requests"], 2);
+    assert_eq!(owner["totals"]["requests"], 2_i32);
     assert_eq!(owner["chats"].as_array().unwrap().len(), 2);
 
     let mut budget_state = ToolState::new(false, false);

@@ -1,6 +1,10 @@
 use crate::prelude::*;
 pub(crate) use crate::search_parse::*;
 use crate::{search_failed, search_finished};
+use serde::de::Error as DeError;
+use std::collections::hash_map::Entry;
+use std::sync::Mutex;
+use tokio::task::JoinSet;
 
 pub(crate) const DEFAULT_SEARCH_URL: &str = "https://html.duckduckgo.com/html/";
 pub(crate) const DEFAULT_FIRECRAWL_URL: &str = "https://api.firecrawl.dev/v2/search";
@@ -61,9 +65,8 @@ impl SearchProvider {
 impl<'de> serde::Deserialize<'de> for SearchProvider {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let raw = <String as serde::Deserialize>::deserialize(deserializer)?;
-        Self::from_name(&raw).ok_or_else(|| {
-            serde::de::Error::custom(format!("must be one of {}", Self::names().join(", ")))
-        })
+        Self::from_name(&raw)
+            .ok_or_else(|| DeError::custom(format!("must be one of {}", Self::names().join(", "))))
     }
 }
 
@@ -104,7 +107,7 @@ pub(crate) struct SearchClient {
     pub(crate) provider: SearchProvider,
     pub(crate) tavily_key: Option<String>,
     pub(crate) http: reqwest::Client,
-    pub(crate) engine_cooldowns: Arc<std::sync::Mutex<HashMap<SearchProvider, time::Instant>>>,
+    pub(crate) engine_cooldowns: Arc<Mutex<HashMap<SearchProvider, time::Instant>>>,
 }
 
 impl SearchClient {
@@ -327,17 +330,17 @@ impl SearchClient {
             SearchProvider::Mojeek,
             SearchProvider::Ecosia,
         ];
-        let mut tasks = tokio::task::JoinSet::new();
+        let mut tasks = JoinSet::new();
         for (engine_idx, engine) in engines.into_iter().enumerate() {
             if self.is_engine_cooled_down(engine) {
                 continue;
             }
             let client = self.clone();
-            let query = query.to_owned();
-            let recency = recency.map(str::to_owned);
+            let owned_query = query.to_owned();
+            let owned_recency = recency.map(str::to_owned);
             tasks.spawn(async move {
                 let res = client
-                    .run_single_engine(engine, &query, limit.max(8), recency.as_deref())
+                    .run_single_engine(engine, &owned_query, limit.max(8), owned_recency.as_deref())
                     .await;
                 (engine_idx, res)
             });
@@ -383,6 +386,13 @@ impl SearchClient {
         Ok(merge_public_hits(&engine_results, limit))
     }
 
+    fn endpoint(raw: &str) -> Result<Url, SearchFailure> {
+        Url::parse(raw).map_err(|error| {
+            tracing::warn!(%error, "search endpoint url is invalid");
+            SearchFailure::Unavailable
+        })
+    }
+
     async fn run_single_engine(
         &self,
         engine: SearchProvider,
@@ -392,46 +402,40 @@ impl SearchClient {
     ) -> Result<Vec<SearchHit>, SearchFailure> {
         match engine {
             SearchProvider::Firecrawl => {
-                let url =
-                    Url::parse(DEFAULT_FIRECRAWL_URL).map_err(|_| SearchFailure::Unavailable)?;
+                let url = Self::endpoint(DEFAULT_FIRECRAWL_URL)?;
                 match self.firecrawl_search(&url, query, limit, recency).await {
                     Ok(hits) if !hits.is_empty() => Ok(hits),
                     _ if self.is_engine_cooled_down(SearchProvider::Firecrawl) => {
                         Err(SearchFailure::Unavailable)
                     }
                     _ => {
-                        let v1 = Url::parse(DEFAULT_FIRECRAWL_V1_URL)
-                            .map_err(|_| SearchFailure::Unavailable)?;
+                        let v1 = Self::endpoint(DEFAULT_FIRECRAWL_V1_URL)?;
                         self.firecrawl_search(&v1, query, limit, recency).await
                     }
                 }
             }
             SearchProvider::DuckDuckGo => {
-                let url = Url::parse(crate::DEFAULT_SEARCH_URL)
-                    .map_err(|_| SearchFailure::Unavailable)?;
+                let url = Self::endpoint(DEFAULT_SEARCH_URL)?;
                 self.ddg_search(&url, query, limit, recency).await
             }
             SearchProvider::Parallel => {
-                let url =
-                    Url::parse(DEFAULT_PARALLEL_MCP_URL).map_err(|_| SearchFailure::Unavailable)?;
+                let url = Self::endpoint(DEFAULT_PARALLEL_MCP_URL)?;
                 self.parallel_mcp_search(&url, query, limit, recency).await
             }
             SearchProvider::Exa => {
-                let url =
-                    Url::parse(DEFAULT_EXA_MCP_URL).map_err(|_| SearchFailure::Unavailable)?;
+                let url = Self::endpoint(DEFAULT_EXA_MCP_URL)?;
                 self.exa_mcp_search(&url, query, limit).await
             }
             SearchProvider::Startpage => {
-                let url =
-                    Url::parse(DEFAULT_STARTPAGE_URL).map_err(|_| SearchFailure::Unavailable)?;
+                let url = Self::endpoint(DEFAULT_STARTPAGE_URL)?;
                 self.startpage_search(&url, query, limit, recency).await
             }
             SearchProvider::Mojeek => {
-                let url = Url::parse(DEFAULT_MOJEEK_URL).map_err(|_| SearchFailure::Unavailable)?;
+                let url = Self::endpoint(DEFAULT_MOJEEK_URL)?;
                 self.mojeek_search(&url, query, limit, recency).await
             }
             SearchProvider::Ecosia => {
-                let url = Url::parse(DEFAULT_ECOSIA_URL).map_err(|_| SearchFailure::Unavailable)?;
+                let url = Self::endpoint(DEFAULT_ECOSIA_URL)?;
                 self.ecosia_search(&url, query, limit).await
             }
             SearchProvider::Auto | SearchProvider::Public | SearchProvider::Tavily => {
@@ -447,8 +451,11 @@ impl SearchClient {
         recency: Option<&str>,
         limit: usize,
     ) -> String {
-        let limit = limit.clamp(1, 10);
-        let hits = match self.search_hits_with_recency(query, limit, recency).await {
+        let bounded_limit = limit.clamp(1, 10);
+        let hits = match self
+            .search_hits_with_recency(query, bounded_limit, recency)
+            .await
+        {
             Ok(hits) => hits,
             Err(SearchFailure::TooLarge) => return "Поиск вернул слишком большой ответ.".into(),
             Err(_) => return "Поиск недоступен.".into(),
@@ -487,12 +494,12 @@ pub(crate) fn merge_public_hits(
     limit: usize,
 ) -> Vec<SearchHit> {
     let mut merged: HashMap<String, MergedPublicEntry> = HashMap::new();
-    let mut order_seq = 0usize;
+    let mut order_seq = 0_usize;
     for (_, hits) in engine_results {
         for (rank, hit) in hits.iter().enumerate() {
             let key = public_dedup_key(&hit.url);
             match merged.entry(key) {
-                std::collections::hash_map::Entry::Occupied(mut entry) => {
+                Entry::Occupied(mut entry) => {
                     let existing = entry.get_mut();
                     existing.engines += 1;
                     if rank < existing.best_rank {
@@ -506,7 +513,7 @@ pub(crate) fn merge_public_hits(
                         existing.hit.snippet = hit.snippet.clone();
                     }
                 }
-                std::collections::hash_map::Entry::Vacant(entry) => {
+                Entry::Vacant(entry) => {
                     entry.insert(MergedPublicEntry {
                         hit: hit.clone(),
                         engines: 1,

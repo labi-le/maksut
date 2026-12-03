@@ -1,15 +1,21 @@
 use crate::*;
+use core::iter::once;
+use reqwest::header::{CONTENT_TYPE, USER_AGENT};
+use std::io::{Error as IoError, Result as IoResult};
+use std::sync::{LazyLock, Mutex};
+use std::time::Instant;
+use tokio::fs::remove_file;
+use tokio::task::spawn_blocking;
 
 pub(crate) struct CachedPinnedClient {
     pub(crate) addresses: Vec<SocketAddr>,
     pub(crate) client: reqwest::Client,
-    pub(crate) cached_at: std::time::Instant,
+    pub(crate) cached_at: Instant,
 }
 
 // A shared anycast address cannot identify a host, so the cache is keyed by both.
-pub(crate) static PINNED_CLIENTS: std::sync::LazyLock<
-    std::sync::Mutex<std::collections::HashMap<(String, IpAddr), CachedPinnedClient>>,
-> = std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+pub(crate) static PINNED_CLIENTS: LazyLock<Mutex<HashMap<(String, IpAddr), CachedPinnedClient>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
 
 // Pin resolved addresses and disable redirects for both photos and short links.
 pub(crate) async fn pinned_client(url: &Url) -> Result<reqwest::Client, String> {
@@ -32,7 +38,7 @@ async fn pinned_client_with(url: &Url, rotate: bool) -> Result<reqwest::Client, 
     let host = url.host_str().ok_or("Отсутствует имя HTTPS-хоста")?;
     let mut addresses: Vec<SocketAddr> = lookup_host((host, 443))
         .await
-        .map_err(|_| "Не удалось разрешить имя HTTPS-хоста")?
+        .map_err(|error| format!("Не удалось разрешить имя HTTPS-хоста: {error}"))?
         .filter(|address| permitted_ipv4(address.ip()))
         .collect();
     if rotate {
@@ -44,7 +50,7 @@ async fn pinned_client_with(url: &Url, rotate: bool) -> Result<reqwest::Client, 
     let key = (host.to_owned(), first.ip());
     let ttl = Duration::from_secs(config().image_fetch.pinned_client_ttl_secs);
     let mut cache = PINNED_CLIENTS.lock().ok();
-    if let Some(cached) = cache.as_ref().and_then(|cache| cache.get(&key)) {
+    if let Some(cached) = cache.as_ref().and_then(|entries| entries.get(&key)) {
         // A host-specific DNS override cannot be reused after DNS removes one of
         // its previously pinned addresses.
         if cached.cached_at.elapsed() < ttl && cached.addresses == addresses {
@@ -61,24 +67,24 @@ async fn pinned_client_with(url: &Url, rotate: bool) -> Result<reqwest::Client, 
         .connect_timeout(Duration::from_secs(5))
         .resolve_to_addrs(host, &addresses)
         .build()
-        .map_err(|_| "Не удалось настроить безопасное HTTPS-подключение".to_string())?;
-    if let Some(cache) = cache.as_mut() {
-        cache.retain(|_, entry| entry.cached_at.elapsed() < ttl);
-        if cache.len() >= config().image_fetch.max_pinned_clients && !cache.contains_key(&key) {
-            let oldest = cache
+        .map_err(|error| format!("Не удалось настроить безопасное HTTPS-подключение: {error}"))?;
+    if let Some(entries) = cache.as_mut() {
+        entries.retain(|_, entry| entry.cached_at.elapsed() < ttl);
+        if entries.len() >= config().image_fetch.max_pinned_clients && !entries.contains_key(&key) {
+            let oldest = entries
                 .iter()
                 .min_by_key(|(_, entry)| entry.cached_at)
-                .map(|(key, _)| key.clone());
-            if let Some(oldest) = oldest {
-                cache.remove(&oldest);
+                .map(|(entry_key, _)| entry_key.clone());
+            if let Some(evicted_key) = oldest {
+                entries.remove(&evicted_key);
             }
         }
-        cache.insert(
+        entries.insert(
             key,
             CachedPinnedClient {
                 addresses,
                 client: client.clone(),
-                cached_at: std::time::Instant::now(),
+                cached_at: Instant::now(),
             },
         );
     }
@@ -103,7 +109,7 @@ pub(crate) async fn save_image_response(
     if let Some(expected) = expected_ext {
         let actual = response
             .headers()
-            .get(reqwest::header::CONTENT_TYPE)
+            .get(CONTENT_TYPE)
             .and_then(|header| header.to_str().ok())
             .and_then(|value| {
                 match value
@@ -142,7 +148,7 @@ pub(crate) async fn save_image_response(
         ));
     }
     let mut body = Vec::new();
-    let mut size = 0u64;
+    let mut size = 0_u64;
     while let Some(chunk) = response.chunk().await.map_err(|error| {
         FailureDiagnostic::new(
             "photo-cdn",
@@ -153,7 +159,7 @@ pub(crate) async fn save_image_response(
             },
         )
     })? {
-        size = size.saturating_add(chunk.len() as u64);
+        size = size.saturating_add(u64::try_from(chunk.len()).unwrap_or(u64::MAX));
         if size > max_bytes {
             tracing::warn!(bytes = size, cap = max_bytes, "image size limit rejected");
             return Err(FailureDiagnostic::new("photo-cdn", "Size limit"));
@@ -180,8 +186,8 @@ pub(crate) async fn save_image_response(
         "image fetch finished"
     );
     let target = dir.join(name);
-    let dir = dir.to_owned();
-    tokio::task::spawn_blocking(move || persist_photo(&dir, &target, &body))
+    let owned_dir = dir.to_owned();
+    spawn_blocking(move || persist_photo(&owned_dir, &target, &body))
         .await
         .unwrap_or_else(|_| Err(FailureDiagnostic::new("photo-cdn", "File I/O error")))
 }
@@ -207,7 +213,7 @@ fn persist_photo(dir: &Path, target: &Path, body: &[u8]) -> Result<(), FailureDi
 }
 
 // The manifest is shared with yt-dlp; only this append's byte delta belongs to the total.
-fn append_manifest_entry(photo: &Path, manifest: &Path) -> std::io::Result<u64> {
+fn append_manifest_entry(photo: &Path, manifest: &Path) -> IoResult<u64> {
     let metadata = fs::metadata(photo)?;
     let mut file = fs::OpenOptions::new()
         .create(true)
@@ -248,7 +254,7 @@ pub(crate) async fn add_images(
         let mut delivered = false;
         let mut failure = None;
         let mut size_rejected = false;
-        for url in std::iter::once(first).chain(alternates.get(index).into_iter().flatten()) {
+        for url in once(first).chain(alternates.get(index).into_iter().flatten()) {
             let path_ext = url.path().rsplit('.').next().unwrap_or("");
             let ext_hint = if url.host_str() == Some("pbs.twimg.com") {
                 ExtensionHint::FromContentType
@@ -261,10 +267,10 @@ pub(crate) async fn add_images(
                 ExtensionHint::Known(ext)
             };
             let remaining = match &used {
-                Ok(used) => cfg
+                Ok(used_bytes) => cfg
                     .max_media_bytes
-                    .saturating_mul(config().media.max_files as u64)
-                    .saturating_sub(*used),
+                    .saturating_mul(u64::try_from(config().media.max_files).unwrap_or(u64::MAX))
+                    .saturating_sub(*used_bytes),
                 Err(_) => {
                     failure = Some(FailureDiagnostic::new("photo-cdn", "File I/O error"));
                     break;
@@ -283,16 +289,17 @@ pub(crate) async fn add_images(
                 deadline
             };
             let outcome = time::timeout_at(attempt_deadline, async {
-                let client = pinned_client(url)
-                    .await
-                    .map_err(|_| FailureDiagnostic::new("photo-cdn", "Network error"))?;
+                let client = pinned_client(url).await.map_err(|error| {
+                    tracing::warn!(error = %error, "image client pin failed");
+                    FailureDiagnostic::new("photo-cdn", "Network error")
+                })?;
                 let mut request = client.get(url.clone());
                 if url.host_str().is_some_and(|host| {
                     host.ends_with(".tiktokcdn.com")
                         || host.ends_with(".tiktokcdn-us.com")
                         || host.ends_with(".tiktokcdn-eu.com")
                 }) {
-                    request = request.header(reqwest::header::USER_AGENT, TIKTOK_USER_AGENT);
+                    request = request.header(USER_AGENT, TIKTOK_USER_AGENT);
                 }
                 let response = request.send().await.map_err(|error| {
                     FailureDiagnostic::new(
@@ -317,7 +324,7 @@ pub(crate) async fn add_images(
                 }
                 let mime = response
                     .headers()
-                    .get(reqwest::header::CONTENT_TYPE)
+                    .get(CONTENT_TYPE)
                     .and_then(|header| header.to_str().ok())
                     .unwrap_or("");
                 tracing::debug!(
@@ -333,7 +340,7 @@ pub(crate) async fn add_images(
                             url,
                             response
                                 .headers()
-                                .get(reqwest::header::CONTENT_TYPE)
+                                .get(CONTENT_TYPE)
                                 .and_then(|header| header.to_str().ok()),
                         )
                         .ok_or_else(|| FailureDiagnostic::new("photo-cdn", "Unsupported format"))?,
@@ -358,21 +365,20 @@ pub(crate) async fn add_images(
                     let path = dir.join(name);
                     let photo = path.clone();
                     let manifest_path = manifest.clone();
-                    let appended = tokio::task::spawn_blocking(move || {
-                        append_manifest_entry(&photo, &manifest_path)
-                    })
-                    .await
-                    .unwrap_or_else(|_| Err(std::io::Error::other("manifest task failed")));
+                    let appended =
+                        spawn_blocking(move || append_manifest_entry(&photo, &manifest_path))
+                            .await
+                            .unwrap_or_else(|_| Err(IoError::other("manifest task failed")));
                     let added = match appended {
                         Ok(added) => added,
                         Err(_) => {
-                            let _ = tokio::fs::remove_file(&path).await;
+                            let _: IoResult<()> = remove_file(&path).await;
                             failure = Some(FailureDiagnostic::new("photo-cdn", "File I/O error"));
                             break;
                         }
                     };
-                    if let Ok(used) = &mut used {
-                        *used = used.saturating_add(added);
+                    if let Ok(used_total) = &mut used {
+                        *used_total = used_total.saturating_add(added);
                     }
                     selection.files.push(MediaFile {
                         path,

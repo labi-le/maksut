@@ -1,4 +1,7 @@
 use crate::*;
+use core::slice;
+use core::str::from_utf8;
+use reqwest::header::{COOKIE, USER_AGENT};
 
 pub(crate) fn tiktok_photo_id(url: &Url) -> Option<&str> {
     if !matches!(
@@ -87,8 +90,8 @@ pub(crate) fn image_cdn_url(raw: &str, source: &str) -> Option<Url> {
 
 // 198.18.0.0/15 is the transparent proxy's fake-IP range, not a local network.
 pub(crate) fn permitted_ipv4(ip: IpAddr) -> bool {
-    let IpAddr::V4(ip) = ip else { return false };
-    let [a, b, c, _] = ip.octets();
+    let IpAddr::V4(v4) = ip else { return false };
+    let [a, b, c, _] = v4.octets();
     !(a == 0
         || a == 10
         || a == 127
@@ -138,11 +141,11 @@ pub(crate) fn collect_images(info: &Value, source: &str) -> ImageMetadata {
             .and_then(|item| item.get("imagePost"))
             .and_then(|post| post.get("images"))
             .and_then(Value::as_array);
-        if let Some(images) = images {
-            for image in images.iter().take(config().media.max_tiktok_photos) {
+        if let Some(image_entries) = images {
+            for image in image_entries.iter().take(config().media.max_tiktok_photos) {
                 let mut candidates = image
                     .get("imageURL")
-                    .and_then(|image| image.get("urlList"))
+                    .and_then(|media| media.get("urlList"))
                     .and_then(Value::as_array)
                     .into_iter()
                     .flatten()
@@ -155,7 +158,7 @@ pub(crate) fn collect_images(info: &Value, source: &str) -> ImageMetadata {
                     result.skipped += 1;
                 }
             }
-            let overflow = images
+            let overflow = image_entries
                 .len()
                 .saturating_sub(config().media.max_tiktok_photos);
             result.skipped += overflow;
@@ -172,7 +175,7 @@ pub(crate) fn collect_images(info: &Value, source: &str) -> ImageMetadata {
     let items: &[Value] = info
         .get("entries")
         .and_then(Value::as_array)
-        .map_or(std::slice::from_ref(info), Vec::as_slice);
+        .map_or(slice::from_ref(info), Vec::as_slice);
     result.description = caption_text(
         info.get("title").and_then(Value::as_str),
         info.get("description")
@@ -275,11 +278,17 @@ pub(crate) async fn extract_tiktok_images(
             "Photo metadata failed",
         )
     };
+    let invalid_url = |error: url::ParseError| {
+        DownloadFailure::new(
+            format!("Некорректная ссылка на фото TikTok: {error}"),
+            "photo-page",
+            "Photo metadata failed",
+        )
+    };
     let id = tiktok_photo_id(url).ok_or_else(invalid)?;
     let mut page = url.clone();
-    page.set_scheme("https").map_err(|_| invalid())?;
-    page.set_host(Some("www.tiktok.com"))
-        .map_err(|_| invalid())?;
+    page.set_scheme("https").map_err(|()| invalid())?;
+    page.set_host(Some("www.tiktok.com")).map_err(invalid_url)?;
     page.set_path(&url.path().replacen("/photo/", "/video/", 1));
     page.set_query(None);
     let cookies = tiktok_page_cookies_async(cfg.cookies_file.as_deref(), &page)
@@ -292,11 +301,9 @@ pub(crate) async fn extract_tiktok_images(
         let client = pinned_client(&page).await.map_err(|reason| {
             DownloadFailure::new(reason, "photo-page", "Photo metadata failed")
         })?;
-        let mut request = client
-            .get(page)
-            .header(reqwest::header::USER_AGENT, TIKTOK_USER_AGENT);
-        if let Some(cookies) = cookies {
-            request = request.header(reqwest::header::COOKIE, cookies);
+        let mut request = client.get(page).header(USER_AGENT, TIKTOK_USER_AGENT);
+        if let Some(cookie_header) = cookies {
+            request = request.header(COOKIE, cookie_header);
         }
         let mut response = request.send().await.map_err(|error| {
             failure(
@@ -334,11 +341,11 @@ pub(crate) async fn extract_tiktok_images(
                 },
             )
         })? {
-            if chunk.len() as u64
+            if u64::try_from(chunk.len()).unwrap_or(u64::MAX)
                 > config()
                     .media
                     .max_metadata_bytes
-                    .saturating_sub(bytes.len() as u64)
+                    .saturating_sub(u64::try_from(bytes.len()).unwrap_or(u64::MAX))
             {
                 return Err(failure(
                     "Превышен лимит страницы TikTok",
@@ -347,14 +354,23 @@ pub(crate) async fn extract_tiktok_images(
             }
             bytes.extend_from_slice(&chunk);
         }
-        let html = std::str::from_utf8(&bytes)
-            .map_err(|_| failure("Некорректная страница TikTok", "Photo metadata failed"))?;
+        let html = from_utf8(&bytes).map_err(|error| {
+            failure(
+                &format!("Некорректная страница TikTok: {error}"),
+                "Photo metadata failed",
+            )
+        })?;
         let rehydrated = tiktok_rehydration(html);
         tracing::debug!(hit = rehydrated.is_some(), "tiktok rehydration");
         rehydrated.ok_or_else(|| failure("Нет метаданных фото TikTok", "Photo metadata failed"))
     })
     .await
-    .map_err(|_| failure("Время извлечения фото TikTok истекло", "Timeout"))??;
+    .map_err(|error| {
+        failure(
+            &format!("Время извлечения фото TikTok истекло: {error}"),
+            "Timeout",
+        )
+    })??;
     let detail = info
         .get("__DEFAULT_SCOPE__")
         .and_then(|scope| scope.get("webapp.video-detail"))
@@ -411,52 +427,61 @@ pub(crate) async fn extract_images(
     cmd.arg("--").arg(url.as_str());
     #[cfg(unix)]
     cmd.as_std_mut().process_group(0);
-    let child = cmd.spawn().map_err(|_| {
+    let child = cmd.spawn().map_err(|error| {
         failure(
-            "Не удалось запустить yt-dlp для метаданных",
+            &format!("Не удалось запустить yt-dlp для метаданных: {error}"),
             "Launch failed",
         )
     })?;
-    let mut process = DownloadProcess::new(child).map_err(|_| {
+    let mut process = DownloadProcess::new(child).map_err(|error| {
         failure(
-            "Не удалось запустить yt-dlp для метаданных",
+            &format!("Не удалось запустить yt-dlp для метаданных: {error}"),
             "Launch failed",
         )
     })?;
     let mut stdout = process
         .take_stdout(config().media.max_metadata_bytes + 1)
-        .map_err(|_| {
+        .map_err(|error| {
             failure(
-                "Не удалось запустить yt-dlp для метаданных",
+                &format!("Не удалось запустить yt-dlp для метаданных: {error}"),
                 "Launch failed",
             )
         })?;
     let (bytes, status) = time::timeout_at(deadline, async {
         let mut bytes = Vec::new();
-        stdout
-            .read_to_end(&mut bytes)
-            .await
-            .map_err(|_| failure("Ошибка чтения метаданных", "Metadata failed"))?;
-        if bytes.len() as u64 > config().media.max_metadata_bytes {
+        stdout.read_to_end(&mut bytes).await.map_err(|error| {
+            failure(
+                &format!("Ошибка чтения метаданных: {error}"),
+                "Metadata failed",
+            )
+        })?;
+        if u64::try_from(bytes.len()).unwrap_or(u64::MAX) > config().media.max_metadata_bytes {
             return Err(failure("Превышен лимит JSON метаданных", "Metadata failed"));
         }
-        let status = process
-            .wait()
-            .await
-            .map_err(|_| failure("Ошибка процесса yt-dlp", "Attempt failed"))?;
+        let status = process.wait().await.map_err(|error| {
+            failure(
+                &format!("Ошибка процесса yt-dlp: {error}"),
+                "Attempt failed",
+            )
+        })?;
         Ok::<_, DownloadFailure>((bytes, status))
     })
     .await
-    .map_err(|_| failure("Время извлечения метаданных истекло", "Timeout"))??;
+    .map_err(|error| {
+        failure(
+            &format!("Время извлечения метаданных истекло: {error}"),
+            "Timeout",
+        )
+    })??;
     let label = process.stderr_label(deadline).await;
     if !status.success() {
-        let mut failure = failure("yt-dlp не смог извлечь метаданные публикации", label);
-        failure.diagnostic.exit_code = status.code();
-        return Err(failure);
+        let mut failed = failure("yt-dlp не смог извлечь метаданные публикации", label);
+        failed.diagnostic.exit_code = status.code();
+        return Err(failed);
     }
-    let info: Value = serde_json::from_slice(&bytes).map_err(|_| {
+    let info: Value = serde_json::from_slice(&bytes).map_err(|error| {
         failure(
-            "yt-dlp вернул некорректные JSON метаданные",
+            &format!("yt-dlp вернул некорректные JSON метаданные: {error}"),
             "Metadata failed",
         )
     })?;

@@ -1,8 +1,12 @@
+use crate::chat_text::split_message;
 use crate::prelude::*;
 use crate::retry::{AttemptCtx, AttemptFailure, Category};
 use crate::retryable;
+use crate::rich_message::{delivery_deadline, delivery_failure, send_quiet_message};
 use crate::settings::Settings;
 use crate::{KIND_FEATURE_TITLE, UsageSite};
+use teloxide::types::InlineKeyboardMarkup;
+use tokio::task::spawn_blocking;
 
 pub(crate) use crate::improve_commands::*;
 pub(crate) use crate::improve_store::*;
@@ -17,7 +21,7 @@ where
     F: FnOnce() -> T + Send + 'static,
     T: Send + 'static,
 {
-    tokio::task::spawn_blocking(task).await.ok()
+    spawn_blocking(task).await.ok()
 }
 
 /// The model writes the issue title at the owner's approval; the host
@@ -32,17 +36,18 @@ async fn approval_title(
     let Some(chat) = cfg.chat.as_ref() else {
         return String::new();
     };
-    let dir = dir.to_owned();
-    let target = target.to_owned();
-    let goal = run_blocking(move || approval_goal(&dir, &target))
+    let dir_owned = dir.to_owned();
+    let target_owned = target.to_owned();
+    let goal = run_blocking(move || approval_goal(&dir_owned, &target_owned))
         .await
         .flatten();
-    let Some(goal) = goal else {
+    let Some(goal_text) = goal else {
         return String::new();
     };
-    let result = chat.feature_title(&goal).await;
-    if let Some(site) = site.as_ref() {
-        site.record(&cfg.database, &chat.model, KIND_FEATURE_TITLE, result.usage)
+    let result = chat.feature_title(&goal_text).await;
+    if let Some(site_ref) = site.as_ref() {
+        site_ref
+            .record(&cfg.database, &chat.model, KIND_FEATURE_TITLE, result.usage)
             .await;
     }
     result.title.unwrap_or_default()
@@ -89,8 +94,8 @@ pub(crate) async fn handle_improve(
     {
         return true;
     }
-    let as_owner_message = |reply: String| async move {
-        let _ = crate::rich_message::send_quiet_message(bot, message.chat.id, reply).await;
+    let as_owner_message = async move |reply: String| {
+        let _: bool = send_quiet_message(bot, message.chat.id, reply).await;
     };
     if message.forward_origin().is_some() {
         as_owner_message("Форварды не используются для решений по очереди.".to_owned()).await;
@@ -114,7 +119,7 @@ pub(crate) async fn handle_improve(
     // Approve/reject/cancel/priority are command words, never goals. Even a
     // malformed id must not fall through and create an inbox task.
     let (head, tail) = rest.split_once(char::is_whitespace).unwrap_or((rest, ""));
-    let tail = tail.trim();
+    let tail_trimmed = tail.trim();
     if action_word(&clean_word(head.split(':').next().unwrap_or(head))).is_some() {
         let command_text = rest.replacen(':', " ", 1);
         let reply = match parse_owner_command(&command_text) {
@@ -138,18 +143,18 @@ pub(crate) async fn handle_improve(
     }
     if head == "status" || head.starts_with("status:") {
         let id = if head == "status" {
-            tail
+            tail_trimmed
         } else {
             head.strip_prefix("status:").unwrap_or("").trim()
         };
-        let id = id_token(id);
-        let reply = if !valid_id(id) {
+        let raw_id = id_token(id);
+        let reply = if !valid_id(raw_id) {
             "Укажите корректный id: /improve status <id>.".to_owned()
         } else {
-            let id = id.to_owned();
+            let owned_id = raw_id.to_owned();
             let status_dir = dir.clone();
             let snapshot =
-                run_blocking(move || status_snapshot(&status_dir, owner, Some(id.as_str())))
+                run_blocking(move || status_snapshot(&status_dir, owner, Some(owned_id.as_str())))
                     .await
                     .unwrap_or(Value::Null);
             let key = cfg
@@ -173,10 +178,10 @@ pub(crate) async fn handle_improve(
     } else {
         let chat_id = message.chat.id.0;
         let username = message.from.as_ref().and_then(|user| user.username.clone());
-        let goal = goal.to_owned();
+        let owned_goal = goal.to_owned();
         let query_dir = dir.clone();
         match run_blocking(move || {
-            queue_owner_goal(&query_dir, owner, chat_id, username.as_deref(), &goal)
+            queue_owner_goal(&query_dir, owner, chat_id, username.as_deref(), &owned_goal)
         })
         .await
         {
@@ -223,7 +228,7 @@ pub(crate) async fn handle_owner_text(
     let reply = run_blocking(move || apply_owner_command(&dir, owner, command, &title))
         .await
         .unwrap_or_else(|| "Не смог обработать команду.".to_owned());
-    let _ = crate::rich_message::send_quiet_message(bot, message.chat.id, reply).await;
+    let _: bool = send_quiet_message(bot, message.chat.id, reply).await;
     true
 }
 
@@ -302,7 +307,7 @@ pub(crate) fn notification_text(value: &Value) -> Option<String> {
     Some(text)
 }
 
-pub(crate) fn notification_markup(value: &Value) -> Option<teloxide::types::InlineKeyboardMarkup> {
+pub(crate) fn notification_markup(value: &Value) -> Option<InlineKeyboardMarkup> {
     let status = value.get("status").and_then(Value::as_str)?;
     let gate = match status {
         "proposed" => DecisionGate::Issue,
@@ -322,7 +327,7 @@ struct QueuedUpdate {
 }
 
 fn collect_updates(dir: &Path) -> Vec<QueuedUpdate> {
-    let Ok(entries) = std::fs::read_dir(dir.join("outbox")) else {
+    let Ok(entries) = fs::read_dir(dir.join("outbox")) else {
         return Vec::new();
     };
     let mut paths: Vec<PathBuf> = entries
@@ -401,7 +406,7 @@ pub(crate) async fn improvement_notifier(bot: Bot, cfg: Arc<Settings>) {
                 );
             }
             let marker = update.marker;
-            let _ = run_blocking(move || atomic_write(&marker, b"1")).await;
+            drop(run_blocking(move || atomic_write(&marker, b"1")).await);
         }
         time::sleep(IMPROVEMENT_POLL).await;
     }
@@ -414,31 +419,25 @@ async fn update_once(
     bot: &Bot,
     chat_id: i64,
     chunk: &str,
-    markup: &Option<teloxide::types::InlineKeyboardMarkup>,
+    markup: &Option<InlineKeyboardMarkup>,
 ) -> Result<(), AttemptFailure<teloxide::RequestError>> {
     let mut request = bot
         .send_message(ChatId(chat_id), chunk.to_owned())
         .disable_notification(true);
-    if let Some(markup) = markup.clone() {
-        request = request.reply_markup(markup);
+    if let Some(reply_markup) = markup.clone() {
+        request = request.reply_markup(reply_markup);
     }
-    request
-        .await
-        .map(|_| ())
-        .map_err(crate::rich_message::delivery_failure)
+    request.await.map(|_| ()).map_err(delivery_failure)
 }
 
 async fn send_update(
     bot: &Bot,
     chat_id: i64,
     text: &str,
-    markup: Option<teloxide::types::InlineKeyboardMarkup>,
+    markup: Option<InlineKeyboardMarkup>,
 ) -> bool {
-    let deadline = crate::rich_message::delivery_deadline();
-    for (index, chunk) in crate::chat_text::split_message(text)
-        .into_iter()
-        .enumerate()
-    {
+    let deadline = delivery_deadline();
+    for (index, chunk) in split_message(text).into_iter().enumerate() {
         let chunk_markup = (index == 0).then(|| markup.clone()).flatten();
         if update_once(deadline, bot, chat_id, &chunk, &chunk_markup)
             .await
@@ -450,13 +449,9 @@ async fn send_update(
     true
 }
 
-pub(crate) async fn handle_callback(
-    bot: &Bot,
-    query: &teloxide::types::CallbackQuery,
-    cfg: &Settings,
-) -> bool {
-    let answer = |text: &'static str| async move {
-        let _ = bot.answer_callback_query(query.id.clone()).text(text).await;
+pub(crate) async fn handle_callback(bot: &Bot, query: &CallbackQuery, cfg: &Settings) -> bool {
+    let answer = async move |text: &'static str| {
+        drop(bot.answer_callback_query(query.id.clone()).text(text).await);
     };
     if query.from.id != cfg.owner_id {
         answer("только владелец решает").await;
@@ -474,22 +469,22 @@ pub(crate) async fn handle_callback(
     }
     let dir = queue_dir(cfg);
     let owner = cfg.owner_id;
-    let id = id.to_owned();
-    let action = action.to_owned();
-    let title = if action == "approve" {
-        approval_title(cfg, &dir, &id, UsageSite::from_callback(query)).await
+    let owned_id = id.to_owned();
+    let owned_action = action.to_owned();
+    let title = if owned_action == "approve" {
+        approval_title(cfg, &dir, &owned_id, UsageSite::from_callback(query)).await
     } else {
         String::new()
     };
     let decision = run_blocking(move || {
-        let Some((value, _)) = find_task(&dir, &id) else {
+        let Some((value, _)) = find_task(&dir, &owned_id) else {
             return "задача уже неактуальна";
         };
         let status = value.get("status").and_then(Value::as_str).unwrap_or("");
         if status != "proposed" {
             return "задача уже неактуальна";
         }
-        match record_decision(&dir, &id, status, &action, owner, &title) {
+        match record_decision(&dir, &owned_id, status, &owned_action, owner, &title) {
             Ok(text) | Err(text) => text,
         }
     })

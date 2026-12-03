@@ -1,4 +1,5 @@
 use crate::*;
+use reqwest::header::CONTENT_TYPE;
 
 pub(crate) fn cookie_source(url: &Url) -> &'static str {
     match url.host_str().unwrap_or("") {
@@ -81,7 +82,7 @@ async fn request_cookie_refresh_inner(
     let body = serde_json::json!({"source": source}).to_string();
     let mut response = match client
         .post(target)
-        .header(reqwest::header::CONTENT_TYPE, "application/json")
+        .header(CONTENT_TYPE, "application/json")
         .body(body)
         .send()
         .await

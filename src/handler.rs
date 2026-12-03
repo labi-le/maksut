@@ -1,4 +1,5 @@
 use crate::*;
+use tokio::task::spawn_blocking;
 
 /// Replies with the sticker for the first standalone «да»/«нет» in the message.
 /// Only the owner can trigger actions; other participants are read-only.
@@ -18,8 +19,8 @@ async fn reply_with_sticker(bot: &Bot, message: &Message, cfg: &Settings, text: 
     };
     if !message.chat.is_private() {
         if message.reply_to_message().is_some()
-            || crate::addressing::address_kind(message, text, &cfg.bot_username)
-                != crate::addressing::AddressKind::None
+            || addressing::address_kind(message, text, &cfg.bot_username)
+                != addressing::AddressKind::None
         {
             return false;
         }
@@ -37,24 +38,19 @@ async fn reply_with_sticker(bot: &Bot, message: &Message, cfg: &Settings, text: 
     }
     // Pending approval gates belong to the chat model; this check only reads the queue.
     let (improve_dir, owner_id) = (cfg.self_improve_dir.clone(), cfg.owner_id);
-    if tokio::task::spawn_blocking(move || {
-        crate::self_improve::has_pending_decision(&improve_dir, owner_id)
-    })
-    .await
-    .unwrap_or(false)
+    if spawn_blocking(move || self_improve::has_pending_decision(&improve_dir, owner_id))
+        .await
+        .unwrap_or(false)
     {
         return false;
     }
-    let deadline = crate::rich_message::delivery_deadline();
-    if let Ok(sent) =
-        crate::chat_delivery::sticker_once(deadline, bot, message.chat.id, message.id, file_id)
-            .await
-    {
-        let _ = crate::memory::record_message(
+    let deadline = rich_message::delivery_deadline();
+    if let Ok(sent) = sticker_once(deadline, bot, message.chat.id, message.id, file_id).await {
+        let _: Result<(), _> = record_message(
             &cfg.database,
             RecordMessage::new(message.chat.id, 0, "максут", "assistant", "[стикер]")
                 .with_message_id(Some(sent.id.0))
-                .with_flags(crate::memory::FLAG_JUNK),
+                .with_flags(FLAG_JUNK),
         )
         .await;
     }
@@ -71,8 +67,8 @@ pub(crate) async fn handle_message(
     let current_media = message_image(&message);
     let reply_media = message.reply_to_message().and_then(message_image);
     let has_sticker = message.sticker().is_some();
-    let has_voice = crate::voice::pending(&message);
-    let has_doc = crate::chat_doc::pending(&message);
+    let has_voice = voice::pending(&message);
+    let has_doc = chat_doc::pending(&message);
     if text.is_empty()
         && current_media.is_none()
         && reply_media.is_none()
@@ -90,16 +86,15 @@ pub(crate) async fn handle_message(
     let owner = sender.id == cfg.owner_id;
     let sender_name = display_author_name(sender);
     let forwarded = message.forward_origin().is_some();
-    let now = crate::memory::unix_now();
-    let reply_ignored =
-        crate::memory::reply_ignored(&cfg.database, &message, cfg.owner_id, now).await;
+    let now = unix_now();
+    let reply_ignored = reply_ignored(&cfg.database, &message, cfg.owner_id, now).await;
     // Ignored senders and non-owner private chats never reach the model, so
     // paying for a download and an STT call before those gates would be waste.
-    let sender_ignored = crate::memory::sender_ignored(&cfg.database, sender.id, owner, now).await;
+    let sender_ignored = sender_ignored(&cfg.database, sender.id, owner, now).await;
     // The transcript or document body is untrusted user input: it becomes the
     // message text before `detect_flags` and `injection_attempt` run.
     let typed = text;
-    let voice = crate::voice::turn(
+    let voice = voice::turn(
         &bot,
         &message,
         &cfg,
@@ -110,7 +105,7 @@ pub(crate) async fn handle_message(
     )
     .await;
     let after_voice = voice.text.as_deref().unwrap_or(typed);
-    let doc = crate::chat_doc::turn(
+    let doc = chat_doc::turn(
         &bot,
         &message,
         &cfg,
@@ -120,39 +115,41 @@ pub(crate) async fn handle_message(
         reply_ignored,
     )
     .await;
-    let text = doc.text.as_deref().unwrap_or(after_voice);
+    let resolved_text = doc.text.as_deref().unwrap_or(after_voice);
     tracing::debug!(
         voice = voice.text.is_some(),
         doc = doc.text.is_some(),
         quoted = voice.quoted || doc.quoted,
         has_media = current_media.is_some() || reply_media.is_some(),
         has_sticker,
-        text_len = text.chars().count(),
+        text_len = resolved_text.chars().count(),
         forwarded,
         "message received"
     );
-    let injection_text = crate::chat_doc::select_injection_text(
+    let injection_text = chat_doc::select_injection_text(
         typed,
         voice.text.as_deref(),
         voice.quoted,
         doc.text.as_deref(),
         doc.quoted,
-        text,
+        resolved_text,
     );
-    let raw_log_text = if text.trim().is_empty() {
+    let raw_log_text = if resolved_text.trim().is_empty() {
         "[вложение]"
     } else {
-        text
+        resolved_text
     };
-    let mut flags = crate::memory_guard::detect_flags(raw_log_text);
+    let mut flags = memory_guard::detect_flags(raw_log_text);
     if doc.text.is_some()
-        && (flags & (crate::memory::FLAG_INJECTION | crate::memory::FLAG_SECRET) != 0)
-        && (!owner || (flags & crate::memory::FLAG_SECRET != 0))
+        && (flags & (FLAG_INJECTION | FLAG_SECRET) != 0)
+        && (!owner || (flags & FLAG_SECRET != 0))
     {
-        crate::chat_doc::clear_recent_doc(message.chat.id).await;
+        chat_doc::clear_recent_doc(message.chat.id).await;
     }
-    if text.trim().is_empty() && (current_media.is_some() || reply_media.is_some() || has_sticker) {
-        flags |= crate::memory::FLAG_JUNK;
+    if resolved_text.trim().is_empty()
+        && (current_media.is_some() || reply_media.is_some() || has_sticker)
+    {
+        flags |= FLAG_JUNK;
     }
     let log_body;
     let log_text = if forwarded {
@@ -162,53 +159,51 @@ pub(crate) async fn handle_message(
         raw_log_text
     };
     let record_user = |fl: i64| {
-        let rec = user_record(&message, sender.id.0 as i64, &sender_name, log_text, fl);
-        crate::memory::record_message(&cfg.database, rec)
+        let rec = user_record(
+            &message,
+            sender.id.0.cast_signed(),
+            &sender_name,
+            log_text,
+            fl,
+        );
+        record_message(&cfg.database, rec)
     };
     if sender_ignored {
         tracing::info!(reason = "ignored", "message skipped");
-        let _ = record_user(flags | crate::memory::FLAG_IGNORED).await;
+        let _: Result<(), _> = record_user(flags | FLAG_IGNORED).await;
         return Ok(());
     }
     if !owner {
         let group = message.chat.is_group() || message.chat.is_supergroup();
         if group
-            && crate::memory_guard::injection_attempt(&injection_text)
+            && memory_guard::injection_attempt(&injection_text)
             && group_enabled(&cfg.database, message.chat.id)
                 .await
                 .is_ok_and(|enabled| enabled)
         {
-            if let Err(error) = crate::memory::ignore_user(
-                &cfg.database,
-                sender.id,
-                now,
-                message.chat.id,
-                message.id.0,
-            )
-            .await
+            if let Err(error) =
+                ignore_user(&cfg.database, sender.id, now, message.chat.id, message.id.0).await
             {
                 tracing::error!("Ignore write failed: {error}");
             }
             tracing::info!(reason = "injection", "user ignored");
-            let _ =
-                record_user(flags | crate::memory::FLAG_INJECTION | crate::memory::FLAG_IGNORED)
-                    .await;
+            let _: Result<(), _> = record_user(flags | FLAG_INJECTION | FLAG_IGNORED).await;
             return Ok(());
         }
     }
     let media = current_media.or_else(|| (!reply_ignored).then_some(reply_media).flatten());
-    if text.is_empty() && media.is_none() && !has_sticker {
+    if resolved_text.is_empty() && media.is_none() && !has_sticker {
         tracing::debug!(reason = "empty after reply filter", "message skipped");
         return Ok(());
     }
     if typed.trim_start().starts_with('/') {
         tracing::debug!("routing: command");
-        flags |= crate::memory::FLAG_JUNK;
-        let _ = record_user(flags).await;
-        if crate::self_improve::handle_improve(&bot, &message, &cfg, typed).await {
+        flags |= FLAG_JUNK;
+        let _: Result<(), _> = record_user(flags).await;
+        if self_improve::handle_improve(&bot, &message, &cfg, typed).await {
             return Ok(());
         }
-        if crate::web::handle_settings_command(&bot, &message, &cfg).await {
+        if web::handle_settings_command(&bot, &message, &cfg).await {
             return Ok(());
         }
         if let Some(command) = maksut_command(typed, &cfg.bot_username) {
@@ -218,18 +213,18 @@ pub(crate) async fn handle_message(
     }
     if message.chat.is_private() && sender.id != cfg.owner_id {
         tracing::info!(reason = "private non-owner", "message skipped");
-        let _ = record_user(flags).await;
+        let _: Result<(), _> = record_user(flags).await;
         return Ok(());
     }
     if !message.chat.is_private() && !message.chat.is_group() && !message.chat.is_supergroup() {
         tracing::debug!(reason = "unsupported chat kind", "message skipped");
         return Ok(());
     }
-    let _ = record_user(flags).await;
-    crate::media_ingest::spawn(&bot, &cfg, &message, flags);
+    let _: Result<(), _> = record_user(flags).await;
+    media_ingest::spawn(&bot, &cfg, &message, flags);
     if owner
         && message.chat.is_private()
-        && crate::self_improve::handle_owner_text(&bot, &message, &cfg, typed).await
+        && self_improve::handle_owner_text(&bot, &message, &cfg, typed).await
     {
         return Ok(());
     }
@@ -245,7 +240,7 @@ pub(crate) async fn handle_message(
             &cfg,
             sender,
             sender_name.as_str(),
-            text,
+            resolved_text,
             reply_ignored,
         )
         .await;
@@ -307,8 +302,8 @@ pub(crate) async fn handle_message(
                         FailureDiagnostic::new("caption", "Caption too long"),
                     )
                     .await;
-                    let _ = crate::rich_message::send_quiet_message(&bot, message.chat.id, reason)
-                        .await;
+                    let _: bool =
+                        rich_message::send_quiet_message(&bot, message.chat.id, reason).await;
                     return Ok(());
                 }
             };
@@ -338,7 +333,8 @@ pub(crate) async fn handle_message(
             }
             Some(error) => {
                 if error.invalid_cached_file {
-                    let _ = invalidate_cache(&cfg.database, message.chat.id.0, &key).await;
+                    let _: Result<(), _> =
+                        invalidate_cache(&cfg.database, message.chat.id.0, &key).await;
                 }
                 if !error.invalid_cached_file || report.delivered != 0 {
                     record_failure(&cfg.database, &url, error.diagnostic).await;
@@ -346,8 +342,8 @@ pub(crate) async fn handle_message(
                         "Не все медиа доставлены; исходная ссылка сохранена. {}",
                         error.reason
                     );
-                    let _ = crate::rich_message::send_quiet_message(&bot, message.chat.id, warning)
-                        .await;
+                    let _: bool =
+                        rich_message::send_quiet_message(&bot, message.chat.id, warning).await;
                     return Ok(());
                 }
                 // Definitively invalid IDs before any delivery permit one fresh attempt below.
@@ -366,7 +362,7 @@ pub(crate) async fn handle_message(
                 FailureDiagnostic::new("storage", "Download directory unavailable"),
             )
             .await;
-            let _ = crate::rich_message::send_quiet_message(
+            let _: bool = rich_message::send_quiet_message(
                 &bot,
                 message.chat.id,
                 "Не удалось создать папку загрузки.",
@@ -377,14 +373,14 @@ pub(crate) async fn handle_message(
     };
     let deadline = time::Instant::now() + Duration::from_secs(config().media.download_timeout_secs);
     let download_started = time::Instant::now();
-    let result = download_with_timeout(
+    let download_result = download_with_timeout(
         &url,
         &cfg,
         dir.path(),
         deadline.saturating_duration_since(time::Instant::now()),
     )
     .await;
-    let result = match result {
+    let result = match download_result {
         Ok(result) => result,
         Err(failure) => {
             download_failed(
@@ -409,7 +405,7 @@ pub(crate) async fn handle_message(
                 user_errors::diagnostic_message(shown, cfg.max_media_bytes)
             };
             reply.push_str(&format_failure_context(&url));
-            let _ = crate::rich_message::send_quiet_message(&bot, message.chat.id, reply).await;
+            let _: bool = rich_message::send_quiet_message(&bot, message.chat.id, reply).await;
             return Ok(());
         }
     };
@@ -442,7 +438,7 @@ pub(crate) async fn handle_message(
         }
         let mut reply = user_errors::diagnostic_message(shown, cfg.max_media_bytes);
         reply.push_str(&format_failure_context(&url));
-        let _ = crate::rich_message::send_quiet_message(&bot, message.chat.id, reply).await;
+        let _: bool = rich_message::send_quiet_message(&bot, message.chat.id, reply).await;
         return Ok(());
     }
     let report = deliver_fresh(
@@ -470,7 +466,8 @@ pub(crate) async fn handle_message(
         && report.error.is_none();
     if complete {
         if let Some(items) = report.cached_items {
-            let _ = store_cache(&cfg.database, message.chat.id.0, &key, &items).await;
+            let _: Result<(), _> =
+                store_cache(&cfg.database, message.chat.id.0, &key, &items).await;
         }
         delete_source(&bot, &message).await;
         return Ok(());
@@ -482,11 +479,11 @@ pub(crate) async fn handle_message(
 #[tracing::instrument(skip_all, fields(chat_id = query.message.as_ref().map(|message| message.chat().id.0), user_id = query.from.id.0, callback_id = ?query.id))]
 pub(crate) async fn handle_callback_query(
     bot: Bot,
-    query: teloxide::types::CallbackQuery,
+    query: CallbackQuery,
     cfg: Arc<Settings>,
 ) -> ResponseResult<()> {
     if query.from.id != cfg.owner_id
-        && crate::memory::ignore_active(&cfg.database, query.from.id, crate::memory::unix_now())
+        && ignore_active(&cfg.database, query.from.id, unix_now())
             .await
             .is_ok_and(|active| active)
     {
@@ -494,6 +491,6 @@ pub(crate) async fn handle_callback_query(
         return Ok(());
     }
     tracing::debug!("routing: callback");
-    crate::self_improve::handle_callback(&bot, &query, &cfg).await;
+    self_improve::handle_callback(&bot, &query, &cfg).await;
     Ok(())
 }

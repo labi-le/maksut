@@ -1,17 +1,23 @@
 use crate::attachment_image::{AttachmentOrigin, PreparedAttachment};
 use crate::bounded_fetch::{FetchCategory, FetchError, Fetched};
 use crate::feature_support::*;
-use crate::media::MediaKind;
 use crate::research_attachments::ResearchAttachment;
 use crate::test_support::*;
 use crate::*;
+
+use core::sync::atomic::{AtomicUsize, Ordering};
+use std::process::Command;
+use teloxide::types::User;
+use tokio::net::TcpListener;
+use tokio::sync::Mutex;
+use tokio::task::JoinHandle;
 
 #[cfg(unix)]
 #[tokio::test]
 async fn video_delivery_deletes_only_after_success_and_keeps_the_video_type() {
     let root = tempfile::tempdir().unwrap();
     let fixture = root.path().join("real.webm");
-    if std::process::Command::new("ffmpeg")
+    if Command::new("ffmpeg")
         .args([
             "-v",
             "error",
@@ -40,7 +46,7 @@ async fn video_delivery_deletes_only_after_success_and_keeps_the_video_type() {
     let oversized = root.path().join("oversized.mkv");
     if fixture.exists() {
         assert!(
-            std::process::Command::new("ffmpeg")
+            Command::new("ffmpeg")
                 .args([
                     "-v",
                     "error",
@@ -128,10 +134,10 @@ printf '%s\n' "$dir/finished.{extension}" > "$manifest"
         }
         let (bot, records, server) = recording_bot(video_ok, delete_ok).await;
         let message = serde_json::from_value::<Message>(serde_json::json!({
-            "message_id": 73, "date": 1700000000,
-            "chat": {"id": if delete_ok { 1 } else { -100123 },
+            "message_id": 73_i32, "date": 1_700_000_000_i32,
+            "chat": {"id": if delete_ok { 1_i32 } else { -100_123_i32 },
                 "type": if delete_ok { "private" } else { "group" }},
-            "from": {"id": 1, "is_bot": false, "first_name": "Owner"},
+            "from": {"id": 1_i32, "is_bot": false, "first_name": "Owner"},
             "text": "https://youtu.be/abc?a=1&b=2"
         }))
         .unwrap();
@@ -236,7 +242,7 @@ async fn metadata_caption_instagram_description_precedes_sender_code_and_preserv
             }),
             downloaded: (None, None),
             message_text: None,
-            sender: serde_json::json!({"id": 1, "is_bot": false, "first_name": "Kitty", "username": "cat_sender"}),
+            sender: serde_json::json!({"id": 1_i32, "is_bot": false, "first_name": "Kitty", "username": "cat_sender"}),
             video_ok: true,
         },
     )
@@ -276,7 +282,7 @@ async fn metadata_caption_youtube_uses_download_description_when_probe_has_no_me
             metadata: serde_json::json!({"formats": []}),
             downloaded: (None, Some("Видео & <кот>")),
             message_text: None,
-            sender: serde_json::json!({"id": 1, "is_bot": false, "first_name": "Kitty", "username": "cat_sender"}),
+            sender: serde_json::json!({"id": 1_i32, "is_bot": false, "first_name": "Kitty", "username": "cat_sender"}),
             video_ok: true,
         },
     )
@@ -302,7 +308,7 @@ async fn metadata_caption_keeps_post_title_before_description() {
             metadata: serde_json::json!({"formats": []}),
             downloaded: (Some("Заголовок & <ролик>"), Some("Описание")),
             message_text: None,
-            sender: serde_json::json!({"id": 1, "is_bot": false, "first_name": "Kitty"}),
+            sender: serde_json::json!({"id": 1_i32, "is_bot": false, "first_name": "Kitty"}),
             video_ok: true,
         },
     )
@@ -324,7 +330,7 @@ async fn metadata_caption_ignores_synthesized_placeholder_title() {
             metadata: serde_json::json!({"formats": []}),
             downloaded: (Some("Video by someone"), Some("Описание")),
             message_text: None,
-            sender: serde_json::json!({"id": 1, "is_bot": false, "first_name": "Kitty"}),
+            sender: serde_json::json!({"id": 1_i32, "is_bot": false, "first_name": "Kitty"}),
             video_ok: true,
         },
     )
@@ -346,7 +352,7 @@ async fn metadata_caption_does_not_copy_the_sender_text() {
             metadata: serde_json::json!({"formats": []}),
             downloaded: (Some("Заголовок"), Some("Описание")),
             message_text: Some("девочка зажигает\nсмотрите до конца https://youtu.be/abc"),
-            sender: serde_json::json!({"id": 1, "is_bot": false, "first_name": "Вадик"}),
+            sender: serde_json::json!({"id": 1_i32, "is_bot": false, "first_name": "Вадик"}),
             video_ok: true,
         },
     )
@@ -370,7 +376,7 @@ async fn metadata_caption_without_description_starts_with_escaped_name_in_code()
                     "description": description}),
                 downloaded: (None, None),
                 message_text: None,
-                sender: serde_json::json!({"id": 1, "is_bot": false, "first_name": "Alice & <Bob>"}),
+                sender: serde_json::json!({"id": 1_i32, "is_bot": false, "first_name": "Alice & <Bob>"}),
                 video_ok: true,
             },
         )
@@ -395,7 +401,7 @@ async fn metadata_caption_long_html_and_emoji_remains_within_telegram_utf16_limi
                 "description": description}),
             downloaded: (None, None),
             message_text: None,
-            sender: serde_json::json!({"id": 1, "is_bot": false, "first_name": "Kitty", "username": "cat_sender"}),
+            sender: serde_json::json!({"id": 1_i32, "is_bot": false, "first_name": "Kitty", "username": "cat_sender"}),
             video_ok: true,
         },
     )
@@ -429,7 +435,7 @@ async fn metadata_caption_failed_video_upload_keeps_source_message() {
                 "description": "Описание"}),
             downloaded: (None, None),
             message_text: None,
-            sender: serde_json::json!({"id": 1, "is_bot": false, "first_name": "Kitty", "username": "cat_sender"}),
+            sender: serde_json::json!({"id": 1_i32, "is_bot": false, "first_name": "Kitty", "username": "cat_sender"}),
             video_ok: false,
         },
     )
@@ -453,14 +459,14 @@ async fn metadata_caption_large_playlist_keeps_last_video_description_after_64k_
     let root = tempfile::tempdir().unwrap();
     let work = tempfile::tempdir_in(root.path()).unwrap();
     let url = allowed_url("https://youtu.be/abc").unwrap();
-    let sender = serde_json::from_value::<teloxide::types::User>(serde_json::json!({
-        "id": 1, "is_bot": false, "first_name": "Kitty", "username": "cat_sender"
+    let sender = serde_json::from_value::<User>(serde_json::json!({
+        "id": 1_i32, "is_bot": false, "first_name": "Kitty", "username": "cat_sender"
     }))
     .unwrap();
     let descriptions: Vec<_> = (0..config().media.max_files)
         .map(|index| {
             if index == config().media.max_files - 1 {
-                "Последний котик".to_string()
+                "Последний котик".to_owned()
             } else {
                 format!("Описание {index} {}", "x".repeat(8192))
             }
@@ -657,7 +663,7 @@ async fn features_shared_caption_is_attached_once_per_album() {
     // attribution caption for every image; Telegram shows album captions per
     // item, so repeating it per image looks like a duplicated message.
     let mut script = feature_script(fixture.root.path(), &["jpg", "jpg", "jpg"], "exit 0");
-    for index in 0..3 {
+    for index in 0_i32..3_i32 {
         script = script.replace(
             &serde_json::to_string(&format!("Post {index} & <source>")).unwrap(),
             &serde_json::to_string("Общий текст").unwrap(),
@@ -869,7 +875,7 @@ async fn features_single_photo_and_audio_document_fallback_cache_the_actual_deli
         assert_eq!(media[1].method, "senddocument");
         assert_eq!(requests.last().unwrap().method, "deletemessage");
         feature_silent(&requests);
-        let (_, recent) = crate::memory::load_memory(&fixture.cfg.database, ChatId(1), 999)
+        let (_, recent) = load_memory(&fixture.cfg.database, ChatId(1), 999)
             .await
             .unwrap();
         assert!(
@@ -887,25 +893,25 @@ async fn features_single_photo_and_audio_document_fallback_cache_the_actual_deli
             calls,
             "the document fallback response ID is reusable"
         );
-        let requests = fixture.api.snapshot().await;
-        let media: Vec<_> = requests
+        let cached_requests = fixture.api.snapshot().await;
+        let cached_media: Vec<_> = cached_requests
             .iter()
             .filter(|request| request.is_media())
             .collect();
-        assert_eq!(media.len(), 1);
+        assert_eq!(cached_media.len(), 1);
         assert_eq!(
-            media[0].method, "senddocument",
+            cached_media[0].method, "senddocument",
             "cached fallback ID must never be recast as photo/audio"
         );
-        assert!(media[0].uploads.is_empty());
-        assert_eq!(media[0].media()[0]["media"], "features-document-1");
+        assert!(cached_media[0].uploads.is_empty());
+        assert_eq!(cached_media[0].media()[0]["media"], "features-document-1");
         assert!(
-            media[0].media()[0]["caption"]
+            cached_media[0].media()[0]["caption"]
                 .as_str()
                 .unwrap()
                 .contains("<code>От Current</code>")
         );
-        feature_silent(&requests);
+        feature_silent(&cached_requests);
     }
 }
 
@@ -953,7 +959,7 @@ async fn features_single_video_network_failure_falls_back_to_document() {
     );
     assert_eq!(requests.last().unwrap().method, "deletemessage");
     feature_silent(&requests);
-    let (_, recent) = crate::memory::load_memory(&fixture.cfg.database, ChatId(1), 999)
+    let (_, recent) = load_memory(&fixture.cfg.database, ChatId(1), 999)
         .await
         .unwrap();
     assert!(
@@ -971,17 +977,17 @@ async fn features_single_video_network_failure_falls_back_to_document() {
         calls,
         "the fallback document file_id must be reusable"
     );
-    let requests = fixture.api.snapshot().await;
-    let media: Vec<_> = requests
+    let cached_requests = fixture.api.snapshot().await;
+    let cached_media: Vec<_> = cached_requests
         .iter()
         .filter(|request| request.is_media())
         .collect();
-    assert_eq!(media.len(), 1);
+    assert_eq!(cached_media.len(), 1);
     assert_eq!(
-        media[0].method, "senddocument",
+        cached_media[0].method, "senddocument",
         "a cached fallback must never be recast as a video"
     );
-    assert!(media[0].uploads.is_empty());
+    assert!(cached_media[0].uploads.is_empty());
 }
 
 #[tokio::test]
@@ -1048,16 +1054,14 @@ async fn telegram_bot_client_drops_idle_pooled_socket_after_idle_timeout() {
         Duration::from_secs(config().telegram.tcp_keepalive_secs) <= Duration::from_secs(30),
         "TCP keepalive must probe Bot API sockets before proxy tunnels drop them"
     );
-    let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
-        .await
-        .unwrap();
+    let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
     let addr = listener.local_addr().unwrap();
-    let accepted = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let accepted = Arc::new(AtomicUsize::new(0));
     let counter = Arc::clone(&accepted);
     let server = tokio::spawn(async move {
         let (mut stream, _) = listener.accept().await.unwrap();
-        counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        let _ = read_bot_api_request(&mut stream).await;
+        counter.fetch_add(1, Ordering::SeqCst);
+        drop(read_bot_api_request(&mut stream).await);
         let body = r#"{"ok":true,"result":{"id":1,"is_bot":true,"first_name":"Maksut","username":"MyBot","can_join_groups":true,"can_read_all_group_messages":true,"supports_inline_queries":false,"can_connect_to_business":false,"has_main_web_app":false,"has_topics_enabled":false,"allows_users_to_create_topics":false}}"#;
         let reply = format!(
             "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: keep-alive\r\n\r\n{body}",
@@ -1070,20 +1074,18 @@ async fn telegram_bot_client_drops_idle_pooled_socket_after_idle_timeout() {
         .set_api_url(Url::parse(&format!("http://{addr}/")).unwrap());
     let me = bot.get_me().await.expect("get_me succeeds over Bot client");
     assert_eq!(me.user.username.as_deref(), Some("MyBot"));
-    assert_eq!(accepted.load(std::sync::atomic::Ordering::SeqCst), 1);
+    assert_eq!(accepted.load(Ordering::SeqCst), 1);
     server.abort();
-    let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
-        .await
-        .unwrap();
-    let addr = listener.local_addr().unwrap();
-    let attempts = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let counter = Arc::clone(&attempts);
-    let server = tokio::spawn(async move {
-        for attempt in 0..2 {
-            let (mut stream, _) = listener.accept().await.unwrap();
-            counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            let _ = read_bot_api_request(&mut stream).await;
-            if attempt == 0 {
+    let retry_listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+    let retry_addr = retry_listener.local_addr().unwrap();
+    let attempts = Arc::new(AtomicUsize::new(0));
+    let retry_counter = Arc::clone(&attempts);
+    let retry_server = tokio::spawn(async move {
+        for attempt in 0_i32..2_i32 {
+            let (mut stream, _) = retry_listener.accept().await.unwrap();
+            retry_counter.fetch_add(1, Ordering::SeqCst);
+            drop(read_bot_api_request(&mut stream).await);
+            if attempt == 0_i32 {
                 drop(stream);
                 continue;
             }
@@ -1095,15 +1097,15 @@ async fn telegram_bot_client_drops_idle_pooled_socket_after_idle_timeout() {
             stream.write_all(reply.as_bytes()).await.unwrap();
         }
     });
-    let bot = telegram_bot("123:test-token".into())
+    let retry_bot = telegram_bot("123:test-token".into())
         .expect("Bot client builds")
-        .set_api_url(Url::parse(&format!("http://{addr}/")).unwrap());
+        .set_api_url(Url::parse(&format!("http://{retry_addr}/")).unwrap());
     assert!(
-        crate::rich_message::send_quiet_message(&bot, ChatId(1), "warning").await,
+        rich_message::send_quiet_message(&retry_bot, ChatId(1), "warning").await,
         "send_quiet_message must retry once after a transient Bot API disconnect"
     );
-    assert_eq!(attempts.load(std::sync::atomic::Ordering::SeqCst), 2);
-    server.abort();
+    assert_eq!(attempts.load(Ordering::SeqCst), 2);
+    retry_server.abort();
 }
 
 #[cfg(unix)]
@@ -1119,25 +1121,17 @@ fn timeout_bot(address: SocketAddr, timeout: Duration) -> Bot {
 /// Accepts requests, records the method, and never answers, so every call ends
 /// in the client timeout.
 #[cfg(unix)]
-async fn hanging_telegram_api(
-    timeout: Duration,
-) -> (
-    Bot,
-    Arc<tokio::sync::Mutex<Vec<String>>>,
-    tokio::task::JoinHandle<()>,
-) {
-    let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
-        .await
-        .unwrap();
+async fn hanging_telegram_api(timeout: Duration) -> (Bot, Arc<Mutex<Vec<String>>>, JoinHandle<()>) {
+    let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
     let address = listener.local_addr().unwrap();
-    let methods = Arc::new(tokio::sync::Mutex::new(Vec::new()));
+    let methods = Arc::new(Mutex::new(Vec::new()));
     let record = Arc::clone(&methods);
     let server = tokio::spawn(async move {
         loop {
             let Ok((mut stream, _)) = listener.accept().await else {
                 return;
             };
-            let record = Arc::clone(&record);
+            let recorder = Arc::clone(&record);
             tokio::spawn(async move {
                 let (head, _) = read_bot_api_request(&mut stream).await;
                 let method = head
@@ -1148,7 +1142,7 @@ async fn hanging_telegram_api(
                     .next()
                     .unwrap_or_default()
                     .to_ascii_lowercase();
-                record.lock().await.push(method);
+                recorder.lock().await.push(method);
                 time::sleep(Duration::from_secs(60)).await;
             });
         }
@@ -1160,7 +1154,7 @@ async fn hanging_telegram_api(
 #[tokio::test]
 async fn delivery_timeout_is_not_retried() {
     let (bot, methods, server) = hanging_telegram_api(Duration::from_millis(300)).await;
-    assert!(!crate::rich_message::send_quiet_message(&bot, ChatId(1), "warning").await);
+    assert!(!rich_message::send_quiet_message(&bot, ChatId(1), "warning").await);
     assert_eq!(
         methods.lock().await.as_slice(),
         ["sendmessage"],
@@ -1172,19 +1166,17 @@ async fn delivery_timeout_is_not_retried() {
 #[cfg(unix)]
 #[tokio::test]
 async fn delivery_retry_after_retries_once() {
-    let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
-        .await
-        .unwrap();
+    let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
     let address = listener.local_addr().unwrap();
-    let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let calls = Arc::new(AtomicUsize::new(0));
     let counter = Arc::clone(&calls);
     let server = tokio::spawn(async move {
         loop {
             let Ok((mut stream, _)) = listener.accept().await else {
                 return;
             };
-            let _ = read_bot_api_request(&mut stream).await;
-            let attempt = counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            drop(read_bot_api_request(&mut stream).await);
+            let attempt = counter.fetch_add(1, Ordering::SeqCst);
             let body = if attempt == 0 {
                 r#"{"ok":false,"error_code":429,"description":"Too Many Requests: retry after 1","parameters":{"retry_after":1}}"#
             } else {
@@ -1198,9 +1190,9 @@ async fn delivery_retry_after_retries_once() {
         }
     });
     let bot = timeout_bot(address, Duration::from_secs(5));
-    assert!(crate::rich_message::send_quiet_message(&bot, ChatId(1), "warning").await);
+    assert!(rich_message::send_quiet_message(&bot, ChatId(1), "warning").await);
     assert_eq!(
-        calls.load(std::sync::atomic::Ordering::SeqCst),
+        calls.load(Ordering::SeqCst),
         2,
         "a rate-limited send retries once after the pause"
     );
@@ -1216,7 +1208,7 @@ async fn rich_response_loss_does_not_fall_back_to_plain_text() {
         proposed_feature: true,
         ..Default::default()
     };
-    let delivered = crate::rich_message::deliver_reply_text(
+    let delivered = rich_message::deliver_reply_text(
         &bot,
         ChatId(1),
         MessageId(7),
@@ -1239,10 +1231,10 @@ async fn rich_response_loss_does_not_fall_back_to_plain_text() {
 #[tokio::test]
 async fn video_upload_timeout_does_not_fall_back_to_document() {
     let (bot, methods, server) = hanging_telegram_api(Duration::from_millis(300)).await;
-    let result = crate::delivery::send_single_media(
+    let result = send_single_media(
         &bot,
         ChatId(1),
-        InputFile::memory(vec![0u8; 32]),
+        InputFile::memory(vec![0_u8; 32]),
         MediaKind::Video,
         "caption",
         SendPolicy {
@@ -1264,12 +1256,12 @@ async fn video_upload_timeout_does_not_fall_back_to_document() {
 
 #[test]
 fn research_attachment_markup_is_rejected_before_upload() {
-    assert!(crate::attachment_send::reject_markup("text/html; charset=UTF-8").is_err());
-    assert!(crate::attachment_send::reject_markup("application/xhtml+xml").is_err());
-    assert!(crate::attachment_send::reject_markup("text/plain").is_err());
-    assert!(crate::attachment_send::reject_markup("application/x-bittorrent").is_ok());
-    assert!(crate::attachment_send::reject_markup("application/octet-stream").is_ok());
-    assert!(crate::attachment_send::reject_markup("").is_ok());
+    assert!(attachment_send::reject_markup("text/html; charset=UTF-8").is_err());
+    assert!(attachment_send::reject_markup("application/xhtml+xml").is_err());
+    assert!(attachment_send::reject_markup("text/plain").is_err());
+    assert!(attachment_send::reject_markup("application/x-bittorrent").is_ok());
+    assert!(attachment_send::reject_markup("application/octet-stream").is_ok());
+    assert!(attachment_send::reject_markup("").is_ok());
 }
 
 fn planned_attachment(url: &str, filename: &str) -> ResearchAttachment {
@@ -1293,7 +1285,7 @@ fn fetched_image(body: Vec<u8>, content_type: &str, host: &str, path: &str) -> F
 async fn prepared_attachment_resolves_without_the_network() {
     let root = tempfile::tempdir().unwrap();
     let path = root.path().join("attach-1-0-cat.jpg");
-    std::fs::write(&path, [0xFF, 0xD8, 0xFF]).unwrap();
+    fs::write(&path, [0xFF, 0xD8, 0xFF]).unwrap();
     let attachment = ResearchAttachment {
         url: "https://cdn.example.com/cat.jpg".to_owned(),
         filename: "cat.jpg".to_owned(),
@@ -1311,9 +1303,7 @@ async fn prepared_attachment_resolves_without_the_network() {
     // fetcher was never consulted.
     let fetcher = MockAttachmentFetcher::new();
     let resolved =
-        match crate::attachment_send::resolve_attachment(root.path(), 0, &attachment, &fetcher)
-            .await
-        {
+        match attachment_send::resolve_attachment(root.path(), 0, &attachment, &fetcher).await {
             Ok(resolved) => resolved,
             Err(failure) => panic!("prepared attachment hit the network: {}", failure.category),
         };
@@ -1331,7 +1321,7 @@ async fn prepared_attachment_resolves_without_the_network() {
 async fn a_page_preview_resolves_with_the_preview_name() {
     let root = tempfile::tempdir().unwrap();
     let path = root.path().join("attach-1-0.png");
-    std::fs::write(&path, [0x89, b'P', b'N', b'G']).unwrap();
+    fs::write(&path, [0x89, b'P', b'N', b'G']).unwrap();
     let attachment = ResearchAttachment {
         url: "https://github.com/labi-le/nixos/blob/main/assets/wallpaper.jpg".to_owned(),
         filename: "wallpaper.jpg".to_owned(),
@@ -1347,9 +1337,7 @@ async fn a_page_preview_resolves_with_the_preview_name() {
     };
     let fetcher = MockAttachmentFetcher::new();
     let resolved =
-        match crate::attachment_send::resolve_attachment(root.path(), 0, &attachment, &fetcher)
-            .await
-        {
+        match attachment_send::resolve_attachment(root.path(), 0, &attachment, &fetcher).await {
             Ok(resolved) => resolved,
             Err(failure) => panic!("page preview failed to resolve: {}", failure.category),
         };
@@ -1381,7 +1369,7 @@ async fn a_large_prepared_photo_is_uploaded_as_a_document() {
     let api = FeatureApi::new().await;
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("attach-photo.png");
-    std::fs::write(&path, ONE_PIXEL_PNG).unwrap();
+    fs::write(&path, ONE_PIXEL_PNG).unwrap();
     let attachments = vec![ResearchAttachment {
         url: "https://cdn.example.com/wallpaper.jpg".to_owned(),
         filename: "wallpaper.jpg".to_owned(),
@@ -1397,7 +1385,7 @@ async fn a_large_prepared_photo_is_uploaded_as_a_document() {
     }];
     let fetcher = MockAttachmentFetcher::new();
 
-    let report = crate::attachment_send::send(&api.bot, ChatId(1), &attachments, &fetcher).await;
+    let report = attachment_send::send(&api.bot, ChatId(1), &attachments, &fetcher).await;
 
     assert_eq!((report.sent, report.failed), (1, 0));
     let requests = api.requests.lock().await;
@@ -1430,9 +1418,7 @@ async fn unprepared_photo_is_fetched_into_a_temp_file() {
     )));
     let attachment = planned_attachment("https://cdn.example.com/cat.png?token=secret", "cat.png");
     let resolved =
-        match crate::attachment_send::resolve_attachment(root.path(), 0, &attachment, &fetcher)
-            .await
-        {
+        match attachment_send::resolve_attachment(root.path(), 0, &attachment, &fetcher).await {
             Ok(resolved) => resolved,
             Err(failure) => panic!("preparing a photo failed: {}", failure.category),
         };
@@ -1441,10 +1427,13 @@ async fn unprepared_photo_is_fetched_into_a_temp_file() {
     assert_eq!(resolved.filename, "cat.png");
     assert_eq!(resolved.kind, MediaKind::Photo);
     assert!(resolved.path.starts_with(root.path()));
-    assert_eq!(std::fs::read(&resolved.path).unwrap(), image);
+    assert_eq!(fs::read(&resolved.path).unwrap(), image);
     assert_eq!(resolved.host.as_deref(), Some("cdn.example.com"));
     assert_eq!(resolved.url_path.as_deref(), Some("/cat.png"));
-    assert_eq!(resolved.bytes, Some(image.len() as u64));
+    assert_eq!(
+        resolved.bytes,
+        Some(u64::try_from(image.len()).unwrap_or(u64::MAX))
+    );
 }
 
 #[tokio::test]
@@ -1460,9 +1449,7 @@ async fn throttled_photo_fails_without_leaving_a_file() {
     }));
     let attachment = planned_attachment("https://cdn.example.com/cat.jpg", "cat.jpg");
     let failure =
-        match crate::attachment_send::resolve_attachment(root.path(), 0, &attachment, &fetcher)
-            .await
-        {
+        match attachment_send::resolve_attachment(root.path(), 0, &attachment, &fetcher).await {
             Ok(_) => panic!("a throttled photo must not resolve to a file"),
             Err(failure) => failure,
         };
@@ -1471,17 +1458,17 @@ async fn throttled_photo_fails_without_leaving_a_file() {
     assert_eq!(failure.category, "fetch");
     assert_eq!(failure.status, Some(429));
     assert!(!failure.reason.is_empty());
-    assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 0);
+    assert_eq!(fs::read_dir(root.path()).unwrap().count(), 0);
 }
 
 #[tokio::test]
 async fn a_video_retry_must_fit_the_media_deadline() {
     let fixture = FeatureFixture::new(&["mp4"], "exit 0").await;
     fixture.api.reject_next(FeatureReply::Disconnect).await;
-    let result = crate::delivery::send_single_media(
+    let result = send_single_media(
         &fixture.api.bot,
         ChatId(1),
-        InputFile::memory(vec![0u8; 32]),
+        InputFile::memory(vec![0_u8; 32]),
         MediaKind::Video,
         "caption",
         SendPolicy {

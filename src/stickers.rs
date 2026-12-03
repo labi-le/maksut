@@ -1,4 +1,8 @@
 use crate::prelude::*;
+use core::cmp::Reverse;
+use std::collections::hash_map::DefaultHasher;
+use std::collections::{HashSet, VecDeque};
+use std::sync::{LazyLock, Mutex};
 
 // Whimsical replies in the "я устал это искать" pack. Stickers are matched by
 // their stable file_unique_id, so reordering or extending the pack does not
@@ -194,14 +198,14 @@ fn trigger_matches(trigger: &str, word: &str) -> bool {
 /// split on non-alphanumeric characters, so `нету`, `дата` and `3000` do not
 /// match and `300$` or `300 баксов` do.
 fn contains_phrase(text: &str, phrase: &str) -> bool {
-    let text = text.to_lowercase();
-    text.match_indices(phrase).any(|(start, _)| {
+    let lower = text.to_lowercase();
+    lower.match_indices(phrase).any(|(start, _)| {
         let end = start + phrase.len();
-        let before = text
+        let before = lower
             .get(..start)
             .and_then(|head| head.chars().next_back())
             .is_none_or(|ch| !ch.is_alphanumeric());
-        let after = text
+        let after = lower
             .get(end..)
             .and_then(|tail| tail.chars().next())
             .is_none_or(|ch| !ch.is_alphanumeric());
@@ -227,7 +231,7 @@ pub(crate) fn sticker_rule(text: &str) -> Option<&'static str> {
     text.split(|ch: char| !ch.is_alphanumeric())
         .filter(|word| !word.is_empty())
         .find_map(|word| {
-            let word = word.to_lowercase();
+            let lower_word = word.to_lowercase();
             RULES
                 .iter()
                 .find(|rule| {
@@ -246,7 +250,7 @@ pub(crate) fn sticker_rule(text: &str) -> Option<&'static str> {
                         && rule
                             .words
                             .iter()
-                            .any(|trigger| trigger_matches(trigger, &word))
+                            .any(|trigger| trigger_matches(trigger, &lower_word))
                 })
                 .inspect(|r| tracing::debug!(file_unique_id = r.unique_id, "matched"))
                 .map(|rule| rule.unique_id)
@@ -298,9 +302,9 @@ pub(crate) struct StickerCatalog {
 impl StickerCatalog {
     pub(crate) fn summary(&self) -> String {
         if self.entries.is_empty() {
-            return "каталог стикеров ещё загружается; классические алиасы доступны".to_string();
+            return "каталог стикеров ещё загружается; классические алиасы доступны".to_owned();
         }
-        let mut seen = std::collections::HashSet::new();
+        let mut seen = HashSet::new();
         let mut titles: Vec<String> = Vec::new();
         for entry in &self.entries {
             if !seen.insert(entry.set_name.as_str()) {
@@ -318,11 +322,11 @@ impl StickerCatalog {
     }
 
     pub(crate) fn search(&self, query: &str, limit: usize) -> Vec<&StickerEntry> {
-        let query = query.trim().to_lowercase();
-        if query.is_empty() {
+        let normalized = query.trim().to_lowercase();
+        if normalized.is_empty() {
             return self.entries.iter().take(limit).collect();
         }
-        let words: Vec<(&str, &str)> = query
+        let words: Vec<(&str, &str)> = normalized
             .split(|ch: char| !ch.is_alphanumeric())
             .filter(|word| word.chars().count() >= 2)
             .map(|word| (word, word_stem(word)))
@@ -332,7 +336,7 @@ impl StickerCatalog {
             let title = entry.set_title.to_lowercase();
             let name = entry.set_name.to_lowercase();
             let description = entry.description.to_lowercase();
-            let mut score = 0;
+            let mut score = 0_i32;
             let mut matched = 0;
             for &(word, stem) in &words {
                 let exact_desc = description.contains(word);
@@ -341,38 +345,38 @@ impl StickerCatalog {
                 let stem_title = !exact_title && title.contains(stem);
                 let exact_name = name.contains(word);
                 if exact_desc {
-                    score += 8;
+                    score += 8_i32;
                 } else if stem_desc {
-                    score += 5;
+                    score += 5_i32;
                 }
                 if exact_title {
-                    score += 4;
+                    score += 4_i32;
                 } else if stem_title {
-                    score += 2;
+                    score += 2_i32;
                 }
                 if exact_name {
-                    score += 2;
+                    score += 2_i32;
                 }
                 if exact_desc || stem_desc || exact_title || stem_title || exact_name {
                     matched += 1;
                 }
             }
             if words.len() > 1 && matched == words.len() {
-                score += 10;
+                score += 10_i32;
             }
-            if description.contains(query.as_str()) {
-                score += 6;
+            if description.contains(normalized.as_str()) {
+                score += 6_i32;
             }
             if !entry.emoji.is_empty()
-                && (query.contains(&entry.emoji) || entry.emoji.to_lowercase() == query)
+                && (normalized.contains(&entry.emoji) || entry.emoji.to_lowercase() == normalized)
             {
-                score += 12;
+                score += 12_i32;
             }
-            if score > 0 {
+            if score > 0_i32 {
                 scored.push((score, entry));
             }
         }
-        scored.sort_by_key(|left| std::cmp::Reverse(left.0));
+        scored.sort_by_key(|left| Reverse(left.0));
         scored
             .into_iter()
             .take(limit)
@@ -400,11 +404,8 @@ impl StickerCatalog {
         if entries.is_empty() {
             return None;
         }
-        static RECENT_PICKS: std::sync::LazyLock<
-            std::sync::Mutex<std::collections::VecDeque<String>>,
-        > = std::sync::LazyLock::new(|| {
-            std::sync::Mutex::new(std::collections::VecDeque::with_capacity(24))
-        });
+        static RECENT_PICKS: LazyLock<Mutex<VecDeque<String>>> =
+            LazyLock::new(|| Mutex::new(VecDeque::with_capacity(24)));
         let mut pool: Vec<&StickerEntry> = if let Ok(recent) = RECENT_PICKS.lock() {
             entries
                 .iter()
@@ -417,10 +418,11 @@ impl StickerCatalog {
         if pool.is_empty() {
             pool = entries.to_vec();
         }
-        use std::hash::{Hash, Hasher};
-        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        use core::hash::{Hash, Hasher};
+        let mut hasher = DefaultHasher::new();
         unix_nanos().hash(&mut hasher);
-        let chosen = pool.get((hasher.finish() as usize) % pool.len())?;
+        let index = usize::try_from(hasher.finish()).unwrap_or_default();
+        let chosen = pool.get(index % pool.len())?;
         if let Ok(mut recent) = RECENT_PICKS.lock() {
             if recent.len() >= 24 {
                 recent.pop_front();
@@ -454,13 +456,13 @@ pub(crate) async fn load_sticker_catalog(bot: &Bot) -> StickerCatalog {
     names.dedup();
     let descriptions = load_descriptions();
     let mut catalog = StickerCatalog::default();
-    let mut seen = std::collections::HashSet::new();
-    let mut unavailable = 0;
+    let mut seen = HashSet::new();
+    let mut unavailable = 0_i32;
     for name in names {
         if let Ok(set) = bot.get_sticker_set(&name).await {
             catalog.sets += 1;
             for (offset, sticker) in set.stickers.into_iter().enumerate() {
-                let index = offset as u32 + 1;
+                let index = u32::try_from(offset).map_or(u32::MAX, |value| value.saturating_add(1));
                 if seen.insert(sticker.file.unique_id.0.clone()) {
                     let key = format!("{}:{index}", set.name);
                     catalog.entries.push(StickerEntry {
@@ -474,7 +476,7 @@ pub(crate) async fn load_sticker_catalog(bot: &Bot) -> StickerCatalog {
                 }
             }
         } else {
-            unavailable += 1;
+            unavailable += 1_i32;
         }
         time::sleep(Duration::from_millis(50)).await;
     }
@@ -487,7 +489,7 @@ pub(crate) async fn load_sticker_catalog(bot: &Bot) -> StickerCatalog {
     catalog
 }
 
-fn load_descriptions() -> std::collections::HashMap<String, String> {
+fn load_descriptions() -> HashMap<String, String> {
     let path = PathBuf::from(config().paths.sticker_descriptions_file.as_str());
     let text = fs::read_to_string(path).unwrap_or_else(|error| {
         tracing::warn!(kind = ?error.kind(), "sticker descriptions unreadable");

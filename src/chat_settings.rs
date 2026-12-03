@@ -1,4 +1,5 @@
 use crate::*;
+use std::sync::LazyLock;
 
 /// Bound on the in-memory per-chat router cache, and on how long one entry is
 /// trusted. The router runs on every candidate message, so a SQLite read must
@@ -39,14 +40,14 @@ impl ChatRouterSettings {
             return effective;
         };
         match RouterMode::from_name(&mode) {
-            Some(mode) => effective.mode = mode,
+            Some(parsed) => effective.mode = parsed,
             None => tracing::warn!(
                 chat_id = chat_id.0,
                 value = %mode,
                 "chat_settings router_mode ignored"
             ),
         }
-        if min_confidence.is_finite() && (0.0..=1.0).contains(&min_confidence) {
+        if min_confidence.is_finite() && (0.0_f64..=1.0_f64).contains(&min_confidence) {
             effective.min_confidence = min_confidence;
         } else {
             tracing::warn!(
@@ -65,8 +66,8 @@ struct CacheEntry {
 }
 
 fn cache() -> &'static RwLock<HashMap<i64, CacheEntry>> {
-    static CACHE: std::sync::LazyLock<RwLock<HashMap<i64, CacheEntry>>> =
-        std::sync::LazyLock::new(|| RwLock::new(HashMap::new()));
+    static CACHE: LazyLock<RwLock<HashMap<i64, CacheEntry>>> =
+        LazyLock::new(|| RwLock::new(HashMap::new()));
     &CACHE
 }
 
@@ -85,10 +86,10 @@ async fn remember(chat_id: ChatId, settings: ChatRouterSettings) {
             let oldest = entries
                 .iter()
                 .min_by_key(|(_, entry)| entry.stored_at)
-                .map(|(chat_id, _)| *chat_id);
+                .map(|(key, _)| *key);
             match oldest {
-                Some(oldest) => {
-                    entries.remove(&oldest);
+                Some(victim) => {
+                    entries.remove(&victim);
                 }
                 None => break,
             }
@@ -116,7 +117,7 @@ pub(crate) async fn router_settings(pool: &SqlitePool, chat_id: ChatId) -> ChatR
     if let Some(settings) = cached(chat_id).await {
         return settings;
     }
-    let stored = match crate::chat_router_row(pool, chat_id).await {
+    let stored = match chat_router_row(pool, chat_id).await {
         Ok(row) => row,
         Err(_) => {
             tracing::warn!(chat_id = chat_id.0, "chat settings read failed");
@@ -149,7 +150,7 @@ impl SettingsError {
     pub(crate) fn message(self) -> String {
         match self {
             Self::Refused(reason) => reason,
-            Self::Storage(reason) => reason.to_string(),
+            Self::Storage(reason) => reason.to_owned(),
         }
     }
 }
@@ -165,13 +166,13 @@ impl RouterSettingsUpdate {
     pub(crate) fn validate(self, jev_available: bool) -> Result<(), String> {
         if self.mode == Some(RouterMode::Jev) && !jev_available {
             return Err(
-                "роутер jev недоступен: нужны JEV_API_KEY и корректный router.jev_url".to_string(),
+                "роутер jev недоступен: нужны JEV_API_KEY и корректный router.jev_url".to_owned(),
             );
         }
         if let Some(min_confidence) = self.min_confidence
-            && (!min_confidence.is_finite() || !(0.0..=1.0).contains(&min_confidence))
+            && (!min_confidence.is_finite() || !(0.0_f64..=1.0_f64).contains(&min_confidence))
         {
-            return Err("router_min_confidence должен быть между 0 и 1".to_string());
+            return Err("router_min_confidence должен быть между 0 и 1".to_owned());
         }
         Ok(())
     }
@@ -185,41 +186,48 @@ pub(crate) async fn set(
     update: RouterSettingsUpdate,
 ) -> Result<ChatRouterSettings, SettingsError> {
     update
-        .validate(crate::jev_available())
+        .validate(jev_available())
         .map_err(SettingsError::Refused)?;
     if update.is_empty() {
         return Err(SettingsError::Refused(
-            "укажи router_mode или router_min_confidence".to_string(),
+            "укажи router_mode или router_min_confidence".to_owned(),
         ));
     }
     // Read the row directly: composing from `router_settings` would silently
     // turn a transient read failure into the global values and overwrite a
     // stored mode on a partial update.
-    let stored = crate::chat_router_row(pool, chat_id)
-        .await
-        .map_err(|_| SettingsError::Storage("не удалось прочитать настройки чата"))?;
+    let stored = chat_router_row(pool, chat_id).await.map_err(|error| {
+        tracing::warn!(error = %error, "chat settings read failed");
+        SettingsError::Storage("не удалось прочитать настройки чата")
+    })?;
     let current = ChatRouterSettings::compose(chat_id, stored);
     let settings = ChatRouterSettings {
         mode: update.mode.unwrap_or(current.mode),
         min_confidence: update.min_confidence.unwrap_or(current.min_confidence),
     };
-    crate::set_chat_router_row(
+    set_chat_router_row(
         pool,
         chat_id,
         settings.mode.as_str(),
         settings.min_confidence,
     )
     .await
-    .map_err(|_| SettingsError::Storage("не удалось записать настройки чата"))?;
+    .map_err(|error| {
+        tracing::warn!(error = %error, "chat settings write failed");
+        SettingsError::Storage("не удалось записать настройки чата")
+    })?;
     remember(chat_id, settings).await;
     Ok(settings)
 }
 
 /// Drops the per-chat override; the chat returns to the global section at once.
 pub(crate) async fn reset(pool: &SqlitePool, chat_id: ChatId) -> Result<bool, SettingsError> {
-    let deleted = crate::delete_chat_router_row(pool, chat_id)
+    let deleted = delete_chat_router_row(pool, chat_id)
         .await
-        .map_err(|_| SettingsError::Storage("не удалось сбросить настройки чата"))?;
+        .map_err(|error| {
+            tracing::warn!(error = %error, "chat settings reset failed");
+            SettingsError::Storage("не удалось сбросить настройки чата")
+        })?;
     invalidate(chat_id).await;
     Ok(deleted)
 }
@@ -231,9 +239,12 @@ pub(crate) struct ChatSettingsRow {
 }
 
 pub(crate) async fn list(pool: &SqlitePool) -> Result<Vec<ChatSettingsRow>, SettingsError> {
-    let rows = crate::list_chat_router_rows(pool, LIST_LIMIT)
+    let rows = list_chat_router_rows(pool, LIST_LIMIT)
         .await
-        .map_err(|_| SettingsError::Storage("не удалось прочитать настройки чатов"))?;
+        .map_err(|error| {
+            tracing::warn!(error = %error, "chat settings list failed");
+            SettingsError::Storage("не удалось прочитать настройки чатов")
+        })?;
     Ok(rows
         .into_iter()
         .map(|(chat_id, mode, min_confidence)| ChatSettingsRow {
@@ -245,16 +256,16 @@ pub(crate) async fn list(pool: &SqlitePool) -> Result<Vec<ChatSettingsRow>, Sett
 
 /// The owner-only `chat_settings` tool: read, change or reset the router
 /// override of one chat. `chat_id` defaults to the current chat.
-pub(crate) async fn run_tool(args: &Value, ctx: &crate::ToolContext<'_>) -> String {
+pub(crate) async fn run_tool(args: &Value, ctx: &ToolContext<'_>) -> String {
     if !ctx.owner {
-        return "chat_settings доступен только владельцу бота".to_string();
+        return "chat_settings доступен только владельцу бота".to_owned();
     }
     let action = args.get("action").and_then(Value::as_str).unwrap_or("");
     let chat_id = match args.get("chat_id") {
         None | Some(Value::Null) => ctx.chat_id,
         Some(value) => match value.as_i64() {
             Some(id) => ChatId(id),
-            None => return "chat_id должен быть числом".to_string(),
+            None => return "chat_id должен быть числом".to_owned(),
         },
     };
     let mode = match args.get("router_mode") {
@@ -269,20 +280,20 @@ pub(crate) async fn run_tool(args: &Value, ctx: &crate::ToolContext<'_>) -> Stri
                 );
             }
         },
-        Some(_) => return "router_mode должен быть строкой".to_string(),
+        Some(_) => return "router_mode должен быть строкой".to_owned(),
     };
     let min_confidence = match args.get("router_min_confidence") {
         None | Some(Value::Null) => None,
         Some(value) => match value.as_f64() {
             Some(number) => Some(number),
-            None => return "router_min_confidence должен быть числом".to_string(),
+            None => return "router_min_confidence должен быть числом".to_owned(),
         },
     };
     match action {
         "get" => {
-            let stored = match crate::chat_router_row(ctx.pool, chat_id).await {
+            let stored = match chat_router_row(ctx.pool, chat_id).await {
                 Ok(row) => row,
-                Err(_) => return "не удалось прочитать настройки чата".to_string(),
+                Err(_) => return "не удалось прочитать настройки чата".to_owned(),
             };
             let per_chat = stored.is_some();
             let effective = ChatRouterSettings::compose(chat_id, stored);
@@ -316,6 +327,6 @@ pub(crate) async fn run_tool(args: &Value, ctx: &crate::ToolContext<'_>) -> Stri
             Ok(false) => format!("у чата {} не было своих настроек", chat_id.0),
             Err(error) => error.message(),
         },
-        _ => "action должен быть get, set или reset".to_string(),
+        _ => "action должен быть get, set или reset".to_owned(),
     }
 }

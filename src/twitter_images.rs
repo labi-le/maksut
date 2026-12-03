@@ -1,4 +1,5 @@
 use crate::*;
+use core::fmt::{Display, Formatter, Result as FmtResult};
 
 pub(crate) fn twitter_status_id(url: &Url) -> Option<&str> {
     if image_source(url) != Some("twitter") {
@@ -32,11 +33,28 @@ pub(crate) fn twitter_status_id(url: &Url) -> Option<&str> {
 #[derive(Debug)]
 pub(crate) struct TwitterImagesError {
     pub(crate) auth: bool,
+    detail: Option<String>,
 }
 
 impl TwitterImagesError {
     pub(crate) fn new(auth: bool) -> Self {
-        Self { auth }
+        Self { auth, detail: None }
+    }
+
+    fn with_detail(auth: bool, error: impl Display) -> Self {
+        Self {
+            auth,
+            detail: Some(error.to_string()),
+        }
+    }
+}
+
+impl Display for TwitterImagesError {
+    fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult {
+        match &self.detail {
+            Some(detail) => f.write_str(detail),
+            None => f.write_str("twitter image extraction failed"),
+        }
     }
 }
 
@@ -49,7 +67,7 @@ pub(crate) async fn extract_twitter_images(
     let id = twitter_status_id(url).ok_or_else(|| TwitterImagesError::new(false))?;
     let cookie = process_cookies_async(cfg.cookies_file.as_deref(), dir)
         .await
-        .map_err(|_| TwitterImagesError::new(false))?;
+        .map_err(|error| TwitterImagesError::with_detail(false, error))?;
     let mut cmd = Command::new(&cfg.python_bin);
     cmd.arg(&cfg.twitter_helper)
         .arg(id)
@@ -61,32 +79,36 @@ pub(crate) async fn extract_twitter_images(
     }
     #[cfg(unix)]
     cmd.as_std_mut().process_group(0);
-    let child = cmd.spawn().map_err(|_| TwitterImagesError::new(false))?;
-    let mut process = DownloadProcess::new(child).map_err(|_| TwitterImagesError::new(false))?;
+    let child = cmd
+        .spawn()
+        .map_err(|error| TwitterImagesError::with_detail(false, error))?;
+    let mut process = DownloadProcess::new(child)
+        .map_err(|error| TwitterImagesError::with_detail(false, error))?;
     let mut stdout = process
         .take_stdout(config().media.max_twitter_json_bytes + 1)
-        .map_err(|_| TwitterImagesError::new(false))?;
+        .map_err(|error| TwitterImagesError::with_detail(false, error))?;
     let (bytes, status) = time::timeout(duration, async {
         let mut bytes = Vec::new();
         stdout
             .read_to_end(&mut bytes)
             .await
-            .map_err(|_| TwitterImagesError::new(false))?;
-        if bytes.len() as u64 > config().media.max_twitter_json_bytes {
+            .map_err(|error| TwitterImagesError::with_detail(false, error))?;
+        if u64::try_from(bytes.len()).unwrap_or(u64::MAX) > config().media.max_twitter_json_bytes {
             return Err(TwitterImagesError::new(false));
         }
         let status = process
             .wait()
             .await
-            .map_err(|_| TwitterImagesError::new(false))?;
+            .map_err(|error| TwitterImagesError::with_detail(false, error))?;
         Ok::<_, TwitterImagesError>((bytes, status))
     })
     .await
-    .map_err(|_| TwitterImagesError::new(false))??;
+    .map_err(|error| TwitterImagesError::with_detail(false, error))??;
     if !status.success() {
         return Err(TwitterImagesError::new(status.code() == Some(3)));
     }
-    let info: Value = serde_json::from_slice(&bytes).map_err(|_| TwitterImagesError::new(false))?;
+    let info: Value = serde_json::from_slice(&bytes)
+        .map_err(|error| TwitterImagesError::with_detail(false, error))?;
     let urls = info
         .get("photos")
         .and_then(Value::as_array)
@@ -108,7 +130,10 @@ pub(crate) async fn extract_twitter_images(
             .map(str::to_owned),
     };
     for raw in urls {
-        if let Some(image) = raw.as_str().and_then(|raw| image_cdn_url(raw, "twitter")) {
+        if let Some(image) = raw
+            .as_str()
+            .and_then(|raw_url| image_cdn_url(raw_url, "twitter"))
+        {
             if !result.images.contains(&image) {
                 result.images.push(image);
             }

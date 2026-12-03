@@ -1,6 +1,7 @@
 use crate::feature_support::*;
 use crate::test_support::*;
 use crate::*;
+use core::sync::atomic::Ordering;
 
 #[test]
 fn stderr_categories_are_specific_and_never_copy_secrets() {
@@ -85,9 +86,9 @@ async fn failed_tiktok_download_persists_sanitized_http_diagnostic_after_reopen(
     let database_url = format!("sqlite://{}", root.path().join("state.db").display());
     let (bot, calls, server) = recording_bot(true, true).await;
     let message = serde_json::from_value::<Message>(serde_json::json!({
-        "message_id": 73, "date": 1700000000,
-        "chat": {"id": 1, "type": "private"},
-        "from": {"id": 1, "is_bot": false, "first_name": "Owner"},
+        "message_id": 73_u32, "date": 1700000000_u32,
+        "chat": {"id": 1_i64, "type": "private"},
+        "from": {"id": 1_u64, "is_bot": false, "first_name": "Owner"},
         "text": "https://www.tiktok.com/@name/video/111?token=do-not-store"
     }))
     .unwrap();
@@ -142,9 +143,9 @@ async fn failure_trace_persists_ordered_auth_refresh_ack_and_second_failure() {
     cfg.cookie_refresh_url = Some(url);
     let (bot, _, server_bot) = recording_bot(true, true).await;
     let message = serde_json::from_value::<Message>(serde_json::json!({
-        "message_id": 74, "date": 1700000000,
-        "chat": {"id": 1, "type": "private"},
-        "from": {"id": 1, "is_bot": false, "first_name": "Owner"},
+        "message_id": 74_u32, "date": 1700000000_u32,
+        "chat": {"id": 1_i64, "type": "private"},
+        "from": {"id": 1_u64, "is_bot": false, "first_name": "Owner"},
         "text": "https://youtu.be/abc"
     }))
     .unwrap();
@@ -157,7 +158,7 @@ async fn failure_trace_persists_ordered_auth_refresh_ack_and_second_failure() {
     .unwrap();
     server.abort();
     server_bot.abort();
-    assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
     assert_eq!(cookie_refresh_attempts(root.path()), 2);
 
     let database = open_database(&database_url).await.unwrap();
@@ -207,7 +208,9 @@ async fn failure_trace_persists_ordered_auth_refresh_ack_and_second_failure() {
     );
     let labels: Vec<String> = events
         .iter()
-        .map(|(_, stage, detail, _)| format!("{stage} {detail}").to_ascii_lowercase())
+        .map(|(_, event_stage, event_detail, _)| {
+            format!("{event_stage} {event_detail}").to_ascii_lowercase()
+        })
         .collect();
     let request = labels
         .iter()
@@ -243,9 +246,9 @@ exit 9
     let database_url = format!("sqlite://{}", root.path().join("state.db").display());
     let (bot, _, server) = recording_bot(true, true).await;
     let message = serde_json::from_value::<Message>(serde_json::json!({
-        "message_id": 75, "date": 1700000000,
-        "chat": {"id": 1, "type": "private"},
-        "from": {"id": 1, "is_bot": false, "first_name": "Owner"},
+        "message_id": 75_u32, "date": 1700000000_u32,
+        "chat": {"id": 1_i64, "type": "private"},
+        "from": {"id": 1_u64, "is_bot": false, "first_name": "Owner"},
         "text": "https://youtu.be/abc"
     }))
     .unwrap();
@@ -275,7 +278,7 @@ exit 9
     );
     assert_eq!(
         first_events.last().unwrap(),
-        &("yt-dlp".to_string(), "HTTP 403".to_string(), Some(9))
+        &("yt-dlp".to_owned(), "HTTP 403".to_owned(), Some(9))
     );
     for (stage, detail, _) in &first_events {
         for secret in [
@@ -291,14 +294,14 @@ exit 9
     }
 
     let url = allowed_url("https://youtu.be/abc").unwrap();
-    for _ in 0..201 {
+    for _ in 0_u32..201_u32 {
         record_failure(
             &database,
             &url,
             FailureDiagnostic {
                 stage: "yt-dlp",
                 detail: "HTTP 403",
-                exit_code: Some(9),
+                exit_code: Some(9_i32),
             },
         )
         .await;

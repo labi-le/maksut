@@ -1,7 +1,12 @@
 use crate::test_support::*;
 use crate::*;
 
+use core::str;
 use std::collections::VecDeque;
+use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::Mutex;
+use tokio::task::JoinHandle;
+use url::form_urlencoded;
 
 pub(crate) const LINK: &str = "https://www.youtube.com/playlist?list=features&variant=one";
 pub(crate) const SECRET: &str = "synthetic-secret-marker";
@@ -103,9 +108,9 @@ pub(crate) struct FeatureApiState {
 pub(crate) struct FeatureApi {
     pub(crate) bot: Bot,
     pub(crate) url: Url,
-    pub(crate) requests: Arc<tokio::sync::Mutex<Vec<FeatureRequest>>>,
-    pub(crate) state: Arc<tokio::sync::Mutex<FeatureApiState>>,
-    pub(crate) server: tokio::task::JoinHandle<()>,
+    pub(crate) requests: Arc<Mutex<Vec<FeatureRequest>>>,
+    pub(crate) state: Arc<Mutex<FeatureApiState>>,
+    pub(crate) server: JoinHandle<()>,
 }
 
 impl Drop for FeatureApi {
@@ -120,7 +125,7 @@ pub(crate) fn feature_field(value: &[u8]) -> Value {
     })
 }
 
-pub(crate) async fn feature_read_request(stream: &mut tokio::net::TcpStream) -> FeatureRequest {
+pub(crate) async fn feature_read_request(stream: &mut TcpStream) -> FeatureRequest {
     let (headers, body) = read_bot_api_request(stream).await;
     let path = headers
         .split_whitespace()
@@ -151,7 +156,7 @@ pub(crate) async fn feature_read_request(stream: &mut tokio::net::TcpStream) -> 
             assert!(body[cursor..].starts_with(b"\r\n"));
             cursor += 2;
             let end = cursor + test_find(&body[cursor..], b"\r\n\r\n").unwrap();
-            let part_headers = std::str::from_utf8(&body[cursor..end]).unwrap();
+            let part_headers = str::from_utf8(&body[cursor..end]).unwrap();
             let disposition = part_headers
                 .lines()
                 .find(|line| {
@@ -167,8 +172,8 @@ pub(crate) async fn feature_read_request(stream: &mut tokio::net::TcpStream) -> 
             };
             let name = attribute("name").expect("multipart field name");
             cursor = end + 4;
-            let end = cursor + test_find(&body[cursor..], next_delimiter.as_bytes()).unwrap();
-            let value = &body[cursor..end];
+            let part_end = cursor + test_find(&body[cursor..], next_delimiter.as_bytes()).unwrap();
+            let value = &body[cursor..part_end];
             if attribute("filename").is_some() {
                 uploads.push((name.to_owned(), value.to_vec()));
                 fields[name] = Value::String(format!("attach://{name}"));
@@ -177,10 +182,10 @@ pub(crate) async fn feature_read_request(stream: &mut tokio::net::TcpStream) -> 
             } else {
                 fields[name] = feature_field(value);
             }
-            cursor = end + 2 + delimiter.len();
+            cursor = part_end + 2 + delimiter.len();
         }
     } else if content_type.starts_with("application/x-www-form-urlencoded") {
-        for (name, value) in url::form_urlencoded::parse(&body) {
+        for (name, value) in form_urlencoded::parse(&body) {
             fields[name.as_ref()] = feature_field(value.as_bytes());
         }
     } else if !body.is_empty() {
@@ -200,12 +205,12 @@ pub(crate) fn feature_message(
     file_id: &str,
 ) -> Value {
     let mut message = serde_json::json!({
-        "message_id": 100 + ordinal, "date": 1700000000,
+        "message_id": 100 + ordinal, "date": 1_700_000_000_i64,
         "chat": { "id": chat, "type": if chat < 0 { "supergroup" } else { "private" } },
     });
     let file = serde_json::json!({
-        "file_id": file_id, "file_unique_id": format!("unique-{file_id}"), "file_size": 20,
-        "width": 32, "height": 32, "duration": 1, "file_name": "delivered.bin",
+        "file_id": file_id, "file_unique_id": format!("unique-{file_id}"), "file_size": 20_i64,
+        "width": 32_i64, "height": 32_i64, "duration": 1_i64, "file_name": "delivered.bin",
         "mime_type": match kind {
             Some("video") => "video/mp4",
             Some("audio") => "audio/mpeg",
@@ -213,8 +218,8 @@ pub(crate) fn feature_message(
             _ => "image/jpeg",
         },
     });
-    if let Some(kind) = kind {
-        message[kind] = if kind == "photo" {
+    if let Some(media_kind) = kind {
+        message[media_kind] = if media_kind == "photo" {
             serde_json::json!([file])
         } else {
             file
@@ -225,12 +230,10 @@ pub(crate) fn feature_message(
 
 impl FeatureApi {
     pub(crate) async fn new() -> Self {
-        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
-            .await
-            .unwrap();
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
         let url = Url::parse(&format!("http://{}/", listener.local_addr().unwrap())).unwrap();
-        let requests = Arc::new(tokio::sync::Mutex::new(Vec::new()));
-        let state = Arc::new(tokio::sync::Mutex::new(FeatureApiState::default()));
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let state = Arc::new(Mutex::new(FeatureApiState::default()));
         let records = Arc::clone(&requests);
         let replies = Arc::clone(&state);
         let server = tokio::spawn(async move {
@@ -246,14 +249,14 @@ impl FeatureApi {
                             .and_then(|value| value.parse().ok())
                     })
                     .unwrap_or(1);
-                let mut state = replies.lock().await;
+                let mut api_state = replies.lock().await;
                 let reply = if request.is_media() {
-                    state.replies.pop_front()
+                    api_state.replies.pop_front()
                 } else {
                     None
                 };
-                let delete_fails = state.delete_fails;
-                drop(state);
+                let delete_fails = api_state.delete_fails;
+                drop(api_state);
                 let media = request.media();
                 let method = request.method.clone();
                 let file_id = request.fields["file_id"]
@@ -302,18 +305,18 @@ impl FeatureApi {
                     }
                     None if method == "deletemessage" => {
                         if delete_fails {
-                            serde_json::json!({"ok": false, "error_code": 400,
+                            serde_json::json!({"ok": false, "error_code": 400_i64,
                                 "description": "Bad Request: not enough rights to delete messages"})
                         } else {
                             serde_json::json!({"ok": true, "result": true})
                         }
                     }
                     None if method == "getfile" => {
-                        let file_id = file_id.as_str();
-                        if file_id.contains("missing") {
-                            serde_json::json!({"ok": false, "error_code": 400, "description": "Bad Request: invalid file_id"})
+                        let requested_file_id = file_id.as_str();
+                        if requested_file_id.contains("missing") {
+                            serde_json::json!({"ok": false, "error_code": 400_i64, "description": "Bad Request: invalid file_id"})
                         } else {
-                            let file_path = if file_id.contains("doc") {
+                            let file_path = if requested_file_id.contains("doc") {
                                 "photos/test.png"
                             } else {
                                 "photos/test.jpg"
@@ -321,9 +324,9 @@ impl FeatureApi {
                             serde_json::json!({
                                 "ok": true,
                                 "result": {
-                                    "file_id": file_id,
-                                    "file_unique_id": format!("unique-{file_id}"),
-                                    "file_size": 4,
+                                    "file_id": requested_file_id,
+                                    "file_unique_id": format!("unique-{requested_file_id}"),
+                                    "file_size": 4_i64,
                                     "file_path": file_path
                                 }
                             })
@@ -478,7 +481,7 @@ impl FeatureFixture {
 
     pub(crate) async fn send_text(&self, chat: i64, sender: u64, name: &str, text: &str) {
         let message = serde_json::from_value::<Message>(serde_json::json!({
-            "message_id": 73, "date": 1700000000,
+            "message_id": 73_i64, "date": 1_700_000_000_i64,
             "chat": { "id": chat, "type": if chat < 0 { "supergroup" } else { "private" } },
             "from": { "id": sender, "is_bot": false, "first_name": name,
                 "last_name": "Never use surname", "username": "never_mention_username" },

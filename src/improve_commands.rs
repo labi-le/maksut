@@ -3,8 +3,10 @@ use crate::improve_store::{
     task_path, valid_id,
 };
 use crate::prelude::*;
+use core::slice::from_ref;
 use serde_json::json;
 use std::collections::HashSet;
+use teloxide::types::{InlineKeyboardButton, InlineKeyboardMarkup};
 
 /// A gate that still needs the owner's explicit button press. The model can
 /// read these values, but only `handle_callback` may turn one into a marker.
@@ -21,9 +23,7 @@ pub(crate) struct PendingDecision {
 
 /// Pure button builder. Callback data is validated here as well as in the
 /// callback handler, so a malformed id can never produce a button.
-pub(crate) fn decision_markup(
-    decision: &PendingDecision,
-) -> Option<teloxide::types::InlineKeyboardMarkup> {
+pub(crate) fn decision_markup(decision: &PendingDecision) -> Option<InlineKeyboardMarkup> {
     if !valid_id(&decision.id) {
         return None;
     }
@@ -35,9 +35,9 @@ pub(crate) fn decision_markup(
     let (approve_label, reject_label) = match decision.gate {
         DecisionGate::Issue => ("В issue", "В помойку"),
     };
-    Some(teloxide::types::InlineKeyboardMarkup::new(vec![vec![
-        teloxide::types::InlineKeyboardButton::callback(approve_label, approve),
-        teloxide::types::InlineKeyboardButton::callback(reject_label, reject),
+    Some(InlineKeyboardMarkup::new(vec![vec![
+        InlineKeyboardButton::callback(approve_label, approve),
+        InlineKeyboardButton::callback(reject_label, reject),
     ]]))
 }
 
@@ -111,7 +111,7 @@ pub(crate) fn parse_owner_command(text: &str) -> Option<OwnerCommand> {
     {
         head = clean_word(words.next()?);
     }
-    let action = action_word(&head)?;
+    let parsed_action = action_word(&head)?;
     let mut targets: Vec<String> = words
         .map(clean_target)
         .filter(|target| !target.is_empty())
@@ -119,15 +119,15 @@ pub(crate) fn parse_owner_command(text: &str) -> Option<OwnerCommand> {
     if targets.is_empty() {
         return None;
     }
-    let action = match action {
+    let action = match parsed_action {
         OwnerAction::PrioritySet(_) => {
             let value = (targets.len() > 1)
                 .then(|| targets.last().and_then(|last| last.parse::<i64>().ok()))
                 .flatten();
             match value {
-                Some(value) => {
+                Some(priority) => {
                     targets.pop();
-                    OwnerAction::PrioritySet(value.clamp(-1000, 1000))
+                    OwnerAction::PrioritySet(priority.clamp(-1000, 1000))
                 }
                 None => OwnerAction::PrioritySet(0),
             }
@@ -136,7 +136,7 @@ pub(crate) fn parse_owner_command(text: &str) -> Option<OwnerCommand> {
         | OwnerAction::Reject
         | OwnerAction::Cancel
         | OwnerAction::PriorityTop
-        | OwnerAction::PriorityBottom => action,
+        | OwnerAction::PriorityBottom => parsed_action,
     };
     let command = OwnerCommand { action, targets };
     tracing::debug!(
@@ -160,8 +160,8 @@ pub(crate) enum TaskIdMatch {
 }
 
 pub(crate) fn id_token(token: &str) -> &str {
-    let token = token.trim().trim_start_matches('#');
-    token.trim_end_matches(['.', ',', ';', ':', '!', '?', '…', '»', '"', '\''])
+    let trimmed = token.trim().trim_start_matches('#');
+    trimmed.trim_end_matches(['.', ',', ';', ':', '!', '?', '…', '»', '"', '\''])
 }
 
 /// An exact full id wins. A numeric prefix or suffix of the displayed id is
@@ -196,22 +196,22 @@ fn resolve_in_tasks(
     token: &str,
     allowed: &dyn Fn(&Value) -> bool,
 ) -> TaskIdMatch {
-    let token = id_token(token);
-    if !valid_id(token) {
+    let trimmed = id_token(token);
+    if !valid_id(trimmed) {
         return TaskIdMatch::Missing;
     }
-    let token = token.to_lowercase();
+    let needle = trimmed.to_lowercase();
     let ids: Vec<String> = tasks
         .iter()
         .filter(|(_, _, value, _)| allowed(value))
         .map(|(_, id, _, _)| id.clone())
         .collect();
-    if let Some(id) = ids.iter().find(|id| id.as_str() == token.as_str()) {
+    if let Some(id) = ids.iter().find(|id| id.as_str() == needle.as_str()) {
         return TaskIdMatch::Found(id.clone());
     }
     let exact: Vec<String> = ids
         .iter()
-        .filter(|id| short_task_id(id) == token.as_str())
+        .filter(|id| short_task_id(id) == needle.as_str())
         .cloned()
         .collect();
     match exact.len() {
@@ -219,18 +219,18 @@ fn resolve_in_tasks(
         2.. => return TaskIdMatch::Ambiguous(exact),
         _ => {}
     }
-    let numeric = token.chars().all(|ch| ch.is_ascii_digit());
+    let numeric = needle.chars().all(|ch| ch.is_ascii_digit());
     let mut candidates: Vec<String> = ids
         .iter()
         .filter(|id| {
             let shown = short_task_id(id);
-            numeric && (shown.starts_with(token.as_str()) || shown.ends_with(token.as_str()))
+            numeric && (shown.starts_with(needle.as_str()) || shown.ends_with(needle.as_str()))
         })
         .cloned()
         .collect();
     if candidates.is_empty() {
-        let suffix = format!("-{token}");
-        let issue_suffix = format!("/issues/{token}");
+        let suffix = format!("-{needle}");
+        let issue_suffix = format!("/issues/{needle}");
         candidates = tasks
             .iter()
             .filter(|(_, _, value, _)| allowed(value))
@@ -332,10 +332,10 @@ pub(crate) fn apply_owner_command(
             Ok(reply) => format!("{}: #{}", reply, id),
             Err(reason) => format!("#{}: {}.", id, reason),
         },
-        OwnerAction::Cancel => cancel_tasks(dir, owner, std::slice::from_ref(&id)),
+        OwnerAction::Cancel => cancel_tasks(dir, owner, from_ref(&id)),
         OwnerAction::PriorityTop | OwnerAction::PriorityBottom | OwnerAction::PrioritySet(_) => {
             let priority = match command.action {
-                OwnerAction::PrioritySet(value) => value,
+                OwnerAction::PrioritySet(set_priority) => set_priority,
                 OwnerAction::PriorityTop => {
                     tasks.iter().filter_map(priority_of).max().unwrap_or(0) + 1
                 }
@@ -386,7 +386,7 @@ pub(crate) fn cancel_tasks(dir: &Path, owner: UserId, targets: &[String]) -> Str
             continue;
         };
         if queued {
-            match std::fs::remove_file(task_path(dir, &id, true)) {
+            match fs::remove_file(task_path(dir, &id, true)) {
                 Ok(()) => {
                     cancelled_ids.insert(id.clone());
                     cancelled.push(id);

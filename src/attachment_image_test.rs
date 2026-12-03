@@ -6,6 +6,7 @@ use crate::bounded_fetch::{FetchCategory, FetchError, Fetched};
 use crate::media::MediaKind;
 use crate::prelude::*;
 use crate::test_support::MockAttachmentFetcher;
+use std::process;
 
 fn jpeg() -> Vec<u8> {
     vec![
@@ -123,7 +124,7 @@ fn image_candidates_falls_back_to_two_extended_img_sources() {
 
 #[test]
 fn image_candidates_caps_the_total_at_three() {
-    let html = (0..5)
+    let html = (0_u32..5_u32)
         .map(|index| format!(r#"<meta property="og:image" content="/cat-{index}.jpg">"#))
         .collect::<String>();
     let base = Url::parse("https://example.com/page").unwrap();
@@ -183,11 +184,8 @@ fn temp_dir(label: &str) -> PathBuf {
         .duration_since(UNIX_EPOCH)
         .map(|elapsed| elapsed.as_nanos())
         .unwrap_or(0);
-    let dir = std::env::temp_dir().join(format!(
-        "maksut-attach-{label}-{}-{nanos}",
-        std::process::id()
-    ));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = env::temp_dir().join(format!("maksut-attach-{label}-{}-{nanos}", process::id()));
+    fs::create_dir_all(&dir).unwrap();
     dir
 }
 
@@ -221,7 +219,7 @@ async fn prepare_follows_og_image_from_a_html_page() {
         prepared.url_path.as_deref(),
         Some("/wikipedia/commons/3/3a/Cat03.jpg")
     );
-    assert_eq!(prepared.bytes, image.len() as u64);
+    assert_eq!(usize::try_from(prepared.bytes).ok(), Some(image.len()));
     assert_eq!(prepared.origin, AttachmentOrigin::Page);
     assert!(prepared.filename.starts_with("attach-"));
     assert!(prepared.filename.ends_with(".jpg"));
@@ -229,8 +227,8 @@ async fn prepare_follows_og_image_from_a_html_page() {
         prepared.path.file_name().unwrap(),
         prepared.filename.as_str()
     );
-    assert_eq!(std::fs::read(&prepared.path).unwrap(), image);
-    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(fs::read(&prepared.path).unwrap(), image);
+    drop(fs::remove_dir_all(&dir));
 }
 
 #[tokio::test]
@@ -251,8 +249,8 @@ async fn prepare_trusts_sniffing_over_the_content_type() {
     assert_eq!(prepared.kind, MediaKind::Photo);
     assert_eq!(prepared.origin, AttachmentOrigin::Direct);
     assert_eq!(prepared.filename.rsplit('.').next(), Some("png"));
-    assert_eq!(std::fs::read(&prepared.path).unwrap(), image);
-    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(fs::read(&prepared.path).unwrap(), image);
+    drop(fs::remove_dir_all(&dir));
 }
 
 #[tokio::test]
@@ -281,8 +279,8 @@ async fn prepare_propagates_a_429_without_its_own_retry() {
     assert_eq!(error.category(), "fetch");
     assert!(error.user_reason().contains("ограничил"));
     assert_eq!(fetcher.calls(), 1);
-    assert!(std::fs::read_dir(&dir).unwrap().next().is_none());
-    let _ = std::fs::remove_dir_all(&dir);
+    assert!(fs::read_dir(&dir).unwrap().next().is_none());
+    drop(fs::remove_dir_all(&dir));
 }
 
 #[tokio::test]
@@ -303,7 +301,7 @@ async fn prepare_reports_a_page_without_an_image() {
     assert_eq!(error.host.as_deref(), Some("example.com"));
     assert_eq!(error.path.as_deref(), Some("/page"));
     assert_eq!(error.category(), "no_candidate");
-    let _ = std::fs::remove_dir_all(&dir);
+    drop(fs::remove_dir_all(&dir));
 }
 
 #[tokio::test]
@@ -328,7 +326,7 @@ async fn prepare_reports_a_candidate_that_is_not_an_image() {
         .unwrap_err();
     assert_eq!(error.kind, AttachmentErrorKind::NotImage);
     assert_eq!(error.category(), "not_image");
-    let _ = std::fs::remove_dir_all(&dir);
+    drop(fs::remove_dir_all(&dir));
 }
 
 #[tokio::test]
@@ -336,7 +334,7 @@ async fn prepare_rejects_a_body_over_the_cap_before_writing() {
     let dir = temp_dir("cap");
     let fetcher = MockAttachmentFetcher::new();
     let mut body = jpeg();
-    body.extend_from_slice(&[0u8; 32]);
+    body.extend_from_slice(&[0_u8; 32]);
     fetcher.push(Ok(fetched(
         body,
         "image/jpeg",
@@ -349,8 +347,8 @@ async fn prepare_rejects_a_body_over_the_cap_before_writing() {
         .unwrap_err();
     assert_eq!(error.kind, AttachmentErrorKind::TooLarge);
     assert_eq!(error.category(), "too_large");
-    assert!(std::fs::read_dir(&dir).unwrap().next().is_none());
-    let _ = std::fs::remove_dir_all(&dir);
+    assert!(fs::read_dir(&dir).unwrap().next().is_none());
+    drop(fs::remove_dir_all(&dir));
 }
 
 #[tokio::test]
@@ -367,7 +365,7 @@ async fn prepare_maps_a_fetcher_too_large_error() {
         .await
         .unwrap_err();
     assert_eq!(error.kind, AttachmentErrorKind::TooLarge);
-    let _ = std::fs::remove_dir_all(&dir);
+    drop(fs::remove_dir_all(&dir));
 }
 
 #[tokio::test]
@@ -390,8 +388,8 @@ async fn prepare_refuses_an_html_page_over_the_reader_byte_cap() {
         .unwrap_err();
     assert_eq!(error.kind, AttachmentErrorKind::NoCandidate);
     assert_eq!(error.content_kind, Some("html"));
-    assert!(std::fs::read_dir(&dir).unwrap().next().is_none());
-    let _ = std::fs::remove_dir_all(&dir);
+    assert!(fs::read_dir(&dir).unwrap().next().is_none());
+    drop(fs::remove_dir_all(&dir));
 }
 
 #[test]

@@ -4,12 +4,11 @@ use crate::qdrant::{QdrantClient, point_id};
 use crate::test_support::*;
 use crate::*;
 use serde_json::json;
-use std::time::Duration;
 
 const DIM: usize = 384;
 
 fn axis(index: usize) -> Vec<f32> {
-    let mut vector = vec![0.0f32; DIM];
+    let mut vector = vec![0.0_f32; DIM];
     if let Some(slot) = vector.get_mut(index) {
         *slot = 1.0;
     }
@@ -47,11 +46,11 @@ fn client(server: &MockServer) -> QdrantClient {
 
 /// One collection create plus the seven payload indexes `ensure` sends.
 fn ready_responses() -> Vec<String> {
-    vec!["{}".to_string(); 8]
+    vec!["{}".to_owned(); 8]
 }
 
 async fn recorded(pool: &SqlitePool, chat: i64, author: i64, name: &str, text: &str) {
-    crate::memory::record_message(
+    record_message(
         pool,
         RecordMessage::new(ChatId(chat), author, name, "user", text),
     )
@@ -66,7 +65,7 @@ fn point_ids_are_stable_and_bounded() {
     assert_ne!(first, point_id("chat:intfloat/multilingual-e5-small:1:3"));
     assert_ne!(first, point_id("chat:other-model:1:2"));
     assert_ne!(first, point_id("self:память"));
-    assert!(first < 1u64 << 63);
+    assert!(first < 1_u64 << 63_i32);
 }
 
 #[tokio::test]
@@ -84,9 +83,9 @@ async fn chat_sync_embeds_messages_directly_to_qdrant_and_advances_cursor() {
         [
             ready_responses(),
             vec![
-                "{}".to_string(),
-                json!({"result": {"points": [{"id": 1, "payload": {}}]}}).to_string(),
-                "{}".to_string(),
+                "{}".to_owned(),
+                json!({"result": {"points": [{"id": 1_i32, "payload": {}}]}}).to_string(),
+                "{}".to_owned(),
             ],
         ]
         .concat(),
@@ -105,7 +104,7 @@ async fn chat_sync_embeds_messages_directly_to_qdrant_and_advances_cursor() {
         let points = upsert["points"].as_array().unwrap();
         assert_eq!(points.len(), 2);
         assert_eq!(points[0]["payload"]["kind"], "chat");
-        assert_eq!(points[0]["payload"]["chat_id"], 1);
+        assert_eq!(points[0]["payload"]["chat_id"], 1_i32);
         assert_eq!(points[0]["payload"]["text"], "котики любят рыбу");
     }
     let cursor: String =
@@ -125,7 +124,7 @@ async fn chat_sync_embeds_messages_directly_to_qdrant_and_advances_cursor() {
         let upsert = body_of(&requests[10]);
         let points = upsert["points"].as_array().unwrap();
         assert_eq!(points.len(), 1);
-        assert_eq!(points[0]["payload"]["message_id"], 3);
+        assert_eq!(points[0]["payload"]["message_id"], 3_i32);
     }
     embed.task.abort();
     qdrant.task.abort();
@@ -147,13 +146,13 @@ async fn chat_search_answers_from_qdrant_when_indexed() {
             vec![
                 json!({
                     "result": {"points": [{
-                        "id": 1,
-                        "score": 0.9,
+                        "id": 1_i32,
+                        "score": 0.9_f64,
                         "payload": {
                             "message_id": message_id,
-                            "author_id": 10,
+                            "author_id": 10_i32,
                             "author_name": "аня",
-                            "created_at": 1_700_000_000,
+                            "created_at": 1_700_000_000_i32,
                             "text": "котики любят рыбу",
                         },
                     }]},
@@ -181,7 +180,7 @@ async fn chat_search_answers_from_qdrant_when_indexed() {
     ));
     assert!(
         must.iter()
-            .any(|clause| clause["key"] == "chat_id" && clause["match"]["value"] == 1)
+            .any(|clause| clause["key"] == "chat_id" && clause["match"]["value"] == 1_i32)
     );
     assert!(must.iter().any(|clause| clause["key"] == "model"));
     embed.task.abort();
@@ -216,9 +215,9 @@ async fn self_fact_upsert_and_delete_hit_the_same_point() {
     let embed = mock_server(vec![embeddings_body(&[axis(0)])]).await;
     let chat = chat_config(&embed.url);
     let qdrant =
-        mock_server([ready_responses(), vec!["{}".to_string(), "{}".to_string()]].concat()).await;
+        mock_server([ready_responses(), vec!["{}".to_owned(), "{}".to_owned()]].concat()).await;
     let client = client(&qdrant);
-    crate::qdrant_index::index_self_fact(
+    qdrant_index::index_self_fact(
         &chat,
         &client,
         "память",
@@ -227,7 +226,7 @@ async fn self_fact_upsert_and_delete_hit_the_same_point() {
     )
     .await
     .unwrap();
-    crate::qdrant_index::delete_self_points(&client, &["память".to_string()])
+    qdrant_index::delete_self_points(&client, &["память".to_owned()])
         .await
         .unwrap();
 
@@ -252,12 +251,12 @@ async fn self_fact_upsert_and_delete_hit_the_same_point() {
 async fn self_sync_embeds_only_missing_facts_and_drops_stale_points() {
     let (_dir, pool) = test_pool().await;
     let base = tempfile::tempdir().unwrap();
-    std::fs::create_dir_all(base.path().join("src")).unwrap();
-    std::fs::write(base.path().join("src/memory.rs"), "// memory\n").unwrap();
+    fs::create_dir_all(base.path().join("src")).unwrap();
+    fs::write(base.path().join("src/memory.rs"), "// memory\n").unwrap();
     let offline = offline_chat();
     for (topic, fact) in [("память", "хранит summary"), ("поиск", "идёт через qdrant")]
     {
-        crate::code_inspect::record_self_fact(
+        code_inspect::record_self_fact(
             &offline,
             &pool,
             base.path(),
@@ -290,8 +289,8 @@ async fn self_sync_embeds_only_missing_facts_and_drops_stale_points() {
                     {"id": stale_id, "payload": {"topic": "удалено"}},
                 ]}})
                 .to_string(),
-                "{}".to_string(),
-                "{}".to_string(),
+                "{}".to_owned(),
+                "{}".to_owned(),
             ],
         ]
         .concat(),
@@ -299,7 +298,7 @@ async fn self_sync_embeds_only_missing_facts_and_drops_stale_points() {
     .await;
     let embed = mock_server(vec![embeddings_body(&[axis(0)])]).await;
     let chat = chat_config(&embed.url);
-    let synced = crate::qdrant_index::sync_self_points(&chat, &pool, &client(&qdrant))
+    let synced = qdrant_index::sync_self_points(&chat, &pool, &client(&qdrant))
         .await
         .unwrap();
     assert_eq!(synced, 1);
@@ -325,13 +324,13 @@ async fn self_sync_embeds_only_missing_facts_and_drops_stale_points() {
 async fn self_memory_keeps_owner_directives_while_ranking_facts() {
     let (_dir, pool) = test_pool().await;
     let base = tempfile::tempdir().unwrap();
-    std::fs::create_dir_all(base.path().join("src")).unwrap();
-    std::fs::write(base.path().join("src/memory.rs"), "// memory\n").unwrap();
+    fs::create_dir_all(base.path().join("src")).unwrap();
+    fs::write(base.path().join("src/memory.rs"), "// memory\n").unwrap();
     let offline = offline_chat();
-    crate::code_inspect::record_self_fact(&offline, &pool, base.path(), "даня", "материть", "")
+    code_inspect::record_self_fact(&offline, &pool, base.path(), "даня", "материть", "")
         .await
         .unwrap();
-    crate::code_inspect::record_self_fact(
+    code_inspect::record_self_fact(
         &offline,
         &pool,
         base.path(),
@@ -343,8 +342,8 @@ async fn self_memory_keeps_owner_directives_while_ranking_facts() {
     .unwrap();
     // More facts than `memory.self_fact_limit` (default 10), so the ranked path
     // runs instead of the full-injection shortcut.
-    for index in 0..11 {
-        crate::code_inspect::record_self_fact(
+    for index in 0_i32..11_i32 {
+        code_inspect::record_self_fact(
             &offline,
             &pool,
             base.path(),
@@ -362,7 +361,7 @@ async fn self_memory_keeps_owner_directives_while_ranking_facts() {
             vec![json!({
                 "result": {"points": [{
                     "id": point_id("self:память"),
-                    "score": 0.8,
+                    "score": 0.8_f64,
                     "payload": {
                         "topic": "память",
                         "fact": "хранит summary",
@@ -377,7 +376,7 @@ async fn self_memory_keeps_owner_directives_while_ranking_facts() {
     .await;
     let embed = mock_server(vec![embeddings_body(&[axis(0)])]).await;
     let chat = chat_config(&embed.url);
-    let memory = crate::self_memory::load_self_memory_with(
+    let memory = self_memory::load_self_memory_with(
         &chat,
         &pool,
         "что там с памятью",
@@ -399,8 +398,8 @@ async fn self_memory_eviction_keeps_memory_max_rows() {
     let (_dir, pool) = test_pool().await;
     let offline = offline_chat();
     let base = tempfile::tempdir().unwrap();
-    for index in 0..51 {
-        crate::code_inspect::record_self_fact(
+    for index in 0_i32..51_i32 {
+        code_inspect::record_self_fact(
             &offline,
             &pool,
             base.path(),
@@ -422,11 +421,11 @@ async fn self_memory_eviction_keeps_memory_max_rows() {
 async fn self_sync_refreshes_changed_fact_payload() {
     let (_dir, pool) = test_pool().await;
     let base = tempfile::tempdir().unwrap();
-    std::fs::create_dir_all(base.path().join("src")).unwrap();
-    std::fs::write(base.path().join("src/memory.rs"), "// memory\n").unwrap();
+    fs::create_dir_all(base.path().join("src")).unwrap();
+    fs::write(base.path().join("src/memory.rs"), "// memory\n").unwrap();
     let source = "https://github.com/labi-le/maksut/blob/main/src/memory.rs#L1";
     let offline = offline_chat();
-    crate::code_inspect::record_self_fact(
+    code_inspect::record_self_fact(
         &offline,
         &pool,
         base.path(),
@@ -451,7 +450,7 @@ async fn self_sync_refreshes_changed_fact_payload() {
                     },
                 }]}})
                 .to_string(),
-                "{}".to_string(),
+                "{}".to_owned(),
             ],
         ]
         .concat(),
@@ -459,7 +458,7 @@ async fn self_sync_refreshes_changed_fact_payload() {
     .await;
     let embed = mock_server(vec![embeddings_body(&[axis(0)])]).await;
     let chat = chat_config(&embed.url);
-    let synced = crate::qdrant_index::sync_self_points(&chat, &pool, &client(&qdrant))
+    let synced = qdrant_index::sync_self_points(&chat, &pool, &client(&qdrant))
         .await
         .unwrap();
     assert_eq!(synced, 1);
@@ -475,7 +474,7 @@ async fn self_sync_refreshes_changed_fact_payload() {
 async fn chat_search_rejects_stale_author_payload() {
     let (_dir, pool) = test_pool().await;
     recorded(&pool, 1, 10, "аня", "котики любят рыбу").await;
-    crate::memory::record_message(
+    record_message(
         &pool,
         RecordMessage::new(ChatId(1), 99, "бот", "assistant", "бот ответил про котиков"),
     )
@@ -495,24 +494,24 @@ async fn chat_search_rejects_stale_author_payload() {
                 json!({
                     "result": {"points": [
                         {
-                            "id": 1,
-                            "score": 0.9,
+                            "id": 1_i32,
+                            "score": 0.9_f64,
                             "payload": {
                                 "message_id": user_id,
-                                "author_id": 10,
+                                "author_id": 10_i32,
                                 "author_name": "аня",
-                                "created_at": 1_700_000_000,
+                                "created_at": 1_700_000_000_i32,
                                 "text": "котики любят рыбу",
                             },
                         },
                         {
-                            "id": 2,
-                            "score": 0.8,
+                            "id": 2_i32,
+                            "score": 0.8_f64,
                             "payload": {
                                 "message_id": assistant_id,
-                                "author_id": 10,
+                                "author_id": 10_i32,
                                 "author_name": "бот",
-                                "created_at": 1_700_000_001,
+                                "created_at": 1_700_000_001_i32,
                                 "text": "бот ответил про котиков",
                             },
                         },
@@ -524,7 +523,7 @@ async fn chat_search_rejects_stale_author_payload() {
         .concat(),
     )
     .await;
-    let request = parse_search_request(&json!({"query": "котики", "author_id": 10})).unwrap();
+    let request = parse_search_request(&json!({"query": "котики", "author_id": 10_i32})).unwrap();
     let output = search_with(&chat, &pool, ChatId(1), 0, &request, Some(&client(&qdrant)))
         .await
         .unwrap();
@@ -575,12 +574,13 @@ async fn ensure_recreates_collection_when_existing_dimension_differs() {
         [
             vec![
                 json!({"status": {"error": "Wrong input: Collection already exists!"}}).to_string(),
-                json!({"result": {"config": {"params": {"vectors": {"size": 1536}}}}}).to_string(),
-                "{}".to_string(),
-                "{}".to_string(),
+                json!({"result": {"config": {"params": {"vectors": {"size": 1536_i32}}}}})
+                    .to_string(),
+                "{}".to_owned(),
+                "{}".to_owned(),
             ],
-            vec!["{}".to_string(); 7],
-            vec!["{}".to_string()],
+            vec!["{}".to_owned(); 7],
+            vec!["{}".to_owned()],
         ]
         .concat(),
     )
@@ -613,7 +613,7 @@ async fn sync_resets_cursor_when_qdrant_collection_is_empty() {
             ready_responses(),
             vec![
                 json!({"result": {"points": []}}).to_string(),
-                "{}".to_string(),
+                "{}".to_owned(),
             ],
         ]
         .concat(),
@@ -640,7 +640,7 @@ async fn sync_resets_cursor_when_qdrant_collection_is_empty() {
 async fn chat_search_qdrant_expands_user_hit_with_adjacent_assistant_reply() {
     let (_dir, pool) = test_pool().await;
     recorded(&pool, 1, 10, "денис", "какой я пылесос выбрал").await;
-    crate::memory::record_message(
+    record_message(
         &pool,
         RecordMessage::new(
             ChatId(1),
@@ -670,11 +670,11 @@ async fn chat_search_qdrant_expands_user_hit_with_adjacent_assistant_reply() {
             vec![
                 json!({
                     "result": {"points": [{
-                        "id": 1,
-                        "score": 0.88,
+                        "id": 1_i32,
+                        "score": 0.88_f64,
                         "payload": {
                             "message_id": user_msg_id,
-                            "author_id": 10,
+                            "author_id": 10_i32,
                             "author_name": "денис",
                             "created_at": created_at,
                             "text": "какой я пылесос выбрал",
@@ -712,11 +712,11 @@ async fn chat_search_qdrant_expands_user_hit_with_adjacent_assistant_reply() {
 #[tokio::test]
 async fn media_points_sync_to_qdrant_and_surface_in_chat_search() {
     let (_dir, pool) = test_pool().await;
-    crate::memory::record_message(
+    record_message(
         &pool,
         RecordMessage::new(ChatId(1), 10, "аня", "user", "[вложение]")
-            .with_message_id(Some(501))
-            .with_flags(crate::memory::FLAG_JUNK),
+            .with_message_id(Some(501_i32))
+            .with_flags(FLAG_JUNK),
     )
     .await
     .unwrap();
@@ -725,9 +725,9 @@ async fn media_points_sync_to_qdrant_and_surface_in_chat_search() {
         .await
         .unwrap();
     let key = "ab".repeat(32);
-    crate::media_store::insert_blob(
+    media_store::insert_blob(
         &pool,
-        &crate::media_store::BlobRecord {
+        &media_store::BlobRecord {
             sha256: &key,
             kind: "photo",
             bytes: 512,
@@ -736,7 +736,7 @@ async fn media_points_sync_to_qdrant_and_surface_in_chat_search() {
     )
     .await
     .unwrap();
-    crate::media_store::set_blob_description(
+    media_store::set_blob_description(
         &pool,
         &key,
         "мем с котом в шапке и надписью про прод",
@@ -744,9 +744,9 @@ async fn media_points_sync_to_qdrant_and_surface_in_chat_search() {
     )
     .await
     .unwrap();
-    crate::media_store::insert_binding(
+    media_store::insert_binding(
         &pool,
-        &crate::media_store::MediaBinding {
+        &media_store::MediaBinding {
             chat_id: 1,
             message_id: 501,
             kind: "photo",
@@ -769,18 +769,18 @@ async fn media_points_sync_to_qdrant_and_surface_in_chat_search() {
         [
             ready_responses(),
             vec![
-                "{}".to_string(),
+                "{}".to_owned(),
                 json!({
                     "result": {"points": [{
-                        "id": 1,
-                        "score": 0.92,
+                        "id": 1_i32,
+                        "score": 0.92_f64,
                         "payload": {
                             "kind": "media",
                             "message_id": internal_id,
-                            "telegram_message_id": 501,
-                            "author_id": 10,
+                            "telegram_message_id": 501_i32,
+                            "author_id": 10_i32,
                             "author_name": "аня",
-                            "created_at": 1_700_000_000,
+                            "created_at": 1_700_000_000_i32,
                             "media_kind": "photo",
                             "storage_key": key,
                             "text": "[photo: мем с котом в шапке и надписью про прод]",
@@ -794,7 +794,7 @@ async fn media_points_sync_to_qdrant_and_surface_in_chat_search() {
     )
     .await;
     let qclient = client(&qdrant);
-    let synced = crate::media_describe::sync_media_points(&chat, &pool, &qclient)
+    let synced = media_describe::sync_media_points(&chat, &pool, &qclient)
         .await
         .unwrap();
     assert_eq!(synced, 1);
@@ -806,7 +806,7 @@ async fn media_points_sync_to_qdrant_and_surface_in_chat_search() {
     let value: Value = serde_json::from_str(&output).unwrap();
     let hit = &value["results"][0];
     assert_eq!(hit["message_id"], internal_id);
-    assert_eq!(hit["telegram_message_id"], 501);
+    assert_eq!(hit["telegram_message_id"], 501_i32);
     assert_eq!(hit["media_kind"], "photo");
     assert_eq!(hit["storage_key"], key);
     assert_eq!(

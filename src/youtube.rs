@@ -9,7 +9,7 @@ pub(crate) fn youtube_duration_filter() -> String {
 pub(crate) fn duration_filter(limit: Option<u64>) -> String {
     match limit {
         Some(seconds) => format!("!is_live & duration <= {seconds}"),
-        None => "!is_live".to_string(),
+        None => "!is_live".to_owned(),
     }
 }
 
@@ -25,9 +25,10 @@ pub(crate) fn reject_reason(info: &Value, duration_limit: Option<u64>) -> Option
         return Some("Video filtered");
     }
     if duration_limit.is_some_and(|limit| {
+        let limit_secs = Value::from(limit).as_f64().unwrap_or(f64::INFINITY);
         info.get("duration")
             .and_then(Value::as_f64)
-            .is_some_and(|duration| duration.is_finite() && duration > limit as f64)
+            .is_some_and(|duration| duration.is_finite() && duration > limit_secs)
     }) {
         return Some("Video filtered");
     }
@@ -80,7 +81,7 @@ pub(crate) fn choose_youtube_mp4(info: &Value, max_bytes: u64) -> Option<String>
         || info
             .get("duration")
             .and_then(Value::as_f64)
-            .is_none_or(|duration| !duration.is_finite() || duration <= 0.0)
+            .is_none_or(|duration| !duration.is_finite() || duration <= 0.0_f64)
     {
         return None;
     }
@@ -125,8 +126,8 @@ pub(crate) fn choose_youtube_mp4(info: &Value, max_bytes: u64) -> Option<String>
         let fps = video
             .get("fps")
             .and_then(Value::as_f64)
-            .filter(|fps| fps.is_finite() && *fps > 0.0)
-            .unwrap_or(0.0);
+            .filter(|fps| fps.is_finite() && *fps > 0.0_f64)
+            .unwrap_or(0.0_f64);
         let mut consider = |audio_index: Option<usize>, audio_size: u64, abr: f64| {
             if !fits(video_size, audio_size) {
                 return;
@@ -144,7 +145,7 @@ pub(crate) fn choose_youtube_mp4(info: &Value, max_bytes: u64) -> Option<String>
             consider(
                 None,
                 0,
-                video.get("abr").and_then(Value::as_f64).unwrap_or(0.0),
+                video.get("abr").and_then(Value::as_f64).unwrap_or(0.0_f64),
             );
         } else if video.get("acodec").and_then(Value::as_str) == Some("none") {
             for (audio_index, audio) in formats.iter().enumerate() {
@@ -162,7 +163,7 @@ pub(crate) fn choose_youtube_mp4(info: &Value, max_bytes: u64) -> Option<String>
                     consider(
                         Some(audio_index),
                         audio_size,
-                        audio.get("abr").and_then(Value::as_f64).unwrap_or(0.0),
+                        audio.get("abr").and_then(Value::as_f64).unwrap_or(0.0_f64),
                     );
                 }
             }
@@ -172,7 +173,7 @@ pub(crate) fn choose_youtube_mp4(info: &Value, max_bytes: u64) -> Option<String>
     let video = youtube_format_id(formats.get(video_index)?)?;
     Some(match audio_index {
         Some(index) => format!("{video}+{}", youtube_format_id(formats.get(index)?)?),
-        None => video.to_string(),
+        None => video.to_owned(),
     })
 }
 
@@ -221,7 +222,7 @@ pub(crate) async fn probe_youtube_mp4(
     let Some((bytes, status)) = time::timeout_at(probe_deadline, async {
         let mut bytes = Vec::new();
         stdout.read_to_end(&mut bytes).await.ok()?;
-        if bytes.len() as u64 > config().media.max_metadata_bytes {
+        if u64::try_from(bytes.len()).unwrap_or(u64::MAX) > config().media.max_metadata_bytes {
             return None;
         }
         Some((bytes, process.wait().await.ok()?))

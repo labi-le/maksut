@@ -1,15 +1,16 @@
+pub(crate) use core::net::{IpAddr, SocketAddr};
+pub(crate) use core::str::FromStr;
+pub(crate) use core::time::Duration;
 #[cfg(unix)]
 pub(crate) use std::os::unix::process::CommandExt;
 pub(crate) use std::{
     collections::HashMap,
     env, fs,
     io::{BufRead, BufReader, Read, Write},
-    net::{IpAddr, SocketAddr},
     path::{Path, PathBuf},
     process::Stdio,
-    str::FromStr,
     sync::Arc,
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::{SystemTime, UNIX_EPOCH},
 };
 
 pub(crate) use crate::config::config;

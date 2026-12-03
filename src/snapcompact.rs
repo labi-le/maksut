@@ -2,11 +2,13 @@
 //! chat history into 1-bit PNG frames (`font_8x13.bdf`) with `text_head`/`text_tail`.
 
 use crate::chat_media::base64_encode;
+use crate::chat_text::{is_bidi_or_control, strip_url_schemes};
 use crate::config::config;
 use crate::elapsed_ms;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::sync::LazyLock;
+use tokio::time::Instant;
 
 const CELL_W: usize = 8;
 const CELL_H: usize = 16;
@@ -55,19 +57,22 @@ pub(crate) struct SnapArchive {
 
 fn parse_bdf(source: &str) -> BdfFont {
     let mut glyphs = HashMap::new();
-    let mut ascent = 11i32;
-    let mut enc = -1i64;
-    let mut bbx = [0i32; 4];
+    let mut ascent = 11_i32;
+    let mut enc = -1_i64;
+    let mut bbx = [0_i32; 4];
     let mut lines = source.lines();
     while let Some(line) = lines.next() {
         if let Some(rest) = line.strip_prefix("FONT_ASCENT") {
-            ascent = rest.trim().parse().unwrap_or(11);
+            ascent = rest.trim().parse().unwrap_or(11_i32);
         } else if let Some(rest) = line.strip_prefix("ENCODING") {
             enc = rest.trim().parse().unwrap_or(-1);
         } else if let Some(rest) = line.strip_prefix("BBX") {
             let mut parts = rest.split_ascii_whitespace();
             for slot in &mut bbx {
-                *slot = parts.next().and_then(|part| part.parse().ok()).unwrap_or(0);
+                *slot = parts
+                    .next()
+                    .and_then(|part| part.parse().ok())
+                    .unwrap_or(0_i32);
             }
         } else if line.starts_with("BITMAP") {
             let mut rows = Vec::new();
@@ -77,11 +82,11 @@ fn parse_bdf(source: &str) -> BdfFont {
                 }
                 rows.push(u8::from_str_radix(row.trim(), 16).unwrap_or(0));
             }
-            if enc >= 0 {
+            if let Ok(codepoint) = u32::try_from(enc) {
                 glyphs.insert(
-                    enc as u32,
+                    codepoint,
                     Glyph {
-                        w: bbx[0].clamp(0, 8) as u8,
+                        w: u8::try_from(bbx[0].clamp(0_i32, 8_i32)).unwrap_or_default(),
                         h: bbx[1],
                         xoff: bbx[2],
                         yoff: bbx[3],
@@ -99,7 +104,7 @@ fn parse_bdf(source: &str) -> BdfFont {
 /// and bidi/control characters, and folds unsupported symbols to ASCII/Cyrillic
 /// glyphs present in `font_8x13.bdf`.
 pub(crate) fn normalize_snap_text(raw: &str) -> String {
-    let cleaned = crate::chat_text::strip_url_schemes(raw);
+    let cleaned = strip_url_schemes(raw);
     let mut out = String::with_capacity(cleaned.len());
     let mut pending_space = false;
     let mut pending_newline = false;
@@ -107,7 +112,7 @@ pub(crate) fn normalize_snap_text(raw: &str) -> String {
         if matches!(ch, '\n' | '\r' | NEWLINE_GLYPH) {
             pending_newline |= !out.is_empty();
             pending_space = false;
-        } else if ch.is_whitespace() || crate::chat_text::is_bidi_or_control(ch) {
+        } else if ch.is_whitespace() || is_bidi_or_control(ch) {
             pending_space |= !out.is_empty();
         } else {
             if pending_newline {
@@ -118,7 +123,7 @@ pub(crate) fn normalize_snap_text(raw: &str) -> String {
             (pending_newline, pending_space) = (false, false);
             match fold_char(ch) {
                 Some(folded) => out.push_str(folded),
-                None if FONT_8X13.glyphs.contains_key(&(ch as u32)) => out.push(ch),
+                None if FONT_8X13.glyphs.contains_key(&u32::from(ch)) => out.push(ch),
                 None => out.push('?'),
             }
         }
@@ -156,7 +161,7 @@ pub(crate) fn render_snap_frame(page: &str) -> SnapFrame {
     let used_rows = count.div_ceil(GRID_COLS).clamp(1, GRID_ROWS);
     let width = FRAME_SIZE;
     let height = used_rows * CELL_H;
-    let mut pixels = vec![0u8; width * height];
+    let mut pixels = vec![0_u8; width * height];
     let font = &*FONT_8X13;
     for (idx, ch) in chars.iter().copied().enumerate() {
         let (x0, y0) = ((idx % GRID_COLS) * CELL_W, (idx / GRID_COLS) * CELL_H);
@@ -170,23 +175,32 @@ pub(crate) fn render_snap_frame(page: &str) -> SnapFrame {
         }
         let Some(g) = font
             .glyphs
-            .get(&(ch as u32))
+            .get(&u32::from(ch))
             .or_else(|| font.glyphs.get(&u32::from(b'?')))
         else {
             continue;
         };
-        let (left, top) = (x0 as i32 + g.xoff, y0 as i32 + font.ascent - g.h - g.yoff);
+        let x0_i32 = i32::try_from(x0).unwrap_or_default();
+        let y0_i32 = i32::try_from(y0).unwrap_or_default();
+        let height_i32 = i32::try_from(height).unwrap_or_default();
+        let (left, top) = (x0_i32 + g.xoff, y0_i32 + font.ascent - g.h - g.yoff);
         for (r, &bits) in g.rows.iter().enumerate().filter(|&(_, &b)| b != 0) {
-            let y = top + r as i32;
-            if y < 0 || y >= height as i32 {
+            let y = top + i32::try_from(r).unwrap_or_default();
+            if y < 0_i32 || y >= height_i32 {
                 continue;
             }
-            for b in (0..g.w).filter(|&b| bits & (0x80u8 >> b) != 0) {
+            for b in (0..g.w).filter(|&b| bits & (0x80_u8 >> b) != 0) {
                 let x = left + i32::from(b);
-                if let Some(s) = (x >= 0 && (x as usize) < width)
-                    .then(|| pixels.get_mut(y as usize * width + x as usize))
-                    .flatten()
-                {
+                if x < 0_i32 {
+                    continue;
+                }
+                let (Ok(x_index), Ok(y_index)) = (usize::try_from(x), usize::try_from(y)) else {
+                    continue;
+                };
+                if x_index >= width {
+                    continue;
+                }
+                if let Some(s) = pixels.get_mut(y_index * width + x_index) {
                     *s = 1;
                 }
             }
@@ -207,7 +221,7 @@ fn encode_1bit_png(pixels: &[u8], width: usize, height: usize) -> Vec<u8> {
         raw.push(0); // filter type 0 (None)
         let row = pixels.get(y * width..(y + 1) * width).unwrap_or(&[]);
         for chunk in row.chunks(8) {
-            let mut byte = 0u8;
+            let mut byte = 0_u8;
             for (bit, &px) in chunk.iter().enumerate() {
                 if px != 0 {
                     byte |= 1 << (7 - bit);
@@ -219,9 +233,9 @@ fn encode_1bit_png(pixels: &[u8], width: usize, height: usize) -> Vec<u8> {
     let compressed = zlib_compress(&raw);
     let mut png = Vec::with_capacity(64 + compressed.len());
     png.extend_from_slice(&[137, 80, 78, 71, 13, 10, 26, 10]);
-    let mut ihdr = [0u8; 13];
-    ihdr[0..4].copy_from_slice(&(width as u32).to_be_bytes());
-    ihdr[4..8].copy_from_slice(&(height as u32).to_be_bytes());
+    let mut ihdr = [0_u8; 13];
+    ihdr[0..4].copy_from_slice(&u32::try_from(width).unwrap_or_default().to_be_bytes());
+    ihdr[4..8].copy_from_slice(&u32::try_from(height).unwrap_or_default().to_be_bytes());
     ihdr[8] = 1; // 1-bit depth
     ihdr[9] = 3; // indexed-color
     write_png_chunk(&mut png, b"IHDR", &ihdr);
@@ -233,14 +247,19 @@ fn encode_1bit_png(pixels: &[u8], width: usize, height: usize) -> Vec<u8> {
 }
 
 fn write_png_chunk(out: &mut Vec<u8>, tag: &[u8; 4], data: &[u8]) {
-    out.extend_from_slice(&(data.len() as u32).to_be_bytes());
+    out.extend_from_slice(&u32::try_from(data.len()).unwrap_or_default().to_be_bytes());
     out.extend_from_slice(tag);
     out.extend_from_slice(data);
-    let mut crc = 0xFFFF_FFFFu32;
+    let mut crc = 0xFFFF_FFFF_u32;
     for &b in tag.iter().chain(data.iter()) {
         crc ^= u32::from(b);
-        for _ in 0..8 {
-            crc = (crc >> 1) ^ if crc & 1 != 0 { 0xEDB8_8320 } else { 0 };
+        for _ in 0_i32..8_i32 {
+            crc = (crc >> 1_i32)
+                ^ if crc & 1_u32 != 0 {
+                    0xEDB8_8320_u32
+                } else {
+                    0_u32
+                };
         }
     }
     out.extend_from_slice(&(!crc).to_be_bytes());
@@ -260,7 +279,7 @@ fn zlib_compress(data: &[u8]) -> Vec<u8> {
     while i < data.len() {
         let byte = data.get(i).copied().unwrap_or(0);
         let max_run = (data.len() - i).min(258);
-        let mut run = 1usize;
+        let mut run = 1_usize;
         while run < max_run && data.get(i + run).copied() == Some(byte) {
             run += 1;
         }
@@ -295,11 +314,11 @@ impl<'a> BitWriter<'a> {
     }
 
     fn write_bits(&mut self, value: u32, count: u8) {
-        self.1 |= (value & ((1u32 << count) - 1)) << self.2;
+        self.1 |= (value & ((1_u32 << count) - 1)) << self.2;
         self.2 += count;
         while self.2 >= 8 {
-            self.0.push(self.1 as u8);
-            self.1 >>= 8;
+            self.0.push(self.1.to_le_bytes()[0]);
+            self.1 >>= 8_u32;
             self.2 -= 8;
         }
     }
@@ -324,14 +343,15 @@ impl<'a> BitWriter<'a> {
 
     fn write_fixed_length_dist1(&mut self, len: usize) {
         let (base, sym, extra) = match len {
-            258 => (258, 285u16, 0u8),
-            3..=10 => (len, 254 + len as u16, 0),
+            258 => (258, 285_u16, 0_u8),
+            3..=10 => (len, 254_u16 + u16::try_from(len).unwrap_or_default(), 0),
             _ => {
                 let (l, extra) = (
                     len - 3,
-                    (usize::BITS - 1 - (len - 3).leading_zeros()) as u8 - 2,
+                    u8::try_from(usize::BITS - 1 - (len - 3).leading_zeros() - 2)
+                        .unwrap_or_default(),
                 );
-                let g = ((l >> extra) & 3) as u16;
+                let g = u16::try_from((l >> extra) & 3).unwrap_or_default();
                 (
                     3 + ((4 + usize::from(g)) << extra),
                     265 + u16::from(extra - 1) * 4 + g,
@@ -345,14 +365,14 @@ impl<'a> BitWriter<'a> {
             self.write_huffman(0xC0 + (sym - 280), 8);
         }
         if extra > 0 {
-            self.write_bits((len - base) as u32, extra);
+            self.write_bits(u32::try_from(len - base).unwrap_or_default(), extra);
         }
         self.write_huffman(0, 5);
     }
 
     fn flush(&mut self) {
         if self.2 > 0 {
-            self.0.push(self.1 as u8);
+            self.0.push(self.1.to_le_bytes()[0]);
             self.1 = 0;
             self.2 = 0;
         }
@@ -360,8 +380,8 @@ impl<'a> BitWriter<'a> {
 }
 
 fn adler32(data: &[u8]) -> u32 {
-    let mut a = 1u32;
-    let mut b = 0u32;
+    let mut a = 1_u32;
+    let mut b = 0_u32;
     for &byte in data {
         a = (a + u32::from(byte)) % 65_521;
         b = (b + a) % 65_521;
@@ -396,7 +416,7 @@ pub(crate) fn parse_stored_archive(raw: &str) -> Option<SnapArchive> {
 /// newly compacted transcript lines (`new_log`), laying out `text_head`,
 /// middle PNG `frames`, and `text_tail`.
 pub(crate) fn build_snap_archive(previous: Option<&SnapArchive>, new_log: &str) -> SnapArchive {
-    let started = tokio::time::Instant::now();
+    let started = Instant::now();
     tracing::info!(messages = new_log.lines().count(), "snapcompact start");
     let archive = build_snap_archive_inner(previous, new_log);
     let frames = archive.frames.len();
@@ -425,8 +445,8 @@ fn build_snap_archive_inner(previous: Option<&SnapArchive>, new_log: &str) -> Sn
         let rest: String = chars.get(tail_start..).unwrap_or(&[]).iter().collect();
         combined = format!("{head}{rest}");
     }
-    let chars: Vec<char> = combined.chars().collect();
-    let total = chars.len();
+    let archive_chars: Vec<char> = combined.chars().collect();
+    let total = archive_chars.len();
     tracing::debug!(chars = total, truncated_chars, "snapcompact archive sized");
     if total <= EDGE_CHARS * 2 {
         let text_head = combined.clone();
@@ -440,9 +460,17 @@ fn build_snap_archive_inner(previous: Option<&SnapArchive>, new_log: &str) -> Sn
         };
     }
     let tail_start = total.saturating_sub(EDGE_CHARS);
-    let text_head: String = chars.get(..EDGE_CHARS).unwrap_or(&[]).iter().collect();
-    let text_tail: String = chars.get(tail_start..).unwrap_or(&[]).iter().collect();
-    let mid = chars.get(EDGE_CHARS..tail_start).unwrap_or(&[]);
+    let text_head: String = archive_chars
+        .get(..EDGE_CHARS)
+        .unwrap_or(&[])
+        .iter()
+        .collect();
+    let text_tail: String = archive_chars
+        .get(tail_start..)
+        .unwrap_or(&[])
+        .iter()
+        .collect();
+    let mid = archive_chars.get(EDGE_CHARS..tail_start).unwrap_or(&[]);
     let frames = mid
         .chunks(FRAME_CAPACITY)
         .take(MAX_FRAMES)

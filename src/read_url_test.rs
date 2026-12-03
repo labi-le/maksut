@@ -60,14 +60,14 @@ fn extracts_article_and_skips_chrome() {
     )
     .unwrap();
     assert_eq!(title.as_deref(), Some("Заголовок статьи"));
-    let text = normalize_text(&text);
-    assert!(text.contains("Первый"), "{text}");
-    assert!(text.contains("абзац"), "{text}");
-    assert!(text.contains("статьи."), "{text}");
-    assert!(text.contains("Второй абзац."), "{text}");
-    assert!(!text.contains("меню сайта"), "{text}");
-    assert!(!text.contains("подвал"), "{text}");
-    assert!(!text.contains("alert"), "{text}");
+    let normalized = normalize_text(&text);
+    assert!(normalized.contains("Первый"), "{normalized}");
+    assert!(normalized.contains("абзац"), "{normalized}");
+    assert!(normalized.contains("статьи."), "{normalized}");
+    assert!(normalized.contains("Второй абзац."), "{normalized}");
+    assert!(!normalized.contains("меню сайта"), "{normalized}");
+    assert!(!normalized.contains("подвал"), "{normalized}");
+    assert!(!normalized.contains("alert"), "{normalized}");
 }
 
 #[test]
@@ -198,7 +198,7 @@ fn truncation_does_not_split_utf8() {
 
 #[test]
 fn table_layout_with_sidebar_stub_preserves_main_body_and_links() {
-    let items = (1..=20)
+    let items = (1_i32..=20_i32)
         .map(|i| {
             format!("<li><a href=\"/node/{i}\">Новость номер {i} про разработку и книги</a></li>")
         })
@@ -230,7 +230,7 @@ fn table_layout_with_sidebar_stub_preserves_main_body_and_links() {
 
 #[test]
 fn render_page_caps_links_and_stays_within_max_chars() {
-    let body = (0..200)
+    let body = (0_i32..200_i32)
         .map(|i| format!("https://example.com/item/{i} "))
         .collect::<String>()
         + &"слово ".repeat(6000);
@@ -482,7 +482,7 @@ fn telegram_channel_post_rewrite_and_extractor_isolate_target_post_media() {
 fn direct_client(_url: &Url) -> reqwest::Client {
     reqwest::Client::builder()
         .no_proxy()
-        .redirect(reqwest::redirect::Policy::none())
+        .redirect(Policy::none())
         .timeout(Duration::from_secs(10))
         .build()
         .unwrap()
@@ -500,7 +500,7 @@ async fn read_once_retries_a_429_then_succeeds() {
         time::Instant::now() + Duration::from_secs(5),
         &server.url,
         &client,
-        &crate::read_url::READ_URL_ACCEPT,
+        &READ_URL_ACCEPT,
     )
     .await;
     assert!(page.is_ok(), "{:?}", page.err());
@@ -521,7 +521,7 @@ async fn read_once_returns_the_last_error_when_the_budget_is_exhausted() {
         time::Instant::now() + Duration::from_secs(5),
         &server.url,
         &client,
-        &crate::read_url::READ_URL_ACCEPT,
+        &READ_URL_ACCEPT,
     )
     .await;
     let failure = result.expect_err("429s must exhaust the budget");
@@ -535,6 +535,7 @@ async fn read_once_returns_the_last_error_when_the_budget_is_exhausted() {
 
 #[tokio::test]
 async fn read_once_follows_a_redirect_to_a_fresh_budget() {
+    use tokio::io::AsyncWriteExt;
     use tokio::net::TcpListener;
     let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
     let address = listener.local_addr().unwrap();
@@ -543,9 +544,9 @@ async fn read_once_follows_a_redirect_to_a_fresh_budget() {
             let Ok((mut stream, _)) = listener.accept().await else {
                 break;
             };
-            let _ = tokio::io::AsyncReadExt::read(&mut stream, &mut [0u8; 1024]).await;
+            drop(AsyncReadExt::read(&mut stream, &mut [0_u8; 1024]).await);
             let response = "HTTP/1.1 302 Found\r\nContent-Length: 0\r\nConnection: close\r\nLocation: http://example.com/final\r\n\r\n";
-            let _ = tokio::io::AsyncWriteExt::write_all(&mut stream, response.as_bytes()).await;
+            drop(AsyncWriteExt::write_all(&mut stream, response.as_bytes()).await);
         }
     });
     let url = Url::parse(&format!("http://{address}/start")).unwrap();
@@ -554,7 +555,7 @@ async fn read_once_follows_a_redirect_to_a_fresh_budget() {
         time::Instant::now() + Duration::from_secs(5),
         &url,
         &client,
-        &crate::read_url::READ_URL_ACCEPT,
+        &READ_URL_ACCEPT,
     )
     .await;
     let hop = page.unwrap();

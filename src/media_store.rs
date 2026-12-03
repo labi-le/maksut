@@ -35,15 +35,18 @@ pub(crate) async fn init_media_store(pool: &SqlitePool) -> Result<(), sqlx::Erro
     )
     .execute(pool)
     .await?;
-    let _ =
+    drop(
         sqlx::query("ALTER TABLE chat_media_blobs ADD COLUMN description TEXT NOT NULL DEFAULT ''")
             .execute(pool)
-            .await;
-    let _ = sqlx::query(
-        "ALTER TABLE chat_media_blobs ADD COLUMN described_at INTEGER NOT NULL DEFAULT 0",
-    )
-    .execute(pool)
-    .await;
+            .await,
+    );
+    drop(
+        sqlx::query(
+            "ALTER TABLE chat_media_blobs ADD COLUMN described_at INTEGER NOT NULL DEFAULT 0",
+        )
+        .execute(pool)
+        .await,
+    );
     sqlx::query(
         "CREATE TABLE IF NOT EXISTS chat_media (chat_id INTEGER NOT NULL, message_id INTEGER NOT NULL, kind TEXT NOT NULL, file_unique_id TEXT NOT NULL, file_id TEXT NOT NULL, storage_key TEXT NOT NULL, created_at INTEGER NOT NULL, PRIMARY KEY(chat_id, message_id))",
     )
@@ -120,12 +123,12 @@ pub(crate) async fn lookup_binding(
         (None, None) => None,
     };
     Ok(row.map(
-        |(chat_id, message_id, kind, file_id, storage_key, desc)| StoredChatMedia {
-            chat_id,
-            message_id,
+        |(row_chat_id, row_message_id, kind, file_id, row_storage_key, desc)| StoredChatMedia {
+            chat_id: row_chat_id,
+            message_id: row_message_id,
             kind,
             file_id,
-            storage_key,
+            storage_key: row_storage_key,
             description: (!desc.trim().is_empty()).then_some(desc),
         },
     ))

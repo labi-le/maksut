@@ -1,6 +1,7 @@
 use crate::feature_support::*;
 use crate::test_support::*;
 use crate::*;
+use core::sync::atomic::Ordering;
 
 #[cfg(unix)]
 #[tokio::test]
@@ -125,11 +126,7 @@ printf '%s\n' '{{"entries":[]}}'
         .expect("metadata refresh stalled")
         .unwrap();
         server.abort();
-        assert_eq!(
-            calls.load(std::sync::atomic::Ordering::SeqCst),
-            1,
-            "{label}"
-        );
+        assert_eq!(calls.load(Ordering::SeqCst), 1, "{label}");
         assert_eq!(
             sources
                 .lock()
@@ -180,7 +177,7 @@ async fn tiktok_metadata_refresh_retries_after_cookies_unavailable() {
         Err(failure) => failure,
     };
     server.abort();
-    assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
     assert_eq!(
         sources
             .lock()
@@ -279,7 +276,7 @@ esac
         1,
         "the completed video must not be downloaded twice"
     );
-    assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
     assert_eq!(
         sources
             .lock()
@@ -335,7 +332,7 @@ exit 3
     .expect("failed twitter photo refresh stalled")
     .unwrap();
     server.abort();
-    assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
     assert_eq!(
         fs::read_to_string(root.path().join("helper-attempts"))
             .unwrap()
@@ -378,8 +375,8 @@ sleep 60
     settings.max_media_bytes = 100;
     let cfg = Arc::new(settings);
     let (bot, calls, server) = recording_bot(true, true).await;
-    let message = serde_json::from_value(serde_json::json!({"message_id": 7, "date": 1700000000,
-            "chat": {"id": 1, "type": "private"}, "from": {"id": 1, "is_bot": false, "first_name": "Owner"},
+    let message = serde_json::from_value(serde_json::json!({"message_id": 7_i64, "date": 1700000000_i64,
+            "chat": {"id": 1_i64, "type": "private"}, "from": {"id": 1_i64, "is_bot": false, "first_name": "Owner"},
             "text": "https://www.youtube.com/playlist?list=quota"})).unwrap();
     time::timeout(
         Duration::from_secs(3),
@@ -393,15 +390,15 @@ sleep 60
         .await
         .unwrap();
     assert_eq!(detail, "Temporary storage limit");
-    let calls = calls.lock().await;
+    let locked_calls = calls.lock().await;
     assert!(
-        calls
+        locked_calls
             .iter()
             .all(|(path, _)| !api_method_is(path, "sendMessage")),
         "the aggregate storage limit must stay silent in the chat"
     );
     assert!(
-        !calls
+        !locked_calls
             .iter()
             .any(|(path, _)| api_method_is(path, "deleteMessage")),
         "no source deletion after a quota skip"
@@ -414,7 +411,7 @@ async fn features_auth_retry_timeout_overrides_auth_for_user_while_preserving_au
     let root = tempfile::tempdir().unwrap();
     let cookies = root.path().join("mounted-cookies.txt");
     fs::write(&cookies, cookie_refresh_jar(false)).unwrap();
-    fs::write(root.path().join("oversized-fixture.mp4"), [0u8; 1025]).unwrap();
+    fs::write(root.path().join("oversized-fixture.mp4"), [0_u8; 1025]).unwrap();
     let script = format!(
         r#"#!/bin/sh
 # CUSTOM_METADATA
@@ -469,7 +466,7 @@ esac
     .unwrap();
     server.abort();
     assert_eq!(
-        calls.load(std::sync::atomic::Ordering::SeqCst),
+        calls.load(Ordering::SeqCst),
         1,
         "the fresh cookie request must be acknowledged"
     );
@@ -489,7 +486,10 @@ esac
         format!("{}\n", work.path().join("finished.mp4").display())
     );
     assert!(
-        disk_usage(work.path()).unwrap() < cfg.max_media_bytes * config().media.max_files as u64,
+        disk_usage(work.path()).unwrap()
+            < cfg
+                .max_media_bytes
+                .saturating_mul(u64::try_from(config().media.max_files).unwrap_or(u64::MAX)),
         "the retry must time out, not hit the aggregate disk limit first"
     );
     assert!(!result.process_ok);
@@ -550,7 +550,7 @@ async fn features_latest_actionable_failure_after_cookie_retry_reaches_the_user_
     fixture.send(1, 1, "Owner", "https://youtu.be/abc").await;
     server.abort();
     assert_eq!(
-        calls.load(std::sync::atomic::Ordering::SeqCst),
+        calls.load(Ordering::SeqCst),
         1,
         "retry fixture must acknowledge the requested cookies"
     );

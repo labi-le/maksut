@@ -31,29 +31,30 @@ pub(crate) fn unit_vector(vector: Vec<f32>) -> Option<Vec<f32>> {
 /// must match `memory.embedding_dim` when that is set, so a model or provider
 /// swap cannot silently store incompatible dimensions.
 fn parse_embeddings(bytes: &[u8], expected: usize) -> Result<Vec<Vec<f32>>, String> {
-    let value: Value = serde_json::from_slice(bytes).map_err(|_| "embeddings json".to_string())?;
+    let value: Value =
+        serde_json::from_slice(bytes).map_err(|error| format!("embeddings json: {error}"))?;
     let data = value
         .get("data")
         .and_then(Value::as_array)
-        .ok_or_else(|| "embeddings data".to_string())?;
+        .ok_or_else(|| "embeddings data".to_owned())?;
     if data.len() != expected {
         return Err("embeddings count mismatch".into());
     }
     let dim = config().memory.embedding_dim;
     let mut vectors = vec![Vec::new(); expected];
     for (position, item) in data.iter().enumerate() {
-        let index = item
-            .get("index")
-            .and_then(Value::as_u64)
-            .map(|index| index as usize)
-            .unwrap_or(position);
+        let index = match item.get("index").and_then(Value::as_u64) {
+            Some(index) => usize::try_from(index)
+                .map_err(|error| format!("embeddings index out of range: {error}"))?,
+            None => position,
+        };
         let slot = vectors
             .get_mut(index)
-            .ok_or_else(|| "embeddings index out of range".to_string())?;
+            .ok_or_else(|| "embeddings index out of range".to_owned())?;
         let raw = item
             .get("embedding")
             .and_then(Value::as_array)
-            .ok_or_else(|| "embeddings vector".to_string())?;
+            .ok_or_else(|| "embeddings vector".to_owned())?;
         if raw.len() > 8192 {
             return Err("embeddings dimension out of range".into());
         }
@@ -61,11 +62,10 @@ fn parse_embeddings(bytes: &[u8], expected: usize) -> Result<Vec<Vec<f32>>, Stri
             return Err(format!("embeddings dimension {} != {dim}", raw.len()));
         }
         let mut vector = Vec::with_capacity(raw.len());
-        for value in raw {
-            let value = value
-                .as_f64()
-                .ok_or_else(|| "embeddings value".to_string())?;
-            vector.push(value as f32);
+        for raw_value in raw {
+            let component: f32 = serde_json::from_value(raw_value.clone())
+                .map_err(|error| format!("embeddings value: {error}"))?;
+            vector.push(component);
         }
         *slot = vector;
     }
@@ -96,7 +96,7 @@ pub(crate) async fn embed_texts(
     let mut url = if configured.is_empty() {
         chat.base_url.clone()
     } else {
-        Url::parse(configured).map_err(|_| "embeddings url".to_string())?
+        Url::parse(configured).map_err(|error| format!("embeddings url: {error}"))?
     };
     url.set_path(&format!("{}/embeddings", url.path().trim_end_matches('/')));
     let payload = json!({"model": model, "input": inputs}).to_string();
@@ -160,14 +160,14 @@ async fn embedding_once(
             AttemptFailure::stop(failure, "status")
         });
     }
-    let remaining = budget.saturating_duration_since(time::Instant::now());
-    if remaining.is_zero() {
+    let body_remaining = budget.saturating_duration_since(time::Instant::now());
+    if body_remaining.is_zero() {
         return Err(AttemptFailure::stop(
             "embeddings timeout".into(),
             "deadline",
         ));
     }
-    let bytes = match time::timeout(remaining, response.bytes()).await {
+    let bytes = match time::timeout(body_remaining, response.bytes()).await {
         Ok(Ok(bytes)) => bytes,
         Ok(Err(_)) | Err(_) => {
             return Err(if policy.retry_transport {
@@ -192,7 +192,7 @@ pub(crate) async fn index_pending(
     pool: &SqlitePool,
     client: &QdrantClient,
 ) -> Result<usize, String> {
-    crate::qdrant_index::sync_chat_points(chat, pool, client).await
+    qdrant_index::sync_chat_points(chat, pool, client).await
 }
 
 /// `(indexed, pending)` counts over unflagged non-empty messages for `model`
@@ -202,7 +202,7 @@ pub(crate) async fn coverage(
     client: Option<&QdrantClient>,
     model: &str,
 ) -> Result<(i64, i64), String> {
-    let cursor = crate::qdrant_index::chat_cursor_id(pool, client, model).await;
+    let cursor = qdrant_index::chat_cursor_id(pool, client, model).await;
     let indexed: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM chat_messages \
          WHERE flags = 0 AND trim(text) <> '' AND id <= ?",
@@ -210,7 +210,7 @@ pub(crate) async fn coverage(
     .bind(cursor)
     .fetch_one(pool)
     .await
-    .map_err(|_| "database".to_string())?;
+    .map_err(|error| format!("database: {error}"))?;
     let pending: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM chat_messages \
          WHERE flags = 0 AND trim(text) <> '' AND id > ?",
@@ -218,7 +218,7 @@ pub(crate) async fn coverage(
     .bind(cursor)
     .fetch_one(pool)
     .await
-    .map_err(|_| "database".to_string())?;
+    .map_err(|error| format!("database: {error}"))?;
     Ok((indexed, pending))
 }
 
@@ -226,10 +226,10 @@ pub(crate) async fn coverage(
 pub(crate) async fn reindex(chat: &ChatConfig, pool: &SqlitePool, passes: usize) -> String {
     let model = config().memory.embedding_model.trim().to_owned();
     if model.is_empty() {
-        return "поиск по истории выключен: memory.embedding_model пуст".to_string();
+        return "поиск по истории выключен: memory.embedding_model пуст".to_owned();
     }
     let Some(client) = QdrantClient::from_config() else {
-        return "векторный индекс выключен: memory.qdrant_url пуст".to_string();
+        return "векторный индекс выключен: memory.qdrant_url пуст".to_owned();
     };
     reindex_with(chat, pool, &client, passes).await
 }
@@ -242,25 +242,24 @@ pub(crate) async fn reindex_with(
 ) -> String {
     let model = config().memory.embedding_model.trim().to_owned();
     if model.is_empty() {
-        return "поиск по истории выключен: memory.embedding_model пуст".to_string();
+        return "поиск по истории выключен: memory.embedding_model пуст".to_owned();
     }
-    let indexed =
-        match crate::qdrant_index::sync_chat_points_passes(chat, pool, client, passes).await {
-            Ok(count) => count,
-            Err((partial, reason)) => {
-                return json!({
-                    "note": "индексация остановлена",
-                    "indexed_now": partial,
-                    "error": reason,
-                    "model": model,
-                })
-                .to_string();
-            }
-        };
-    if let Some(garage) = crate::garage::GarageClient::from_config() {
-        let _ = crate::media_describe::backfill_blob_descriptions(chat, pool, &garage, 8).await;
+    let indexed = match qdrant_index::sync_chat_points_passes(chat, pool, client, passes).await {
+        Ok(count) => count,
+        Err((partial, reason)) => {
+            return json!({
+                "note": "индексация остановлена",
+                "indexed_now": partial,
+                "error": reason,
+                "model": model,
+            })
+            .to_string();
+        }
+    };
+    if let Some(garage) = garage::GarageClient::from_config() {
+        let _: usize = media_describe::backfill_blob_descriptions(chat, pool, &garage, 8).await;
     }
-    let _ = crate::media_describe::sync_media_points(chat, pool, client).await;
+    drop(media_describe::sync_media_points(chat, pool, client).await);
     match coverage(pool, Some(client), &model).await {
         Ok((done, pending)) => json!({
             "note": "отчёт по покрытию индекса",
@@ -307,7 +306,7 @@ pub(crate) async fn chat_indexer(cfg: Arc<Settings>) {
                 }
             }
             if !auth_failed {
-                match crate::qdrant_index::sync_self_points(chat, &cfg.database, &client).await {
+                match qdrant_index::sync_self_points(chat, &cfg.database, &client).await {
                     Ok(0) => {}
                     Ok(count) => tracing::debug!(count, "self facts synced to qdrant"),
                     Err(reason) => {
@@ -316,18 +315,14 @@ pub(crate) async fn chat_indexer(cfg: Arc<Settings>) {
                 }
             }
             if let Some(garage) = cfg.garage.as_deref() {
-                let count = crate::media_describe::backfill_blob_descriptions(
-                    chat,
-                    &cfg.database,
-                    garage,
-                    4,
-                )
-                .await;
+                let count =
+                    media_describe::backfill_blob_descriptions(chat, &cfg.database, garage, 4)
+                        .await;
                 if count > 0 {
                     tracing::debug!(count, "backfilled blob descriptions from garage");
                 }
             }
-            match crate::media_describe::sync_media_points(chat, &cfg.database, &client).await {
+            match media_describe::sync_media_points(chat, &cfg.database, &client).await {
                 Ok(0) => {}
                 Ok(count) => tracing::debug!(count, "media vectors indexed in qdrant"),
                 Err(reason) => {

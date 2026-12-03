@@ -36,10 +36,10 @@ async fn registry_tracks_progress_and_terminal_status() {
     assert_eq!(rows[0].question, "вопрос про rust");
 
     job.finish(ResearchStatus::Completed, 3, 5).await;
-    let (rows, _) = registry.snapshots(chat_filter(10)).await;
-    assert_eq!(rows[0].status, ResearchStatus::Completed);
-    assert_eq!(rows[0].completed_queries, 3);
-    assert_eq!(rows[0].sources, 5);
+    let (finished, _) = registry.snapshots(chat_filter(10)).await;
+    assert_eq!(finished[0].status, ResearchStatus::Completed);
+    assert_eq!(finished[0].completed_queries, 3);
+    assert_eq!(finished[0].sources, 5);
 }
 
 #[tokio::test]
@@ -204,7 +204,7 @@ async fn registry_evicts_finished_entries_past_ttl() {
         .await
         .unwrap();
     done.finish(ResearchStatus::Completed, 2, 1).await;
-    tokio::time::sleep(Duration::from_millis(2)).await;
+    time::sleep(Duration::from_millis(2)).await;
     let running = registry
         .start(ChatId(10), UserId(21), "активный", 2)
         .await
@@ -254,7 +254,7 @@ async fn registry_cap_drops_oldest_finished_and_refuses_all_running() {
 #[tokio::test]
 async fn registry_bounds_snapshot_rows() {
     let registry = registry(32, 60);
-    for index in 0..21 {
+    for index in 0_i32..21_i32 {
         let job = registry
             .start(ChatId(10), UserId(20), &format!("вопрос {index}"), 2)
             .await

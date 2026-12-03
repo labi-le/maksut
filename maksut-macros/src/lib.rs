@@ -32,7 +32,7 @@ pub(crate) struct Args {
 
 /// Parses the attribute arguments: comma-separated items, each either
 /// `plan = <Variant>` or a bare `at_least_once` / `at_most_once` flag.
-pub(crate) fn parse_args(input: proc_macro2::TokenStream) -> syn::Result<Args> {
+pub(crate) fn parse_args(input: TokenStream) -> syn::Result<Args> {
     let tokens: Vec<TokenTree> = input.into_iter().collect();
     let mut plan: Option<Ident> = None;
     let mut category: Option<Category> = None;
@@ -134,14 +134,18 @@ pub(crate) fn parse_args(input: proc_macro2::TokenStream) -> syn::Result<Args> {
         }
         break;
     }
-    let plan = plan.ok_or_else(|| syn::Error::new(Span::call_site(), "missing `plan` argument"))?;
-    let category = category.ok_or_else(|| {
+    let resolved_plan =
+        plan.ok_or_else(|| syn::Error::new(Span::call_site(), "missing `plan` argument"))?;
+    let resolved_category = category.ok_or_else(|| {
         syn::Error::new(
             Span::call_site(),
             "missing category flag: `at_least_once` or `at_most_once`",
         )
     })?;
-    Ok(Args { plan, category })
+    Ok(Args {
+        plan: resolved_plan,
+        category: resolved_category,
+    })
 }
 
 /// Validates the annotated function's signature. Returns `Err(syn::Error)` with a
@@ -491,9 +495,9 @@ pub fn retryable(
 ) -> proc_macro::TokenStream {
     let result = (|| -> syn::Result<TokenStream> {
         let args = parse_args(attr.into())?;
-        let item: ItemFn = syn::parse2(item.into())?;
-        validate_signature(&item)?;
-        expand(&item, &args)
+        let function: ItemFn = syn::parse2(item.into())?;
+        validate_signature(&function)?;
+        expand(&function, &args)
     })();
 
     match result {

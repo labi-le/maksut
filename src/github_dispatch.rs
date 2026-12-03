@@ -48,7 +48,7 @@ fn arg_number(args: &Value) -> Option<u64> {
 }
 
 fn valid_target(args: &Value) -> Option<u64> {
-    arg_number(args).filter(|number| crate::github_tools::valid_number(*number))
+    arg_number(args).filter(|number| github_tools::valid_number(*number))
 }
 
 async fn issue(args: &Value, ctx: &ToolContext<'_>, state: &mut ToolState) -> String {
@@ -59,38 +59,39 @@ async fn issue(args: &Value, ctx: &ToolContext<'_>, state: &mut ToolState) -> St
         return "лимит обращений к GitHub на ответ".to_owned();
     }
     state.github_calls += 1;
-    crate::chat_tools::ack_lookup(ctx, state);
+    ack_lookup(ctx, state);
     let include_comments = args
         .get("include_comments")
         .and_then(Value::as_bool)
         .unwrap_or(true);
-    let token = crate::github_tools::token_from_env();
-    crate::github_tools::issue(&config().github, token.as_deref(), number, include_comments).await
+    let token = github_tools::token_from_env();
+    github_tools::issue(&config().github, token.as_deref(), number, include_comments).await
 }
 
 async fn search(args: &Value, ctx: &ToolContext<'_>, state: &mut ToolState) -> String {
     let query = args.get("query").and_then(Value::as_str).unwrap_or("");
     let label = args.get("label").and_then(Value::as_str).unwrap_or("");
-    if let Err(reason) = crate::github_tools::validate_search(query, label) {
+    if let Err(reason) = github_tools::validate_search(query, label) {
         return reason;
     }
     if state.github_calls >= config().chat.github_calls_per_reply {
         return "лимит обращений к GitHub на ответ".to_owned();
     }
     state.github_calls += 1;
-    crate::chat_tools::ack_lookup(ctx, state);
-    let filters = crate::github_tools::SearchFilters {
+    ack_lookup(ctx, state);
+    let limit = args
+        .get("limit")
+        .and_then(Value::as_u64)
+        .unwrap_or(5)
+        .clamp(1, 10);
+    let filters = github_tools::SearchFilters {
         state: args.get("state").and_then(Value::as_str).unwrap_or("all"),
         label,
         kind: args.get("kind").and_then(Value::as_str).unwrap_or("all"),
-        limit: args
-            .get("limit")
-            .and_then(Value::as_u64)
-            .unwrap_or(5)
-            .clamp(1, 10) as usize,
+        limit: usize::try_from(limit).unwrap_or(10),
     };
-    let token = crate::github_tools::token_from_env();
-    crate::github_tools::search(&config().github, token.as_deref(), query, filters).await
+    let token = github_tools::token_from_env();
+    github_tools::search(&config().github, token.as_deref(), query, filters).await
 }
 
 async fn comment(args: &Value, ctx: &ToolContext<'_>, state: &mut ToolState) -> String {
@@ -101,13 +102,13 @@ async fn comment(args: &Value, ctx: &ToolContext<'_>, state: &mut ToolState) -> 
         return "укажи номер issue или PR".to_owned();
     };
     let body = args.get("body").and_then(Value::as_str).unwrap_or("");
-    let token = crate::github_tools::token_from_env();
-    if let Err(reason) = crate::github_tools::validate_comment(token.as_deref(), body) {
+    let token = github_tools::token_from_env();
+    if let Err(reason) = github_tools::validate_comment(token.as_deref(), body) {
         return reason;
     }
     if state.github_comment_calls >= config().chat.github_comment_calls_per_reply {
         return "лимит комментариев в GitHub на ответ".to_owned();
     }
     state.github_comment_calls += 1;
-    crate::github_tools::comment(&config().github, token.as_deref(), number, body).await
+    github_tools::comment(&config().github, token.as_deref(), number, body).await
 }

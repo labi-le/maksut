@@ -9,6 +9,8 @@
 
 use crate::retryable;
 use crate::*;
+use teloxide::requests::{JsonRequest, Payload};
+use teloxide::types::InlineKeyboardMarkup;
 
 /// Payload of Bot API `sendRichMessage`.
 #[derive(serde::Serialize)]
@@ -18,7 +20,7 @@ struct SendRichMessage {
     #[serde(skip_serializing_if = "Option::is_none")]
     reply_parameters: Option<ReplyParameters>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    reply_markup: Option<teloxide::types::InlineKeyboardMarkup>,
+    reply_markup: Option<InlineKeyboardMarkup>,
     disable_notification: bool,
 }
 
@@ -30,7 +32,7 @@ struct InputRichMessage {
     html: String,
 }
 
-impl teloxide::requests::Payload for SendRichMessage {
+impl Payload for SendRichMessage {
     type Output = Message;
     const NAME: &'static str = "sendRichMessage";
 }
@@ -41,13 +43,13 @@ impl teloxide::requests::Payload for SendRichMessage {
 /// to `telegra.ph`). Replies that fit `chat.reply_max_chars` use `SendMessage`
 /// with `ParseMode::Html` so standard Telegram entities and line breaks survive.
 pub(crate) fn prefer_rich(prompt: &str, text: &str) -> bool {
-    let chat = &crate::config::config().chat;
+    let chat = &config().chat;
     let len = text.chars().count();
     chat.rich_messages
         && !text.trim().is_empty()
         && len > chat.reply_max_chars
         && len <= chat.rich_max_chars
-        && !crate::telegraph::explicit_article_request(prompt)
+        && !telegraph::explicit_article_request(prompt)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -87,14 +89,14 @@ pub(crate) fn delivery_failure_with(
         RetryDecision::Stop => AttemptFailure::stop(error, detail),
         RetryDecision::KeepState => AttemptFailure::keep_state(error, detail),
     };
-    let failure = if ambiguous {
+    let marked_failure = if ambiguous {
         failure.ambiguous()
     } else {
         failure
     };
     match retry_after {
-        Some(wait) => failure.after(wait),
-        None => failure,
+        Some(wait) => marked_failure.after(wait),
+        None => marked_failure,
     }
 }
 
@@ -204,7 +206,7 @@ async fn rich_once(
     chat_id: ChatId,
     reply_to: MessageId,
     html: &str,
-    markup: &Option<teloxide::types::InlineKeyboardMarkup>,
+    markup: &Option<InlineKeyboardMarkup>,
 ) -> Result<Message, AttemptFailure<teloxide::RequestError>> {
     let payload = SendRichMessage {
         chat_id,
@@ -215,7 +217,7 @@ async fn rich_once(
         reply_markup: markup.clone(),
         disable_notification: true,
     };
-    teloxide::requests::JsonRequest::new(bot.clone(), payload)
+    JsonRequest::new(bot.clone(), payload)
         .await
         .map_err(delivery_failure)
 }
@@ -225,10 +227,9 @@ pub(crate) async fn send_rich_reply(
     chat_id: ChatId,
     reply_to: MessageId,
     text: &str,
-    markup: Option<teloxide::types::InlineKeyboardMarkup>,
+    markup: Option<InlineKeyboardMarkup>,
 ) -> RichOutcome {
-    let raw_html = crate::chat_text::render_telegram_html(text)
-        .unwrap_or_else(|| crate::chat_text::escape_html(text));
+    let raw_html = render_telegram_html(text).unwrap_or_else(|| escape_html(text));
     let html = preserve_rich_linebreaks(&raw_html);
     match rich_once(delivery_deadline(), bot, chat_id, reply_to, &html, &markup).await {
         Ok(message) => RichOutcome::Sent(message.id.0),
@@ -259,7 +260,7 @@ pub(crate) async fn deliver_reply_text(
     reply_to: MessageId,
     prompt: &str,
     skip_text: bool,
-    markup: Option<teloxide::types::InlineKeyboardMarkup>,
+    markup: Option<InlineKeyboardMarkup>,
     reply: &ChatReply,
 ) -> Option<(i32, Option<String>)> {
     if !skip_text && prefer_rich(prompt, &reply.text) {
@@ -275,7 +276,7 @@ pub(crate) async fn deliver_reply_text(
     } else {
         // Feature replies never leave for `telegra.ph`; they stay in the chat.
         if !reply.proposed_feature {
-            out = crate::telegraph::maybe_publish_reply(prompt, &reply.text).await;
+            out = telegraph::maybe_publish_reply(prompt, &reply.text).await;
         }
         split_message(out.as_deref().unwrap_or(&reply.text))
     };
@@ -298,7 +299,7 @@ struct ChunkRequest<'a> {
     reply_to: MessageId,
     text: &'a str,
     first: bool,
-    markup: &'a Option<teloxide::types::InlineKeyboardMarkup>,
+    markup: &'a Option<InlineKeyboardMarkup>,
     html: bool,
 }
 
@@ -339,7 +340,7 @@ pub(crate) async fn send_chat_chunk(
     reply_to: MessageId,
     chunk: &str,
     first: bool,
-    markup: Option<teloxide::types::InlineKeyboardMarkup>,
+    markup: Option<InlineKeyboardMarkup>,
 ) -> Option<i32> {
     let deadline = delivery_deadline();
     if let Some(html) = render_telegram_html(chunk) {
@@ -401,8 +402,8 @@ pub(crate) async fn send_quiet_message(
     chat_id: ChatId,
     text: impl Into<String>,
 ) -> bool {
-    let text = text.into();
-    quiet_once(delivery_deadline(), bot, chat_id, &text)
+    let message = text.into();
+    quiet_once(delivery_deadline(), bot, chat_id, &message)
         .await
         .is_ok()
 }

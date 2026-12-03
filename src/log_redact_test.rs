@@ -1,5 +1,7 @@
+use crate::log_redact::{LINE_MAX_CHARS, sanitize_line};
+
 fn sanitize(line: &str) -> String {
-    crate::log_redact::sanitize_line(line, &[])
+    sanitize_line(line, &[])
 }
 
 #[test]
@@ -30,7 +32,7 @@ fn urls_without_query_stay_intact() {
 fn configured_secret_values_are_masked() {
     let secrets = vec!["s3cr3t-token-value".to_owned()];
     assert_eq!(
-        crate::log_redact::sanitize_line("auth s3cr3t-token-value used", &secrets),
+        sanitize_line("auth s3cr3t-token-value used", &secrets),
         "auth [redacted] used",
     );
 }
@@ -45,7 +47,7 @@ fn credential_like_tokens_are_masked() {
 #[test]
 fn long_lines_are_truncated_to_the_line_cap() {
     let out = sanitize(&"x".repeat(1000));
-    assert_eq!(out.chars().count(), crate::log_redact::LINE_MAX_CHARS + 1);
+    assert_eq!(out.chars().count(), LINE_MAX_CHARS + 1);
     assert!(out.ends_with('…'), "{out}");
 }
 
@@ -54,7 +56,7 @@ fn the_sanitized_prefix_is_bounded_before_matching() {
     let line = format!("{} token=abc123", "x".repeat(5000));
     let out = sanitize(&line);
     assert!(!out.contains("token"), "{out}");
-    assert!(out.chars().count() <= crate::log_redact::LINE_MAX_CHARS + 1);
+    assert!(out.chars().count() <= LINE_MAX_CHARS + 1);
 }
 
 #[test]

@@ -1,5 +1,4 @@
 use crate::*;
-use std::future::Future;
 
 /// Network retry policy. `attempts` counts the first try, so `1` disables
 /// retries. Backoff grows as `base * 2^(n-1)`, capped at `max`.
@@ -17,7 +16,7 @@ pub(crate) struct RetryPolicy {
 
 impl RetryPolicy {
     pub(crate) fn delay(&self, attempt: u32) -> Duration {
-        let factor = 1u64 << attempt.min(16);
+        let factor = 1_u64 << attempt.min(16);
         let millis = self
             .base_backoff_ms
             .saturating_mul(factor)
@@ -217,7 +216,7 @@ where
     F: FnMut(AttemptCtx) -> Fut,
     Fut: Future<Output = Result<T, AttemptFailure<E>>>,
 {
-    let mut attempt_index = 0u32;
+    let mut attempt_index = 0_u32;
     let mut last_failure: Option<AttemptFailure<E>> = None;
     loop {
         if attempt_index > 0

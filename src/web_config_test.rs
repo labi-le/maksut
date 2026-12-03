@@ -6,7 +6,7 @@ fn no_env(_name: &str) -> Option<String> {
 }
 
 fn media_env(name: &str) -> Option<String> {
-    (name == "MAX_MEDIA_BYTES").then(|| "1000".to_string())
+    (name == "MAX_MEDIA_BYTES").then(|| "1000".to_owned())
 }
 
 fn editor(path: PathBuf) -> ConfigEditor {

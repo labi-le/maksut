@@ -2,6 +2,7 @@ use crate::bounded_fetch::{Fetched, fetch};
 use crate::cookies::{CookieScope, page_cookies_async};
 use crate::prelude::*;
 use crate::torrent::TorrentHit;
+use crate::torrent_parse::{parse_apibay, parse_rutracker};
 
 const APIBAY_ENDPOINT: &str = "https://apibay.org/q.php";
 const RUTRACKER_ENDPOINT: &str = "https://rutracker.org/forum/tracker.php";
@@ -41,14 +42,15 @@ pub(crate) async fn download_cookie(url: &Url) -> Result<Option<String>, String>
     };
     page_cookies_async(Some(&source), url, RUTRACKER_SCOPE)
         .await
-        .map_err(|_| "cookies трекера не подготовлены".to_string())
+        .map_err(|error| format!("cookies трекера не подготовлены: {error}"))
 }
 
 pub(crate) async fn apibay(query: &str, limit: usize) -> Result<Vec<TorrentHit>, String> {
-    let mut url = Url::parse(APIBAY_ENDPOINT).map_err(|_| "адрес apibay невалиден".to_string())?;
+    let mut url =
+        Url::parse(APIBAY_ENDPOINT).map_err(|error| format!("адрес apibay невалиден: {error}"))?;
     url.query_pairs_mut().append_pair("q", query);
     let fetched = fetch(url, ACCEPT, None, config().research.torrent_max_bytes).await?;
-    crate::torrent_parse::parse_apibay(&decode(fetched, encoding_rs::UTF_8), limit)
+    parse_apibay(&decode(fetched, encoding_rs::UTF_8), limit)
 }
 
 /// Skipped, not failed, when no jar is configured: trackers are an optional
@@ -57,12 +59,12 @@ pub(crate) async fn rutracker(query: &str, limit: usize) -> Result<Vec<TorrentHi
     let Some(source) = rutracker_jar() else {
         return Ok(Vec::new());
     };
-    let mut url =
-        Url::parse(RUTRACKER_ENDPOINT).map_err(|_| "адрес трекера невалиден".to_string())?;
+    let mut url = Url::parse(RUTRACKER_ENDPOINT)
+        .map_err(|error| format!("адрес трекера невалиден: {error}"))?;
     url.query_pairs_mut().append_pair("nm", query);
     let cookie = page_cookies_async(Some(&source), &url, RUTRACKER_SCOPE)
         .await
-        .map_err(|_| "cookies трекера не подготовлены".to_string())?;
+        .map_err(|error| format!("cookies трекера не подготовлены: {error}"))?;
     let fetched = fetch(
         url,
         ACCEPT,
@@ -71,7 +73,7 @@ pub(crate) async fn rutracker(query: &str, limit: usize) -> Result<Vec<TorrentHi
     )
     .await?;
     // Rutracker serves windows-1251 without a charset header on the tracker page.
-    Ok(crate::torrent_parse::parse_rutracker(
+    Ok(parse_rutracker(
         &decode(fetched, encoding_rs::WINDOWS_1251),
         limit,
     ))

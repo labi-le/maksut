@@ -1,4 +1,6 @@
-use crate::addressing::AddressKind;
+use crate::addressing::{AddressKind, addresses_other_participant};
+use crate::chat_style::is_stop_followup;
+use crate::jev::JevClient;
 use crate::prelude::*;
 use crate::{ChatRouterSettings, RouterMode, RouterSettings, parse_http_endpoint};
 
@@ -26,15 +28,12 @@ pub(crate) struct RouterInput<'a> {
 /// chat keeps the historical path.
 #[derive(Clone, Default)]
 pub(crate) struct Router {
-    jev: Option<crate::jev::JevClient>,
+    jev: Option<JevClient>,
     jev_slots: Option<Arc<Semaphore>>,
 }
 
 impl Router {
-    pub(crate) fn new(
-        jev: Option<crate::jev::JevClient>,
-        jev_slots: Option<Arc<Semaphore>>,
-    ) -> Self {
+    pub(crate) fn new(jev: Option<JevClient>, jev_slots: Option<Arc<Semaphore>>) -> Self {
         Self { jev, jev_slots }
     }
 
@@ -55,7 +54,7 @@ impl Router {
 
     fn client(settings: &RouterSettings) -> Result<Self, String> {
         let (key, url) = jev_endpoint(settings)?;
-        let client = crate::jev::JevClient::new(
+        let client = JevClient::new(
             url,
             key,
             settings.jev_model.clone(),
@@ -75,7 +74,7 @@ impl Router {
         message: &Message,
         input: &crate::ResolvedChatInput,
     ) -> Decision {
-        let stop = crate::chat_style::is_stop_followup(&input.prompt)
+        let stop = is_stop_followup(&input.prompt)
             && (input.followup || input.prompt.split_whitespace().count() <= 7);
         let sender_id = message.from.as_ref().map(|u| u.id);
         let active_speaker = if settings.mode != RouterMode::Off && input.followup {
@@ -215,7 +214,7 @@ fn jev_endpoint(settings: &RouterSettings) -> Result<(String, Url), String> {
     let key = env::var("JEV_API_KEY")
         .ok()
         .filter(|value| !value.trim().is_empty())
-        .ok_or_else(|| "JEV_API_KEY is required for the jev router".to_string())?;
+        .ok_or_else(|| "JEV_API_KEY is required for the jev router".to_owned())?;
     let url = parse_http_endpoint(&settings.jev_url, "router.jev_url")?;
     Ok((key, url))
 }
@@ -289,7 +288,7 @@ fn lower_has_action_verb(text: &str) -> bool {
 }
 
 fn addresses_other(text: &str) -> bool {
-    crate::addressing::addresses_other_participant(text, expects_answer(text))
+    addresses_other_participant(text, expects_answer(text))
 }
 
 fn expects_answer(text: &str) -> bool {
@@ -365,7 +364,7 @@ fn is_short_reaction(text: &str) -> bool {
         return false;
     }
     let lower = text.to_lowercase();
-    let (mut normalized, mut first, mut count) = (String::with_capacity(lower.len()), "", 0usize);
+    let (mut normalized, mut first, mut count) = (String::with_capacity(lower.len()), "", 0_usize);
     for word in lower
         .split(|c: char| !c.is_alphanumeric())
         .filter(|w| !w.is_empty())

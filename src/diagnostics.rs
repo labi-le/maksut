@@ -1,5 +1,8 @@
 use crate::Selection;
 use crate::prelude::*;
+use crate::rich_message::send_quiet_message;
+use crate::user_errors::diagnostic_message;
+use core::fmt::{self, Display};
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct FailureDiagnostic {
@@ -18,8 +21,8 @@ impl FailureDiagnostic {
     }
 }
 
-impl std::fmt::Display for FailureDiagnostic {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl Display for FailureDiagnostic {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter.write_str(self.detail)
     }
 }
@@ -150,7 +153,7 @@ pub(crate) async fn record_failure_with_events(
             .execute(&mut *transaction).await?.last_insert_rowid();
         for (index, event) in events.iter().take(12).enumerate() {
             sqlx::query("INSERT INTO download_failure_events (failure_rowid, event_index, stage, detail, exit_code) VALUES (?, ?, ?, ?, ?)")
-                .bind(rowid).bind(index as i64 + 1).bind(event.stage).bind(event.detail)
+                .bind(rowid).bind(i64::try_from(index).map_or(i64::MAX, |position| position + 1)).bind(event.stage).bind(event.detail)
                 .bind(event.exit_code).execute(&mut *transaction).await?;
         }
         if events.is_empty() {
@@ -244,11 +247,8 @@ pub(crate) async fn report_incomplete_delivery(
     if let Some(error) = report.error {
         warning.push_str(&error.reason);
     } else {
-        warning.push_str(&crate::user_errors::diagnostic_message(
-            user_diagnostic,
-            cfg.max_media_bytes,
-        ));
+        warning.push_str(&diagnostic_message(user_diagnostic, cfg.max_media_bytes));
     }
     warning.push_str(&format_failure_context(url));
-    let _ = crate::rich_message::send_quiet_message(bot, chat_id, warning).await;
+    let _: bool = send_quiet_message(bot, chat_id, warning).await;
 }

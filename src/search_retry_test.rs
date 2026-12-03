@@ -1,8 +1,10 @@
 use crate::prelude::*;
-use crate::retry::{AttemptFailure, Category, RetryPolicy};
-use crate::search::{SearchClient, SearchFailure, SearchProvider};
+use crate::retry::{AttemptFailure, Category, RetryPolicy, run};
+use crate::search::{SearchClient, SearchFailure, SearchHit, SearchProvider};
 use crate::test_support::*;
-use std::sync::atomic::{AtomicU32, Ordering};
+use core::sync::atomic::{AtomicU32, Ordering};
+use std::sync::Mutex;
+use tokio::net::TcpListener;
 
 fn client(url: &Url) -> SearchClient {
     SearchClient {
@@ -10,11 +12,11 @@ fn client(url: &Url) -> SearchClient {
         provider: SearchProvider::Tavily,
         tavily_key: None,
         http: reqwest::Client::new(),
-        engine_cooldowns: Arc::new(std::sync::Mutex::new(HashMap::new())),
+        engine_cooldowns: Arc::new(Mutex::new(HashMap::new())),
     }
 }
 
-async fn tavily(url: &Url) -> Result<Vec<crate::search::SearchHit>, SearchFailure> {
+async fn tavily(url: &Url) -> Result<Vec<SearchHit>, SearchFailure> {
     client(url)
         .tavily_search(url, "key", "query", 5, None)
         .await
@@ -63,9 +65,7 @@ async fn an_exhausted_429_cools_the_engine_down() {
 }
 
 async fn count_transport_attempts(retry_transport: bool) -> u32 {
-    let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
-        .await
-        .unwrap();
+    let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
     let address = listener.local_addr().unwrap();
     let accepted = Arc::new(AtomicU32::new(0));
     let counter = accepted.clone();
@@ -90,7 +90,7 @@ async fn count_transport_attempts(retry_transport: bool) -> u32 {
     };
     let deadline = time::Instant::now() + Duration::from_secs(5);
     let result: Result<(), AttemptFailure<SearchFailure>> =
-        crate::retry::run(&policy, Category::AtLeastOnce, deadline, |_ctx| {
+        run(&policy, Category::AtLeastOnce, deadline, |_ctx| {
             let request = http.get(url.clone());
             async move {
                 match request.send().await {
@@ -119,9 +119,7 @@ async fn count_transport_attempts(retry_transport: bool) -> u32 {
 
 #[tokio::test]
 async fn transport_failure_through_search_once_is_retried() {
-    let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
-        .await
-        .unwrap();
+    let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
     let address = listener.local_addr().unwrap();
     let accepted = Arc::new(AtomicU32::new(0));
     let counter = accepted.clone();

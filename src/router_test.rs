@@ -1,9 +1,13 @@
-use crate::addressing::AddressKind;
+use crate::addressing::{
+    AddressKind, address_kind, addresses_other_participant, explicit_feature_request,
+};
+use crate::chat_style::is_stop_followup;
+use crate::jev::JevClient;
 use crate::prelude::*;
 use crate::router::{Decision, Router, RouterInput, decide_rules};
 use crate::test_support::{JevStub, jev_stub};
 use crate::{ChatConfig, ChatRouterSettings, ResolvedChatInput, RouterMode, SearchProvider};
-use std::sync::atomic::Ordering;
+use core::sync::atomic::Ordering;
 
 const OFF: ChatRouterSettings = ChatRouterSettings {
     mode: RouterMode::Off,
@@ -78,11 +82,11 @@ fn name_forms_reply_only_with_content() {
     for msg in ["максутик бегемотик", "максутика позови", "максутику привет"]
     {
         assert_eq!(
-            crate::addressing::address_kind(
+            address_kind(
                 &serde_json::from_value(serde_json::json!({
-                    "message_id": 1,
-                    "date": 1700000000,
-                    "chat": { "id": -1001, "type": "supergroup" },
+                    "message_id": 1_i32,
+                    "date": 1700000000_i64,
+                    "chat": { "id": -1001_i64, "type": "supergroup" },
                     "text": msg
                 }))
                 .unwrap(),
@@ -94,11 +98,11 @@ fn name_forms_reply_only_with_content() {
         );
     }
     assert_eq!(
-        crate::addressing::address_kind(
+        address_kind(
             &serde_json::from_value(serde_json::json!({
-                "message_id": 1,
-                "date": 1700000000,
-                "chat": { "id": -1001, "type": "supergroup" },
+                "message_id": 1_i32,
+                "date": 1700000000_i64,
+                "chat": { "id": -1001_i64, "type": "supergroup" },
                 "text": "максутик"
             }))
             .unwrap(),
@@ -208,11 +212,11 @@ fn followup_questions_and_requests_reply() {
         "second-person statement about another participant must not be treated as addressing that participant"
     );
     assert!(
-        !crate::addressing::addresses_other_participant("твоя мама андрей", false),
+        !addresses_other_participant("твоя мама андрей", false),
         "second-person statement without vocative comma before trailing name addresses the current interlocutor"
     );
     assert!(
-        crate::addressing::addresses_other_participant("ты где, андрей?", true),
+        addresses_other_participant("ты где, андрей?", true),
         "vocative comma before trailing name still addresses that participant"
     );
     assert_eq!(
@@ -239,29 +243,23 @@ fn followup_questions_and_requests_reply() {
         Decision::Silent,
         "punctuation-only reply in followup must return Silent before reply_context check"
     );
-    assert!(crate::addressing::explicit_feature_request(
-        "оформляй хотелку в ишью"
-    ));
-    assert!(crate::addressing::explicit_feature_request(
-        "создай тикет на эту задачу"
-    ));
-    assert!(crate::chat_style::is_stop_followup("молчи"));
-    assert!(crate::chat_style::is_stop_followup("тише"));
-    assert!(crate::chat_style::is_stop_followup("оффнись"));
-    assert!(crate::chat_style::is_stop_followup("ебало завали"));
-    assert!(crate::chat_style::is_stop_followup("очко закрой свое да"));
-    assert!(crate::chat_style::is_stop_followup("рот закрой"));
-    assert!(crate::chat_style::is_stop_followup(
+    assert!(explicit_feature_request("оформляй хотелку в ишью"));
+    assert!(explicit_feature_request("создай тикет на эту задачу"));
+    assert!(is_stop_followup("молчи"));
+    assert!(is_stop_followup("тише"));
+    assert!(is_stop_followup("оффнись"));
+    assert!(is_stop_followup("ебало завали"));
+    assert!(is_stop_followup("очко закрой свое да"));
+    assert!(is_stop_followup("рот закрой"));
+    assert!(is_stop_followup(
         "бля он по приколу на рандом сообщения отвечает?"
     ));
-    assert!(crate::chat_style::is_stop_followup(
-        "я думал только если к нему обратится"
-    ));
-    assert!(!crate::chat_style::is_stop_followup("почему ты молчишь?"));
-    assert!(!crate::chat_style::is_stop_followup("почему молчит"));
-    assert!(!crate::chat_style::is_stop_followup("сделай потише"));
-    assert!(crate::chat_style::is_stop_followup("не пизди"));
-    assert!(!crate::chat_style::is_stop_followup("а ты не пиздишь"));
+    assert!(is_stop_followup("я думал только если к нему обратится"));
+    assert!(!is_stop_followup("почему ты молчишь?"));
+    assert!(!is_stop_followup("почему молчит"));
+    assert!(!is_stop_followup("сделай потише"));
+    assert!(is_stop_followup("не пизди"));
+    assert!(!is_stop_followup("а ты не пиздишь"));
 }
 
 #[test]
@@ -306,7 +304,7 @@ async fn off_mode_never_changes_the_historical_answer() {
 
 fn choice_body(choice: &str, confidence: f64) -> String {
     let probability = |name: &str| {
-        if name == choice { confidence } else { 0.05 }
+        if name == choice { confidence } else { 0.05_f64 }
     };
     format!(
         r#"{{"model":"jev-latest","answers":{{"action":{{"type":"choice","choice":"{choice}","confidence":{confidence},"probabilities":{{"reply":{},"sticker":{},"wait":{},"silent":{}}}}}}},"usage":{{"input_tokens":10,"output_tokens":1}}}}"#,
@@ -320,7 +318,7 @@ fn choice_body(choice: &str, confidence: f64) -> String {
 fn jev_router(stub: &JevStub, timeout: Duration) -> Router {
     Router::new(
         Some(
-            crate::jev::JevClient::new(
+            JevClient::new(
                 stub.url.clone(),
                 "test-key".into(),
                 "jev-latest".into(),
@@ -490,16 +488,16 @@ async fn jev_failures_fall_back_to_the_rules_table() {
     assert_eq!(router.decide(JEV, &remark).await, Decision::Wait);
 
     let failing = jev_stub("500 Internal Server Error", "{}".into(), Duration::ZERO).await;
-    let router = jev_router(&failing, Duration::from_secs(2));
-    assert_eq!(router.decide(JEV, &remark).await, Decision::Wait);
+    let failing_router = jev_router(&failing, Duration::from_secs(2));
+    assert_eq!(failing_router.decide(JEV, &remark).await, Decision::Wait);
 
     let malformed = jev_stub("200 OK", "not json".into(), Duration::ZERO).await;
-    let router = jev_router(&malformed, Duration::from_secs(2));
-    assert_eq!(router.decide(JEV, &remark).await, Decision::Wait);
+    let malformed_router = jev_router(&malformed, Duration::from_secs(2));
+    assert_eq!(malformed_router.decide(JEV, &remark).await, Decision::Wait);
 
     let unsure = jev_stub("200 OK", choice_body("reply", 0.2), Duration::ZERO).await;
-    let router = jev_router(&unsure, Duration::from_secs(2));
-    assert_eq!(router.decide(JEV, &remark).await, Decision::Wait);
+    let unsure_router = jev_router(&unsure, Duration::from_secs(2));
+    assert_eq!(unsure_router.decide(JEV, &remark).await, Decision::Wait);
 }
 
 #[tokio::test]
@@ -525,7 +523,7 @@ async fn saturated_jev_slots_fall_back_to_rules() {
     let held = Arc::clone(&slots).acquire_owned().await.unwrap();
     let router = Router::new(
         Some(
-            crate::jev::JevClient::new(
+            JevClient::new(
                 stub.url.clone(),
                 "test-key".into(),
                 "jev-latest".into(),
@@ -572,10 +570,10 @@ async fn gate_closes_the_window_on_an_addressed_stop_phrase() {
     let jrouter = jev_router(&stub, Duration::from_secs(2));
     let router = Router::new(None, None);
     let other_msg: Message = serde_json::from_value(serde_json::json!({
-        "message_id": 2,
-        "date": 1700000001,
-        "chat": { "id": 7, "type": "supergroup" },
-        "from": { "id": 28, "is_bot": false, "first_name": "Вадик" },
+        "message_id": 2_i32,
+        "date": 1700000001_i64,
+        "chat": { "id": 7_i64, "type": "supergroup" },
+        "from": { "id": 28_i64, "is_bot": false, "first_name": "Вадик" },
         "text": "да просто выебываюсь"
     }))
     .unwrap();
@@ -624,10 +622,10 @@ async fn gate_closes_the_window_on_an_addressed_stop_phrase() {
         reply_context: Some("(в ответ Даня: «или ты что-то сделал?»)".into()),
     };
     let owner_peer_msg: Message = serde_json::from_value(serde_json::json!({
-        "message_id": 20,
-        "date": 1700000001,
-        "chat": { "id": 7, "type": "supergroup" },
-        "from": { "id": 1, "is_bot": false, "first_name": "Денис" },
+        "message_id": 20_i32,
+        "date": 1700000001_i64,
+        "chat": { "id": 7_i64, "type": "supergroup" },
+        "from": { "id": 1_i64, "is_bot": false, "first_name": "Денис" },
         "text": "крышу срезал нахуй"
     }))
     .unwrap();
@@ -670,14 +668,14 @@ async fn gate_closes_the_window_on_an_addressed_stop_phrase() {
         reply_context: None,
     };
     let owner_msg: Message = serde_json::from_value(serde_json::json!({
-        "message_id": 3,
-        "date": 1700000002,
-        "chat": { "id": 7, "type": "supergroup" },
-        "from": { "id": 1, "is_bot": false, "first_name": "Денис" },
+        "message_id": 3_i32,
+        "date": 1700000002_i64,
+        "chat": { "id": 7_i64, "type": "supergroup" },
+        "from": { "id": 1_i64, "is_bot": false, "first_name": "Денис" },
         "text": "твоя мама андрей"
     }))
     .unwrap();
-    let _ = jrouter
+    let _: Decision = jrouter
         .gate(JEV, &chat, &owner_msg, &second_person_about_peer)
         .await;
     assert!(
@@ -709,7 +707,7 @@ async fn gate_closes_the_window_on_an_addressed_stop_phrase() {
         warn_missing_image: false,
         reply_context: None,
     };
-    let _ = jrouter
+    let _: Decision = jrouter
         .gate(JEV, &chat, &other_msg, &cross_question_reaction)
         .await;
     assert!(
@@ -735,9 +733,9 @@ async fn gate_closes_the_window_on_an_addressed_stop_phrase() {
     );
     chat.note_reply(chat_id, Some(UserId(1))).await;
     let message: Message = serde_json::from_value(serde_json::json!({
-        "message_id": 1,
-        "date": 1700000000,
-        "chat": { "id": 7, "type": "supergroup" },
+        "message_id": 1_i32,
+        "date": 1700000000_i64,
+        "chat": { "id": 7_i64, "type": "supergroup" },
         "text": "максут, заткнись"
     }))
     .unwrap();

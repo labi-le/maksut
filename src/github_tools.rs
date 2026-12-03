@@ -1,6 +1,7 @@
 use crate::github_render::OUTPUT_CHARS;
 use crate::read_url::truncate_chars;
 use crate::*;
+use reqwest::header::{ACCEPT as ACCEPT_HEADER, USER_AGENT};
 use serde_json::json;
 use std::sync::{LazyLock, Mutex};
 
@@ -126,24 +127,23 @@ async fn fetch(
     }
     let mut request = client()?
         .request(method, url)
-        .header(reqwest::header::ACCEPT, ACCEPT)
-        .header(reqwest::header::USER_AGENT, "maksut");
-    if let Some(token) = token {
-        request = request.bearer_auth(token);
+        .header(ACCEPT_HEADER, ACCEPT)
+        .header(USER_AGENT, "maksut");
+    if let Some(bearer) = token {
+        request = request.bearer_auth(bearer);
     }
-    if let Some(payload) = payload {
-        request = request.json(payload);
+    if let Some(json_body) = payload {
+        request = request.json(json_body);
     }
     let response = time::timeout(Duration::from_secs(settings.timeout_secs), request.send())
         .await
-        .map_err(|_| "GitHub не ответил вовремя".to_owned())?
-        .map_err(|_| "GitHub недоступен".to_owned())?;
+        .map_err(|err| format!("GitHub не ответил вовремя: {err}"))?
+        .map_err(|err| format!("GitHub недоступен: {err}"))?;
     let status = response.status().as_u16();
     let body = read_body(response, settings.max_response_bytes).await?;
     match status {
-        200..=299 => {
-            serde_json::from_slice(&body).map_err(|_| "GitHub вернул неожиданный ответ".to_owned())
-        }
+        200..=299 => serde_json::from_slice(&body)
+            .map_err(|err| format!("GitHub вернул неожиданный ответ: {err}")),
         404 => Err("не найдено: проверь номер issue или PR".to_owned()),
         401 | 403 => Err(format!(
             "GitHub API отказал (HTTP {status}): проверь GITHUB_TOKEN и лимит запросов"
@@ -154,9 +154,10 @@ async fn fetch(
 }
 
 async fn read_body(mut response: reqwest::Response, limit: usize) -> Result<Vec<u8>, String> {
+    let max_bytes = u64::try_from(limit).unwrap_or(u64::MAX);
     if response
         .content_length()
-        .is_some_and(|length| length > limit as u64)
+        .is_some_and(|length| length > max_bytes)
     {
         return Err("ответ GitHub слишком большой".to_owned());
     }
@@ -164,7 +165,7 @@ async fn read_body(mut response: reqwest::Response, limit: usize) -> Result<Vec<
     while let Some(chunk) = response
         .chunk()
         .await
-        .map_err(|_| "GitHub недоступен".to_owned())?
+        .map_err(|err| format!("GitHub недоступен: {err}"))?
     {
         if body.len().saturating_add(chunk.len()) > limit {
             return Err("ответ GitHub слишком большой".to_owned());
@@ -243,7 +244,7 @@ pub(crate) async fn issue(
         (Vec::new(), String::new())
     };
     let text = truncate_chars(
-        &crate::github_render::issue(&issue, pull.as_ref(), &comments, &note),
+        &github_render::issue(&issue, pull.as_ref(), &comments, &note),
         OUTPUT_CHARS,
     )
     .0;
@@ -261,21 +262,23 @@ pub(crate) struct SearchFilters<'a> {
 /// Cheap pre-checks shared with the dispatcher, so a refused search never
 /// spends one of the per-reply allowances.
 pub(crate) fn validate_search(query: &str, label: &str) -> Result<(), String> {
-    let query = query.trim();
-    if query.chars().count() > MAX_QUERY_CHARS {
+    let trimmed_query = query.trim();
+    if trimmed_query.chars().count() > MAX_QUERY_CHARS {
         return Err(format!("слишком длинный запрос (макс {MAX_QUERY_CHARS})"));
     }
     // `repo:`/`org:`/`user:` repeat as a union in GitHub search, so a query
     // could widen the search past the configured repository.
-    let lowered = query.to_ascii_lowercase();
+    let lowered = trimmed_query.to_ascii_lowercase();
     if REPO_QUALIFIERS
         .iter()
         .any(|marker| lowered.contains(marker))
     {
         return Err("репозиторий фиксирован: убери repo:, org: и user: из запроса".to_owned());
     }
-    let label = label.trim();
-    if label.chars().count() > MAX_LABEL_CHARS || label.chars().any(char::is_control) {
+    let trimmed_label = label.trim();
+    if trimmed_label.chars().count() > MAX_LABEL_CHARS
+        || trimmed_label.chars().any(char::is_control)
+    {
         return Err("недопустимая метка".to_owned());
     }
     Ok(())
@@ -290,11 +293,11 @@ pub(crate) async fn search(
     if let Err(reason) = validate_search(query, filters.label) {
         return reason;
     }
-    let query = query.trim();
+    let trimmed_query = query.trim();
     let label = filters.label.trim();
     let limit = filters.limit.clamp(1, 10);
     if matches!(filters.kind, "commit" | "commits") {
-        let per_page = if query.is_empty() || query == "*" {
+        let per_page = if trimmed_query.is_empty() || trimmed_query == "*" {
             limit
         } else {
             30
@@ -305,12 +308,12 @@ pub(crate) async fn search(
             Ok(value) => value,
             Err(reason) => return reason,
         };
-        return crate::github_render::commits(&value, query, limit, &settings.repo);
+        return github_render::commits(&value, trimmed_query, limit, &settings.repo);
     }
-    let mut qualified = if query.is_empty() || query == "*" {
+    let mut qualified = if trimmed_query.is_empty() || trimmed_query == "*" {
         format!("repo:{}", settings.repo)
     } else {
-        format!("{query} repo:{}", settings.repo)
+        format!("{trimmed_query} repo:{}", settings.repo)
     };
     if matches!(filters.state, "open" | "closed") {
         qualified.push_str(&format!(" state:{}", filters.state));
@@ -324,7 +327,7 @@ pub(crate) async fn search(
         "pr" => qualified.push_str(" is:pr"),
         _ => {}
     }
-    let query = [
+    let params = [
         ("q", qualified),
         ("per_page", limit.to_string()),
         ("sort", "created".to_owned()),
@@ -335,7 +338,7 @@ pub(crate) async fn search(
         token,
         reqwest::Method::GET,
         "/search/issues",
-        &query,
+        &params,
         None,
     )
     .await
@@ -343,28 +346,28 @@ pub(crate) async fn search(
         Ok(value) => value,
         Err(reason) => return reason,
     };
-    crate::github_render::search(&value, limit, &settings.repo)
+    github_render::search(&value, limit, &settings.repo)
 }
 
 /// Cheap pre-checks shared by the dispatcher, so a rejected comment never
 /// spends the single per-reply allowance. Returns the trimmed body.
 pub(crate) fn validate_comment<'a>(token: Option<&str>, body: &'a str) -> Result<&'a str, String> {
-    let body = body.trim();
-    if body.is_empty() {
+    let trimmed = body.trim();
+    if trimmed.is_empty() {
         return Err("пустой комментарий не отправляю".to_owned());
     }
-    if body.chars().count() > MAX_COMMENT_CHARS {
+    if trimmed.chars().count() > MAX_COMMENT_CHARS {
         return Err(format!(
             "комментарий длиннее {MAX_COMMENT_CHARS} символов, сократи"
         ));
     }
-    if crate::memory_guard::credential_like(body) {
+    if memory_guard::credential_like(trimmed) {
         return Err("не отправляю: в тексте похоже на секрет или токен".to_owned());
     }
     if token.is_none() {
         return Err("GITHUB_TOKEN не настроен: писать комментарии нельзя".to_owned());
     }
-    Ok(body)
+    Ok(trimmed)
 }
 
 pub(crate) async fn comment(
@@ -376,18 +379,18 @@ pub(crate) async fn comment(
     if !valid_number(number) {
         return "укажи номер issue или PR".to_owned();
     }
-    let body = match validate_comment(token, body) {
-        Ok(body) => body,
+    let message = match validate_comment(token, body) {
+        Ok(validated) => validated,
         Err(reason) => return reason,
     };
-    let Some(token) = token else {
+    let Some(auth) = token else {
         return "GITHUB_TOKEN не настроен: писать комментарии нельзя".to_owned();
     };
     let path = format!("/repos/{}/issues/{number}/comments", settings.repo);
-    let payload = json!({"body": body});
+    let payload = json!({"body": message});
     match fetch(
         settings,
-        Some(token),
+        Some(auth),
         reqwest::Method::POST,
         &path,
         &[],

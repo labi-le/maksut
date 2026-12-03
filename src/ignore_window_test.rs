@@ -30,7 +30,7 @@ async fn injection_in_enabled_group_mutes_member_and_hides_followups() {
         sqlx::query_as(
             "SELECT until, created_at, reason, source_chat_id, source_message_id FROM ignored_users WHERE user_id = ?",
         )
-        .bind(42i64)
+        .bind(42_i64)
         .fetch_one(&fixture.cfg.database)
         .await
         .unwrap();
@@ -55,14 +55,14 @@ async fn injection_in_enabled_group_mutes_member_and_hides_followups() {
         fixture.api.snapshot().await.is_empty(),
         "ignored follow-up must stay silent"
     );
-    let flags: i64 = sqlx::query_scalar(
+    let flags_after: i64 = sqlx::query_scalar(
         "SELECT flags FROM chat_messages WHERE chat_id = ? AND author_id = 42 ORDER BY id DESC LIMIT 1",
     )
     .bind(group)
     .fetch_one(&fixture.cfg.database)
     .await
     .unwrap();
-    assert_eq!(flags, FLAG_IGNORED);
+    assert_eq!(flags_after, FLAG_IGNORED);
 
     let (_, recent) = load_memory(&fixture.cfg.database, ChatId(group), 999)
         .await
@@ -170,7 +170,7 @@ async fn ignored_user_callbacks_are_silent() {
     )
     .await
     .unwrap();
-    let query = |id: u64| -> teloxide::types::CallbackQuery {
+    let query = |id: u64| -> CallbackQuery {
         serde_json::from_value(serde_json::json!({
             "id": format!("callback-{id}"),
             "from": {"id": id, "is_bot": false, "first_name": "Member"},
@@ -300,7 +300,7 @@ async fn ignore_user_sets_exactly_24_hours() {
         sqlx::query_as(
             "SELECT until, reason, created_at, source_chat_id, source_message_id FROM ignored_users WHERE user_id = ?",
         )
-        .bind(7i64)
+        .bind(7_i64)
         .fetch_one(&pool)
         .await
         .unwrap();
@@ -321,7 +321,7 @@ async fn repeat_attempt_does_not_extend_active_ignore() {
             .unwrap()
     );
     let until: i64 = sqlx::query_scalar("SELECT until FROM ignored_users WHERE user_id = ?")
-        .bind(7i64)
+        .bind(7_i64)
         .fetch_one(&pool)
         .await
         .unwrap();
@@ -331,7 +331,7 @@ async fn repeat_attempt_does_not_extend_active_ignore() {
             .unwrap()
     );
     let again: i64 = sqlx::query_scalar("SELECT until FROM ignored_users WHERE user_id = ?")
-        .bind(7i64)
+        .bind(7_i64)
         .fetch_one(&pool)
         .await
         .unwrap();
@@ -355,7 +355,7 @@ async fn attempt_after_expiry_starts_new_window() {
     );
     let (until, created_at): (i64, i64) =
         sqlx::query_as("SELECT until, created_at FROM ignored_users WHERE user_id = ?")
-            .bind(7i64)
+            .bind(7_i64)
             .fetch_one(&pool)
             .await
             .unwrap();

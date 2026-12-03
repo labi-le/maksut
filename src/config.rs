@@ -1,5 +1,7 @@
 use crate::*;
+use std::io::ErrorKind;
 use std::sync::OnceLock;
+use tokio::fs::read_to_string;
 
 const CONFIG_PATH_ENV: &str = "MAKSUT_CONFIG";
 const DEFAULT_CONFIG_PATH: &str = "config.toml";
@@ -44,30 +46,28 @@ pub(crate) fn config() -> &'static Config {
 }
 
 pub(crate) fn install(loaded: Config) -> Result<(), String> {
-    CONFIG
-        .set(loaded)
-        .map_err(|_| "configuration was installed twice".to_string())
+    if CONFIG.set(loaded).is_err() {
+        return Err("configuration was installed twice".to_owned());
+    }
+    Ok(())
 }
 
 impl Config {
     /// Defaults, then the config file, then the legacy environment variables.
     pub(crate) async fn load() -> Result<Self, String> {
         let explicit = explicit_config_path();
-        Self::load_explicit(explicit.as_deref().map(std::path::Path::new)).await
+        Self::load_explicit(explicit.as_deref().map(Path::new)).await
     }
 
-    pub(crate) async fn load_explicit(explicit: Option<&std::path::Path>) -> Result<Self, String> {
+    pub(crate) async fn load_explicit(explicit: Option<&Path>) -> Result<Self, String> {
         // A missing implicit file means "run on defaults"; a missing explicit
         // path is an operator error and must not degrade silently.
-        let path = explicit.map_or_else(
-            || PathBuf::from(DEFAULT_CONFIG_PATH),
-            std::path::Path::to_path_buf,
-        );
-        let mut loaded = match tokio::fs::read_to_string(&path).await {
+        let path = explicit.map_or_else(|| PathBuf::from(DEFAULT_CONFIG_PATH), Path::to_path_buf);
+        let mut loaded = match read_to_string(&path).await {
             Ok(text) => {
                 Self::parse(&text).map_err(|reason| format!("{}: {reason}", path.display()))?
             }
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound && explicit.is_none() => {
+            Err(error) if error.kind() == ErrorKind::NotFound && explicit.is_none() => {
                 Self::default()
             }
             Err(error) => return Err(format!("{}: {error}", path.display())),
@@ -172,9 +172,9 @@ impl Config {
             self.memory.embedding_model = value;
         }
         if let Some(value) = env_value("EMBEDDING_DIM") {
-            self.memory.embedding_dim = value
-                .parse()
-                .map_err(|_| "EMBEDDING_DIM must be a non-negative integer".to_string())?;
+            self.memory.embedding_dim = value.parse().map_err(|error| {
+                format!("EMBEDDING_DIM must be a non-negative integer: {error}")
+            })?;
         }
         if let Some(value) = env_value("SEARCH_PROVIDER") {
             self.search.provider = SearchProvider::from_name(&value).ok_or_else(|| {
@@ -185,8 +185,8 @@ impl Config {
             })?;
         }
         if let Some(value) = env_value("MAX_MEDIA_BYTES") {
-            self.media.max_bytes = value.parse().map_err(|_| {
-                "MAX_MEDIA_BYTES must be an integer byte count, -1 or 0".to_string()
+            self.media.max_bytes = value.parse().map_err(|error| {
+                format!("MAX_MEDIA_BYTES must be an integer byte count, -1 or 0: {error}")
             })?;
         }
         if let Some(value) = env_value("GARAGE_ENDPOINT") {
@@ -225,7 +225,7 @@ pub(crate) fn config_path() -> PathBuf {
 }
 
 pub(crate) fn parse_http_endpoint(raw: &str, name: &str) -> Result<Url, String> {
-    let url = Url::parse(raw).map_err(|_| format!("{name} must be a valid URL"))?;
+    let url = Url::parse(raw).map_err(|error| format!("{name} must be a valid URL: {error}"))?;
     if !matches!(url.scheme(), "http" | "https")
         || url.host_str().is_none()
         || !url.username().is_empty()

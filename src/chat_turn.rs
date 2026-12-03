@@ -28,10 +28,10 @@ pub(crate) struct ChatTurn<'a> {
 pub(crate) struct ChatReply {
     pub(crate) text: String,
     pub(crate) sticker: Option<FileId>,
-    pub(crate) decision: Option<crate::self_improve::PendingDecision>,
+    pub(crate) decision: Option<self_improve::PendingDecision>,
     pub(crate) proposed_feature: bool,
     /// Files the turn attaches after the reply text (from `research` or
     /// `read_url`), already bounded by `research.max_attachments`.
-    pub(crate) attachments: Vec<crate::research_attachments::ResearchAttachment>,
+    pub(crate) attachments: Vec<research_attachments::ResearchAttachment>,
     pub(crate) pass: bool,
 }

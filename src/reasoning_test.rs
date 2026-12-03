@@ -1,7 +1,7 @@
 use crate::jev::JevClient;
 use crate::test_support::{JevStub, jev_stub};
 use crate::*;
-use std::sync::atomic::Ordering;
+use core::sync::atomic::Ordering;
 
 fn policy() -> ReasoningPolicy {
     ReasoningPolicy {
@@ -215,8 +215,8 @@ async fn classifier_rejects_unsure_and_unknown_answers() {
     assert_eq!(classify(&client, "привет", 0.6).await, None);
 
     let unknown = jev_stub("200 OK", effort_body("max", 0.99), Duration::ZERO).await;
-    let client = classifier(&unknown, Duration::from_secs(2));
-    assert_eq!(classify(&client, "привет", 0.6).await, None);
+    let unknown_client = classifier(&unknown, Duration::from_secs(2));
+    assert_eq!(classify(&unknown_client, "привет", 0.6).await, None);
 }
 
 #[tokio::test]
@@ -236,9 +236,9 @@ async fn classifier_failures_and_timeouts_fall_back_to_the_default() {
         Duration::from_millis(300),
     )
     .await;
-    let client = classifier(&slow, Duration::from_millis(50));
+    let slow_client = classifier(&slow, Duration::from_millis(50));
     assert_eq!(
-        judge(ReasoningMode::Auto(policy()), Some(client), None)
+        judge(ReasoningMode::Auto(policy()), Some(slow_client), None)
             .resolve("объясни")
             .await,
         Some(Effort::Low)

@@ -67,19 +67,21 @@ pub(crate) async fn run_tool(args: &Value, ctx: &ToolContext<'_>) -> String {
                     stored.kind, stored.message_id
                 ),
             };
-            let _ = crate::memory::record_message(
-                ctx.pool,
-                RecordMessage::new(
-                    ctx.chat_id,
-                    ctx.user_id.0 as i64,
-                    "максут",
-                    "assistant",
-                    &log_text,
+            drop(
+                record_message(
+                    ctx.pool,
+                    RecordMessage::new(
+                        ctx.chat_id,
+                        i64::try_from(ctx.user_id.0).unwrap_or_default(),
+                        "максут",
+                        "assistant",
+                        &log_text,
+                    )
+                    .with_message_id(Some(sent_message_id))
+                    .with_flags(0),
                 )
-                .with_message_id(Some(sent_message_id))
-                .with_flags(0),
-            )
-            .await;
+                .await,
+            );
             if let Some(desc) = stored
                 .description
                 .as_deref()
@@ -119,17 +121,17 @@ pub(crate) async fn deliver_stored_media(
     let bytes = client
         .get(&stored.storage_key)
         .await
-        .map_err(|_| "не удалось загрузить блоб из Garage".to_string())?;
+        .map_err(|error| format!("не удалось загрузить блоб из Garage: {error:?}"))?;
     let prefix = stored.storage_key.get(..12).unwrap_or(&stored.storage_key);
     let name = format!("media-{prefix}.{}", extension_for_kind(&stored.kind));
     let input = InputFile::memory(bytes).file_name(name);
     let sent = send_by_kind(bot, chat_id, &stored.kind, input)
         .await
-        .map_err(|_| "не удалось отправить медиа в Telegram".to_string())?;
+        .map_err(|error| format!("не удалось отправить медиа в Telegram: {error}"))?;
     if let Some(fresh_id) = extract_sent_file_id(&sent)
         && fresh_id != stored.file_id
     {
-        let _ = refresh_binding_file_id(pool, stored.chat_id, stored.message_id, &fresh_id).await;
+        drop(refresh_binding_file_id(pool, stored.chat_id, stored.message_id, &fresh_id).await);
     }
     Ok((sent.id.0, SendMediaOutcome::GarageFallback))
 }

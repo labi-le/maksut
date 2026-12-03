@@ -33,18 +33,19 @@ exit 1
     );
 
     let youtube = allowed_url("https://youtu.be/abc").unwrap();
-    let work = tempfile::tempdir_in(root.path()).unwrap();
-    let result = download_with_timeout(&youtube, &cfg, work.path(), Duration::from_secs(3))
-        .await
-        .unwrap();
-    assert!(!result.process_ok);
-    let args = fs::read_to_string(root.path().join("args")).unwrap();
+    let youtube_work = tempfile::tempdir_in(root.path()).unwrap();
+    let youtube_result =
+        download_with_timeout(&youtube, &cfg, youtube_work.path(), Duration::from_secs(3))
+            .await
+            .unwrap();
+    assert!(!youtube_result.process_ok);
+    let youtube_args = fs::read_to_string(root.path().join("args")).unwrap();
     assert!(
-        !args
+        !youtube_args
             .lines()
             .any(|arg| arg == "--add-header" || arg.starts_with("User-Agent:"))
     );
-    assert!(!args.lines().any(|arg| arg == "-S"));
+    assert!(!youtube_args.lines().any(|arg| arg == "-S"));
     assert_eq!(
         fs::read_to_string(root.path().join("calls"))
             .unwrap()
@@ -237,15 +238,15 @@ printf '%s\n' "$dir/link.mp4" > "$manifest"
         retry_transport: false,
         attempt_window_ms: Some(200),
     };
-    let cfg = &cfg;
-    let url = &url;
+    let cfg_ref = &cfg;
+    let url_ref = &url;
     let dir = work.path();
-    let result = crate::retry::run(
+    let result = run(
         &policy,
         Category::AtLeastOnce,
         time::Instant::now() + Duration::from_secs(5),
-        |ctx| async move {
-            download_selected_attempt(ctx.deadline, url, cfg, dir, Some("18"), true).await
+        async move |ctx| {
+            download_selected_attempt(ctx.deadline, url_ref, cfg_ref, dir, Some("18"), true).await
         },
     )
     .await
@@ -319,7 +320,7 @@ sleep 5
     );
     let cfg = fake_settings(root.path(), &script).await;
     let work = tempfile::tempdir_in(root.path()).unwrap();
-    fs::write(work.path().join("filler"), vec![0u8; 10_000]).unwrap();
+    fs::write(work.path().join("filler"), vec![0_u8; 10_000]).unwrap();
     let url = allowed_url("https://www.instagram.com/p/example/").unwrap();
     let result = download_videos(&url, &cfg, work.path(), Duration::from_secs(3))
         .await

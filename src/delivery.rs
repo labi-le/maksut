@@ -1,6 +1,8 @@
 use crate::retryable;
 use crate::rich_message::delivery_failure;
 use crate::*;
+use core::mem::take;
+use teloxide::types::User;
 
 #[derive(Debug)]
 pub(crate) struct DeliveryError {
@@ -134,10 +136,10 @@ pub(crate) async fn send_single_media(
                         && user_errors::upload_retry(&error)
                         && time::Instant::now() + elapsed < policy.deadline)
             });
-            if let Some(input) = fallback {
+            if let Some(document_input) = fallback {
                 tracing::warn!(kind = ?kind, "media upload failed, sending as document");
                 return bot
-                    .send_document(chat_id, input)
+                    .send_document(chat_id, document_input)
                     .caption(caption)
                     .parse_mode(ParseMode::Html)
                     .disable_notification(true)
@@ -146,7 +148,7 @@ pub(crate) async fn send_single_media(
                         kind: MediaKind::Document,
                         message,
                     })
-                    .map_err(|error| DeliveryError::request(error, policy.max_bytes));
+                    .map_err(|send_error| DeliveryError::request(send_error, policy.max_bytes));
             }
             tracing::error!(kind = ?kind, "media send failed");
             Err(DeliveryError::request(error, policy.max_bytes))
@@ -293,7 +295,7 @@ impl DeliveryReport {
             MediaKind::Audio => message.audio().map(|audio| &audio.file.id.0),
             MediaKind::Document => message.document().map(|document| &document.file.id.0),
         };
-        let Some(file_id) = file_id.filter(|id| !id.is_empty()) else {
+        let Some(selected_file_id) = file_id.filter(|id| !id.is_empty()) else {
             self.cached_items = None;
             return;
         };
@@ -302,7 +304,7 @@ impl DeliveryReport {
         };
         cached_items.push(CachedMedia {
             kind,
-            file_id: file_id.clone(),
+            file_id: selected_file_id.clone(),
             description: description.map(|text| {
                 let mut units = 0;
                 text.chars()
@@ -340,12 +342,14 @@ pub(crate) async fn record_media_delivery(
     } else {
         format!("[отправил {label} по ссылке {clean}]")
     };
-    let _ = crate::memory::record_message(
-        pool,
-        RecordMessage::new(chat_id, 0, "максут", "assistant", &summary)
-            .with_message_id(report.first_message_id),
-    )
-    .await;
+    drop(
+        record_message(
+            pool,
+            RecordMessage::new(chat_id, 0, "максут", "assistant", &summary)
+                .with_message_id(report.first_message_id),
+        )
+        .await,
+    );
 }
 
 pub(crate) fn album_compatible(first: MediaKind, next: MediaKind) -> bool {
@@ -428,7 +432,7 @@ pub(crate) async fn deliver_items(
                     .iter_mut()
                     .filter_map(|item| {
                         let input = item.input.take()?;
-                        let caption = std::mem::take(&mut item.caption);
+                        let caption = take(&mut item.caption);
                         // Telegram shows per-item album captions, so a shared attribution block
                         // would repeat once per image. Keep each distinct caption, but attach an
                         // already-delivered identical caption only to its first album item.
@@ -436,34 +440,42 @@ pub(crate) async fn deliver_items(
                         if !caption.is_empty() && !duplicate {
                             seen_captions.push(caption.clone());
                         }
-                        let caption = if duplicate { String::new() } else { caption };
+                        let effective_caption = if duplicate { String::new() } else { caption };
                         Some(match item.kind {
                             MediaKind::Photo => {
                                 let mut media = InputMediaPhoto::new(input);
-                                if !caption.is_empty() {
-                                    media = media.caption(caption).parse_mode(ParseMode::Html);
+                                if !effective_caption.is_empty() {
+                                    media = media
+                                        .caption(effective_caption)
+                                        .parse_mode(ParseMode::Html);
                                 }
                                 InputMedia::Photo(media)
                             }
                             MediaKind::Video => {
                                 let mut media =
                                     InputMediaVideo::new(input).supports_streaming(true);
-                                if !caption.is_empty() {
-                                    media = media.caption(caption).parse_mode(ParseMode::Html);
+                                if !effective_caption.is_empty() {
+                                    media = media
+                                        .caption(effective_caption)
+                                        .parse_mode(ParseMode::Html);
                                 }
                                 InputMedia::Video(media)
                             }
                             MediaKind::Audio => {
                                 let mut media = InputMediaAudio::new(input);
-                                if !caption.is_empty() {
-                                    media = media.caption(caption).parse_mode(ParseMode::Html);
+                                if !effective_caption.is_empty() {
+                                    media = media
+                                        .caption(effective_caption)
+                                        .parse_mode(ParseMode::Html);
                                 }
                                 InputMedia::Audio(media)
                             }
                             MediaKind::Document => {
                                 let mut media = InputMediaDocument::new(input);
-                                if !caption.is_empty() {
-                                    media = media.caption(caption).parse_mode(ParseMode::Html);
+                                if !effective_caption.is_empty() {
+                                    media = media
+                                        .caption(effective_caption)
+                                        .parse_mode(ParseMode::Html);
                                 }
                                 InputMedia::Document(media)
                             }
@@ -514,7 +526,7 @@ pub(crate) async fn deliver_fresh(
     bot: &Bot,
     chat_id: ChatId,
     result: &DownloadResult,
-    sender: &teloxide::types::User,
+    sender: &User,
     url: &Url,
     max_bytes: u64,
     deadline: time::Instant,
@@ -531,8 +543,8 @@ pub(crate) async fn deliver_fresh(
     let mut report = DeliveryReport::new();
     // A one-item publication uses the same preparation and singleton upload entry point.
     if let [file] = result.selection.files.as_slice() {
-        let description = description(file);
-        let caption = match media_caption(sender, url, description) {
+        let file_description = description(file);
+        let caption = match media_caption(sender, url, file_description) {
             Ok(caption) => caption,
             Err(reason) => {
                 report.error = Some(DeliveryError {
@@ -544,7 +556,7 @@ pub(crate) async fn deliver_fresh(
             }
         };
         match send_media(bot, chat_id, file, &caption, max_bytes, deadline).await {
-            Ok(receipt) => report.push(receipt.kind, receipt.message, description),
+            Ok(receipt) => report.push(receipt.kind, receipt.message, file_description),
             Err(error) => report.error = Some(error),
         }
         return report;
@@ -553,8 +565,8 @@ pub(crate) async fn deliver_fresh(
     let mut converted = Vec::new();
     let mut preparation_error = None;
     for file in &result.selection.files {
-        let description = description(file);
-        let caption = match media_caption(sender, url, description) {
+        let file_description = description(file);
+        let caption = match media_caption(sender, url, file_description) {
             Ok(caption) => caption,
             Err(reason) => {
                 report.error = Some(DeliveryError {
@@ -571,7 +583,7 @@ pub(crate) async fn deliver_fresh(
                     input: Some(prepared.input),
                     kind: prepared.kind,
                     caption,
-                    description,
+                    description: file_description,
                 });
                 if let Some(output) = prepared.converted {
                     converted.push(output);
@@ -584,9 +596,9 @@ pub(crate) async fn deliver_fresh(
         }
     }
     // All conversion guards remain live while contiguous compatibility batches are uploaded.
-    let mut report = deliver_items(bot, chat_id, items, max_bytes, true, deadline).await;
-    if report.error.is_none() {
-        report.error = preparation_error;
+    let mut batch_report = deliver_items(bot, chat_id, items, max_bytes, true, deadline).await;
+    if batch_report.error.is_none() {
+        batch_report.error = preparation_error;
     }
-    report
+    batch_report
 }

@@ -4,6 +4,7 @@ use crate::bounded_fetch::{
 use crate::prelude::*;
 use crate::retry::{AttemptFailure, Category, RetryPolicy, run};
 use crate::test_support::mock_server_with_statuses;
+use core::cell::Cell;
 
 fn error(category: FetchCategory, status: Option<u16>) -> FetchError {
     FetchError {
@@ -136,7 +137,7 @@ async fn fetch_until_retries_a_429_then_succeeds() {
 
 #[tokio::test]
 async fn fetch_stops_after_the_policy_budget() {
-    let calls = std::cell::Cell::new(0u32);
+    let calls = Cell::new(0_u32);
     let deadline = time::Instant::now() + Duration::from_secs(1);
     let policy = retry_policy();
     let result: Result<u8, _> = run(&policy, Category::AtLeastOnce, deadline, |_ctx| {
@@ -154,7 +155,7 @@ async fn fetch_stops_after_the_policy_budget() {
 
 #[tokio::test]
 async fn fetch_does_not_retry_a_404() {
-    let calls = std::cell::Cell::new(0u32);
+    let calls = Cell::new(0_u32);
     let deadline = time::Instant::now() + Duration::from_secs(1);
     let policy = retry_policy();
     let result: Result<u8, _> = run(&policy, Category::AtLeastOnce, deadline, |_ctx| {

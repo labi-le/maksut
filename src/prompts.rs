@@ -5,9 +5,11 @@
 //! via `include_str!` and stripped of leading/trailing ASCII whitespace in
 //! `const` context, so runtime prompt assembly performs zero file I/O.
 
+use core::str::from_utf8;
+
 pub(crate) const fn trim_prompt(s: &str) -> &str {
     // Filtering leading/trailing ASCII whitespace preserves UTF-8 validity.
-    match std::str::from_utf8(s.as_bytes().trim_ascii()) {
+    match from_utf8(s.as_bytes().trim_ascii()) {
         Ok(trimmed) => trimmed,
         Err(_) => s,
     }

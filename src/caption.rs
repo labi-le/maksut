@@ -1,3 +1,5 @@
+use teloxide::types::User;
+
 use crate::*;
 
 pub(crate) fn escape_html_attribute(value: &str) -> String {
@@ -38,18 +40,24 @@ fn title_is_description_prefix(title: &str, description: &str) -> bool {
         .strip_suffix("...")
         .or_else(|| title.strip_suffix('…'))
         .map(str::trim_end);
-    stem.is_some_and(|stem| !stem.is_empty() && description.starts_with(stem))
+    stem.is_some_and(|trimmed_stem| {
+        !trimmed_stem.is_empty() && description.starts_with(trimmed_stem)
+    })
 }
 
 pub(crate) fn caption_text(title: Option<&str>, description: Option<&str>) -> Option<String> {
-    let title = title.map(str::trim).filter(|text| !text.is_empty());
-    let description = description.map(str::trim).filter(|text| !text.is_empty());
-    let title = title.filter(|title| !placeholder_title(title));
-    match (title, description) {
-        (Some(title), Some(description)) if title_is_description_prefix(title, description) => {
-            Some(description.to_owned())
+    let trimmed_title = title.map(str::trim).filter(|text| !text.is_empty());
+    let trimmed_description = description.map(str::trim).filter(|text| !text.is_empty());
+    let final_title = trimmed_title.filter(|candidate| !placeholder_title(candidate));
+    match (final_title, trimmed_description) {
+        (Some(full_title), Some(full_description))
+            if title_is_description_prefix(full_title, full_description) =>
+        {
+            Some(full_description.to_owned())
         }
-        (Some(title), Some(description)) => Some(format!("{title}\n\n{description}")),
+        (Some(full_title), Some(full_description)) => {
+            Some(format!("{full_title}\n\n{full_description}"))
+        }
         (Some(text), None) | (None, Some(text)) => Some(text.to_owned()),
         (None, None) => None,
     }
@@ -91,7 +99,7 @@ pub(crate) fn source_comment(text: &str, url: &Url) -> Option<String> {
 }
 
 pub(crate) fn media_caption(
-    sender: &teloxide::types::User,
+    sender: &User,
     url: &Url,
     body: Option<&str>,
 ) -> Result<String, &'static str> {
@@ -100,7 +108,7 @@ pub(crate) fn media_caption(
         "<code>От {display}</code>\n<a href=\"{}\">Ссылка</a>",
         escape_html_attribute(url.as_str())
     );
-    let mut budget = 1024usize
+    let mut budget = 1024_usize
         .checked_sub(footer.encode_utf16().count())
         .and_then(|budget| budget.checked_sub(1))
         .ok_or("Подпись слишком длинная для Telegram")?;
@@ -121,14 +129,14 @@ pub(crate) fn media_caption(
                 '\'' => Some("&#39;"),
                 _ => None,
             };
-            let size = entity.map_or(ch.len_utf16(), |text| text.len());
+            let size = entity.map_or(ch.len_utf16(), |entity_text| entity_text.len());
             if size > budget.saturating_sub(used + separator) {
                 truncated = true;
                 break;
             }
             used += size;
-            if let Some(entity) = entity {
-                chunk.push_str(entity);
+            if let Some(entity_text) = entity {
+                chunk.push_str(entity_text);
             } else {
                 chunk.push(ch);
             }

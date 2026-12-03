@@ -46,7 +46,7 @@ impl JevClient {
     ) -> Result<Self, String> {
         // The endpoint is fixed by configuration; a redirect must never turn
         // it into a request to an unexpected host carrying the API key.
-        let telegram = &crate::config::config().telegram;
+        let telegram = &config().telegram;
         let http = reqwest::Client::builder()
             .connect_timeout(Duration::from_secs(telegram.connect_timeout_secs))
             .timeout(timeout)
@@ -55,7 +55,7 @@ impl JevClient {
             .tcp_nodelay(true)
             .redirect(Policy::none())
             .build()
-            .map_err(|_| "unable to build the jev HTTP client".to_string())?;
+            .map_err(|error| format!("unable to build the jev HTTP client: {error}"))?;
         Ok(Self {
             http,
             url,
@@ -124,20 +124,21 @@ impl JevClient {
             );
             return None;
         }
-        if response
-            .content_length()
-            .is_some_and(|length| length > self.max_response_bytes as u64)
-        {
+        if response.content_length().is_some_and(|length| {
+            usize::try_from(length)
+                .ok()
+                .is_none_or(|bytes| bytes > self.max_response_bytes)
+        }) {
             tracing::warn!(max = self.max_response_bytes, "jev response too large");
             return None;
         }
         // Decoded chunked bodies can exceed the advertised length or arrive
         // without one, so the cap is enforced while accumulating, not after.
-        let mut response = response;
+        let mut stream = response;
         let mut bytes = Vec::new();
         loop {
-            let chunk = response.chunk().await.ok()?;
-            let Some(chunk) = chunk else {
+            let next = stream.chunk().await.ok()?;
+            let Some(chunk) = next else {
                 break;
             };
             if bytes.len() + chunk.len() > self.max_response_bytes {
@@ -192,9 +193,9 @@ impl JevClient {
             _ => None,
         };
         match decision {
-            Some(decision) => {
-                tracing::debug!(decision = ?decision, "jev decision");
-                Some(decision)
+            Some(action) => {
+                tracing::debug!(decision = ?action, "jev decision");
+                Some(action)
             }
             None => {
                 tracing::warn!("jev returned an unknown action choice");

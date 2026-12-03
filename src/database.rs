@@ -103,7 +103,7 @@ pub(crate) async fn open_database(url: &str) -> Result<SqlitePool, sqlx::Error> 
         .await?;
     migrate_chat_turns(&pool).await?;
     init_cache(&pool).await?;
-    crate::media_store::init_media_store(&pool).await?;
+    media_store::init_media_store(&pool).await?;
     tracing::info!(
         elapsed_ms = elapsed_ms(started),
         "database pool and schema ready"
@@ -198,9 +198,9 @@ async fn migrate_chat_turns(pool: &SqlitePool) -> Result<(), sqlx::Error> {
     if migrated.is_some() {
         return Ok(());
     }
-    let cutoff = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|elapsed| elapsed.as_secs() as i64)
+    let cutoff = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|elapsed| i64::try_from(elapsed.as_secs()).unwrap_or(i64::MAX))
         .unwrap_or(0)
         - 24 * 60 * 60;
     let mut tx = pool.begin().await?;

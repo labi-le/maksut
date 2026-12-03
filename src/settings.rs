@@ -1,4 +1,7 @@
 use crate::*;
+use tokio::fs;
+use tokio::sync::Mutex;
+use tokio::task::{JoinError, spawn_blocking};
 
 #[derive(Clone)]
 pub(crate) struct Settings {
@@ -13,12 +16,12 @@ pub(crate) struct Settings {
     pub(crate) cookie_refresh_url: Option<Url>,
     pub(crate) chat: Option<ChatConfig>,
     pub(crate) voice_base_url: Url,
-    pub(crate) garage: Option<Arc<crate::garage::GarageClient>>,
+    pub(crate) garage: Option<Arc<garage::GarageClient>>,
     pub(crate) router: Router,
-    pub(crate) chat_locks: Arc<tokio::sync::Mutex<HashMap<i64, Arc<tokio::sync::RwLock<()>>>>>,
+    pub(crate) chat_locks: Arc<Mutex<HashMap<i64, Arc<RwLock<()>>>>>,
     pub(crate) self_improve_dir: PathBuf,
     pub(crate) sticker_replies: StickerReplies,
-    pub(crate) sticker_catalog: Arc<RwLock<crate::stickers::StickerCatalog>>,
+    pub(crate) sticker_catalog: Arc<RwLock<StickerCatalog>>,
     pub(crate) max_media_bytes: u64,
     pub(crate) downloads: Arc<Semaphore>,
     pub(crate) user_rate_limits: Arc<RwLock<HashMap<UserId, Arc<Semaphore>>>>,
@@ -29,28 +32,28 @@ impl Settings {
     pub(crate) async fn load() -> Result<Self, String> {
         let loaded = Config::load().await?;
         install(loaded)?;
-        crate::logging::init()?;
+        logging::init()?;
         Self::from_config().await
     }
 
     async fn from_config() -> Result<Self, String> {
         let cfg = config();
         let owner_id = env::var("OWNER_ID")
-            .map_err(|_| "OWNER_ID is required".to_string())?
+            .map_err(|error| format!("OWNER_ID is required: {error}"))?
             .parse::<u64>()
-            .map_err(|_| "OWNER_ID must be a Telegram user ID".to_string())?;
+            .map_err(|error| format!("OWNER_ID must be a Telegram user ID: {error}"))?;
         let database = open_database(&cfg.paths.database_url)
             .await
-            .map_err(|_| "Unable to open the SQLite database".to_string())?;
+            .map_err(|error| format!("Unable to open the SQLite database: {error}"))?;
         let download_dir = PathBuf::from(&cfg.paths.download_dir);
-        tokio::fs::create_dir_all(&download_dir)
+        fs::create_dir_all(&download_dir)
             .await
-            .map_err(|_| "Unable to create DOWNLOAD_DIR".to_string())?;
+            .map_err(|error| format!("Unable to create DOWNLOAD_DIR: {error}"))?;
         let cookies_file = cfg.paths.cookies_file.as_deref().map(PathBuf::from);
         if let Some(path) = &cookies_file {
             check_cookies(path).await?;
         }
-        let _ = tokio::task::spawn_blocking(crate::chat_urls::warm_repo_files).await;
+        let _: Result<(), JoinError> = spawn_blocking(chat_urls::warm_repo_files).await;
         let chat = match env::var("LLM_API_KEY") {
             Ok(key) if !key.trim().is_empty() => {
                 let base = parse_http_endpoint(&cfg.llm.base_url, "llm.base_url")?;
@@ -61,14 +64,14 @@ impl Settings {
                     .search
                     .url
                     .clone()
-                    .unwrap_or_else(|| search_default(cfg.search.provider).to_string());
-                let search = parse_http_endpoint(&search, "search.url")?;
+                    .unwrap_or_else(|| search_default(cfg.search.provider).to_owned());
+                let search_url = parse_http_endpoint(&search, "search.url")?;
                 Some(
                     ChatConfig::new(
                         base,
                         key,
                         cfg.llm.model.clone(),
-                        search,
+                        search_url,
                         cfg.search.provider,
                         tavily_key,
                     )
@@ -92,7 +95,7 @@ impl Settings {
             .next()
             .unwrap_or("")
             .trim_end_matches('/');
-        let database_file = Path::new(database_file).file_name();
+        let database_filename = Path::new(database_file).file_name();
         let settings = Self {
             owner_id: UserId(owner_id),
             bot_username: String::new(),
@@ -105,18 +108,18 @@ impl Settings {
             cookie_refresh_url,
             chat,
             voice_base_url,
-            garage: crate::garage::GarageClient::from_config().map(Arc::new),
+            garage: garage::GarageClient::from_config().map(Arc::new),
             router,
-            chat_locks: Arc::new(tokio::sync::Mutex::new(HashMap::new())),
+            chat_locks: Arc::new(Mutex::new(HashMap::new())),
             self_improve_dir: PathBuf::from(&cfg.paths.self_improve_dir),
             sticker_replies: StickerReplies::default(),
-            sticker_catalog: Arc::new(RwLock::new(crate::stickers::StickerCatalog::default())),
+            sticker_catalog: Arc::new(RwLock::new(StickerCatalog::default())),
             max_media_bytes: cfg.max_media_bytes(),
             downloads: Arc::new(Semaphore::new(cfg.media.concurrent_downloads)),
             user_rate_limits: Arc::new(RwLock::new(HashMap::new())),
         };
         tracing::info!(
-            database_file = ?database_file,
+            database_file = ?database_filename,
             download_dir = %settings.download_dir.display(),
             chat_enabled = settings.chat.is_some(),
             garage = settings.garage.is_some(),
@@ -131,20 +134,20 @@ impl Settings {
 fn search_default(provider: SearchProvider) -> &'static str {
     match provider {
         SearchProvider::Auto | SearchProvider::Public | SearchProvider::Firecrawl => {
-            crate::search::DEFAULT_FIRECRAWL_URL
+            DEFAULT_FIRECRAWL_URL
         }
-        SearchProvider::Parallel => crate::search::DEFAULT_PARALLEL_MCP_URL,
-        SearchProvider::Exa => crate::search::DEFAULT_EXA_MCP_URL,
+        SearchProvider::Parallel => DEFAULT_PARALLEL_MCP_URL,
+        SearchProvider::Exa => DEFAULT_EXA_MCP_URL,
         SearchProvider::Tavily => "https://api.tavily.com/search",
-        SearchProvider::DuckDuckGo => crate::search::DEFAULT_SEARCH_URL,
-        SearchProvider::Startpage => crate::search::DEFAULT_STARTPAGE_URL,
-        SearchProvider::Mojeek => crate::search::DEFAULT_MOJEEK_URL,
-        SearchProvider::Ecosia => crate::search::DEFAULT_ECOSIA_URL,
+        SearchProvider::DuckDuckGo => DEFAULT_SEARCH_URL,
+        SearchProvider::Startpage => DEFAULT_STARTPAGE_URL,
+        SearchProvider::Mojeek => DEFAULT_MOJEEK_URL,
+        SearchProvider::Ecosia => DEFAULT_ECOSIA_URL,
     }
 }
 
 impl Settings {
-    pub(crate) async fn chat_lock(&self, key: i64) -> Arc<tokio::sync::RwLock<()>> {
+    pub(crate) async fn chat_lock(&self, key: i64) -> Arc<RwLock<()>> {
         let limit = config().chat.max_chat_locks;
         let mut locks = self.chat_locks.lock().await;
         if locks.len() >= limit && !locks.contains_key(&key) {
@@ -153,21 +156,17 @@ impl Settings {
                 let idle = locks
                     .iter()
                     .find(|(_, lock)| Arc::strong_count(lock) == 1)
-                    .map(|(key, _)| *key);
-                if let Some(idle) = idle {
-                    locks.remove(&idle);
+                    .map(|(idle_key, _)| *idle_key);
+                if let Some(idle_id) = idle {
+                    locks.remove(&idle_id);
                 }
             }
         }
         Arc::clone(locks.entry(key).or_default())
     }
 
-    pub(crate) async fn user_turn_lock(
-        &self,
-        chat_id: ChatId,
-        user_id: UserId,
-    ) -> Arc<tokio::sync::RwLock<()>> {
-        let key = chat_id.0 ^ ((user_id.0 as i64).rotate_left(32) | 1);
+    pub(crate) async fn user_turn_lock(&self, chat_id: ChatId, user_id: UserId) -> Arc<RwLock<()>> {
+        let key = chat_id.0 ^ ((i64::from_le_bytes(user_id.0.to_le_bytes())).rotate_left(32) | 1);
         self.chat_lock(key).await
     }
 
@@ -183,9 +182,9 @@ impl Settings {
                 let idle = limits
                     .iter()
                     .find(|(_, semaphore)| Arc::strong_count(semaphore) == 1)
-                    .map(|(user_id, _)| *user_id);
-                if let Some(idle) = idle {
-                    limits.remove(&idle);
+                    .map(|(idle_user, _)| *idle_user);
+                if let Some(idle_user_id) = idle {
+                    limits.remove(&idle_user_id);
                 }
             }
         }
@@ -198,8 +197,8 @@ impl Settings {
 }
 
 async fn check_cookies(path: &Path) -> Result<(), String> {
-    let readable = match tokio::fs::metadata(path).await {
-        Ok(metadata) if metadata.is_file() => tokio::fs::File::open(path).await.is_ok(),
+    let readable = match fs::metadata(path).await {
+        Ok(metadata) if metadata.is_file() => fs::File::open(path).await.is_ok(),
         _ => false,
     };
     if readable {

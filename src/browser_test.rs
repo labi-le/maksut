@@ -1,7 +1,8 @@
 use crate::browser::{HTML_ACCEPT, NONE_SITE, navigation_headers, referer_site};
 use crate::prelude::*;
+use reqwest::header::{ACCEPT, ACCEPT_LANGUAGE, HeaderMap, HeaderValue, USER_AGENT};
 
-fn headers(url: &str, site: Option<reqwest::header::HeaderValue>) -> reqwest::header::HeaderMap {
+fn headers(url: &str, site: Option<HeaderValue>) -> HeaderMap {
     navigation_headers(reqwest::Client::new().get(url), HTML_ACCEPT, site)
         .build()
         .unwrap()
@@ -13,14 +14,14 @@ fn headers(url: &str, site: Option<reqwest::header::HeaderValue>) -> reqwest::he
 fn navigation_headers_match_the_firefox_profile() {
     let headers = headers("https://example.com/", Some(NONE_SITE));
     assert_eq!(
-        headers[reqwest::header::USER_AGENT],
+        headers[USER_AGENT],
         "Mozilla/5.0 (X11; Linux x86_64; rv:147.0) Gecko/20100101 Firefox/147.0"
     );
     assert_eq!(
-        headers[reqwest::header::ACCEPT],
+        headers[ACCEPT],
         "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"
     );
-    assert_eq!(headers[reqwest::header::ACCEPT_LANGUAGE], "ru,en;q=0.8");
+    assert_eq!(headers[ACCEPT_LANGUAGE], "ru,en;q=0.8");
     assert_eq!(headers["sec-fetch-dest"], "document");
     assert_eq!(headers["sec-fetch-mode"], "navigate");
     assert_eq!(headers["sec-fetch-site"], "none");

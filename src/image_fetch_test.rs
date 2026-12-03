@@ -12,7 +12,8 @@ async fn photo_stream_rejects_redirect_and_oversize_without_completed_file() {
             .is_err()
     );
     let oversized = mock_photo_response("200 OK", b"123456789", false, "image/jpeg").await;
-    let _ = save_image_response(oversized, dir.path(), "oversized.jpg", 8, 8, Some("jpg")).await;
+    let _: Result<(), FailureDiagnostic> =
+        save_image_response(oversized, dir.path(), "oversized.jpg", 8, 8, Some("jpg")).await;
     assert!(!dir.path().join("redirect.jpg").exists());
     assert!(!dir.path().join("oversized.jpg").exists());
 }

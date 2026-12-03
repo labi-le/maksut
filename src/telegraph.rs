@@ -1,11 +1,13 @@
 //! Publishes long-form or explicitly requested article replies to `telegra.ph`.
 
+use crate::addressing::{BOT_NAME_FORMS, strip_name, trim_name_edges};
 use crate::chat_text::{fence_open_ticks, is_fence_close, shorten};
-use crate::config::config;
+use crate::memory_guard::credential_like;
 use crate::permitted_ipv4;
 use crate::prelude::*;
 use crate::{telegraph_fallback, telegraph_finished, telegraph_start};
-use serde_json::{Value, json};
+use core::mem::take;
+use serde_json::json;
 use std::sync::LazyLock;
 use tokio::sync::Mutex;
 
@@ -55,7 +57,7 @@ fn plain_line(line: &str) -> String {
 /// Lines that are prose, i.e. outside fenced code blocks, trimmed of `\r`.
 fn prose_lines(text: &str) -> Vec<&str> {
     let mut out = Vec::new();
-    let mut fence_ticks = 0usize;
+    let mut fence_ticks = 0_usize;
     for raw in text.lines() {
         let line = raw.trim_end_matches('\r');
         if fence_ticks > 0 {
@@ -78,8 +80,8 @@ fn explicit_title_line(line: &str) -> Option<String> {
         .map(|(_, t)| t)
         .or_else(|| bold_heading(line))?;
     let title: String = raw.chars().take(80).collect();
-    let title = title.trim().to_owned();
-    (!title.is_empty()).then_some(title)
+    let trimmed_title = title.trim().to_owned();
+    (!trimmed_title.is_empty()).then_some(trimmed_title)
 }
 
 /// Clean title from the user's prompt when the reply itself opens with prose
@@ -89,12 +91,12 @@ pub(crate) fn prompt_title(prompt: &str) -> Option<String> {
     if cleaned.is_empty() {
         return None;
     }
-    for name in crate::addressing::BOT_NAME_FORMS {
-        if let (rest, true) = crate::addressing::strip_name(&cleaned, name) {
+    for name in BOT_NAME_FORMS {
+        if let (rest, true) = strip_name(&cleaned, name) {
             cleaned = rest;
         }
     }
-    let mut s = crate::addressing::trim_name_edges(&cleaned);
+    let mut s = trim_name_edges(&cleaned);
     const PREFIXES: &[&str] = &[
         "напиши подробную статью про ",
         "напиши статью про ",
@@ -122,8 +124,8 @@ pub(crate) fn prompt_title(prompt: &str) -> Option<String> {
         }
     }
     let c: String = plain_line(s).chars().take(80).collect();
-    let c = c.trim().to_owned();
-    (c.chars().count() >= 4 && !c.contains("://")).then_some(c)
+    let trimmed_title = c.trim().to_owned();
+    (trimmed_title.chars().count() >= 4 && !trimmed_title.contains("://")).then_some(trimmed_title)
 }
 
 /// First prose line of the reply when it is an explicit heading or short title;
@@ -171,7 +173,7 @@ fn is_banter_opening(line: &str) -> bool {
 /// still loses the first text line rather than a code line.
 pub(crate) fn body_after_title(text: &str, title: &str) -> String {
     let mut body = String::with_capacity(text.len());
-    let mut fence_ticks = 0usize;
+    let mut fence_ticks = 0_usize;
     let mut first = true;
     for raw in text.lines() {
         let line = raw.trim_end_matches('\r');
@@ -216,7 +218,7 @@ fn inline_nodes(text: &str) -> Vec<Value> {
         }
         if index % 2 == 1 {
             if !buf.is_empty() {
-                nodes.push(Value::String(std::mem::take(&mut buf)));
+                nodes.push(Value::String(take(&mut buf)));
             }
             if !part.is_empty() {
                 nodes.push(json!({"tag": "code", "children": [part]}));
@@ -243,28 +245,28 @@ pub(crate) fn markdown_to_telegraph_nodes(text: &str) -> Vec<Value> {
     let mut fence_ticks = 0;
     let mut code_buf = String::new();
     let mut para_buf = String::new();
-    let mut used_bytes = 0usize;
+    let mut used_bytes = 0_usize;
 
-    let flush_para = |nodes: &mut Vec<Value>, para: &mut String, used: &mut usize| {
+    let flush_para = |out: &mut Vec<Value>, para: &mut String, used: &mut usize| {
         let trimmed = para.trim();
         if !trimmed.is_empty() && *used < TELEGRAPH_MAX_NODES_BYTES {
             *used += trimmed.len() + 32;
-            nodes.push(json!({"tag": "p", "children": inline_nodes(trimmed)}));
+            out.push(json!({"tag": "p", "children": inline_nodes(trimmed)}));
         }
         para.clear();
     };
-    let flush_code = |nodes: &mut Vec<Value>, code: &mut String, used: &mut usize| {
+    let flush_code = |out: &mut Vec<Value>, code: &mut String, used: &mut usize| {
         let trimmed = code.trim_end_matches('\n');
         if !trimmed.is_empty() && *used < TELEGRAPH_MAX_NODES_BYTES {
             *used += trimmed.len() + 48;
-            nodes.push(json!({"tag": "pre", "children": [trimmed]}));
+            out.push(json!({"tag": "pre", "children": [trimmed]}));
         }
         code.clear();
     };
-    let push_heading = |nodes: &mut Vec<Value>, tag: &str, text: String, used: &mut usize| {
+    let push_heading = |out: &mut Vec<Value>, tag: &str, heading: String, used: &mut usize| {
         if *used < TELEGRAPH_MAX_NODES_BYTES {
-            *used += text.len() + 32;
-            nodes.push(json!({"tag": tag, "children": [text]}));
+            *used += heading.len() + 32;
+            out.push(json!({"tag": tag, "children": [heading]}));
         }
     };
 
@@ -293,15 +295,15 @@ pub(crate) fn markdown_to_telegraph_nodes(text: &str) -> Vec<Value> {
             flush_para(&mut nodes, &mut para_buf, &mut used_bytes);
             continue;
         }
-        if let Some((level, text)) = heading_line(line) {
+        if let Some((level, heading_text)) = heading_line(line) {
             flush_para(&mut nodes, &mut para_buf, &mut used_bytes);
             let tag = if level <= 2 { "h3" } else { "h4" };
-            push_heading(&mut nodes, tag, text, &mut used_bytes);
+            push_heading(&mut nodes, tag, heading_text, &mut used_bytes);
             continue;
         }
-        if let Some(text) = bold_heading(line) {
+        if let Some(heading_text) = bold_heading(line) {
             flush_para(&mut nodes, &mut para_buf, &mut used_bytes);
-            push_heading(&mut nodes, "h3", text, &mut used_bytes);
+            push_heading(&mut nodes, "h3", heading_text, &mut used_bytes);
             continue;
         }
         if !para_buf.is_empty() {
@@ -332,9 +334,9 @@ pub(crate) fn format_telegraph_chat_message(text: &str, page_url: &str) -> Strin
         .map(|line| plain_line(line.trim()))
         .find(|line| !line.is_empty() && *line != title)
         .unwrap_or_else(|| title.clone());
-    let preview = shorten(&preview, TELEGRAPH_PREVIEW_CHARS);
-    let preview = preview.trim_end_matches(['.', '…']);
-    format!("{preview}\n\nполный текст и код: {page_url}")
+    let shortened = shorten(&preview, TELEGRAPH_PREVIEW_CHARS);
+    let preview_text = shortened.trim_end_matches(['.', '…']);
+    format!("{preview_text}\n\nполный текст и код: {page_url}")
 }
 
 /// Validates that a URL returned by the Telegraph API is a safe `https://telegra.ph/<slug>` link.
@@ -408,7 +410,7 @@ async fn ensure_telegraph_token(client: &reqwest::Client, base: &Url) -> Option<
 /// Article text leaves the process only when it carries no high-confidence
 /// credential (`credential_like`).
 pub(crate) fn article_is_publishable(text: &str) -> bool {
-    !crate::memory_guard::credential_like(text)
+    !credential_like(text)
 }
 
 /// Page title and body nodes for one reply, the single composition point for
@@ -440,10 +442,10 @@ pub(crate) async fn publish_telegraph_with_prompt(
         t = p;
     }
     let title = t.lines().next().unwrap_or("Maksut").trim();
-    let title = if title.is_empty() { "Maksut" } else { title };
+    let final_title = if title.is_empty() { "Maksut" } else { title };
     let payload = json!({
         "access_token": token,
-        "title": title,
+        "title": final_title,
         "author_name": "Maksut",
         "content": nodes,
         "return_content": false

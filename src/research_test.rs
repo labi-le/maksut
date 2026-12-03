@@ -2,6 +2,8 @@ use crate::test_support::chat_reply;
 use crate::test_support::*;
 use crate::*;
 use serde_json::json;
+use tokio::net::TcpListener;
+use tokio::task::JoinHandle;
 
 fn test_source(id: usize, title: &str, url: &str) -> ResearchSource {
     ResearchSource {
@@ -149,7 +151,7 @@ async fn research_requires_two_distinct_queries_without_network() {
         ChatId(1),
         UserId(2),
         "tester",
-        0,
+        0_i32,
         true,
         "ресерч",
         None,
@@ -207,7 +209,7 @@ async fn research_collects_dedupes_and_cites_sources() {
         ChatId(1),
         UserId(2),
         "tester",
-        0,
+        0_i32,
         true,
         "ресерч",
         None,
@@ -293,7 +295,7 @@ async fn research_truncates_excess_queries_with_a_dossier_note() {
         ChatId(1),
         UserId(2),
         "tester",
-        0,
+        0_i32,
         true,
         "ресерч",
         None,
@@ -349,7 +351,7 @@ async fn research_without_citations_still_adds_a_source_block() {
         ChatId(1),
         UserId(2),
         "tester",
-        0,
+        0_i32,
         true,
         "ресерч",
         None,
@@ -415,7 +417,7 @@ async fn research_degrades_when_one_query_fails() {
         ChatId(1),
         UserId(2),
         "tester",
-        0,
+        0_i32,
         true,
         "ресерч",
         None,
@@ -465,7 +467,7 @@ async fn research_all_failures_report_unavailable_without_sources() {
         ChatId(1),
         UserId(2),
         "tester",
-        0,
+        0_i32,
         true,
         "ресерч",
         None,
@@ -495,7 +497,7 @@ async fn second_research_and_search_budget_are_rejected() {
             "question": "вопрос", "queries": ["first query", "second query"],
         }).to_string()},
     })];
-    for index in 0..5 {
+    for index in 0_i32..5_i32 {
         calls.push(json!({
             "id": format!("call_search_{index}"), "type": "function",
             "function": {"name": "web_search", "arguments": json!({"query": "rust"}).to_string()},
@@ -539,7 +541,7 @@ async fn second_research_and_search_budget_are_rejected() {
         ChatId(1),
         UserId(2),
         "tester",
-        0,
+        0_i32,
         true,
         "ресерч",
         None,
@@ -594,7 +596,7 @@ async fn research_cooldown_blocks_a_repeat() {
         ChatId(1),
         UserId(2),
         "tester",
-        0,
+        0_i32,
         false,
         "ресерч",
         None,
@@ -610,7 +612,7 @@ async fn research_cooldown_blocks_a_repeat() {
         ChatId(1),
         UserId(2),
         "tester",
-        1,
+        1_i32,
         false,
         "ещё ресерч",
         None,
@@ -630,26 +632,26 @@ fn omp_search_parsers_and_public_consensus_merge() {
     let sse = br#"event: message
 data: {"jsonrpc":"2.0","id":"1","result":{"content":[{"type":"text","text":"Title: Exa Hit\nURL: https://exa.ai/post\nText: Exa snippet text\n\nTitle: Second Hit\nURL: https://example.com/two\nText: Second snippet"}]}}
 "#;
-    let rpc_res = crate::search::parse_mcp_jsonrpc_result(sse).unwrap();
-    let exa_hits = crate::search::parse_exa_mcp_hits(&rpc_res, 5);
+    let rpc_res = parse_mcp_jsonrpc_result(sse).unwrap();
+    let exa_hits = parse_exa_mcp_hits(&rpc_res, 5);
     assert_eq!(exa_hits.len(), 2);
     assert_eq!(exa_hits[0].title, "Exa Hit");
     assert_eq!(exa_hits[0].url, "https://exa.ai/post");
     assert_eq!(exa_hits[0].snippet, "Exa snippet text");
 
     let parallel_json = br#"{"jsonrpc":"2.0","id":"1","result":{"structuredContent":{"search_id":"s1","results":[{"title":"Parallel Hit","url":"https://parallel.ai/doc","excerpts":["first excerpt","second excerpt"]}]}}}"#;
-    let par_rpc = crate::search::parse_mcp_jsonrpc_result(parallel_json).unwrap();
-    let par_hits = crate::search::parse_parallel_mcp_hits(&par_rpc, 5);
+    let par_rpc = parse_mcp_jsonrpc_result(parallel_json).unwrap();
+    let par_hits = parse_parallel_mcp_hits(&par_rpc, 5);
     assert_eq!(par_hits.len(), 1);
     assert_eq!(par_hits[0].url, "https://parallel.ai/doc");
     assert!(par_hits[0].snippet.contains("first excerpt"));
 
     let sp_html = r#"<div class="result"><a class="result-link" href="https://example.org/sp"><h2>Startpage Title</h2></a><p class="description">Startpage snippet</p></div>"#;
-    let sp_hits = crate::search::extract_startpage_results(sp_html, 5);
+    let sp_hits = extract_startpage_results(sp_html, 5);
     assert_eq!(sp_hits.len(), 1);
     assert_eq!(sp_hits[0].title, "Startpage Title");
 
-    let merged = crate::search::merge_public_hits(
+    let merged = merge_public_hits(
         &[
             (
                 0,
@@ -685,12 +687,8 @@ data: {"jsonrpc":"2.0","id":"1","result":{"content":[{"type":"text","text":"Titl
 /// Local search endpoint: answers the first request with one Firecrawl page
 /// and then leaves every further connection open, so a pass can be canceled or
 /// timed out deterministically without touching the network.
-async fn hanging_search(respond_first: bool) -> (Url, tokio::task::JoinHandle<()>) {
-    use tokio::io::AsyncWriteExt;
-
-    let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
-        .await
-        .unwrap();
+async fn hanging_search(respond_first: bool) -> (Url, JoinHandle<()>) {
+    let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
     let address = listener.local_addr().unwrap();
     let task = tokio::spawn(async move {
         let mut held = Vec::new();
@@ -707,7 +705,7 @@ async fn hanging_search(respond_first: bool) -> (Url, tokio::task::JoinHandle<()
                     page.len(),
                     page
                 );
-                let _ = stream.write_all(response.as_bytes()).await;
+                drop(stream.write_all(response.as_bytes()).await);
             } else {
                 held.push(stream);
             }
@@ -775,7 +773,7 @@ async fn research_cancel_returns_a_partial_dossier_and_records_the_status() {
 
     let research = config.research(false, UserId(2), ChatId(1), "вопрос", &queries, 6);
     let cancel = async move {
-        tokio::time::sleep(Duration::from_millis(100)).await;
+        time::sleep(Duration::from_millis(100)).await;
         registry
             .cancel(CancelRequest {
                 chat_id: ChatId(1),
@@ -786,21 +784,21 @@ async fn research_cancel_returns_a_partial_dossier_and_records_the_status() {
             .await
     };
     let (outcome, canceled) = tokio::join!(research, cancel);
-    let outcome = outcome.unwrap();
+    let report = outcome.unwrap();
     assert!(
-        outcome.result.contains(
+        report.result.contains(
             "[ресерч отменён/прерван по таймауту: собрано 0 из 2 запросов, источников: 0]"
         ),
         "{}",
-        outcome.result
+        report.result
     );
     assert!(
-        !outcome.result.contains("поиск недоступен"),
+        !report.result.contains("поиск недоступен"),
         "a canceled pass must not be reported as a provider outage: {}",
-        outcome.result
+        report.result
     );
-    let canceled = canceled.unwrap();
-    assert_eq!(canceled.status, ResearchStatus::Canceled);
+    let finished = canceled.unwrap();
+    assert_eq!(finished.status, ResearchStatus::Canceled);
 
     let (rows, _) = config
         .research_registry
@@ -856,7 +854,7 @@ async fn research_status_reports_the_finished_pass_to_the_model() {
         ChatId(1),
         UserId(2),
         "tester",
-        0,
+        0_i32,
         true,
         "ресерч",
         None,
@@ -897,24 +895,22 @@ async fn research_cancel_payload_reports_the_canceled_pass_then_refuses_a_repeat
     let id = job.id().to_owned();
 
     let first =
-        crate::research_tools::cancel_payload(&config, ChatId(1), UserId(2), false, &json!({}))
-            .await;
-    let value: serde_json::Value = serde_json::from_str(&first).unwrap();
+        research_tools::cancel_payload(&config, ChatId(1), UserId(2), false, &json!({})).await;
+    let value: Value = serde_json::from_str(&first).unwrap();
     assert_eq!(value["canceled"], true, "{first}");
     assert_eq!(value["id"], id.as_str(), "{first}");
     assert_eq!(value["status"], "canceled", "{first}");
-    assert_eq!(value["total_queries"], 3, "{first}");
-    assert_eq!(value["completed_queries"], 0, "{first}");
-    assert_eq!(value["sources"], 0, "{first}");
+    assert_eq!(value["total_queries"], 3_i32, "{first}");
+    assert_eq!(value["completed_queries"], 0_i32, "{first}");
+    assert_eq!(value["sources"], 0_i32, "{first}");
 
     let second =
-        crate::research_tools::cancel_payload(&config, ChatId(1), UserId(2), false, &json!({}))
-            .await;
-    let value: serde_json::Value = serde_json::from_str(&second).unwrap();
-    assert_eq!(value["canceled"], false, "{second}");
-    assert_eq!(value["error"], "нет активного ресерча", "{second}");
+        research_tools::cancel_payload(&config, ChatId(1), UserId(2), false, &json!({})).await;
+    let second_value: Value = serde_json::from_str(&second).unwrap();
+    assert_eq!(second_value["canceled"], false, "{second}");
+    assert_eq!(second_value["error"], "нет активного ресерча", "{second}");
 
-    let by_id = crate::research_tools::cancel_payload(
+    let by_id = research_tools::cancel_payload(
         &config,
         ChatId(1),
         UserId(2),
@@ -922,10 +918,10 @@ async fn research_cancel_payload_reports_the_canceled_pass_then_refuses_a_repeat
         &json!({"research_id": id}),
     )
     .await;
-    let value: serde_json::Value = serde_json::from_str(&by_id).unwrap();
-    assert_eq!(value["canceled"], false, "{by_id}");
+    let by_id_value: Value = serde_json::from_str(&by_id).unwrap();
+    assert_eq!(by_id_value["canceled"], false, "{by_id}");
     assert!(
-        value["error"]
+        by_id_value["error"]
             .as_str()
             .unwrap()
             .contains("уже завершён: canceled"),

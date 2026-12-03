@@ -1,5 +1,8 @@
 use crate::prelude::*;
 use crate::read_url::{ReadUrlError, truncate_chars, validate_url};
+use crate::read_url_telegram::extract_telegram_channel;
+use crate::research_attachments::source_attachment_url;
+use dom_query::Document;
 use dom_smoothie::{Config, Readability, TextMode};
 
 pub(crate) fn extract_html_with_links(
@@ -13,11 +16,9 @@ pub(crate) fn extract_html_with_links(
     }
     // Readability picks the main article and strips navigation/chrome. Parse
     // synchronously: its tendril-backed Article is not Send.
-    let document = dom_query::Document::from(html);
+    let document = Document::from(html);
     collect_document_links(&document, url, links);
-    if let Some((tg_title, tg_text)) =
-        crate::read_url_telegram::extract_telegram_channel(&document, url)
-    {
+    if let Some((tg_title, tg_text)) = extract_telegram_channel(&document, url) {
         tracing::debug!(
             method = "telegram",
             chars = tg_text.chars().count(),
@@ -26,13 +27,13 @@ pub(crate) fn extract_html_with_links(
         );
         return Ok((tg_title, tg_text));
     }
-    let document = strip_chrome(document);
-    let title = document.select_single("title").text().to_string();
-    let title = title.trim().to_owned();
+    let stripped = strip_chrome(document);
+    let title = stripped.select_single("title").text().to_string();
+    let trimmed_title = title.trim().to_owned();
     // Readability's scoring can fall back to the body on short pages and keep
     // site chrome. Remove elements whose content is non-prose by definition
     // first; keep header/footer because they often carry article metadata.
-    let cleaned = document.html().to_string();
+    let cleaned = stripped.html().to_string();
     let config = Config {
         text_mode: TextMode::Markdown,
         char_threshold: 0,
@@ -45,14 +46,14 @@ pub(crate) fn extract_html_with_links(
         let text = article.text_content.to_string();
         if !text.trim().is_empty() {
             let article_title = article.title.trim();
-            let title = if article_title.is_empty() {
-                title
+            let page_title = if article_title.is_empty() {
+                trimmed_title
             } else {
                 article_title.to_owned()
             };
             let r_chars = text.chars().count();
             let chosen = if r_chars < 600 {
-                let fallback = fallback_text(&document);
+                let fallback = fallback_text(&stripped);
                 let f_chars = fallback.chars().count();
                 if f_chars >= 600 && f_chars > r_chars.saturating_mul(2) {
                     format!("{text}\n\n{fallback}")
@@ -68,22 +69,25 @@ pub(crate) fn extract_html_with_links(
                 links = links.len(),
                 "html extraction"
             );
-            return Ok(((!title.is_empty()).then_some(title), chosen));
+            return Ok(((!page_title.is_empty()).then_some(page_title), chosen));
         }
     }
     // A readability failure must not turn a simple page into an error. Fall
     // back to the cleaned body text; links and headings are lost but content is not.
-    let fallback = fallback_text(&document);
+    let fallback = fallback_text(&stripped);
     tracing::debug!(
         method = "fallback",
         chars = fallback.chars().count(),
         links = links.len(),
         "html extraction"
     );
-    Ok(((!title.is_empty()).then_some(title), fallback))
+    Ok((
+        (!trimmed_title.is_empty()).then_some(trimmed_title),
+        fallback,
+    ))
 }
 
-pub(crate) fn strip_chrome(document: dom_query::Document) -> dom_query::Document {
+pub(crate) fn strip_chrome(document: Document) -> Document {
     document
         .select(
             "script, style, nav, aside, form, noscript, svg, iframe, template, select, dialog, canvas",
@@ -92,15 +96,11 @@ pub(crate) fn strip_chrome(document: dom_query::Document) -> dom_query::Document
     document
 }
 
-pub(crate) fn fallback_text(document: &dom_query::Document) -> String {
+pub(crate) fn fallback_text(document: &Document) -> String {
     document.select_single("body").formatted_text().to_string()
 }
 
-fn collect_document_links(
-    document: &dom_query::Document,
-    base: &Url,
-    links: &mut Vec<(String, Url)>,
-) {
+fn collect_document_links(document: &Document, base: &Url, links: &mut Vec<(String, Url)>) {
     let max_links = config().read_url.max_discovered_links;
     let max_chars = config().read_url.max_link_chars;
     for (selector, attr, is_img) in [
@@ -120,8 +120,7 @@ fn collect_document_links(
             resolved.set_fragment(None);
             if resolved.as_str().len() <= max_chars
                 && matches!(resolved.scheme(), "http" | "https")
-                && (!is_img
-                    || crate::research_attachments::source_attachment_url(&resolved).is_some())
+                && (!is_img || source_attachment_url(&resolved).is_some())
                 && validate_url(&resolved).is_ok()
                 && !links.iter().any(|(_, existing)| existing == &resolved)
             {
@@ -136,7 +135,7 @@ fn collect_document_links(
                     80,
                 )
                 .0;
-                let label = if label.is_empty() {
+                let link_label = if label.is_empty() {
                     node.attr("title")
                         .or_else(|| node.attr("alt"))
                         .map(|title| sanitize_title(&title))
@@ -144,7 +143,7 @@ fn collect_document_links(
                 } else {
                     label
                 };
-                links.push((label, resolved));
+                links.push((link_label, resolved));
             }
         }
     }
@@ -161,10 +160,10 @@ pub(crate) fn sanitize_title(raw: &str) -> String {
 
 pub(crate) fn html_is_too_complex(html: &str) -> bool {
     let bytes = html.as_bytes();
-    let mut i = 0usize;
-    let mut depth = 0usize;
-    let mut max_depth = 0usize;
-    let mut elements = 0usize;
+    let mut i = 0_usize;
+    let mut depth = 0_usize;
+    let mut max_depth = 0_usize;
+    let mut elements = 0_usize;
     while let Some(&byte) = bytes.get(i) {
         if byte != b'<' {
             i += 1;
@@ -198,8 +197,8 @@ pub(crate) fn html_is_too_complex(html: &str) -> bool {
             i += 1;
         }
         let name_start = i;
-        while let Some(&byte) = bytes.get(i) {
-            if !(byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b':' | b'_')) {
+        while let Some(&name_byte) = bytes.get(i) {
+            if !(name_byte.is_ascii_alphanumeric() || matches!(name_byte, b'-' | b':' | b'_')) {
                 break;
             }
             i += 1;
@@ -213,14 +212,14 @@ pub(crate) fn html_is_too_complex(html: &str) -> bool {
             .to_ascii_lowercase();
         let mut quote = None;
         let mut self_closing = false;
-        while let Some(&byte) = bytes.get(i) {
+        while let Some(&attr_byte) = bytes.get(i) {
             if let Some(active) = quote {
-                if byte == active {
+                if attr_byte == active {
                     quote = None;
                 }
-            } else if matches!(byte, b'"' | b'\'') {
-                quote = Some(byte);
-            } else if byte == b'>' {
+            } else if matches!(attr_byte, b'"' | b'\'') {
+                quote = Some(attr_byte);
+            } else if attr_byte == b'>' {
                 let mut previous = i;
                 while previous > 0 && bytes.get(previous - 1).is_some_and(u8::is_ascii_whitespace) {
                     previous -= 1;

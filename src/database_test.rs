@@ -10,10 +10,12 @@ async fn group_toggle_survives_reopening_database() {
     assert!(!group_enabled(&pool, chat).await.unwrap());
     set_group_enabled(&pool, chat, true).await.unwrap();
     pool.close().await;
-    let pool = open_database(&url).await.unwrap();
-    assert!(group_enabled(&pool, chat).await.unwrap());
-    set_group_enabled(&pool, chat, false).await.unwrap();
-    assert!(!group_enabled(&pool, chat).await.unwrap());
+    let reopened_pool = open_database(&url).await.unwrap();
+    assert!(group_enabled(&reopened_pool, chat).await.unwrap());
+    set_group_enabled(&reopened_pool, chat, false)
+        .await
+        .unwrap();
+    assert!(!group_enabled(&reopened_pool, chat).await.unwrap());
 }
 
 #[tokio::test]
@@ -25,11 +27,11 @@ async fn chat_router_rows_roundtrip_and_delete() {
     set_chat_router_row(&pool, chat, "jev", 0.42).await.unwrap();
     assert_eq!(
         chat_router_row(&pool, chat).await.unwrap(),
-        Some(("jev".to_string(), 0.42))
+        Some(("jev".to_owned(), 0.42_f64))
     );
     assert_eq!(
         list_chat_router_rows(&pool, 10).await.unwrap(),
-        vec![(chat.0, "jev".to_string(), 0.42)]
+        vec![(chat.0, "jev".to_owned(), 0.42_f64)]
     );
 
     assert!(delete_chat_router_row(&pool, chat).await.unwrap());

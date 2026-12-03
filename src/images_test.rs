@@ -56,7 +56,7 @@ fn tiktok_photo_metadata_yields_ordered_images_without_cover_or_audio() {
 
 #[test]
 fn tiktok_photo_metadata_keeps_up_to_thirty_five_images() {
-    let urls: Vec<String> = (0..40)
+    let urls: Vec<String> = (0_usize..40_usize)
             .map(|index| format!("https://p16-sign-va.tiktokcdn.com/tos-useast2a-p-0037/{index}~tplv-photomode-image.jpeg?x-expires=1900000000&x-signature=abc"))
             .collect();
     let info = serde_json::json!({
@@ -77,14 +77,14 @@ fn tiktok_photo_metadata_keeps_up_to_thirty_five_images() {
 
 #[test]
 fn image_metadata_marks_entries_beyond_the_file_cap_as_limit_skips() {
-    let entries: Vec<serde_json::Value> = (0..config().media.max_files + 2)
+    let entries: Vec<Value> = (0..config().media.max_files + 2)
         .map(|index| {
             serde_json::json!({
                 "formats": [],
                 "thumbnails": [{
                     "url": format!("https://scontent.cdninstagram.com/{index}.jpg"),
-                    "width": 1200,
-                    "height": 1200
+                    "width": 1200_u64,
+                    "height": 1200_u64
                 }]
             })
         })
@@ -101,8 +101,8 @@ fn image_metadata_uses_full_size_only_for_photo_entries() {
     let pinterest = serde_json::json!({
         "formats": [],
         "thumbnails": [
-            {"url": "https://i.pinimg.com/236x/photo.jpg", "width": 236, "height": 236},
-            {"url": "https://i.pinimg.com/originals/photo.jpg", "width": 1500, "height": 2200}
+            {"url": "https://i.pinimg.com/236x/photo.jpg", "width": 236_u64, "height": 236_u64},
+            {"url": "https://i.pinimg.com/originals/photo.jpg", "width": 1500_u64, "height": 2200_u64}
         ]
     });
     let pin = collect_images(&pinterest, "pinterest");
@@ -111,11 +111,11 @@ fn image_metadata_uses_full_size_only_for_photo_entries() {
     let instagram = serde_json::json!({
         "entries": [
             {"formats": [], "thumbnails": [
-                {"url": "https://scontent.cdninstagram.com/small.jpg", "width": 150, "height": 150},
-                {"url": "https://scontent.cdninstagram.com/large.jpg", "width": 1200, "height": 1200}
+                {"url": "https://scontent.cdninstagram.com/small.jpg", "width": 150_u64, "height": 150_u64},
+                {"url": "https://scontent.cdninstagram.com/large.jpg", "width": 1200_u64, "height": 1200_u64}
             ]},
             {"formats": [{"url": "https://video.example/video.mp4"}],
-             "thumbnails": [{"url": "https://scontent.cdninstagram.com/cover.jpg", "width": 9000, "height": 9000}]}
+             "thumbnails": [{"url": "https://scontent.cdninstagram.com/cover.jpg", "width": 9000_u64, "height": 9000_u64}]}
         ]
     });
     let post = collect_images(&instagram, "instagram");
@@ -224,8 +224,8 @@ async fn twitter_helper_metadata_rejects_missing_or_nonboolean_video_classificat
         Some(serde_json::json!(null)),
         Some(serde_json::json!("false")),
         Some(serde_json::json!("true")),
-        Some(serde_json::json!(0)),
-        Some(serde_json::json!(1)),
+        Some(serde_json::json!(0_u64)),
+        Some(serde_json::json!(1_u64)),
         Some(serde_json::json!([])),
         Some(serde_json::json!({})),
     ] {
@@ -332,10 +332,14 @@ printf '%s\n' "$dir/finished.mp4" > "$manifest"
 
     fs::write(&fake_python, "#!/bin/sh\nsleep 10\n").unwrap();
     let slow = tempfile::tempdir_in(root.path()).unwrap();
-    let result = download_with_timeout(&url, &settings, slow.path(), Duration::from_millis(300))
-        .await
-        .unwrap();
-    assert!(!result.process_ok);
-    assert!(result.twitter_photos_failed);
-    assert_eq!(fs::read(&result.selection.files[0].path).unwrap(), b"video");
+    let slow_result =
+        download_with_timeout(&url, &settings, slow.path(), Duration::from_millis(300))
+            .await
+            .unwrap();
+    assert!(!slow_result.process_ok);
+    assert!(slow_result.twitter_photos_failed);
+    assert_eq!(
+        fs::read(&slow_result.selection.files[0].path).unwrap(),
+        b"video"
+    );
 }

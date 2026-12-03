@@ -171,14 +171,14 @@ wait
     })
     .await
     .unwrap();
-    let pid: i32 = fs::read_to_string(cancelled_work.path().join("descendant.pid"))
+    let cancelled_pid: i32 = fs::read_to_string(cancelled_work.path().join("descendant.pid"))
         .unwrap()
         .trim()
         .parse()
         .unwrap();
     task.abort();
     assert!(matches!(task.await, Err(error) if error.is_cancelled()));
-    assert_descendant_stopped(pid).await;
+    assert_descendant_stopped(cancelled_pid).await;
 }
 
 #[cfg(unix)]

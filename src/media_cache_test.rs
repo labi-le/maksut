@@ -80,10 +80,10 @@ async fn features_cached_album_uses_ids_and_latest_sender_after_database_reopen(
         64,
         "cache identity must be a SHA-256 digest, not a URL or token"
     );
-    for (key, items) in rows {
+    for (key, cached_items) in rows {
         for secret in [LINK, "features-token-one", "Original", "<code>"] {
             assert!(
-                !key.contains(secret) && !items.contains(secret),
+                !key.contains(secret) && !cached_items.contains(secret),
                 "cache persisted URL/token/old attribution"
             );
         }
@@ -349,11 +349,11 @@ async fn features_cached_rate_limit_unknown_rejection_and_network_error_never_re
 #[tokio::test]
 async fn features_malformed_or_oversized_cache_entries_are_safe_source_misses() {
     let invalid_entries = [
-        "{".to_string(),
-        "[]".to_string(),
+        "{".to_owned(),
+        "[]".to_owned(),
         serde_json::json!([{"kind": "unknown", "file_id": "id", "description": null}]).to_string(),
         serde_json::json!([{"kind": "video", "file_id": "", "description": null}]).to_string(),
-        serde_json::json!([{"kind": "video", "file_id": 4, "description": null}]).to_string(),
+        serde_json::json!([{"kind": "video", "file_id": 4_i64, "description": null}]).to_string(),
         serde_json::json!([{"kind": "video", "file_id": "id", "description": "🐈".repeat(513)}])
             .to_string(),
         serde_json::json!(vec![
@@ -469,9 +469,9 @@ async fn features_delete_failure_does_not_disqualify_successful_media_from_cache
         calls,
         "delete permission failures must not force another media download"
     );
-    let requests = fixture.api.snapshot().await;
+    let requests_after_clear = fixture.api.snapshot().await;
     assert!(
-        requests
+        requests_after_clear
             .iter()
             .filter(|request| request.is_media())
             .all(|request| request.uploads.is_empty())
@@ -522,7 +522,7 @@ async fn features_cache_retention_bounds_publications_globally_and_keeps_the_new
         .await
         .unwrap();
     let mut transaction = fixture.cfg.database.begin().await.unwrap();
-    for index in 0..205i64 {
+    for index in 0..205_i64 {
         sqlx::query(
             "INSERT INTO media_cache (chat_id, cache_key, created_at, items_json)
                 VALUES (?, ?, unixepoch() - 1000 + ?, ?)",
@@ -639,7 +639,7 @@ async fn features_cache_initialization_failures_are_not_silently_ignored() {
 async fn features_unverified_legacy_video_cache_requires_fresh_download() {
     use sha2::Digest;
     let fixture = FeatureFixture::new(&["mp4"], "exit 0").await;
-    let legacy = crate::media_cache::hex_lower(&sha2::Sha256::digest(
+    let legacy = media_cache::hex_lower(&sha2::Sha256::digest(
         format!("maksut/media-cache/v1\0{}\0{LINK}", fixture.api.bot.token()).as_bytes(),
     ));
     sqlx::query(
@@ -687,7 +687,7 @@ async fn features_unverified_legacy_video_cache_requires_fresh_download() {
 fn cache_key_bytes_stay_stable_for_stored_rows() {
     let url = Url::parse("https://example.com/a").unwrap();
     assert_eq!(
-        crate::media_cache::cache_key("token", &url),
+        cache_key("token", &url),
         "dd650b85e70188f6389dada576ebea27478eeb71ee24c0cc99043243a53f3154"
     );
 }

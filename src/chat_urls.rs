@@ -1,5 +1,13 @@
 use crate::chat_client::ChatConfig;
+use crate::chat_sanitize::strip_raw_tool_call_tags;
+use crate::chat_style::{explicit_sticker_request, is_pass_reply, is_sticker_placeholder};
+use crate::chat_text::find_closing_ticks;
+use crate::code_inspect::{GITHUB_BLOB_BASE, snapshot_relative_files};
 use crate::prelude::*;
+use crate::stickers::sticker_by_name;
+use std::borrow::Cow;
+use std::collections::HashSet;
+use std::sync::LazyLock;
 
 pub(crate) struct RecentUrls {
     updated_at: time::Instant,
@@ -83,7 +91,7 @@ pub(crate) fn expand_repo_blob_links(text: &str) -> String {
         let after_prefix = rest.get(open..).unwrap_or("");
         let ticks = after_prefix.len() - after_prefix.trim_start_matches('`').len();
         let after_open = after_prefix.get(ticks..).unwrap_or("");
-        if let Some(close) = crate::chat_text::find_closing_ticks(after_open, ticks) {
+        if let Some(close) = find_closing_ticks(after_open, ticks) {
             out.push_str(after_prefix.get(..ticks + close + ticks).unwrap_or(""));
             rest = after_open.get(close + ticks..).unwrap_or("");
         } else {
@@ -94,9 +102,9 @@ pub(crate) fn expand_repo_blob_links(text: &str) -> String {
     out
 }
 
-pub(crate) fn strip_prose_at_mentions(text: &str) -> std::borrow::Cow<'_, str> {
+pub(crate) fn strip_prose_at_mentions(text: &str) -> Cow<'_, str> {
     if !text.contains('@') {
-        return std::borrow::Cow::Borrowed(text);
+        return Cow::Borrowed(text);
     }
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
@@ -105,7 +113,7 @@ pub(crate) fn strip_prose_at_mentions(text: &str) -> std::borrow::Cow<'_, str> {
         let after_prefix = rest.get(open..).unwrap_or("");
         let ticks = after_prefix.len() - after_prefix.trim_start_matches('`').len();
         let after_open = after_prefix.get(ticks..).unwrap_or("");
-        if let Some(close) = crate::chat_text::find_closing_ticks(after_open, ticks) {
+        if let Some(close) = find_closing_ticks(after_open, ticks) {
             out.push_str(after_prefix.get(..ticks + close + ticks).unwrap_or(""));
             rest = after_open.get(close + ticks..).unwrap_or("");
         } else {
@@ -113,7 +121,7 @@ pub(crate) fn strip_prose_at_mentions(text: &str) -> std::borrow::Cow<'_, str> {
         }
     }
     strip_at_tokens(&mut out, rest);
-    std::borrow::Cow::Owned(out)
+    Cow::Owned(out)
 }
 
 fn strip_at_tokens(out: &mut String, text: &str) {
@@ -178,7 +186,7 @@ fn push_expanded_repo_token(out: &mut String, word: &str) {
     {
         out.push_str(open_bracket);
         out.push_str("](");
-        out.push_str(crate::code_inspect::GITHUB_BLOB_BASE);
+        out.push_str(GITHUB_BLOB_BASE);
         out.push('/');
         out.push_str(&rel);
         out.push(')');
@@ -209,7 +217,7 @@ fn push_expanded_repo_token(out: &mut String, word: &str) {
     out.push('[');
     out.push_str(&normalized);
     out.push_str("](");
-    out.push_str(crate::code_inspect::GITHUB_BLOB_BASE);
+    out.push_str(GITHUB_BLOB_BASE);
     out.push('/');
     out.push_str(&normalized);
     out.push(')');
@@ -218,21 +226,21 @@ fn push_expanded_repo_token(out: &mut String, word: &str) {
 
 pub(crate) fn resolve_repo_target(core: &str) -> Option<String> {
     let trimmed = core.trim_matches('`');
-    let trimmed = trimmed.strip_prefix('/').unwrap_or(trimmed);
-    if trimmed.is_empty() || trimmed.contains("..") || trimmed.starts_with('.') {
+    let stripped = trimmed.strip_prefix('/').unwrap_or(trimmed);
+    if stripped.is_empty() || stripped.contains("..") || stripped.starts_with('.') {
         return None;
     }
-    let (raw_path, anchor) = match trimmed.split_once('#') {
+    let (raw_path, anchor) = match stripped.split_once('#') {
         Some((p, frag)) => (
             p,
             normalize_line_anchor(frag).or_else(|| (!frag.is_empty()).then(|| frag.to_owned())),
         ),
-        None => match trimmed.rsplit_once(':') {
+        None => match stripped.rsplit_once(':') {
             Some((p, frag)) => match normalize_line_anchor(frag) {
                 Some(a) => (p, Some(a)),
-                None => (trimmed, None),
+                None => (stripped, None),
             },
-            None => (trimmed, None),
+            None => (stripped, None),
         },
     };
     let repo_path = if raw_path.starts_with("src/")
@@ -267,18 +275,13 @@ pub(crate) fn resolve_repo_target(core: &str) -> Option<String> {
     })
 }
 
-static REPO_FILES: std::sync::LazyLock<std::collections::HashSet<String>> =
-    std::sync::LazyLock::new(|| {
-        let dir = Path::new(&config().paths.code_dir);
-        crate::code_inspect::snapshot_relative_files(if dir.is_dir() {
-            dir
-        } else {
-            Path::new(".")
-        })
-    });
+static REPO_FILES: LazyLock<HashSet<String>> = LazyLock::new(|| {
+    let dir = Path::new(&config().paths.code_dir);
+    snapshot_relative_files(if dir.is_dir() { dir } else { Path::new(".") })
+});
 
 pub(crate) fn warm_repo_files() {
-    let _ = &*REPO_FILES;
+    let _: &HashSet<String> = &REPO_FILES;
 }
 
 fn repo_file_exists(repo_path: &str) -> bool {
@@ -294,9 +297,9 @@ fn is_safe_ident(s: &str) -> bool {
 fn normalize_line_anchor(frag: &str) -> Option<String> {
     let rest = frag.strip_prefix('L').unwrap_or(frag);
     if let Some((start, end)) = rest.split_once('-') {
-        let end = end.strip_prefix('L').unwrap_or(end);
-        if is_line_num(start) && is_line_num(end) {
-            return Some(format!("L{start}-L{end}"));
+        let end_trimmed = end.strip_prefix('L').unwrap_or(end);
+        if is_line_num(start) && is_line_num(end_trimmed) {
+            return Some(format!("L{start}-L{end_trimmed}"));
         }
         return None;
     }
@@ -326,14 +329,14 @@ pub(crate) fn format_moscow_time(unix_secs: i64) -> String {
         year += 1;
     }
     let weekday = ["вс", "пн", "вт", "ср", "чт", "пт", "сб"]
-        .get((days + 4).rem_euclid(7) as usize)
+        .get(usize::try_from((days + 4).rem_euclid(7)).unwrap_or(0))
         .copied()
         .unwrap_or("сб");
     format!("{year:04}-{month:02}-{day:02} ({weekday}) {hour:02}:{minute:02} МСК (UTC+3)")
 }
 
 pub(crate) fn sticker_turn_hint(prompt: &str) -> &'static str {
-    if crate::chat_style::explicit_sticker_request(prompt) {
+    if explicit_sticker_request(prompt) {
         "пользователь просит стикер или спрашивает про стикеры — обязательно вызови send_sticker в этом ответе\n"
     } else {
         ""
@@ -343,7 +346,7 @@ pub(crate) fn sticker_turn_hint(prompt: &str) -> &'static str {
 pub(crate) fn is_bidi_or_control(ch: char) -> bool {
     ch.is_control()
         || matches!(
-            ch as u32,
+            u32::from(ch),
             0x00AD | 0x200B..=0x200F | 0x202A..=0x202E | 0x2066..=0x2069 | 0xFEFF
         )
 }
@@ -404,7 +407,7 @@ pub(crate) fn apply_inline_sticker_and_clean(
     ctx: &crate::ToolContext<'_>,
     state: &mut crate::ToolState,
 ) -> String {
-    let (cleaned, inline_st) = crate::chat_sanitize::strip_raw_tool_call_tags(raw_c);
+    let (cleaned, inline_st) = strip_raw_tool_call_tags(raw_c);
     if let Some(hint) = inline_st.as_deref()
         && ctx
             .chat
@@ -422,17 +425,14 @@ pub(crate) fn apply_inline_sticker_and_clean(
                 .catalog
                 .get(hint)
                 .map(|e| e.file_id.clone())
-                .or_else(|| {
-                    crate::stickers::sticker_by_name(hint)
-                        .and_then(|u| ctx.stickers.file_id(u).cloned())
-                })
+                .or_else(|| sticker_by_name(hint).and_then(|u| ctx.stickers.file_id(u).cloned()))
                 .or_else(|| ctx.catalog.pick(hint));
         }
     }
-    if crate::chat_style::is_sticker_placeholder(&cleaned) && state.sticker.is_none() {
+    if is_sticker_placeholder(&cleaned) && state.sticker.is_none() {
         state.allow_sticker = true;
     }
-    if crate::chat_style::is_pass_reply(&cleaned) {
+    if is_pass_reply(&cleaned) {
         String::new()
     } else {
         cleaned

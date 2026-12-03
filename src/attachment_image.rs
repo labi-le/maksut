@@ -1,10 +1,13 @@
-use crate::bounded_fetch::{FetchCategory, FetchError, Fetched};
+use crate::bounded_fetch::{FetchCategory, FetchError, Fetched, fetch_until};
+use crate::log_fields::content_kind;
 use crate::media::MediaKind;
 use crate::prelude::*;
 use crate::read_url::validate_url;
-use std::future::Future;
-use std::pin::Pin;
-use std::sync::atomic::{AtomicU64, Ordering};
+use crate::read_url_html::html_is_too_complex;
+use core::pin::Pin;
+use core::sync::atomic::{AtomicU64, Ordering};
+use std::io::Error;
+use tokio::fs;
 
 const ACCEPT_ANY: &str = "*/*";
 const MAX_CANDIDATES: usize = 3;
@@ -48,8 +51,8 @@ impl PreparedAttachment {
                     .rsplit_once('.')
                     .map_or(requested, |(stem, _)| stem)
                     .trim();
-                let stem = if stem.is_empty() { "image" } else { stem };
-                format!("preview-{stem}.{}", self.extension())
+                let preview_stem = if stem.is_empty() { "image" } else { stem };
+                format!("preview-{preview_stem}.{}", self.extension())
             }
         }
     }
@@ -135,7 +138,7 @@ impl AttachmentError {
             host,
             path,
             status,
-            content_kind: Some(crate::log_fields::content_kind(content_type)),
+            content_kind: Some(content_kind(content_type)),
             message: String::new(),
         }
     }
@@ -151,7 +154,7 @@ impl AttachmentError {
         }
     }
 
-    fn io(error: std::io::Error) -> Self {
+    fn io(error: Error) -> Self {
         Self {
             kind: AttachmentErrorKind::Io,
             host: None,
@@ -225,7 +228,7 @@ pub(crate) fn image_candidates(html: &str, base: &Url) -> Vec<Url> {
     if html.len() > config().read_url.max_bytes {
         return Vec::new();
     }
-    if crate::read_url_html::html_is_too_complex(html) {
+    if html_is_too_complex(html) {
         return Vec::new();
     }
     let document = dom_query::Document::from(html);
@@ -239,7 +242,7 @@ pub(crate) fn image_candidates(html: &str, base: &Url) -> Vec<Url> {
             .trim()
             .to_ascii_lowercase();
         let rank = match key.as_str() {
-            "og:image" | "og:image:url" | "og:image:secure_url" => 0u8,
+            "og:image" | "og:image:url" | "og:image:secure_url" => 0_u8,
             "twitter:image" | "twitter:image:src" => 1,
             _ => continue,
         };
@@ -297,11 +300,11 @@ pub(crate) fn image_candidates(html: &str, base: &Url) -> Vec<Url> {
 }
 
 fn resolve_candidate(raw: &str, base: &Url, max_chars: usize) -> Option<Url> {
-    let raw = raw.trim();
-    if raw.is_empty() {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
         return None;
     }
-    let Ok(mut url) = base.join(raw) else {
+    let Ok(mut url) = base.join(trimmed) else {
         return None;
     };
     url.set_fragment(None);
@@ -317,10 +320,10 @@ fn resolve_candidate(raw: &str, base: &Url, max_chars: usize) -> Option<Url> {
 }
 
 fn has_image_extension(path: &str) -> bool {
-    let path = path.to_ascii_lowercase();
+    let lowered = path.to_ascii_lowercase();
     [".jpg", ".jpeg", ".png", ".webp"]
         .iter()
-        .any(|extension| path.ends_with(extension))
+        .any(|extension| lowered.ends_with(extension))
 }
 
 fn push_candidate(candidates: &mut Vec<Url>, url: Url) {
@@ -349,9 +352,7 @@ impl AttachmentFetcher for HttpAttachmentFetcher {
         cap: usize,
         deadline: time::Instant,
     ) -> Pin<Box<dyn Future<Output = Result<Fetched, FetchError>> + Send + 'a>> {
-        Box::pin(async move {
-            crate::bounded_fetch::fetch_until(url, accept, None, cap, deadline).await
-        })
+        Box::pin(async move { fetch_until(url, accept, None, cap, deadline).await })
     }
 }
 
@@ -456,13 +457,11 @@ async fn save(
             message: "ответ слишком большой".into(),
         });
     }
-    tokio::fs::create_dir_all(dir)
-        .await
-        .map_err(AttachmentError::io)?;
+    fs::create_dir_all(dir).await.map_err(AttachmentError::io)?;
     let filename = attachment_filename(format);
     let path = dir.join(&filename);
-    if let Err(error) = tokio::fs::write(&path, &fetched.body).await {
-        let _ = tokio::fs::remove_file(&path).await;
+    if let Err(error) = fs::write(&path, &fetched.body).await {
+        let _: Result<(), Error> = fs::remove_file(&path).await;
         return Err(AttachmentError::io(error));
     }
     Ok(PreparedAttachment {
@@ -471,7 +470,7 @@ async fn save(
         filename,
         host: fetched.host.clone(),
         url_path: fetched.path.clone(),
-        bytes: fetched.body.len() as u64,
+        bytes: u64::try_from(fetched.body.len()).unwrap_or(u64::MAX),
         origin,
     })
 }

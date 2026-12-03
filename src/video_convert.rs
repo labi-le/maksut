@@ -1,4 +1,9 @@
 use crate::*;
+use core::str::from_utf8;
+use std::io::Result as IoResult;
+use std::process::ExitStatus;
+use tokio::fs::{metadata, remove_file};
+use tokio::task::spawn_blocking;
 
 pub(crate) fn convertible_video(path: &Path) -> bool {
     path.extension()
@@ -33,12 +38,12 @@ pub(crate) async fn video_dimensions(
     cmd.as_std_mut().process_group(0);
     let child = cmd
         .spawn()
-        .map_err(|_| "Не удалось запустить ffprobe".to_string())?;
-    let mut process =
-        DownloadProcess::new(child).map_err(|_| "Не удалось запустить ffprobe".to_string())?;
+        .map_err(|error| format!("Не удалось запустить ffprobe: {error}"))?;
+    let mut process = DownloadProcess::new(child)
+        .map_err(|error| format!("Не удалось запустить ffprobe: {error}"))?;
     let mut stdout = process
         .take_stdout(128)
-        .map_err(|_| "Не удалось запустить ffprobe".to_string())?;
+        .map_err(|error| format!("Не удалось запустить ffprobe: {error}"))?;
     let mut output = Vec::new();
     let result = time::timeout_at(deadline, async {
         stdout.read_to_end(&mut output).await?;
@@ -50,21 +55,22 @@ pub(crate) async fn video_dimensions(
             if output.is_empty() {
                 return Ok(None);
             }
-            let text = std::str::from_utf8(&output).map_err(|_| "Некорректные размеры видео")?;
+            let text = from_utf8(&output)
+                .map_err(|error| format!("Некорректные размеры видео: {error}"))?;
             let (width, height) = text
                 .trim()
                 .split_once(',')
                 .ok_or("Некорректные размеры видео")?;
-            let width = width
+            let parsed_width = width
                 .parse::<u32>()
-                .map_err(|_| "Некорректные размеры видео")?;
-            let height = height
+                .map_err(|error| format!("Некорректные размеры видео: {error}"))?;
+            let parsed_height = height
                 .parse::<u32>()
-                .map_err(|_| "Некорректные размеры видео")?;
-            if width == 0 || height == 0 {
+                .map_err(|error| format!("Некорректные размеры видео: {error}"))?;
+            if parsed_width == 0 || parsed_height == 0 {
                 return Err("Некорректные размеры видео".into());
             }
-            Ok(Some((width, height)))
+            Ok(Some((parsed_width, parsed_height)))
         }
         _ => Err("Не удалось проверить видеопоток".into()),
     }
@@ -93,12 +99,12 @@ pub(crate) async fn require_video_audio(
     cmd.as_std_mut().process_group(0);
     let child = cmd
         .spawn()
-        .map_err(|_| "Не удалось запустить ffprobe".to_string())?;
-    let mut process =
-        DownloadProcess::new(child).map_err(|_| "Не удалось запустить ffprobe".to_string())?;
+        .map_err(|error| format!("Не удалось запустить ffprobe: {error}"))?;
+    let mut process = DownloadProcess::new(child)
+        .map_err(|error| format!("Не удалось запустить ffprobe: {error}"))?;
     let mut stdout = process
         .take_stdout(128)
-        .map_err(|_| "Не удалось запустить ffprobe".to_string())?;
+        .map_err(|error| format!("Не удалось запустить ffprobe: {error}"))?;
     let mut output = Vec::new();
     let result = time::timeout_at(deadline, async {
         stdout.read_to_end(&mut output).await?;
@@ -107,7 +113,7 @@ pub(crate) async fn require_video_audio(
     .await;
     match result {
         Ok(Ok(status)) if status.success() => {
-            let audio_streams = std::str::from_utf8(&output)
+            let audio_streams = from_utf8(&output)
                 .ok()
                 .and_then(|text| text.trim().parse::<u32>().ok());
             tracing::debug!(
@@ -156,7 +162,7 @@ pub(crate) async fn convert_video(
         .parent()
         .ok_or("Не удалось подготовить конвертацию")?
         .to_owned();
-    let output = tokio::task::spawn_blocking(move || {
+    let output = spawn_blocking(move || {
         tempfile::Builder::new()
             .prefix("inline-")
             .suffix(".mp4")
@@ -164,8 +170,8 @@ pub(crate) async fn convert_video(
             .map(|file| file.into_temp_path())
     })
     .await
-    .map_err(|_| "Не удалось подготовить конвертацию")?
-    .map_err(|_| "Не удалось подготовить конвертацию")?;
+    .map_err(|error| format!("Не удалось подготовить конвертацию: {error}"))?
+    .map_err(|error| format!("Не удалось подготовить конвертацию: {error}"))?;
     let output_path: &Path = output.as_ref();
     let mut cmd = Command::new("ffmpeg");
     cmd.arg("-nostdin").arg("-v").arg("error").arg("-y")
@@ -183,9 +189,9 @@ pub(crate) async fn convert_video(
     cmd.as_std_mut().process_group(0);
     let child = cmd
         .spawn()
-        .map_err(|_| "Не удалось запустить ffmpeg".to_string())?;
-    let mut process =
-        DownloadProcess::new(child).map_err(|_| "Не удалось запустить ffmpeg".to_string())?;
+        .map_err(|error| format!("Не удалось запустить ffmpeg: {error}"))?;
+    let mut process = DownloadProcess::new(child)
+        .map_err(|error| format!("Не удалось запустить ffmpeg: {error}"))?;
     let mut interval = time::interval_at(
         time::Instant::now() + Duration::from_millis(300),
         Duration::from_millis(300),
@@ -201,8 +207,8 @@ pub(crate) async fn convert_video(
             }
             _ = time::sleep_until(deadline) => break Some("Превышено время конвертации видео"),
             _ = interval.tick() => {
-                match tokio::fs::metadata(&output).await {
-                    Ok(metadata) if metadata.len() > max_bytes => {
+                match metadata(&output).await {
+                    Ok(meta) if meta.len() > max_bytes => {
                         break Some("Видео после конвертации превышает лимит размера");
                     }
                     Ok(_) => {}
@@ -215,13 +221,13 @@ pub(crate) async fn convert_video(
         tracing::error!(reason, "video conversion aborted");
         // ffmpeg still holds the output open, so it must be reaped before unlinking.
         process.stop();
-        let _ = process.wait().await;
-        let _ = tokio::fs::remove_file(output_path).await;
-        return Err(reason.to_string());
+        let _: IoResult<ExitStatus> = process.wait().await;
+        let _: IoResult<()> = remove_file(output_path).await;
+        return Err(reason.to_owned());
     }
-    let size = tokio::fs::metadata(&output)
+    let size = metadata(&output)
         .await
-        .map_err(|_| "Ошибка проверки размера видео")?
+        .map_err(|error| format!("Ошибка проверки размера видео: {error}"))?
         .len();
     if size == 0 || size > max_bytes {
         return Err("Видео после конвертации пустое или превышает лимит размера".into());

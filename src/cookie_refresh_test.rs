@@ -1,5 +1,7 @@
 use crate::test_support::*;
 use crate::*;
+use core::sync::atomic::Ordering;
+use std::net::TcpListener;
 
 #[test]
 fn cookie_source_maps_supported_hosts_to_refresh_sources() {
@@ -56,7 +58,7 @@ async fn cookie_warning_regression_invalid_cookie_warning_and_403_refresh_once_a
     .unwrap();
     server.abort();
     assert_eq!(
-        calls.load(std::sync::atomic::Ordering::SeqCst),
+        calls.load(Ordering::SeqCst),
         1,
         "the warning must submit exactly one refresh request"
     );
@@ -86,7 +88,7 @@ async fn cookie_warning_regression_invalid_cookie_warning_and_403_refresh_once_a
             .events
             .first()
             .map(|event| (event.stage, event.detail, event.exit_code)),
-        Some(("yt-dlp", "Cookies expired", Some(1))),
+        Some(("yt-dlp", "Cookies expired", Some(1_i32))),
         "invalid-cookie warning must take precedence over the accompanying HTTP 403"
     );
     let lifecycle: Vec<_> = result
@@ -141,7 +143,7 @@ async fn cookie_warning_regression_successful_download_does_not_refresh_or_retry
         "successful media must not be downloaded again"
     );
     assert_eq!(
-        calls.load(std::sync::atomic::Ordering::SeqCst),
+        calls.load(Ordering::SeqCst),
         0,
         "a warning during a successful download must not request fresh cookies"
     );
@@ -185,7 +187,7 @@ async fn cookie_warning_regression_bare_403_does_not_refresh_or_retry() {
         result
             .diagnostic
             .map(|diagnostic| (diagnostic.detail, diagnostic.exit_code)),
-        Some(("HTTP 403", Some(1)))
+        Some(("HTTP 403", Some(1_i32)))
     );
     assert_eq!(
         cookie_refresh_attempts(root.path()),
@@ -193,7 +195,7 @@ async fn cookie_warning_regression_bare_403_does_not_refresh_or_retry() {
         "bare HTTP 403 must not trigger another download"
     );
     assert_eq!(
-        calls.load(std::sync::atomic::Ordering::SeqCst),
+        calls.load(Ordering::SeqCst),
         0,
         "HTTP 403 alone must not request fresh cookies"
     );
@@ -218,16 +220,16 @@ async fn cookie_refresh_service_unavailable_keeps_original_failure() {
     let (url, calls, sources, server) = fake_cookie_service(source.clone(), 503).await;
     cfg.cookie_refresh_url = Some(url);
     let work = tempfile::tempdir_in(root.path()).unwrap();
-    let url = allowed_url("https://youtu.be/abc").unwrap();
+    let media_url = allowed_url("https://youtu.be/abc").unwrap();
     let result = time::timeout(
         Duration::from_secs(3),
-        download_with_timeout(&url, &cfg, work.path(), Duration::from_secs(3)),
+        download_with_timeout(&media_url, &cfg, work.path(), Duration::from_secs(3)),
     )
     .await
     .expect("authentication request exceeded download budget")
     .unwrap();
     server.abort();
-    assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
     assert_eq!(sources.lock().unwrap().as_slice(), ["youtube"]);
     assert!(!result.process_ok);
     assert_eq!(
@@ -274,7 +276,7 @@ async fn cookie_preflight_refreshes_corrupt_jar_before_video() {
     .expect("corrupt jar refresh stalled")
     .unwrap();
     server.abort();
-    assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
     assert_eq!(
         sources
             .lock()
@@ -324,7 +326,7 @@ async fn cookie_preflight_storage_failure_does_not_request_refresh() {
     };
     assert_eq!(failure.diagnostic.detail, "File I/O error");
     assert_eq!(
-        calls.load(std::sync::atomic::Ordering::SeqCst),
+        calls.load(Ordering::SeqCst),
         0,
         "a storage failure must not request fresh cookies"
     );
@@ -339,7 +341,7 @@ async fn cookie_preflight_storage_failure_does_not_request_refresh() {
 async fn cookie_refresh_connection_refused_keeps_original_failure() {
     let root = tempfile::tempdir().unwrap();
     let (mut cfg, source) = cookie_refresh_fixture(root.path(), true).await;
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let address = listener.local_addr().unwrap();
     drop(listener);
     cfg.cookie_refresh_url = Some(Url::parse(&format!("http://{address}")).unwrap());
@@ -387,17 +389,17 @@ async fn cookie_refresh_ack_retries_with_new_cookie_copy_and_completes_video() {
     let (url, calls, sources, server) = fake_cookie_service(source.clone(), 200).await;
     cfg.cookie_refresh_url = Some(url);
     let work = tempfile::tempdir_in(root.path()).unwrap();
-    let url = allowed_url("https://youtu.be/abc").unwrap();
+    let media_url = allowed_url("https://youtu.be/abc").unwrap();
     let result = time::timeout(
         Duration::from_secs(4),
-        download_with_timeout(&url, &cfg, work.path(), Duration::from_secs(3)),
+        download_with_timeout(&media_url, &cfg, work.path(), Duration::from_secs(3)),
     )
     .await
     .expect("refresh retry stalled")
     .unwrap();
     server.abort();
     assert_eq!(
-        calls.load(std::sync::atomic::Ordering::SeqCst),
+        calls.load(Ordering::SeqCst),
         1,
         "one failed download must submit one refresh request"
     );
@@ -441,17 +443,17 @@ async fn cookie_refresh_second_auth_error_keeps_original_failure_without_third_a
     let (url, calls, _sources, server) = fake_cookie_service(source, 200).await;
     cfg.cookie_refresh_url = Some(url);
     let work = tempfile::tempdir_in(root.path()).unwrap();
-    let url = allowed_url("https://youtu.be/abc").unwrap();
+    let media_url = allowed_url("https://youtu.be/abc").unwrap();
     let result = time::timeout(
         Duration::from_secs(4),
-        download_with_timeout(&url, &cfg, work.path(), Duration::from_secs(3)),
+        download_with_timeout(&media_url, &cfg, work.path(), Duration::from_secs(3)),
     )
     .await
     .expect("second authentication failure stalled")
     .unwrap();
     server.abort();
     assert_eq!(
-        calls.load(std::sync::atomic::Ordering::SeqCst),
+        calls.load(Ordering::SeqCst),
         1,
         "the refresh must be requested once"
     );
@@ -460,7 +462,7 @@ async fn cookie_refresh_second_auth_error_keeps_original_failure_without_third_a
         result
             .diagnostic
             .map(|diagnostic| (diagnostic.detail, diagnostic.exit_code)),
-        Some(("Authentication required", Some(1)))
+        Some(("Authentication required", Some(1_i32)))
     );
     assert_eq!(
         cookie_refresh_attempts(root.path()),
@@ -491,7 +493,7 @@ async fn cookie_refresh_partial_auth_retry_exposes_finished_video_and_keeps_firs
     .expect("partial retry stalled")
     .unwrap();
     server.abort();
-    assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
     assert_eq!(
         cookie_refresh_attempts(root.path()),
         2,
@@ -518,21 +520,21 @@ async fn cookie_refresh_partial_auth_retry_exposes_finished_video_and_keeps_firs
             diagnostic.detail,
             diagnostic.exit_code
         )),
-        Some(("yt-dlp", "Authentication required", Some(1)))
+        Some(("yt-dlp", "Authentication required", Some(1_i32)))
     );
     assert_eq!(
         result
             .events
             .first()
             .map(|event| (event.stage, event.detail, event.exit_code)),
-        Some(("yt-dlp", "Authentication required", Some(1)))
+        Some(("yt-dlp", "Authentication required", Some(1_i32)))
     );
     assert_eq!(
         result
             .events
             .last()
             .map(|event| (event.stage, event.detail, event.exit_code)),
-        Some(("yt-dlp", "Authentication required", Some(9)))
+        Some(("yt-dlp", "Authentication required", Some(9_i32)))
     );
     let ack = result
         .events
@@ -568,7 +570,7 @@ async fn cookie_refresh_partial_non_auth_retry_keeps_first_diagnostic_and_traces
     .expect("non-auth retry stalled")
     .unwrap();
     server.abort();
-    assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
     assert_eq!(
         cookie_refresh_attempts(root.path()),
         2,
@@ -586,7 +588,7 @@ async fn cookie_refresh_partial_non_auth_retry_keeps_first_diagnostic_and_traces
             diagnostic.detail,
             diagnostic.exit_code
         )),
-        Some(("yt-dlp", "Authentication required", Some(1))),
+        Some(("yt-dlp", "Authentication required", Some(1_i32))),
         "the parent diagnostic must retain the original authentication failure"
     );
     assert_eq!(
@@ -594,14 +596,14 @@ async fn cookie_refresh_partial_non_auth_retry_keeps_first_diagnostic_and_traces
             .events
             .first()
             .map(|event| (event.stage, event.detail, event.exit_code)),
-        Some(("yt-dlp", "Authentication required", Some(1)))
+        Some(("yt-dlp", "Authentication required", Some(1_i32)))
     );
     assert_eq!(
         result
             .events
             .last()
             .map(|event| (event.stage, event.detail, event.exit_code)),
-        Some(("yt-dlp", "HTTP 403", Some(9)))
+        Some(("yt-dlp", "HTTP 403", Some(9_i32)))
     );
     let ack = result
         .events
@@ -651,7 +653,7 @@ async fn cookie_refresh_non_auth_failure_does_not_request_or_retry() {
     );
     assert_eq!(cookie_refresh_attempts(root.path()), 1);
     assert_eq!(
-        calls.load(std::sync::atomic::Ordering::SeqCst),
+        calls.load(Ordering::SeqCst),
         0,
         "non-auth errors must not request fresh cookies"
     );

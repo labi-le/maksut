@@ -5,9 +5,11 @@
 use crate::web::WebState;
 use crate::web_config::{EDITABLE, EditKind};
 use crate::*;
-use axum::body::Body;
+use axum::body::{Body, to_bytes};
 use axum::http::{Request, StatusCode, header};
 use axum::response::Response;
+use tokio::net::TcpListener;
+use tokio::sync::Mutex;
 use tower::ServiceExt;
 
 const TOKEN: &str = "123456:test-token";
@@ -15,7 +17,9 @@ const TOKEN: &str = "123456:test-token";
 fn now() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .map_or(0, |elapsed| elapsed.as_secs() as i64)
+        .map_or(0, |elapsed| {
+            i64::try_from(elapsed.as_secs()).unwrap_or(i64::MAX)
+        })
 }
 
 fn chat_config(base: &Path) -> ChatConfig {
@@ -33,12 +37,12 @@ fn chat_config(base: &Path) -> ChatConfig {
 
 async fn fixture() -> (tempfile::TempDir, WebState) {
     let dir = tempfile::tempdir().unwrap();
-    let mut settings = crate::test_support::fake_settings(dir.path(), "#!/bin/sh\n").await;
+    let mut settings = test_support::fake_settings(dir.path(), "#!/bin/sh\n").await;
     settings.chat = Some(chat_config(dir.path()));
     let state = WebState {
         settings: Arc::new(settings),
         bot_token: Arc::from(TOKEN),
-        config_lock: Arc::new(tokio::sync::Mutex::new(())),
+        config_lock: Arc::new(Mutex::new(())),
     };
     (dir, state)
 }
@@ -46,7 +50,7 @@ async fn fixture() -> (tempfile::TempDir, WebState) {
 fn auth_value(user_id: u64) -> String {
     format!(
         "tma {}",
-        crate::test_support::signed_init_data(TOKEN, user_id, now())
+        test_support::signed_init_data(TOKEN, user_id, now())
     )
 }
 
@@ -72,7 +76,7 @@ fn request(
 /// Every endpoint sits behind the router, where the authorization layer sees
 /// the headers before any body extractor runs.
 async fn call(state: WebState, request: Request<Body>) -> Response {
-    crate::web::router(state).oneshot(request).await.unwrap()
+    web::router(state).oneshot(request).await.unwrap()
 }
 
 /// `http::Uri` only accepts ASCII, and topics are usually Cyrillic.
@@ -80,7 +84,7 @@ fn topic_uri(topic: &str) -> String {
     let mut uri = String::from("/api/memory/");
     for byte in topic.as_bytes() {
         if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~') {
-            uri.push(*byte as char);
+            uri.push(char::from(*byte));
         } else {
             uri.push_str(&format!("%{byte:02X}"));
         }
@@ -102,9 +106,7 @@ async fn insert_row(state: &WebState, topic: &str, fact: &str, source_url: &str)
 }
 
 async fn json(response: Response) -> Value {
-    let bytes = axum::body::to_bytes(response.into_body(), 1 << 20)
-        .await
-        .unwrap();
+    let bytes = to_bytes(response.into_body(), 1 << 20).await.unwrap();
     serde_json::from_slice(&bytes).unwrap()
 }
 
@@ -143,7 +145,7 @@ async fn rejects_another_user_and_expired_payloads() {
     .await;
     assert_eq!(forbidden.status(), StatusCode::FORBIDDEN);
 
-    let stale = crate::test_support::signed_init_data(TOKEN, 1, now() - 3 * 86_400);
+    let stale = test_support::signed_init_data(TOKEN, 1, now() - 3 * 86_400);
     let expired = call(
         state,
         request("GET", "/api/memory", Some(&format!("tma {stale}")), None),
@@ -164,13 +166,9 @@ async fn lists_memory_for_the_owner() {
     .await;
     assert_eq!(response.status(), StatusCode::OK);
     let items = json(response).await;
-    let items = items.as_array().unwrap();
-    assert_eq!(items.len(), 2);
-    assert!(
-        items
-            .iter()
-            .all(|item| item.get("fact_max_chars").is_some())
-    );
+    let rows = items.as_array().unwrap();
+    assert_eq!(rows.len(), 2);
+    assert!(rows.iter().all(|item| item.get("fact_max_chars").is_some()));
 }
 
 #[tokio::test]
@@ -328,17 +326,16 @@ async fn exposes_only_the_config_whitelist() {
     .await;
     assert_eq!(response.status(), StatusCode::OK);
     let items = json(response).await;
-    let items = items.as_array().unwrap();
-    assert_eq!(items.len(), EDITABLE.len());
-    let media = items
+    let rows = items.as_array().unwrap();
+    assert_eq!(rows.len(), EDITABLE.len());
+    let media = rows
         .iter()
         .find(|item| item["key"] == "media.max_bytes")
         .unwrap();
     assert_eq!(media["kind"], "int");
     assert_eq!(media["restart_required"], true);
     assert!(
-        items
-            .iter()
+        rows.iter()
             .all(|item| item["kind"] == "int" || item["kind"] == "str")
     );
     assert!(EDITABLE.iter().any(|entry| entry.kind == EditKind::Str));
@@ -347,7 +344,7 @@ async fn exposes_only_the_config_whitelist() {
 #[tokio::test]
 async fn serves_public_static_assets_with_a_strict_csp() {
     let (_dir, state) = fixture().await;
-    let app = crate::web::router(state);
+    let app = web::router(state);
     let response = app
         .clone()
         .oneshot(Request::builder().uri("/").body(Body::empty()).unwrap())
@@ -360,7 +357,7 @@ async fn serves_public_static_assets_with_a_strict_csp() {
         .unwrap()
         .to_str()
         .unwrap()
-        .to_string();
+        .to_owned();
     assert!(csp.contains("default-src 'none'"), "{csp}");
     assert!(
         csp.contains("script-src 'self' https://telegram.org"),
@@ -370,9 +367,7 @@ async fn serves_public_static_assets_with_a_strict_csp() {
     // without moving the SDK to a same-origin copy breaks the Web client.
     assert!(csp.contains("style-src 'self' 'unsafe-inline'"), "{csp}");
     assert_eq!(response.headers().get("cache-control").unwrap(), "no-store");
-    let bytes = axum::body::to_bytes(response.into_body(), 1 << 20)
-        .await
-        .unwrap();
+    let bytes = to_bytes(response.into_body(), 1 << 20).await.unwrap();
     let html = String::from_utf8(bytes.to_vec()).unwrap();
     assert!(html.contains("panel-memory"));
     assert!(html.contains("/app.js"));
@@ -392,17 +387,14 @@ async fn serves_public_static_assets_with_a_strict_csp() {
 #[tokio::test]
 async fn rejects_a_body_over_the_configured_limit() {
     let (_dir, state) = fixture().await;
-    let app = crate::web::router(state);
+    let app = web::router(state);
     let payload = "x".repeat(20_000);
     let request = Request::builder()
         .method("PUT")
         .uri("/api/memory/topic")
         .header(
             header::AUTHORIZATION,
-            format!(
-                "tma {}",
-                crate::test_support::signed_init_data(TOKEN, 1, now())
-            ),
+            format!("tma {}", test_support::signed_init_data(TOKEN, 1, now())),
         )
         .header(header::CONTENT_TYPE, "application/json")
         .header(header::CONTENT_LENGTH, payload.len())
@@ -445,11 +437,9 @@ fn settings_command_matches_only_its_forms() {
 #[tokio::test]
 async fn serves_the_api_over_real_http() {
     let (_dir, state) = fixture().await;
-    let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
-        .await
-        .unwrap();
+    let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
     let address = listener.local_addr().unwrap();
-    let app = crate::web::router(state);
+    let app = web::router(state);
     let server = tokio::spawn(async move { axum::serve(listener, app).await });
     let base = format!("http://{address}");
     let client = reqwest::Client::new();
@@ -465,7 +455,7 @@ async fn serves_the_api_over_real_http() {
         .unwrap();
     assert_eq!(anonymous.status(), 401);
 
-    let data = crate::test_support::signed_init_data(TOKEN, 1, now());
+    let data = test_support::signed_init_data(TOKEN, 1, now());
     let owned = client
         .get(format!("{base}/api/memory"))
         .header("Authorization", format!("tma {data}"))
@@ -495,11 +485,11 @@ fn settings_message(chat_id: i64, from_id: u64, text: &str) -> Message {
 
 #[tokio::test]
 async fn settings_command_answers_the_owner_and_ignores_everyone_else() {
-    let fixture = crate::feature_support::FeatureFixture::new(&[], "").await;
+    let fixture = feature_support::FeatureFixture::new(&[], "").await;
     let bot = fixture.api.bot.clone();
 
     let owner = settings_message(1, 1, "/settings");
-    assert!(crate::web::handle_settings_command(&bot, &owner, &fixture.cfg).await);
+    assert!(web::handle_settings_command(&bot, &owner, &fixture.cfg).await);
     let requests = fixture.api.snapshot().await;
     assert_eq!(requests.len(), 1);
     // The default config keeps the app disabled, so the answer names the key
@@ -509,11 +499,11 @@ async fn settings_command_answers_the_owner_and_ignores_everyone_else() {
 
     fixture.api.clear().await;
     let stranger = settings_message(1, 2, "/settings");
-    assert!(crate::web::handle_settings_command(&bot, &stranger, &fixture.cfg).await);
+    assert!(web::handle_settings_command(&bot, &stranger, &fixture.cfg).await);
     let group = settings_message(-100, 1, "/settings");
-    assert!(crate::web::handle_settings_command(&bot, &group, &fixture.cfg).await);
+    assert!(web::handle_settings_command(&bot, &group, &fixture.cfg).await);
     let unrelated = settings_message(1, 1, "/start");
-    assert!(!crate::web::handle_settings_command(&bot, &unrelated, &fixture.cfg).await);
+    assert!(!web::handle_settings_command(&bot, &unrelated, &fixture.cfg).await);
     assert!(fixture.api.snapshot().await.is_empty());
 }
 
@@ -521,7 +511,7 @@ async fn settings_command_answers_the_owner_and_ignores_everyone_else() {
 async fn chats_crud_roundtrip_and_reset() {
     let (_dir, state) = fixture().await;
     let auth = auth_value(1);
-    let chat_id = -910007;
+    let chat_id = -910_007_i32;
 
     let empty = call(
         state.clone(),
@@ -547,20 +537,20 @@ async fn chats_crud_roundtrip_and_reset() {
     let item = json(put).await;
     assert_eq!(item["chat_id"], serde_json::json!(chat_id));
     assert_eq!(item["router_mode"], "off");
-    assert_eq!(item["router_min_confidence"], serde_json::json!(0.35));
+    assert_eq!(item["router_min_confidence"], serde_json::json!(0.35_f64));
 
     let list = call(
         state.clone(),
         request("GET", "/api/chats", Some(&auth), None),
     )
     .await;
-    let body = json(list).await;
+    let listed = json(list).await;
     assert_eq!(
-        body["chats"],
+        listed["chats"],
         serde_json::json!([{
             "chat_id": chat_id,
             "router_mode": "off",
-            "router_min_confidence": 0.35
+            "router_min_confidence": 0.35_f64
         }])
     );
 

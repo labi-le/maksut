@@ -1,3 +1,6 @@
+use crate::memory::ChatMessage;
+use crate::read_url::prompt_urls;
+
 pub(crate) fn decode_body(body: &[u8], content_type: &str) -> String {
     let header_encoding = content_type.split(';').skip(1).find_map(|part| {
         let (key, value) = part.split_once('=')?;
@@ -23,9 +26,10 @@ pub(crate) fn decode_body(body: &[u8], content_type: &str) -> String {
 pub(crate) fn normalize_text(raw: &str) -> String {
     let mut lines = Vec::new();
     for line in raw.lines() {
-        let line = line.split_whitespace().collect::<Vec<_>>().join(" ");
-        if !line.is_empty() || lines.last().is_some_and(|prev: &String| !prev.is_empty()) {
-            lines.push(line);
+        let normalized_line = line.split_whitespace().collect::<Vec<_>>().join(" ");
+        if !normalized_line.is_empty() || lines.last().is_some_and(|prev: &String| !prev.is_empty())
+        {
+            lines.push(normalized_line);
         }
     }
     lines.join("\n").trim().to_owned()
@@ -44,15 +48,15 @@ pub(crate) fn truncate_chars(text: &str, max: usize) -> (String, bool) {
 pub(crate) fn collect_turn_urls(
     prompt: &str,
     reply_context: Option<&str>,
-    recent: &[crate::memory::ChatMessage],
+    recent: &[ChatMessage],
     remembered: &[url::Url],
 ) -> (Vec<url::Url>, Vec<url::Url>) {
-    let mut fresh = crate::read_url::prompt_urls(prompt);
+    let mut fresh = prompt_urls(prompt);
     for source in reply_context
         .into_iter()
         .chain(recent.iter().rev().take(10).map(|m| m.text.as_str()))
     {
-        for url in crate::read_url::prompt_urls(source) {
+        for url in prompt_urls(source) {
             if !fresh.contains(&url) {
                 fresh.push(url);
             }

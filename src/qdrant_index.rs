@@ -10,7 +10,9 @@
 use crate::chat_embeddings::{embed_texts, unit_vector};
 use crate::qdrant::{self, Point, QdrantClient};
 use crate::*;
+use core::slice;
 use serde_json::json;
+use std::collections::HashSet;
 
 type ChatMessageRow = (i64, i64, i64, String, i64, Option<i64>, String);
 pub(crate) struct SelfFact {
@@ -48,7 +50,7 @@ fn parse_cursor_id(raw: &str) -> i64 {
 }
 fn cursor_key_for(client: Option<&QdrantClient>, model: &str) -> String {
     match client {
-        Some(client) => format!("qdrant_chat_cursor:{}|{model}", client.identity()),
+        Some(scoped) => format!("qdrant_chat_cursor:{}|{model}", scoped.identity()),
         None => format!("qdrant_chat_cursor:{model}"),
     }
 }
@@ -76,7 +78,7 @@ async fn meta_value(pool: &SqlitePool, key: &str) -> Option<String> {
 }
 
 async fn set_meta(pool: &SqlitePool, key: &str, value: &str) {
-    let _ = sqlx::query(
+    let _: Result<_, _> = sqlx::query(
         "INSERT INTO memory_meta (key, value) VALUES (?, ?) \
          ON CONFLICT(key) DO UPDATE SET value = excluded.value",
     )
@@ -111,7 +113,7 @@ pub(crate) async fn sync_chat_points_passes(
         return Ok(0);
     }
     let batch = config().memory.embedding_batch.max(1);
-    let passes = passes.max(1);
+    let bounded_passes = passes.max(1);
     let max_chars = config().memory.embedding_max_chars;
     let cursor_key = cursor_key_for(Some(client), &model);
     let mut cursor_id = chat_cursor_id(pool, Some(client), &model).await;
@@ -138,9 +140,11 @@ pub(crate) async fn sync_chat_points_passes(
             set_meta(pool, &cursor_key, "0").await;
         }
     }
-    let mut synced = 0usize;
+    let mut synced = 0_usize;
     let mut inferred_checked = dim > 0;
-    for _ in 0..passes {
+    let batch_limit = i64::try_from(batch)
+        .map_err(|error| (synced, format!("batch size out of range: {error}")))?;
+    for _ in 0..bounded_passes {
         let rows: Vec<ChatMessageRow> = sqlx::query_as(
             "SELECT m.id, m.chat_id, \
                     CASE WHEN m.role = 'assistant' THEN 0 ELSE m.author_id END, \
@@ -150,10 +154,10 @@ pub(crate) async fn sync_chat_points_passes(
              ORDER BY m.id LIMIT ?",
         )
         .bind(cursor_id)
-        .bind(batch as i64)
+        .bind(batch_limit)
         .fetch_all(pool)
         .await
-        .map_err(|_| (synced, "database".to_string()))?;
+        .map_err(|error| (synced, format!("database: {error}")))?;
         let Some(last_id) = rows.last().map(|row| row.0) else {
             break;
         };
@@ -161,7 +165,7 @@ pub(crate) async fn sync_chat_points_passes(
         let mut truncated = Vec::with_capacity(scanned);
         let mut texts = Vec::with_capacity(scanned);
         for (id, chat_id, author_id, author_name, created_at, telegram_id, text) in rows {
-            let chunk = crate::chat_text::truncate_text(&text, max_chars);
+            let chunk = truncate_text(&text, max_chars);
             texts.push(chunk.clone());
             truncated.push((
                 id,
@@ -181,11 +185,11 @@ pub(crate) async fn sync_chat_points_passes(
         for ((id, chat_id, author_id, author_name, created_at, telegram_id, text), vector) in
             truncated.into_iter().zip(vectors)
         {
-            let vector =
+            let unit =
                 unit_vector(vector).ok_or_else(|| (synced, "empty embedding vector".into()))?;
             points.push(Point {
                 id: qdrant::point_id(&format!("chat:{model}:{chat_id}:{id}")),
-                vector,
+                vector: unit,
                 payload: json!({
                     "kind": "chat",
                     "chat_id": chat_id,
@@ -228,7 +232,7 @@ fn self_payload(topic: &str, fact: &str, source_url: &str, model: &str) -> Value
         "topic": topic,
         "fact": fact,
         "source_url": source_url,
-        "updated_at": crate::memory::unix_now(),
+        "updated_at": unix_now(),
         "model": model,
     })
 }
@@ -251,7 +255,7 @@ pub(crate) async fn index_self_fact(
         return Ok(());
     }
     let vector = embed_self_fact(chat, topic, fact).await?;
-    let _ = client.ensure(vector.len()).await?;
+    let _: bool = client.ensure(vector.len()).await?;
     client
         .upsert(&[Point {
             id: self_point_id(topic),
@@ -262,16 +266,16 @@ pub(crate) async fn index_self_fact(
 }
 
 async fn embed_self_fact(chat: &ChatConfig, topic: &str, fact: &str) -> Result<Vec<f32>, String> {
-    let text = crate::chat_text::truncate_text(
+    let text = truncate_text(
         &format!("{topic}: {fact}"),
         config().memory.embedding_max_chars,
     );
-    embed_texts(chat, std::slice::from_ref(&text))
+    embed_texts(chat, slice::from_ref(&text))
         .await?
         .into_iter()
         .next()
         .and_then(unit_vector)
-        .ok_or_else(|| "empty embedding vector".to_string())
+        .ok_or_else(|| "empty embedding vector".to_owned())
 }
 
 pub(crate) async fn delete_self_points(
@@ -312,7 +316,7 @@ pub(crate) async fn sync_self_points(
     .bind(config().code.memory_max_rows)
     .fetch_all(pool)
     .await
-    .map_err(|_| "database".to_string())?;
+    .map_err(|error| format!("database: {error}"))?;
     let batch = config().memory.embedding_batch.max(1);
     let dim = config().memory.embedding_dim;
     // A zero `embedding_dim` means "accept the provider's dimension"; learn it
@@ -323,7 +327,7 @@ pub(crate) async fn sync_self_points(
             let texts: Vec<String> = chunk
                 .iter()
                 .map(|(topic, fact, _)| {
-                    crate::chat_text::truncate_text(
+                    truncate_text(
                         &format!("{topic}: {fact}"),
                         config().memory.embedding_max_chars,
                     )
@@ -334,19 +338,19 @@ pub(crate) async fn sync_self_points(
                 return Err("embedding count mismatch".into());
             }
             for ((topic, _, _), vector) in chunk.iter().zip(vectors) {
-                if let Some(vector) = unit_vector(vector) {
-                    precomputed.insert(topic.clone(), vector);
+                if let Some(unit) = unit_vector(vector) {
+                    precomputed.insert(topic.clone(), unit);
                 }
             }
         }
         match precomputed.values().next() {
             Some(first) => {
-                let _ = client.ensure(first.len()).await?;
+                let _: bool = client.ensure(first.len()).await?;
             }
             None => return Ok(0),
         }
     } else {
-        let _ = client.ensure(dim).await?;
+        let _: bool = client.ensure(dim).await?;
     }
     let remote: HashMap<u64, Value> = client
         .scroll(self_kind_filter(), 512)
@@ -354,7 +358,7 @@ pub(crate) async fn sync_self_points(
         .into_iter()
         .map(|hit| (hit.id, hit.payload))
         .collect();
-    let current: std::collections::HashSet<u64> = rows
+    let current: HashSet<u64> = rows
         .iter()
         .map(|(topic, _, _)| self_point_id(topic))
         .collect();
@@ -371,7 +375,7 @@ pub(crate) async fn sync_self_points(
                 .is_none_or(|payload| !self_payload_matches(payload, &model, fact, source_url))
         })
         .collect();
-    let mut synced = 0usize;
+    let mut synced = 0_usize;
     for chunk in missing.chunks(batch) {
         let vectors: Vec<Vec<f32>> = if dim == 0 {
             chunk
@@ -382,7 +386,7 @@ pub(crate) async fn sync_self_points(
             let texts: Vec<String> = chunk
                 .iter()
                 .map(|(topic, fact, _)| {
-                    crate::chat_text::truncate_text(
+                    truncate_text(
                         &format!("{topic}: {fact}"),
                         config().memory.embedding_max_chars,
                     )
@@ -422,17 +426,17 @@ pub(crate) async fn search_self_facts(
     if model.is_empty() {
         return Ok(Vec::new());
     }
-    let text = crate::chat_text::truncate_text(query, config().memory.embedding_max_chars);
+    let text = truncate_text(query, config().memory.embedding_max_chars);
     if text.trim().is_empty() {
         return Ok(Vec::new());
     }
-    let vector = embed_texts(chat, std::slice::from_ref(&text))
+    let vector = embed_texts(chat, slice::from_ref(&text))
         .await?
         .into_iter()
         .next()
         .and_then(unit_vector)
-        .ok_or_else(|| "empty embedding vector".to_string())?;
-    let _ = client.ensure(vector.len()).await?;
+        .ok_or_else(|| "empty embedding vector".to_owned())?;
+    let _: bool = client.ensure(vector.len()).await?;
     let hits = client
         .query(&vector, self_filter(&model), limit, 0.0)
         .await?;

@@ -1,4 +1,5 @@
 use crate::prelude::*;
+use crate::torrent_providers::{apibay, rutracker};
 
 /// One release row as the bot shows it: title, size, swarm, and where to read
 /// or fetch it. `download_url` is the tracker's own `.torrent` endpoint, so a
@@ -82,13 +83,13 @@ pub(crate) fn wants_torrents(question: &str, queries: &[String]) -> bool {
 /// hits.
 pub(crate) async fn search(query: &str, limit: usize) -> TorrentSearch {
     let budget = Duration::from_secs(config().read_url.total_timeout_secs);
-    let (apibay, rutracker) = tokio::join!(
-        time::timeout(budget, crate::torrent_providers::apibay(query, limit)),
-        time::timeout(budget, crate::torrent_providers::rutracker(query, limit)),
+    let (apibay_result, rutracker_result) = tokio::join!(
+        time::timeout(budget, apibay(query, limit)),
+        time::timeout(budget, rutracker(query, limit)),
     );
     let mut hits = Vec::new();
     let mut failed = false;
-    for (provider, result) in [("apibay", apibay), ("rutracker", rutracker)] {
+    for (provider, result) in [("apibay", apibay_result), ("rutracker", rutracker_result)] {
         match result {
             Ok(Ok(found)) => hits.extend(found),
             Ok(Err(reason)) => {

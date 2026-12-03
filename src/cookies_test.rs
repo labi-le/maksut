@@ -133,8 +133,8 @@ printf '%s\n' '{{"photos":[],"description":null,"has_video":true}}'
     .unwrap();
     fs::set_permissions(&helper, fs::Permissions::from_mode(0o700)).unwrap();
     cfg.python_bin = helper;
-    let url = allowed_url("https://x.com/user/status/123").unwrap();
-    let result = download(&url, &cfg, work.path()).await.unwrap();
+    let video_url = allowed_url("https://x.com/user/status/123").unwrap();
+    let result = download(&video_url, &cfg, work.path()).await.unwrap();
     assert!(result.process_ok);
     assert_eq!(result.selection.files.len(), 1);
     let video_path = PathBuf::from(

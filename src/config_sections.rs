@@ -1,4 +1,5 @@
 use crate::*;
+use serde::de::Error as DeError;
 
 #[derive(Clone, Debug, serde::Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -175,9 +176,8 @@ impl RouterMode {
 impl<'de> serde::Deserialize<'de> for RouterMode {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let raw = <String as serde::Deserialize>::deserialize(deserializer)?;
-        Self::from_name(&raw).ok_or_else(|| {
-            serde::de::Error::custom(format!("must be one of {}", Self::names().join(", ")))
-        })
+        Self::from_name(&raw)
+            .ok_or_else(|| DeError::custom(format!("must be one of {}", Self::names().join(", "))))
     }
 }
 

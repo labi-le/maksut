@@ -106,8 +106,8 @@ pub(crate) fn strip_provider_tool_markup(text: &str) -> String {
             after.find(CLOSE).and_then(|close| after.get(close..))
         };
         rest = match cut {
-            Some(cut) => match cut.find('>') {
-                Some(end) => cut.get(end + 1..).unwrap_or(""),
+            Some(cut_text) => match cut_text.find('>') {
+                Some(end) => cut_text.get(end + 1..).unwrap_or(""),
                 None => "",
             },
             None => "",
@@ -122,7 +122,7 @@ pub(crate) fn strip_provider_tool_markup(text: &str) -> String {
 }
 
 fn collapse_blank_lines(mut text: String) -> String {
-    let mut newlines = 0usize;
+    let mut newlines = 0_usize;
     text.retain(|ch| {
         if ch == '\n' {
             newlines += 1;

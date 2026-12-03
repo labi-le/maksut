@@ -8,6 +8,9 @@
 //! a web edit can never point the bot at another database, host, or binary.
 
 use crate::*;
+use core::fmt::Display;
+use std::io::ErrorKind;
+use tokio::fs;
 use tokio::io::AsyncWriteExt;
 use toml_edit::{DocumentMut, Item, Table, Value as TomlValue};
 
@@ -188,28 +191,33 @@ pub(crate) struct KeyView {
 pub(crate) fn effective(config: &Config, key: &str) -> Option<EditValue> {
     Some(match key {
         "log.level" => EditValue::Str(config.log.level.clone()),
-        "chat.reply_max_chars" => EditValue::Int(config.chat.reply_max_chars as i64),
-        "chat.tool_rounds" => EditValue::Int(config.chat.tool_rounds as i64),
-        "chat.followup_window_secs" => EditValue::Int(config.chat.followup_window_secs as i64),
-        "chat.discovered_url_ttl_secs" => {
-            EditValue::Int(config.chat.discovered_url_ttl_secs as i64)
-        }
-        "chat.max_active_chats" => EditValue::Int(config.chat.max_active_chats as i64),
+        "chat.reply_max_chars" => edit_int(config.chat.reply_max_chars)?,
+        "chat.tool_rounds" => edit_int(config.chat.tool_rounds)?,
+        "chat.followup_window_secs" => edit_int(config.chat.followup_window_secs)?,
+        "chat.discovered_url_ttl_secs" => edit_int(config.chat.discovered_url_ttl_secs)?,
+        "chat.max_active_chats" => edit_int(config.chat.max_active_chats)?,
         "memory.ignore_secs" => EditValue::Int(config.memory.ignore_secs),
-        "memory.recent_messages" => EditValue::Int(config.memory.recent_messages as i64),
-        "memory.summary_max_chars" => EditValue::Int(config.memory.summary_max_chars as i64),
-        "media.max_files" => EditValue::Int(config.media.max_files as i64),
+        "memory.recent_messages" => edit_int(config.memory.recent_messages)?,
+        "memory.summary_max_chars" => edit_int(config.memory.summary_max_chars)?,
+        "media.max_files" => edit_int(config.media.max_files)?,
         "media.max_video_duration_secs" => EditValue::Int(config.media.max_video_duration_secs),
-        "media.download_timeout_secs" => EditValue::Int(config.media.download_timeout_secs as i64),
+        "media.download_timeout_secs" => edit_int(config.media.download_timeout_secs)?,
         "media.max_bytes" => EditValue::Int(config.media.max_bytes),
-        "research.max_sources" => EditValue::Int(config.research.max_sources as i64),
-        "research.timeout_secs" => EditValue::Int(config.research.timeout_secs as i64),
-        "read_url.timeout_secs" => EditValue::Int(config.read_url.timeout_secs as i64),
-        "read_url.max_chars" => EditValue::Int(config.read_url.max_chars as i64),
+        "research.max_sources" => edit_int(config.research.max_sources)?,
+        "research.timeout_secs" => edit_int(config.research.timeout_secs)?,
+        "read_url.timeout_secs" => edit_int(config.read_url.timeout_secs)?,
+        "read_url.max_chars" => edit_int(config.read_url.max_chars)?,
         "code.memory_max_rows" => EditValue::Int(config.code.memory_max_rows),
-        "usage.retention_days" => EditValue::Int(config.usage.retention_days as i64),
+        "usage.retention_days" => edit_int(config.usage.retention_days)?,
         _ => return None,
     })
+}
+
+fn edit_int<T>(value: T) -> Option<EditValue>
+where
+    i64: TryFrom<T>,
+{
+    i64::try_from(value).ok().map(EditValue::Int)
 }
 
 /// The environment variable that shadows a key at startup.
@@ -232,6 +240,11 @@ impl ConfigWriteError {
 
     const fn internal(message: &'static str) -> Self {
         Self::Internal(message)
+    }
+
+    fn with_error(message: &'static str, error: impl Display) -> Self {
+        tracing::warn!(%error, "{message}");
+        Self::internal(message)
     }
 
     pub(crate) fn message(&self) -> &str {
@@ -260,11 +273,7 @@ pub(crate) struct ConfigEditor {
 
 impl ConfigEditor {
     pub(crate) fn resolve() -> Self {
-        Self::new(
-            config_path(),
-            read_env,
-            crate::config::explicit_config_path().is_none(),
-        )
+        Self::new(config_path(), read_env, explicit_config_path().is_none())
     }
 
     pub(crate) fn new(path: PathBuf, env: fn(&str) -> Option<String>, allow_missing: bool) -> Self {
@@ -333,16 +342,16 @@ impl ConfigEditor {
     }
 
     async fn document(&self) -> Result<DocumentMut, ConfigWriteError> {
-        match tokio::fs::read_to_string(&self.path).await {
+        match fs::read_to_string(&self.path).await {
             Ok(text) => text
                 .parse::<DocumentMut>()
-                .map_err(|_| ConfigWriteError::internal("config.toml не разбирается")),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound && self.allow_missing => {
+                .map_err(|error| ConfigWriteError::with_error("config.toml не разбирается", error)),
+            Err(error) if error.kind() == ErrorKind::NotFound && self.allow_missing => {
                 Ok(DocumentMut::new())
             }
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Err(
-                ConfigWriteError::internal("config.toml не найден по MAKSUT_CONFIG"),
-            ),
+            Err(error) if error.kind() == ErrorKind::NotFound => Err(ConfigWriteError::internal(
+                "config.toml не найден по MAKSUT_CONFIG",
+            )),
             Err(_) => Err(ConfigWriteError::internal(
                 "не удалось прочитать config.toml",
             )),
@@ -358,7 +367,7 @@ impl ConfigEditor {
         let filename = path
             .file_name()
             .map(|name| name.to_string_lossy().into_owned())
-            .unwrap_or_else(|| "config.toml".to_string());
+            .unwrap_or_else(|| "config.toml".to_owned());
         let temp = directory.join(format!(".{filename}.tmp"));
         let backup = directory.join(format!("{filename}.bak"));
         // A 0600 file must not become world-readable through the rewrite: the
@@ -367,49 +376,48 @@ impl ConfigEditor {
         // rename. An existing wider mode is restored after the content is
         // complete.
         #[cfg(unix)]
-        let permissions = tokio::fs::metadata(path)
+        let permissions = fs::metadata(path)
             .await
             .ok()
             .map(|metadata| metadata.permissions());
-        let mut options = tokio::fs::OpenOptions::new();
+        let mut options = fs::OpenOptions::new();
         options.write(true).create(true).truncate(true);
         #[cfg(unix)]
         {
             options.mode(0o600);
         }
-        let mut file = options
-            .open(&temp)
-            .await
-            .map_err(|_| ConfigWriteError::internal("не удалось создать временный файл"))?;
-        file.write_all(text.as_bytes())
-            .await
-            .map_err(|_| ConfigWriteError::internal("не удалось записать config.toml"))?;
-        file.sync_all()
-            .await
-            .map_err(|_| ConfigWriteError::internal("не удалось записать config.toml"))?;
+        let mut file = options.open(&temp).await.map_err(|error| {
+            ConfigWriteError::with_error("не удалось создать временный файл", error)
+        })?;
+        file.write_all(text.as_bytes()).await.map_err(|error| {
+            ConfigWriteError::with_error("не удалось записать config.toml", error)
+        })?;
+        file.sync_all().await.map_err(|error| {
+            ConfigWriteError::with_error("не удалось записать config.toml", error)
+        })?;
         drop(file);
         #[cfg(unix)]
-        if let Some(permissions) = permissions {
-            tokio::fs::set_permissions(&temp, permissions)
+        if let Some(restored) = permissions {
+            fs::set_permissions(&temp, restored)
                 .await
-                .map_err(|_| {
-                    ConfigWriteError::internal("не удалось сохранить права config.toml")
+                .map_err(|error| {
+                    ConfigWriteError::with_error("не удалось сохранить права config.toml", error)
                 })?;
         }
-        if tokio::fs::metadata(path).await.is_ok() {
-            tokio::fs::copy(path, &backup)
-                .await
-                .map_err(|_| ConfigWriteError::internal("не удалось сохранить резервную копию"))?;
+        if fs::metadata(path).await.is_ok() {
+            fs::copy(path, &backup).await.map_err(|error| {
+                ConfigWriteError::with_error("не удалось сохранить резервную копию", error)
+            })?;
         }
-        tokio::fs::rename(&temp, path)
-            .await
-            .map_err(|_| ConfigWriteError::internal("не удалось заменить config.toml"))?;
+        fs::rename(&temp, path).await.map_err(|error| {
+            ConfigWriteError::with_error("не удалось заменить config.toml", error)
+        })?;
         // A rename is durable only after the directory entry is synced; without
         // this a crash can silently restore the previous file after the API
         // reported the edit as written.
-        match tokio::fs::File::open(directory).await {
-            Ok(directory) => {
-                if directory.sync_all().await.is_err() {
+        match fs::File::open(directory).await {
+            Ok(directory_file) => {
+                if directory_file.sync_all().await.is_err() {
                     tracing::warn!(
                         stage = "web-config-sync",
                         "config.toml directory sync failed"

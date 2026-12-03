@@ -13,9 +13,9 @@ pub(crate) fn cleanup_old_downloads(download_dir: &Path) {
         }
     };
     let now = SystemTime::now();
-    let mut removed = 0usize;
-    for entry in entries {
-        let entry = match entry {
+    let mut removed = 0_usize;
+    for dir_entry in entries {
+        let entry = match dir_entry {
             Ok(entry) => entry,
             Err(error) => {
                 tracing::error!(

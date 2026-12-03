@@ -3,6 +3,10 @@ use crate::prelude::*;
 use crate::read_url::{ReadUrlError, pinned_public_client, validate_url};
 use crate::retry::{AttemptCtx, AttemptFailure, Category, RetryPolicy};
 use crate::retryable;
+use core::error::Error;
+use core::fmt;
+use core::marker::PhantomData;
+use reqwest::header::{ACCEPT, CONTENT_TYPE, COOKIE, LOCATION, USER_AGENT as HEADER_USER_AGENT};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum FetchCategory {
@@ -55,13 +59,13 @@ impl FetchError {
     }
 }
 
-impl std::fmt::Display for FetchError {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl fmt::Display for FetchError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter.write_str(&self.message)
     }
 }
 
-impl std::error::Error for FetchError {}
+impl Error for FetchError {}
 
 /// Callers that surface a failure as chat text keep the previous wording; the
 /// structured fields stay available to anyone holding the `FetchError` itself.
@@ -108,7 +112,7 @@ pub(crate) async fn fetch_until(
         cookie,
         max_bytes,
         deadline,
-        ClientSource::Pinned(std::marker::PhantomData),
+        ClientSource::Pinned(PhantomData),
     )
     .await
 }
@@ -128,7 +132,7 @@ pub(crate) async fn fetch_until_with(
         .host_str()
         .map(|host| (host.to_ascii_lowercase(), url.scheme().to_owned()));
     let mut current = url;
-    let mut redirects = 0usize;
+    let mut redirects = 0_usize;
     loop {
         let hop = fetch_hop(
             deadline,
@@ -179,7 +183,7 @@ enum Hop {
 /// name to a local mock server without touching the SSRF guard in production.
 #[derive(Clone, Copy)]
 pub(crate) enum ClientSource<'a> {
-    Pinned(std::marker::PhantomData<&'a ()>),
+    Pinned(PhantomData<&'a ()>),
     #[cfg(test)]
     Fixed(&'a reqwest::Client),
 }
@@ -193,7 +197,7 @@ impl ClientSource<'_> {
         match self {
             Self::Pinned(_) => time::timeout(remaining(deadline, url)?, pinned_public_client(url))
                 .await
-                .map_err(|_| timeout_error(url))?
+                .map_err(|error| elapsed_error(url, error))?
                 .map_err(|error| FetchError::new(client_category(&error), error.message()).at(url)),
             #[cfg(test)]
             Self::Fixed(client) => Ok(client.clone()),
@@ -233,7 +237,7 @@ async fn fetch_hop(
         Err(error) => Err(error),
     };
     match result {
-        Ok(hop) => Ok(hop),
+        Ok(fetched_hop) => Ok(fetched_hop),
         Err(error) => {
             tracing::debug!(
                 host = hop.url.host_str(),
@@ -264,33 +268,43 @@ async fn attempt_once(
         .map_err(|error| FetchError::new(FetchCategory::InvalidUrl, error.message()).at(url))?;
     let mut request = client
         .get(url.clone())
-        .header(reqwest::header::ACCEPT, accept)
-        .header(reqwest::header::USER_AGENT, USER_AGENT);
-    if let Some(cookie) = cookie {
+        .header(ACCEPT, accept)
+        .header(HEADER_USER_AGENT, USER_AGENT);
+    if let Some(session_cookie) = cookie {
         let same_origin = cookie_origin.is_some_and(|(host, scheme)| {
             url.host_str()
                 .is_some_and(|current| current.eq_ignore_ascii_case(host))
                 && url.scheme() == scheme
         });
         if same_origin {
-            request = request.header(reqwest::header::COOKIE, cookie);
+            request = request.header(COOKIE, session_cookie);
         }
     }
     let response = time::timeout(remaining(deadline, url)?, request.send())
         .await
-        .map_err(|_| timeout_error(url))?
-        .map_err(|_| FetchError::new(FetchCategory::Transport, "хост недоступен").at(url))?;
+        .map_err(|error| elapsed_error(url, error))?
+        .map_err(|error| {
+            FetchError::new(
+                FetchCategory::Transport,
+                format!("хост недоступен: {error}"),
+            )
+            .at(url)
+        })?;
     let status = response.status();
     if status.is_redirection() {
         let location = response
             .headers()
-            .get(reqwest::header::LOCATION)
+            .get(LOCATION)
             .and_then(|value| value.to_str().ok())
             .ok_or_else(|| {
                 FetchError::new(FetchCategory::Redirect, "некорректный редирект").at(url)
             })?;
-        let next = url.join(location).map_err(|_| {
-            FetchError::new(FetchCategory::Redirect, "некорректный редирект").at(url)
+        let next = url.join(location).map_err(|error| {
+            FetchError::new(
+                FetchCategory::Redirect,
+                format!("некорректный редирект: {error}"),
+            )
+            .at(url)
         })?;
         return Ok(Hop::Redirect(next));
     }
@@ -304,7 +318,7 @@ async fn attempt_once(
     }
     let content_type = response
         .headers()
-        .get(reqwest::header::CONTENT_TYPE)
+        .get(CONTENT_TYPE)
         .and_then(|value| value.to_str().ok())
         .unwrap_or("")
         .to_owned();
@@ -313,7 +327,7 @@ async fn attempt_once(
         read_bounded(response, max_bytes, url),
     )
     .await
-    .map_err(|_| timeout_error(url))??;
+    .map_err(|error| elapsed_error(url, error))??;
     Ok(Hop::Body { body, content_type })
 }
 
@@ -355,6 +369,10 @@ fn timeout_error(url: &Url) -> FetchError {
     FetchError::new(FetchCategory::Timeout, "таймаут").at(url)
 }
 
+fn elapsed_error(url: &Url, elapsed: impl fmt::Display) -> FetchError {
+    FetchError::new(FetchCategory::Timeout, format!("таймаут: {elapsed}")).at(url)
+}
+
 fn remaining(deadline: time::Instant, url: &Url) -> Result<Duration, FetchError> {
     let left = deadline.saturating_duration_since(time::Instant::now());
     if left.is_zero() {
@@ -368,18 +386,19 @@ async fn read_bounded(
     max_bytes: usize,
     url: &Url,
 ) -> Result<Vec<u8>, FetchError> {
-    if response
-        .content_length()
-        .is_some_and(|length| length > max_bytes as u64)
-    {
+    if response.content_length().is_some_and(|length| {
+        u64::try_from(max_bytes).is_ok_and(|max_bytes_u64| length > max_bytes_u64)
+    }) {
         return Err(FetchError::new(FetchCategory::TooLarge, "ответ слишком большой").at(url));
     }
     let mut body = Vec::new();
-    while let Some(chunk) = response
-        .chunk()
-        .await
-        .map_err(|_| FetchError::new(FetchCategory::Transport, "соединение оборвалось").at(url))?
-    {
+    while let Some(chunk) = response.chunk().await.map_err(|error| {
+        FetchError::new(
+            FetchCategory::Transport,
+            format!("соединение оборвалось: {error}"),
+        )
+        .at(url)
+    })? {
         if body.len() + chunk.len() > max_bytes {
             return Err(FetchError::new(FetchCategory::TooLarge, "ответ слишком большой").at(url));
         }

@@ -1,5 +1,6 @@
 use crate::retryable;
 use crate::*;
+use core::mem;
 use tracing::Instrument;
 
 #[retryable(plan = Delivery, at_most_once)]
@@ -15,7 +16,7 @@ pub(crate) async fn sticker_once(
         .reply_parameters(ReplyParameters::new(reply_to).allow_sending_without_reply())
         .disable_notification(true)
         .await
-        .map_err(crate::rich_message::delivery_failure)
+        .map_err(rich_message::delivery_failure)
 }
 
 async fn record_assistant_reply(
@@ -26,11 +27,17 @@ async fn record_assistant_reply(
     message_id: i32,
     flags: i64,
 ) {
-    let _ = crate::memory::record_message(
+    let _: Result<(), _> = record_message(
         pool,
-        RecordMessage::new(chat_id, user_id.0 as i64, "максут", "assistant", text)
-            .with_message_id(Some(message_id))
-            .with_flags(flags),
+        RecordMessage::new(
+            chat_id,
+            user_id.0.cast_signed(),
+            "максут",
+            "assistant",
+            text,
+        )
+        .with_message_id(Some(message_id))
+        .with_flags(flags),
     )
     .await;
 }
@@ -48,23 +55,23 @@ pub(crate) async fn deliver_chat_reply(
         && reply.decision.is_none()
     {
         if !message.chat.is_private()
-            && (followup || crate::addressing::reply_to_bot(message, &cfg.bot_username))
+            && (followup || addressing::reply_to_bot(message, &cfg.bot_username))
         {
-            crate::attachment_send::cleanup(&reply.attachments).await;
+            attachment_send::cleanup(&reply.attachments).await;
             chat.note_reply(message.chat.id, message.from.as_ref().map(|u| u.id))
                 .await;
             tracing::debug!("PASS reply kept followup active, nothing delivered");
             return;
         }
         if followup {
-            crate::attachment_send::cleanup(&reply.attachments).await;
+            attachment_send::cleanup(&reply.attachments).await;
             tracing::debug!("followup PASS, nothing delivered");
             return;
         }
     }
     let mut delivered = false;
     if let Some(id) = &reply.sticker {
-        let deadline = crate::rich_message::delivery_deadline();
+        let deadline = rich_message::delivery_deadline();
         if let Ok(s) = sticker_once(deadline, bot, message.chat.id, message.id, id).await {
             delivered = true;
             let uid = message.from.as_ref().map_or(UserId(0), |u| u.id);
@@ -74,7 +81,7 @@ pub(crate) async fn deliver_chat_reply(
                 uid,
                 "[стикер]",
                 s.id.0,
-                crate::memory::FLAG_JUNK,
+                FLAG_JUNK,
             )
             .await;
         }
@@ -82,10 +89,10 @@ pub(crate) async fn deliver_chat_reply(
     let markup = reply
         .decision
         .as_ref()
-        .and_then(crate::self_improve::decision_markup);
+        .and_then(self_improve::decision_markup);
     let p = message.text().or_else(|| message.caption()).unwrap_or("");
     let skip_text = is_pass_reply(&reply.text);
-    let delivered_text = crate::rich_message::deliver_reply_text(
+    let delivered_text = rich_message::deliver_reply_text(
         bot,
         message.chat.id,
         message.id,
@@ -110,10 +117,10 @@ pub(crate) async fn deliver_chat_reply(
     // running them here would hold the chat lock, the per-user lock and a model
     // concurrency permit for the whole transfer. The text is already sent, so
     // the files go out from a detached task.
-    let attachments = std::mem::take(&mut reply.attachments);
+    let attachments = mem::take(&mut reply.attachments);
     if !attachments.is_empty() {
         delivered = true;
-        let bot = bot.clone();
+        let task_bot = bot.clone();
         let fetcher = chat.attachment_fetcher.clone();
         let chat_id = message.chat.id;
         let reply_to = message.id;
@@ -127,19 +134,18 @@ pub(crate) async fn deliver_chat_reply(
                 let started = time::Instant::now();
                 let count = attachments.len();
                 let report =
-                    crate::attachment_send::send(&bot, chat_id, &attachments, fetcher.as_ref())
-                        .await;
+                    attachment_send::send(&task_bot, chat_id, &attachments, fetcher.as_ref()).await;
                 tracing::info!(
                     count,
                     sent = report.sent,
                     failed = report.failed,
-                    elapsed_ms = crate::log_fields::elapsed_ms(started),
+                    elapsed_ms = elapsed_ms(started),
                     "attachments finished"
                 );
                 if report.failed > 0 {
                     let note = format!("не удалось приложить файлов: {}", report.failed);
-                    let _ = crate::rich_message::send_chat_chunk(
-                        &bot, chat_id, reply_to, &note, true, None,
+                    let _: Option<i32> = rich_message::send_chat_chunk(
+                        &task_bot, chat_id, reply_to, &note, true, None,
                     )
                     .await;
                 }
@@ -173,7 +179,6 @@ pub(crate) async fn send_turn_error_reply(
         }
         (false, None) => "ллмка временно отвалилась, повтори ещё раз".to_owned(),
     };
-    let _ =
-        crate::rich_message::send_chat_chunk(bot, message.chat.id, message.id, &msg, true, None)
-            .await;
+    let _: Option<i32> =
+        rich_message::send_chat_chunk(bot, message.chat.id, message.id, &msg, true, None).await;
 }

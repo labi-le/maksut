@@ -2,6 +2,10 @@ use crate::chat_profile::{ProfileCache, profile_from_member, run};
 use crate::test_support::*;
 use crate::*;
 use serde_json::json;
+use teloxide::types::ChatMember;
+use tokio::net::TcpListener;
+use tokio::sync::Mutex as TokioMutex;
+use tokio::task::JoinHandle;
 
 struct Fixture {
     _dir: tempfile::TempDir,
@@ -57,9 +61,9 @@ fn context<'a>(
 }
 
 async fn record_author(pool: &SqlitePool, chat_id: i64, author_id: i64, name: &str) {
-    crate::memory::record_message(
+    record_message(
         pool,
-        crate::memory::RecordMessage::new(ChatId(chat_id), author_id, name, "user", "привет"),
+        RecordMessage::new(ChatId(chat_id), author_id, name, "user", "привет"),
     )
     .await
     .unwrap();
@@ -67,16 +71,10 @@ async fn record_author(pool: &SqlitePool, chat_id: i64, author_id: i64, name: &s
 
 /// Bot API double that echoes the requested `user_id` back with a full
 /// administrator profile, and records every request it answered.
-async fn echoing_bot() -> (
-    Bot,
-    Arc<tokio::sync::Mutex<Vec<(String, String)>>>,
-    tokio::task::JoinHandle<()>,
-) {
-    let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
-        .await
-        .unwrap();
+async fn echoing_bot() -> (Bot, Arc<TokioMutex<Vec<(String, String)>>>, JoinHandle<()>) {
+    let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
     let address = listener.local_addr().unwrap();
-    let records = Arc::new(tokio::sync::Mutex::new(Vec::new()));
+    let records = Arc::new(TokioMutex::new(Vec::new()));
     let captured = Arc::clone(&records);
     let server = tokio::spawn(async move {
         loop {
@@ -89,8 +87,8 @@ async fn echoing_bot() -> (
                 .nth(1)
                 .unwrap_or_default()
                 .to_owned();
-            let body = String::from_utf8_lossy(&body).into_owned();
-            let request: Value = serde_json::from_str(&body).unwrap_or(Value::Null);
+            let body_text = String::from_utf8_lossy(&body).into_owned();
+            let request: Value = serde_json::from_str(&body_text).unwrap_or(Value::Null);
             let id = request["user_id"].as_u64().unwrap_or(0);
             let response = json!({
                 "ok": true,
@@ -117,20 +115,20 @@ async fn echoing_bot() -> (
                 }
             })
             .to_string();
-            captured.lock().await.push((path.clone(), body));
+            captured.lock().await.push((path.clone(), body_text));
             let headers = format!(
                 "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
                 response.len()
             );
-            let _ = stream.write_all(headers.as_bytes()).await;
-            let _ = stream.write_all(response.as_bytes()).await;
+            drop(stream.write_all(headers.as_bytes()).await);
+            drop(stream.write_all(response.as_bytes()).await);
         }
     });
     let bot = Bot::new("123:dummy").set_api_url(Url::parse(&format!("http://{address}/")).unwrap());
     (bot, records, server)
 }
 
-async fn member_requests(records: &tokio::sync::Mutex<Vec<(String, String)>>) -> Vec<Value> {
+async fn member_requests(records: &TokioMutex<Vec<(String, String)>>) -> Vec<Value> {
     records
         .lock()
         .await
@@ -150,18 +148,19 @@ fn cache_expires_by_ttl_and_evicts_the_oldest_entry() {
     let now = time::Instant::now();
     let ttl = Duration::from_secs(config().chat.profile_cache_ttl_secs);
     let mut cache = ProfileCache::default();
-    cache.insert(ChatId(1), UserId(1), json!({"user_id": 1}), now);
+    cache.insert(ChatId(1), UserId(1), json!({"user_id": 1_u64}), now);
     assert_eq!(
         cache.get(ChatId(1), UserId(1), now).expect("cached")["user_id"],
-        json!(1)
+        json!(1_u64)
     );
     assert!(cache.get(ChatId(1), UserId(1), now + ttl).is_none());
     assert!(cache.get(ChatId(2), UserId(1), now).is_none());
 
-    let max = config().chat.profile_cache_max_entries as u64;
-    let mut cache = ProfileCache::default();
-    for id in 1..=max + 1 {
-        cache.insert(
+    let max = u64::try_from(config().chat.profile_cache_max_entries).unwrap_or(u64::MAX);
+    let over_capacity = max.saturating_add(1);
+    let mut bounded_cache = ProfileCache::default();
+    for id in 1..=over_capacity {
+        bounded_cache.insert(
             ChatId(1),
             UserId(id),
             json!({"user_id": id}),
@@ -169,21 +168,21 @@ fn cache_expires_by_ttl_and_evicts_the_oldest_entry() {
         );
     }
     let after = now + Duration::from_secs(1);
-    assert!(cache.get(ChatId(1), UserId(1), after).is_none());
+    assert!(bounded_cache.get(ChatId(1), UserId(1), after).is_none());
     assert_eq!(
-        cache
-            .get(ChatId(1), UserId(max + 1), after)
+        bounded_cache
+            .get(ChatId(1), UserId(over_capacity), after)
             .expect("cached")["user_id"],
-        json!(max + 1)
+        json!(over_capacity)
     );
 }
 
 #[test]
 fn profile_from_member_keeps_only_documented_fields() {
-    let member: teloxide::types::ChatMember = serde_json::from_value(json!({
+    let member: ChatMember = serde_json::from_value(json!({
         "status": "administrator",
         "user": {
-            "id": 42,
+            "id": 42_u64,
             "is_bot": false,
             "first_name": "Ada",
             "last_name": "Lovelace",
@@ -203,7 +202,7 @@ fn profile_from_member_keeps_only_documented_fields() {
     }))
     .unwrap();
     let profile = profile_from_member(&member).expect("profile");
-    assert_eq!(profile["user_id"], json!(42));
+    assert_eq!(profile["user_id"], json!(42_u64));
     assert_eq!(profile["first_name"], json!("Ada"));
     assert_eq!(profile["last_name"], json!("Lovelace"));
     assert_eq!(profile["username"], json!("ada"));
@@ -221,10 +220,10 @@ async fn non_owner_gets_own_profile_by_default() {
     let (bot, records, server) = echoing_bot().await;
     let ctx = context(&fixture, Some(&bot), false, UserId(5), None);
     let answer = run(&json!({}), &ctx).await;
-    assert_eq!(profile_of(&answer)["user_id"], json!(5));
+    assert_eq!(profile_of(&answer)["user_id"], json!(5_u64));
     let requests = member_requests(&records).await;
     assert_eq!(requests.len(), 1);
-    assert_eq!(requests[0]["user_id"], json!(5));
+    assert_eq!(requests[0]["user_id"], json!(5_u64));
     server.abort();
 }
 
@@ -235,7 +234,7 @@ async fn non_owner_cannot_read_a_stranger() {
     record_author(&fixture.pool, 2, 8, "Чужой (@other)").await;
     let (bot, records, server) = echoing_bot().await;
     let ctx = context(&fixture, Some(&bot), false, UserId(5), None);
-    for target in [99, 8] {
+    for target in [99_u64, 8_u64] {
         let answer = run(&json!({"user_id": target}), &ctx).await;
         assert!(answer.contains("только свой профиль"), "{answer}");
     }
@@ -249,10 +248,10 @@ async fn non_owner_reads_recent_authors_and_the_replied_author() {
     record_author(&fixture.pool, 1, 7, "Семён (@sem)").await;
     let (bot, records, server) = echoing_bot().await;
     let ctx = context(&fixture, Some(&bot), false, UserId(5), Some(UserId(9)));
-    let recent = run(&json!({"user_id": 7}), &ctx).await;
-    assert_eq!(profile_of(&recent)["user_id"], json!(7));
-    let reply_author = run(&json!({"user_id": 9}), &ctx).await;
-    assert_eq!(profile_of(&reply_author)["user_id"], json!(9));
+    let recent = run(&json!({"user_id": 7_u64}), &ctx).await;
+    assert_eq!(profile_of(&recent)["user_id"], json!(7_u64));
+    let reply_author = run(&json!({"user_id": 9_u64}), &ctx).await;
+    assert_eq!(profile_of(&reply_author)["user_id"], json!(9_u64));
     assert_eq!(member_requests(&records).await.len(), 2);
     server.abort();
 }
@@ -264,7 +263,7 @@ async fn username_resolves_through_chat_history() {
     let (bot, _, server) = echoing_bot().await;
     let ctx = context(&fixture, Some(&bot), false, UserId(5), None);
     let answer = run(&json!({"username": "@SEM"}), &ctx).await;
-    assert_eq!(profile_of(&answer)["user_id"], json!(7));
+    assert_eq!(profile_of(&answer)["user_id"], json!(7_u64));
     server.abort();
 }
 
@@ -275,9 +274,9 @@ async fn cyrillic_display_name_matches_case_insensitively() {
     let (bot, _, server) = echoing_bot().await;
     let ctx = context(&fixture, Some(&bot), false, UserId(5), None);
     let answer = run(&json!({"username": "даня"}), &ctx).await;
-    assert_eq!(profile_of(&answer)["user_id"], json!(7));
+    assert_eq!(profile_of(&answer)["user_id"], json!(7_u64));
     let pasted = run(&json!({"username": "Даня (@danya)"}), &ctx).await;
-    assert_eq!(profile_of(&pasted)["user_id"], json!(7));
+    assert_eq!(profile_of(&pasted)["user_id"], json!(7_u64));
     server.abort();
 }
 
@@ -290,8 +289,8 @@ async fn author_older_than_the_prompt_window_stays_authorized() {
     }
     let (bot, _, server) = echoing_bot().await;
     let ctx = context(&fixture, Some(&bot), false, UserId(5), None);
-    let answer = run(&json!({"user_id": 7}), &ctx).await;
-    assert_eq!(profile_of(&answer)["user_id"], json!(7));
+    let answer = run(&json!({"user_id": 7_u64}), &ctx).await;
+    assert_eq!(profile_of(&answer)["user_id"], json!(7_u64));
     server.abort();
 }
 
@@ -313,10 +312,10 @@ async fn owner_reads_any_participant_and_cached_replies_skip_the_api() {
     let fixture = fixture().await;
     let (bot, records, server) = echoing_bot().await;
     let owner = context(&fixture, Some(&bot), true, UserId(2), None);
-    let stranger = run(&json!({"user_id": 77}), &owner).await;
-    assert_eq!(profile_of(&stranger)["user_id"], json!(77));
-    let again = run(&json!({"user_id": 77}), &owner).await;
-    assert_eq!(profile_of(&again)["user_id"], json!(77));
+    let stranger = run(&json!({"user_id": 77_u64}), &owner).await;
+    assert_eq!(profile_of(&stranger)["user_id"], json!(77_u64));
+    let again = run(&json!({"user_id": 77_u64}), &owner).await;
+    assert_eq!(profile_of(&again)["user_id"], json!(77_u64));
     assert_eq!(member_requests(&records).await.len(), 1);
     server.abort();
 }
@@ -325,6 +324,6 @@ async fn owner_reads_any_participant_and_cached_replies_skip_the_api() {
 async fn profile_without_a_bot_is_unavailable() {
     let fixture = fixture().await;
     let ctx = context(&fixture, None, true, UserId(2), None);
-    let answer = run(&json!({"user_id": 77}), &ctx).await;
+    let answer = run(&json!({"user_id": 77_u64}), &ctx).await;
     assert!(answer.contains("недоступен"), "{answer}");
 }

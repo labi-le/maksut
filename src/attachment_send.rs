@@ -2,9 +2,14 @@ use crate::attachment_image::{
     AttachmentErrorKind, AttachmentFetcher, PreparedAttachment, prepare,
 };
 use crate::bounded_fetch::{FetchCategory, fetch};
+use crate::delivery::{SendPolicy, send_single_media};
+use crate::log_fields::{content_kind, elapsed_ms};
 use crate::media::MediaKind;
 use crate::prelude::*;
 use crate::research_attachments::ResearchAttachment;
+use crate::torrent_providers::download_cookie;
+use std::io::ErrorKind;
+use tokio::fs as tokio_fs;
 
 const ACCEPT: &str = "*/*";
 
@@ -62,7 +67,7 @@ impl AttachmentFailure {
 pub(crate) async fn cleanup(attachments: &[ResearchAttachment]) {
     for attachment in attachments {
         if let Some(prepared) = &attachment.prepared {
-            let _ = tokio::fs::remove_file(&prepared.path).await;
+            drop(tokio_fs::remove_file(&prepared.path).await);
         }
     }
 }
@@ -80,7 +85,7 @@ pub(crate) async fn send(
         return report;
     }
     let dir = PathBuf::from(&config().paths.download_dir);
-    if tokio::fs::create_dir_all(&dir).await.is_err() {
+    if tokio_fs::create_dir_all(&dir).await.is_err() {
         tracing::warn!(count = attachments.len(), "attachment dir unavailable");
         report.failed = attachments.len();
         return report;
@@ -104,7 +109,9 @@ const TELEGRAM_PHOTO_MAX_BYTES: u64 = 10_000_000;
 /// delivery.
 pub(crate) fn delivery_kind(kind: MediaKind, bytes: Option<u64>) -> MediaKind {
     match (kind, bytes) {
-        (MediaKind::Photo, Some(bytes)) if bytes > TELEGRAM_PHOTO_MAX_BYTES => MediaKind::Document,
+        (MediaKind::Photo, Some(photo_bytes)) if photo_bytes > TELEGRAM_PHOTO_MAX_BYTES => {
+            MediaKind::Document
+        }
         _ => kind,
     }
 }
@@ -122,34 +129,34 @@ async fn send_one(
     let resolved = match resolve_attachment(dir, index, attachment, fetcher).await {
         Ok(resolved) => resolved,
         Err(failure) => {
-            let failure = *failure;
+            let failure_detail = *failure;
             tracing::warn!(
                 index,
                 kind = ?kind,
-                host = failure.host.as_deref(),
-                path = failure.path.as_deref(),
-                stage = failure.stage,
-                category = failure.category,
-                reason = failure.reason.as_str(),
-                status = failure.status,
-                content_kind = failure.content_kind,
-                attempt = failure.attempt,
-                elapsed_ms = crate::log_fields::elapsed_ms(started),
+                host = failure_detail.host.as_deref(),
+                path = failure_detail.path.as_deref(),
+                stage = failure_detail.stage,
+                category = failure_detail.category,
+                reason = failure_detail.reason.as_str(),
+                status = failure_detail.status,
+                content_kind = failure_detail.content_kind,
+                attempt = failure_detail.attempt,
+                elapsed_ms = elapsed_ms(started),
                 bytes = None::<u64>,
                 "attachment failed"
             );
-            return Err(failure.reason);
+            return Err(failure_detail.reason);
         }
     };
     let (_, max_bytes) = byte_cap();
     let send_kind = delivery_kind(resolved.kind, resolved.bytes);
-    let sent = crate::delivery::send_single_media(
+    let sent = send_single_media(
         bot,
         chat_id,
         InputFile::file(resolved.path.clone()).file_name(resolved.filename.clone()),
         send_kind,
         "",
-        crate::delivery::SendPolicy {
+        SendPolicy {
             max_bytes,
             allow_document_fallback: true,
             allow_retry: true,
@@ -169,7 +176,7 @@ async fn send_one(
                 stage = "upload",
                 status = "ok",
                 source = resolved.source,
-                elapsed_ms = crate::log_fields::elapsed_ms(started),
+                elapsed_ms = elapsed_ms(started),
                 bytes = resolved.bytes,
                 "attachment delivered"
             );
@@ -185,13 +192,13 @@ async fn send_one(
                 category = error.diagnostic.detail,
                 reason = error.reason.as_str(),
                 status = None::<u16>,
-                attempt = Some(1u32),
+                attempt = Some(1_u32),
                 source = resolved.source,
-                elapsed_ms = crate::log_fields::elapsed_ms(started),
+                elapsed_ms = elapsed_ms(started),
                 bytes = resolved.bytes,
                 "attachment failed"
             );
-            Err("файл не отправлен".to_string())
+            Err("файл не отправлен".to_owned())
         }
     }
 }
@@ -211,11 +218,11 @@ pub(crate) async fn resolve_attachment(
         let name = prepared.display_name(&attachment.filename);
         return Ok(from_prepared(prepared, &name, "prepared"));
     }
-    let mut url = Url::parse(&attachment.url).map_err(|_| {
+    let mut url = Url::parse(&attachment.url).map_err(|error| {
         Box::new(AttachmentFailure::new(
             "validate",
             "invalid_url",
-            "ссылка невалидна",
+            format!("ссылка невалидна: {error}"),
         ))
     })?;
     url.set_fragment(None);
@@ -252,20 +259,18 @@ pub(crate) async fn resolve_attachment(
     let url_path = Some(url.path().to_owned());
     // A `.torrent` lives on the tracker that produced the hit and needs that
     // tracker's session; any other host resolves to no cookie.
-    let cookie = crate::torrent_providers::download_cookie(&url)
-        .await
-        .map_err(|reason| {
-            Box::new(AttachmentFailure {
-                stage: "fetch",
-                category: "cookie",
-                reason,
-                host: host.clone(),
-                path: url_path.clone(),
-                status: None,
-                content_kind: None,
-                attempt: Some(1),
-            })
-        })?;
+    let cookie = download_cookie(&url).await.map_err(|reason| {
+        Box::new(AttachmentFailure {
+            stage: "fetch",
+            category: "cookie",
+            reason,
+            host: host.clone(),
+            path: url_path.clone(),
+            status: None,
+            content_kind: None,
+            attempt: Some(1),
+        })
+    })?;
     let fetched = fetch(url, ACCEPT, cookie.as_deref(), cap)
         .await
         .map_err(|error| {
@@ -291,7 +296,7 @@ pub(crate) async fn resolve_attachment(
             host: fetched.host.clone(),
             path: fetched.path.clone(),
             status: None,
-            content_kind: Some(crate::log_fields::content_kind(&fetched.content_type)),
+            content_kind: Some(content_kind(&fetched.content_type)),
             attempt: Some(1),
         })
     })?;
@@ -300,12 +305,12 @@ pub(crate) async fn resolve_attachment(
         .map(|elapsed| elapsed.as_millis())
         .unwrap_or_default();
     let path = dir.join(format!("attach-{stamp}-{index}-{}", attachment.filename));
-    if tokio::fs::write(&path, &fetched.body).await.is_err() {
-        let _ = tokio::fs::remove_file(&path).await;
+    if tokio_fs::write(&path, &fetched.body).await.is_err() {
+        drop(tokio_fs::remove_file(&path).await);
         return Err(Box::new(AttachmentFailure {
             stage: "write",
             category: "io",
-            reason: "файл не сохранён".to_string(),
+            reason: "файл не сохранён".to_owned(),
             host: fetched.host,
             path: fetched.path,
             status: None,
@@ -344,8 +349,8 @@ fn from_prepared(
 /// removes it. A failed unlink leaks one file; it must not turn an attachment
 /// that was already delivered into a failure.
 async fn remove_temp(path: &Path) {
-    if let Err(error) = tokio::fs::remove_file(path).await
-        && error.kind() != std::io::ErrorKind::NotFound
+    if let Err(error) = tokio_fs::remove_file(path).await
+        && error.kind() != ErrorKind::NotFound
     {
         tracing::debug!(kind = ?error.kind(), "attachment temp file not removed");
     }
@@ -382,7 +387,7 @@ pub(crate) fn reject_markup(content_type: &str) -> Result<(), String> {
         .trim()
         .to_ascii_lowercase();
     if kind.starts_with("text/") || kind == "application/xhtml+xml" {
-        return Err("получена страница вместо файла".to_string());
+        return Err("получена страница вместо файла".to_owned());
     }
     Ok(())
 }

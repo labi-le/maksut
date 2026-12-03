@@ -1,9 +1,11 @@
-use crate::retry::{AttemptCtx, AttemptFailure};
 use crate::retryable;
 use crate::telegram_file_retry::{
     TelegramFileFault, http_status, teloxide_fault, timeout, transport,
 };
 use crate::*;
+use core::fmt;
+use reqwest::multipart::{Form, Part};
+use std::sync::LazyLock;
 use teloxide::types::Audio;
 
 /// Substituted when a voice or audio attachment cannot be downloaded or transcribed.
@@ -38,8 +40,8 @@ pub(crate) enum VoiceError {
     Transcription,
 }
 
-impl std::fmt::Display for VoiceError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl fmt::Display for VoiceError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
             Self::Disabled => "disabled",
             Self::TooLong => "too_long",
@@ -50,17 +52,17 @@ impl std::fmt::Display for VoiceError {
     }
 }
 
-static VOICE_SEMAPHORE: std::sync::LazyLock<tokio::sync::Semaphore> =
-    std::sync::LazyLock::new(|| tokio::sync::Semaphore::new(config().voice.concurrency));
+static VOICE_SEMAPHORE: LazyLock<Semaphore> =
+    LazyLock::new(|| Semaphore::new(config().voice.concurrency));
 
 /// One client for attachment download and transcription; both are bounded by
 /// `voice.timeout_secs` instead of the longer model timeout.
-static VOICE_CLIENT: std::sync::LazyLock<reqwest::Client> = std::sync::LazyLock::new(|| {
+static VOICE_CLIENT: LazyLock<reqwest::Client> = LazyLock::new(|| {
     let cfg = config();
     reqwest::Client::builder()
         .connect_timeout(Duration::from_secs(cfg.telegram.connect_timeout_secs))
         .timeout(Duration::from_secs(cfg.voice.timeout_secs))
-        .redirect(reqwest::redirect::Policy::none())
+        .redirect(Policy::none())
         .pool_idle_timeout(Duration::from_secs(cfg.telegram.pool_idle_timeout_secs))
         .tcp_keepalive(Duration::from_secs(cfg.telegram.tcp_keepalive_secs))
         .tcp_nodelay(true)
@@ -83,10 +85,7 @@ pub(crate) fn candidate(message: &Message) -> Option<VoiceCandidate> {
     }
     let reply = message.reply_to_message()?;
     let mut attachment = reply_attachment(reply, message)?;
-    attachment.author = reply
-        .from
-        .as_ref()
-        .map(crate::chat_style::display_author_name);
+    attachment.author = reply.from.as_ref().map(display_author_name);
     Some(VoiceCandidate {
         attachment,
         from_reply: true,
@@ -139,7 +138,7 @@ fn attachment(message: &Message) -> Option<VoiceAttachment> {
     }
     let v = message.video().filter(|v| fits_voice_limit(v.file.size))?;
     let t = msg_text(message);
-    (!t.is_empty() && crate::links::first_link(t).is_none())
+    (!t.is_empty() && first_link(t).is_none())
         .then(|| new_att(&v.file.id, v.duration.seconds(), "m4a", "видео"))
 }
 fn audio_format(audio: &Audio) -> Option<&'static str> {
@@ -191,17 +190,20 @@ pub(crate) async fn transcribe(
     // `bot.get_file` uses the Telegram client's much longer timeout, so only
     // this outer deadline bounds the whole acquire + download + STT chain.
     let bounded = async {
-        let _permit = VOICE_SEMAPHORE
-            .acquire()
-            .await
-            .map_err(|_| VoiceError::Download)?;
+        let _permit = VOICE_SEMAPHORE.acquire().await.map_err(|error| {
+            tracing::debug!(%error, "voice semaphore closed");
+            VoiceError::Download
+        })?;
         let bytes = download(bot, attachment).await?;
         transcribe_bytes(bytes, attachment.format, base_url).await
     };
     let (transcript, usage) = time::timeout(Duration::from_secs(settings.timeout_secs), bounded)
         .await
-        .map_err(|_| {
-            tracing::warn!("Voice transcription exceeded {}s", settings.timeout_secs);
+        .map_err(|error| {
+            tracing::warn!(
+                "Voice transcription exceeded {}s: {error}",
+                settings.timeout_secs
+            );
             VoiceError::Timeout
         })??;
     Ok((format_block(attachment, &transcript), usage))
@@ -251,8 +253,8 @@ pub(crate) async fn transcription(
     let typed = msg_text(message);
     if matches!(candidate.attachment.label, "видео" | "видеокружок")
         && !message.chat.is_private()
-        && crate::addressing::address_kind(message, typed, &cfg.bot_username)
-            == crate::addressing::AddressKind::None
+        && addressing::address_kind(message, typed, &cfg.bot_username)
+            == addressing::AddressKind::None
         && (!candidate.from_reply || !cfg.chat.as_ref()?.followup_active(message.chat.id).await)
     {
         return None;
@@ -332,6 +334,7 @@ fn truncate_chars(text: &str, max: usize) -> &str {
     }
 }
 
+#[derive(Debug)]
 enum BodyReadError {
     TooLarge,
     Transport,
@@ -389,12 +392,14 @@ async fn download_once(
     let url = bot
         .api_url()
         .join(&format!("file/bot{}/{}", bot.token(), file.path))
-        .map_err(|_| TelegramFileFault::Permanent)?;
-    let response = VOICE_CLIENT
-        .get(url)
-        .send()
-        .await
-        .map_err(|_| transport(policy))?;
+        .map_err(|error| {
+            tracing::debug!(%error, "voice file url is unusable");
+            TelegramFileFault::Permanent
+        })?;
+    let response = VOICE_CLIENT.get(url).send().await.map_err(|error| {
+        tracing::debug!(%error, "voice download request failed");
+        transport(policy)
+    })?;
     let status = response.status();
     if !status.is_success() {
         return Err(http_status(policy, status.as_u16()));
@@ -418,12 +423,12 @@ async fn read_bounded_body(
         return Err(BodyReadError::TooLarge);
     }
     let mut bytes = Vec::new();
-    while let Some(chunk) = response
-        .chunk()
-        .await
-        .map_err(|_| BodyReadError::Transport)?
-    {
-        if bytes.len() as u64 + chunk.len() as u64 > max_bytes {
+    while let Some(chunk) = response.chunk().await.map_err(|error| {
+        tracing::debug!(%error, "voice body chunk read failed");
+        BodyReadError::Transport
+    })? {
+        let next_len = u64::try_from(bytes.len().saturating_add(chunk.len())).unwrap_or(u64::MAX);
+        if next_len > max_bytes {
             return Err(BodyReadError::TooLarge);
         }
         bytes.extend_from_slice(&chunk);
@@ -442,11 +447,14 @@ pub(crate) async fn transcribe_bytes(
         endpoint.path().trim_end_matches('/')
     ));
     let settings = &config().voice;
-    let file = reqwest::multipart::Part::bytes(bytes)
+    let file = Part::bytes(bytes)
         .file_name(format!("voice.{format}"))
         .mime_str(audio_mime(format))
-        .map_err(|_| VoiceError::Transcription)?;
-    let form = reqwest::multipart::Form::new()
+        .map_err(|error| {
+            tracing::debug!(%error, "voice transcription mime type rejected");
+            VoiceError::Transcription
+        })?;
+    let form = Form::new()
         .text("model", settings.model.clone())
         .part("file", file);
     let response = VOICE_CLIENT
@@ -454,17 +462,26 @@ pub(crate) async fn transcribe_bytes(
         .multipart(form)
         .send()
         .await
-        .map_err(|_| VoiceError::Transcription)?;
+        .map_err(|error| {
+            tracing::debug!(%error, "voice transcription request failed");
+            VoiceError::Transcription
+        })?;
     let code = response.status().as_u16();
     if !response.status().is_success() {
         tracing::warn!("Voice transcription HTTP {code}");
         return Err(VoiceError::Transcription);
     }
     let max_resp = u64::try_from(config().llm.max_response_bytes).unwrap_or(u64::MAX);
-    let bytes = read_bounded_body(response, max_resp)
+    let body = read_bounded_body(response, max_resp)
         .await
-        .map_err(|_| VoiceError::Transcription)?;
-    let value: Value = serde_json::from_slice(&bytes).map_err(|_| VoiceError::Transcription)?;
+        .map_err(|error| {
+            tracing::debug!(?error, "voice transcription body read failed");
+            VoiceError::Transcription
+        })?;
+    let value: Value = serde_json::from_slice(&body).map_err(|error| {
+        tracing::debug!(%error, "voice transcription response is not JSON");
+        VoiceError::Transcription
+    })?;
     let usage = Usage::from_response(&value);
     let text = value
         .get("text")

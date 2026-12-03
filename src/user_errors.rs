@@ -1,3 +1,4 @@
+use crate::config::config;
 use crate::{FailureDiagnostic, sanitize_text};
 use teloxide::{ApiError, RequestError};
 
@@ -18,12 +19,20 @@ pub(crate) fn http_detail(status: u16) -> &'static str {
 }
 
 pub(crate) fn format_mib(bytes: u64) -> String {
-    let mib = bytes as f64 / (1024.0 * 1024.0);
-    if (mib - mib.round()).abs() < 0.05 {
-        format!("{} МБ", mib.round() as u64)
-    } else {
-        format!("{mib:.1} МБ")
+    const MIB: u64 = 1024 * 1024;
+    let whole = bytes / MIB;
+    let remainder = bytes % MIB;
+    // Within a twentieth of a mebibyte of a round number keeps the integer form.
+    if remainder <= MIB / 20 || remainder >= MIB - MIB / 20 {
+        let rounded = if remainder >= MIB - MIB / 20 {
+            whole + 1
+        } else {
+            whole
+        };
+        return format!("{rounded} МБ");
     }
+    let tenths = (u128::from(bytes) * 10 + u128::from(MIB) / 2) / u128::from(MIB);
+    format!("{}.{} МБ", tenths / 10, tenths % 10)
 }
 
 pub(crate) fn diagnostic_message(diagnostic: FailureDiagnostic, max_bytes: u64) -> String {
@@ -101,12 +110,12 @@ pub(crate) fn diagnostic_message(diagnostic: FailureDiagnostic, max_bytes: u64) 
         "Region blocked" => "Публикация недоступна в регионе сервера бота (геоблок).",
         "Members only" => "Публикация доступна только платным подписчикам канала (Members only).",
         "Video filtered" => {
-            return match crate::config::config().max_video_duration_secs() {
+            return match config().max_video_duration_secs() {
                 Some(seconds) => format!(
                     "Видео слишком длинное (лимит {} мин) или это активный/предстоящий стрим; такие ролики не скачиваются.",
                     seconds / 60
                 ),
-                None => "Это активный/предстоящий стрим; такие ролики не скачиваются.".to_string(),
+                None => "Это активный/предстоящий стрим; такие ролики не скачиваются.".to_owned(),
             };
         }
         "Format unavailable" => {
@@ -194,7 +203,7 @@ pub(crate) fn diagnostic_message(diagnostic: FailureDiagnostic, max_bytes: u64) 
         "Media skipped" => {
             return format!(
                 "Некоторые медиафайлы в публикации пропущены (неподдерживаемый формат или превышен лимит в {} файлов).",
-                crate::config::config().media.max_files
+                config().media.max_files
             );
         }
         _ => "Не удалось загрузить медиа; причина неизвестна.",
@@ -204,9 +213,9 @@ pub(crate) fn diagnostic_message(diagnostic: FailureDiagnostic, max_bytes: u64) 
 
 pub(crate) fn request_diagnostic(error: &RequestError) -> FailureDiagnostic {
     let detail = match error {
-        RequestError::Api(error) => api_detail(error),
+        RequestError::Api(api) => api_detail(api),
         RequestError::RetryAfter(_) => "Rate limit",
-        RequestError::Network(error) if error.is_timeout() => "Timeout",
+        RequestError::Network(network) if network.is_timeout() => "Timeout",
         RequestError::Network(_) => "Network error",
         RequestError::InvalidJson { .. } => "Invalid response",
         RequestError::Io(_) => "File I/O error",
@@ -321,7 +330,7 @@ fn api_detail(error: &ApiError) -> &'static str {
 fn unknown_api_detail(description: &str) -> &'static str {
     // Never format, store, or forward the API description: it may contain URLs,
     // tokens, cookies, or raw JSON. Match only canonical leading cause phrases.
-    let description = ["Bad Request:", "Forbidden:", "Unauthorized:"]
+    let cause = ["Bad Request:", "Forbidden:", "Unauthorized:"]
         .iter()
         .find_map(|prefix| {
             description
@@ -372,10 +381,10 @@ fn unknown_api_detail(description: &str) -> &'static str {
         ("WEBPAGE_MEDIA_EMPTY", "Media format rejected"),
         ("failed to get HTTP URL content", "Media format rejected"),
     ] {
-        if description
+        if cause
             .get(..phrase.len())
             .is_some_and(|leading| leading.eq_ignore_ascii_case(phrase))
-            && description
+            && cause
                 .get(phrase.len()..)
                 .and_then(|tail| tail.chars().next())
                 .is_none_or(|next| next.is_ascii_whitespace() || matches!(next, ':' | '.' | ';'))
@@ -384,11 +393,11 @@ fn unknown_api_detail(description: &str) -> &'static str {
         }
     }
     tracing::warn!(
-        chars = description.chars().count(),
+        chars = cause.chars().count(),
         "unmapped Telegram API media error"
     );
     tracing::trace!(
-        detail = %sanitize_text(description),
+        detail = %sanitize_text(cause),
         "unmapped Telegram API media error"
     );
     "Unknown Telegram rejection"

@@ -36,7 +36,7 @@ async fn chat_reply_queues_a_feature_through_the_tool() {
         ChatId(1),
         UserId(2),
         "tester",
-        5,
+        5_i32,
         true,
         "разреши себе ходить по сайтам",
         None,
@@ -45,15 +45,14 @@ async fn chat_reply_queues_a_feature_through_the_tool() {
     .await
     .unwrap();
     assert_eq!(reply.text, "записал");
-    let files: Vec<_> = std::fs::read_dir(proposal.dir.join("inbox"))
+    let files: Vec<_> = fs::read_dir(proposal.dir.join("inbox"))
         .unwrap()
         .filter_map(Result::ok)
         .collect();
     assert_eq!(files.len(), 1);
-    let value: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(files[0].path()).unwrap()).unwrap();
+    let value: Value = serde_json::from_slice(&fs::read(files[0].path()).unwrap()).unwrap();
     assert_eq!(value["goal"], "разреши ходить по сайтам");
-    assert_eq!(value["proposed_by"], 2);
+    assert_eq!(value["proposed_by"], 2_i64);
     assert_eq!(value["id"], "propose-2");
     assert_eq!(value["username"], "");
     llm.task.abort();
@@ -72,17 +71,17 @@ fn planned_parent(root: &Path) {
         json!({
             "id": REFINES_PARENT,
             "status": "proposed",
-            "requested_by": 2,
+            "requested_by": 2_i64,
             "goal": "сделай кнопку",
             "spec": "старая спека",
             "review": "старое ревью",
-            "created_at": 1,
+            "created_at": 1_i64,
         }),
     );
 }
 
 fn queued_children(dir: &Path) -> Vec<PathBuf> {
-    std::fs::read_dir(dir.join("inbox"))
+    fs::read_dir(dir.join("inbox"))
         .into_iter()
         .flatten()
         .filter_map(Result::ok)
@@ -122,7 +121,7 @@ async fn propose_feature_tool_passes_refines_to_queue() {
         ChatId(2),
         UserId(2),
         "owner",
-        5,
+        5_i32,
         true,
         "переделай план: добавь кнопку отмены",
         None,
@@ -133,8 +132,7 @@ async fn propose_feature_tool_passes_refines_to_queue() {
     assert_eq!(reply.text, "переделал");
     let children = queued_children(&proposal.dir);
     assert_eq!(children.len(), 1, "{children:?}");
-    let value: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(&children[0]).unwrap()).unwrap();
+    let value: Value = serde_json::from_slice(&fs::read(&children[0]).unwrap()).unwrap();
     assert_eq!(value["parent"], REFINES_PARENT);
     assert_eq!(value["previous_spec"], "старая спека");
     assert_eq!(value["feedback"], "добавь кнопку отмены");
@@ -165,22 +163,24 @@ async fn propose_feature_tool_rejects_non_owner_refines() {
         SearchProvider::DuckDuckGo,
         None,
     );
-    let _ = chat_reply_with_proposal!(
-        &config,
-        &pool,
-        &StickerReplies::for_tests(),
-        &StickerCatalog::default(),
-        ChatId(2),
-        UserId(3),
-        "guest",
-        6,
-        false,
-        "перепиши спеку плана",
-        None,
-        Some(&proposal),
-    )
-    .await
-    .unwrap();
+    drop(
+        chat_reply_with_proposal!(
+            &config,
+            &pool,
+            &StickerReplies::for_tests(),
+            &StickerCatalog::default(),
+            ChatId(2),
+            UserId(3),
+            "guest",
+            6_i32,
+            false,
+            "перепиши спеку плана",
+            None,
+            Some(&proposal),
+        )
+        .await
+        .unwrap(),
+    );
     let requests = llm.requests.lock().unwrap();
     let result = tool_contents(&requests[1]).join("\n");
     assert!(
@@ -227,7 +227,7 @@ async fn owner_gets_feature_status_and_confirmation_tools_non_owner_gets_scoped_
         ChatId(10),
         UserId(1),
         "tester",
-        5,
+        5_i32,
         true,
         "что там по заявке?",
         None,
@@ -244,7 +244,7 @@ async fn owner_gets_feature_status_and_confirmation_tools_non_owner_gets_scoped_
         ChatId(10),
         UserId(2),
         "tester",
-        6,
+        6_i32,
         false,
         "что там по заявке?",
         None,
@@ -325,7 +325,7 @@ async fn feature_tools_require_a_queue_context() {
         ChatId(10),
         UserId(1),
         "tester",
-        5,
+        5_i32,
         true,
         "статус?",
         None,
@@ -357,16 +357,16 @@ async fn owner_prompt_contains_live_queue_facts() {
         &root,
         "deployed.json",
         json!({
-            "id": "deployed", "status": "deployed", "requested_by": 1,
-            "goal": "done", "created_at": 1,
+            "id": "deployed", "status": "deployed", "requested_by": 1_i64,
+            "goal": "done", "created_at": 1_i64,
         }),
     );
     write_outbox(
         &root,
         "failed.json",
         json!({
-            "id": "failed", "status": "failed", "requested_by": 1,
-            "goal": "broken", "created_at": 2,
+            "id": "failed", "status": "failed", "requested_by": 1_i64,
+            "goal": "broken", "created_at": 2_i64,
         }),
     );
     let pool = open_database(&format!(
@@ -396,7 +396,7 @@ async fn owner_prompt_contains_live_queue_facts() {
         ChatId(10),
         UserId(1),
         "tester",
-        5,
+        5_i32,
         true,
         "что в очереди?",
         None,
@@ -422,10 +422,10 @@ async fn feature_status_tool_call_returns_snapshot() {
         &root,
         "plan-1.json",
         json!({
-            "id": "plan-1", "status": "issue_created", "requested_by": 1, "goal": "сделай кнопку",
+            "id": "plan-1", "status": "issue_created", "requested_by": 1_i64, "goal": "сделай кнопку",
             "summary": "готово", "issue_url": "https://github.com/labi-le/maksut/issues/1",
             "spec": "SECRET SPEC", "review": "SECRET REVIEW", "worktree": "/host/path",
-            "created_at": 1,
+            "created_at": 1_i64,
         }),
     );
     let pool = open_database(&format!(
@@ -459,7 +459,7 @@ async fn feature_status_tool_call_returns_snapshot() {
         ChatId(10),
         UserId(1),
         "tester",
-        5,
+        5_i32,
         true,
         "что по заявке?",
         None,
@@ -503,8 +503,8 @@ async fn feature_status_rejects_a_false_status_claim() {
         &root,
         "plan-1.json",
         json!({
-            "id": "plan-1", "status": "proposed", "requested_by": 1,
-            "goal": "сделай кнопку", "created_at": 1,
+            "id": "plan-1", "status": "proposed", "requested_by": 1_i64,
+            "goal": "сделай кнопку", "created_at": 1_i64,
         }),
     );
     let pool = open_database(&format!(
@@ -538,7 +538,7 @@ async fn feature_status_rejects_a_false_status_claim() {
         ChatId(10),
         UserId(1),
         "tester",
-        5,
+        5_i32,
         true,
         "что по заявке?",
         None,
@@ -559,8 +559,8 @@ async fn feature_status_repairs_a_false_status_claim() {
         &root,
         "plan-1.json",
         json!({
-            "id": "plan-1", "status": "proposed", "requested_by": 1,
-            "goal": "сделай кнопку", "created_at": 1,
+            "id": "plan-1", "status": "proposed", "requested_by": 1_i64,
+            "goal": "сделай кнопку", "created_at": 1_i64,
         }),
     );
     let pool = open_database(&format!(
@@ -595,7 +595,7 @@ async fn feature_status_repairs_a_false_status_claim() {
         ChatId(10),
         UserId(1),
         "tester",
-        5,
+        5_i32,
         true,
         "что по заявке?",
         None,
@@ -616,8 +616,8 @@ async fn feature_status_keeps_a_grounded_model_answer() {
         &root,
         "plan-1.json",
         json!({
-            "id": "plan-1", "status": "proposed", "requested_by": 1,
-            "goal": "сделай кнопку", "created_at": 1,
+            "id": "plan-1", "status": "proposed", "requested_by": 1_i64,
+            "goal": "сделай кнопку", "created_at": 1_i64,
         }),
     );
     let pool = open_database(&format!(
@@ -651,7 +651,7 @@ async fn feature_status_keeps_a_grounded_model_answer() {
         ChatId(10),
         UserId(1),
         "tester",
-        5,
+        5_i32,
         true,
         "что по заявке?",
         None,
@@ -671,8 +671,8 @@ async fn feature_status_redacts_a_secret_in_an_accepted_answer() {
         &root,
         "plan-1.json",
         json!({
-            "id": "plan-1", "status": "planned", "requested_by": 1,
-            "goal": "сделай кнопку", "created_at": 1,
+            "id": "plan-1", "status": "planned", "requested_by": 1_i64,
+            "goal": "сделай кнопку", "created_at": 1_i64,
         }),
     );
     let pool = open_database(&format!(
@@ -706,7 +706,7 @@ async fn feature_status_redacts_a_secret_in_an_accepted_answer() {
         ChatId(10),
         UserId(1),
         "tester",
-        5,
+        5_i32,
         true,
         "что по заявке?",
         None,
@@ -728,8 +728,8 @@ async fn feature_status_allows_a_clarifying_question() {
         &root,
         "plan-1.json",
         json!({
-            "id": "plan-1", "status": "planned", "requested_by": 1,
-            "goal": "сделай кнопку", "created_at": 1,
+            "id": "plan-1", "status": "planned", "requested_by": 1_i64,
+            "goal": "сделай кнопку", "created_at": 1_i64,
         }),
     );
     let pool = open_database(&format!(
@@ -763,7 +763,7 @@ async fn feature_status_allows_a_clarifying_question() {
         ChatId(10),
         UserId(1),
         "tester",
-        5,
+        5_i32,
         true,
         "что там?",
         None,
@@ -783,8 +783,8 @@ async fn feature_status_rejects_an_unknown_task_id() {
         &root,
         "plan-1.json",
         json!({
-            "id": "plan-1", "status": "planned", "requested_by": 1,
-            "goal": "сделай кнопку", "created_at": 1,
+            "id": "plan-1", "status": "planned", "requested_by": 1_i64,
+            "goal": "сделай кнопку", "created_at": 1_i64,
         }),
     );
     let pool = open_database(&format!(
@@ -818,7 +818,7 @@ async fn feature_status_rejects_an_unknown_task_id() {
         ChatId(10),
         UserId(1),
         "tester",
-        5,
+        5_i32,
         true,
         "что по заявке?",
         None,
@@ -839,8 +839,8 @@ async fn feature_status_rejects_a_fake_issue_url() {
         &root,
         "plan-1.json",
         json!({
-            "id": "plan-1", "status": "planned", "requested_by": 1,
-            "goal": "сделай кнопку", "created_at": 1,
+            "id": "plan-1", "status": "planned", "requested_by": 1_i64,
+            "goal": "сделай кнопку", "created_at": 1_i64,
             "issue_url": "https://github.com/labi-le/maksut/issues/1",
         }),
     );
@@ -875,7 +875,7 @@ async fn feature_status_rejects_a_fake_issue_url() {
         ChatId(10),
         UserId(1),
         "tester",
-        5,
+        5_i32,
         true,
         "скинь ссылку",
         None,
@@ -896,8 +896,8 @@ async fn feature_status_allows_a_status_question_without_an_id() {
         &root,
         "plan-1.json",
         json!({
-            "id": "plan-1", "status": "planned", "requested_by": 1,
-            "goal": "сделай кнопку", "created_at": 1,
+            "id": "plan-1", "status": "planned", "requested_by": 1_i64,
+            "goal": "сделай кнопку", "created_at": 1_i64,
         }),
     );
     let pool = open_database(&format!(
@@ -931,7 +931,7 @@ async fn feature_status_allows_a_status_question_without_an_id() {
         ChatId(10),
         UserId(1),
         "tester",
-        5,
+        5_i32,
         true,
         "что там?",
         None,
@@ -951,8 +951,8 @@ async fn feature_status_rejects_a_false_empty_claim() {
         &root,
         "plan-1.json",
         json!({
-            "id": "plan-1", "status": "planned", "requested_by": 1,
-            "goal": "сделай кнопку", "created_at": 1,
+            "id": "plan-1", "status": "planned", "requested_by": 1_i64,
+            "goal": "сделай кнопку", "created_at": 1_i64,
         }),
     );
     let pool = open_database(&format!(
@@ -986,7 +986,7 @@ async fn feature_status_rejects_a_false_empty_claim() {
         ChatId(10),
         UserId(1),
         "tester",
-        5,
+        5_i32,
         true,
         "что там?",
         None,
@@ -1004,16 +1004,16 @@ async fn feature_status_payload_contains_all_queue_states() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().join("self-improve");
     for (id, status, created) in [
-        ("deployed", "deployed", 1),
-        ("failed", "failed", 2),
-        ("rejected", "rejected", 3),
-        ("active", "proposed", 4),
+        ("deployed", "deployed", 1_i64),
+        ("failed", "failed", 2_i64),
+        ("rejected", "rejected", 3_i64),
+        ("active", "proposed", 4_i64),
     ] {
         write_outbox(
             &root,
             &format!("{id}.json"),
             json!({
-                "id": id, "status": status, "requested_by": 1,
+                "id": id, "status": status, "requested_by": 1_i64,
                 "goal": format!("goal {id}"), "created_at": created,
             }),
         );
@@ -1049,7 +1049,7 @@ async fn feature_status_payload_contains_all_queue_states() {
         ChatId(10),
         UserId(1),
         "tester",
-        5,
+        5_i32,
         true,
         "что в очереди?",
         None,
@@ -1081,8 +1081,8 @@ async fn non_owner_status_answer_includes_queued_request() {
         &root,
         "queued.json",
         json!({
-            "id": "queued", "requested_by": 1, "proposed_by": 2,
-            "goal": "my queued request", "created_at": 1,
+            "id": "queued", "requested_by": 1_i64, "proposed_by": 2_i64,
+            "goal": "my queued request", "created_at": 1_i64,
         }),
     );
     let pool = open_database(&format!(
@@ -1116,7 +1116,7 @@ async fn non_owner_status_answer_includes_queued_request() {
         ChatId(10),
         UserId(2),
         "tester",
-        5,
+        5_i32,
         false,
         "что с моей заявкой?",
         None,
@@ -1141,12 +1141,12 @@ async fn feature_status_reports_recorded_plan_approval() {
         &root,
         "plan-1.json",
         json!({
-            "id": "plan-1", "status": "proposed", "requested_by": 1,
-            "goal": "x", "created_at": 1,
+            "id": "plan-1", "status": "proposed", "requested_by": 1_i64,
+            "goal": "x", "created_at": 1_i64,
         }),
     );
-    std::fs::create_dir_all(root.join("approvals")).unwrap();
-    std::fs::write(root.join("approvals").join("plan-1.json"), b"{}").unwrap();
+    fs::create_dir_all(root.join("approvals")).unwrap();
+    fs::write(root.join("approvals").join("plan-1.json"), b"{}").unwrap();
     let pool = open_database(&format!(
         "sqlite://{}",
         dir.path().join("state.db").display()
@@ -1178,7 +1178,7 @@ async fn feature_status_reports_recorded_plan_approval() {
         ChatId(10),
         UserId(1),
         "tester",
-        5,
+        5_i32,
         true,
         "как одобрить?",
         None,
@@ -1201,12 +1201,12 @@ async fn feature_confirmation_reports_recorded_plan_approval() {
         &root,
         "plan-1.json",
         json!({
-            "id": "plan-1", "status": "proposed", "requested_by": 1,
-            "goal": "x", "created_at": 1,
+            "id": "plan-1", "status": "proposed", "requested_by": 1_i64,
+            "goal": "x", "created_at": 1_i64,
         }),
     );
-    std::fs::create_dir_all(root.join("approvals")).unwrap();
-    std::fs::write(root.join("approvals").join("plan-1.json"), b"{}").unwrap();
+    fs::create_dir_all(root.join("approvals")).unwrap();
+    fs::write(root.join("approvals").join("plan-1.json"), b"{}").unwrap();
     let pool = open_database(&format!(
         "sqlite://{}",
         dir.path().join("state.db").display()
@@ -1238,7 +1238,7 @@ async fn feature_confirmation_reports_recorded_plan_approval() {
         ChatId(10),
         UserId(1),
         "tester",
-        5,
+        5_i32,
         true,
         "делаем?",
         None,
@@ -1263,8 +1263,8 @@ async fn feature_status_returns_issue_links_for_ready_plans() {
         &root,
         &format!("{id}.json"),
         json!({
-            "id": id, "status": "planned", "requested_by": 1,
-            "goal": "threads links", "created_at": 1,
+            "id": id, "status": "planned", "requested_by": 1_i64,
+            "goal": "threads links", "created_at": 1_i64,
             "issue_url": "https://github.com/labi-le/maksut/issues/7",
         }),
     );
@@ -1272,7 +1272,7 @@ async fn feature_status_returns_issue_links_for_ready_plans() {
         &root,
         "plan-queued.json",
         json!({
-            "id": "plan-queued", "requested_by": 1, "goal": "later", "created_at": 2,
+            "id": "plan-queued", "requested_by": 1_i64, "goal": "later", "created_at": 2_i64,
         }),
     );
     let pool = open_database(&format!(
@@ -1306,7 +1306,7 @@ async fn feature_status_returns_issue_links_for_ready_plans() {
         ChatId(10),
         UserId(1),
         "tester",
-        5,
+        5_i32,
         true,
         "скинь ссылки на ишью планов которые готовы",
         None,
@@ -1333,14 +1333,14 @@ async fn feature_status_payload_keeps_full_task_ids() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().join("self-improve");
     for (id, status, created) in [
-        ("plan-1793270374-1002045081420-214537", "proposed", 1),
-        ("plan-1793269960-1002045081420-214534", "proposed", 2),
+        ("plan-1793270374-1002045081420-214537", "proposed", 1_i64),
+        ("plan-1793269960-1002045081420-214534", "proposed", 2_i64),
     ] {
         write_outbox(
             &root,
             &format!("{id}.json"),
             json!({
-                "id": id, "status": status, "requested_by": 1,
+                "id": id, "status": status, "requested_by": 1_i64,
                 "goal": "x", "created_at": created,
             }),
         );
@@ -1376,7 +1376,7 @@ async fn feature_status_payload_keeps_full_task_ids() {
         ChatId(10),
         UserId(1),
         "tester",
-        5,
+        5_i32,
         true,
         "что в очереди?",
         None,
@@ -1406,8 +1406,8 @@ async fn feature_status_payload_keeps_full_task_ids() {
 async fn inspect_code_reads_the_mounted_snapshot() {
     let dir = tempfile::tempdir().unwrap();
     let code = dir.path().join("code");
-    std::fs::create_dir_all(code.join("src")).unwrap();
-    std::fs::write(code.join("src/chat.rs"), "fn inspect_needle() {}\n").unwrap();
+    fs::create_dir_all(code.join("src")).unwrap();
+    fs::write(code.join("src/chat.rs"), "fn inspect_needle() {}\n").unwrap();
     let pool = open_database(&format!(
         "sqlite://{}",
         dir.path().join("state.db").display()
@@ -1440,7 +1440,7 @@ async fn inspect_code_reads_the_mounted_snapshot() {
         ChatId(10),
         UserId(1),
         "tester",
-        5,
+        5_i32,
         true,
         "посмотри код",
         None,
@@ -1465,9 +1465,9 @@ async fn feature_status_redacts_api_key() {
         &root,
         "plan-1.json",
         json!({
-            "id": "plan-1", "status": "failed", "requested_by": 1,
+            "id": "plan-1", "status": "failed", "requested_by": 1_i64,
             "goal": "ключ super-secret-key в цели", "summary": "и super-secret-key в summary",
-            "created_at": 1,
+            "created_at": 1_i64,
         }),
     );
     let pool = open_database(&format!(
@@ -1501,7 +1501,7 @@ async fn feature_status_redacts_api_key() {
         ChatId(10),
         UserId(1),
         "tester",
-        5,
+        5_i32,
         true,
         "статус",
         None,
@@ -1519,18 +1519,16 @@ async fn feature_status_redacts_api_key() {
 
 #[tokio::test]
 async fn feature_confirmation_attaches_validated_buttons() {
-    for (status, gate, approve_label) in [(
-        "proposed",
-        crate::self_improve::DecisionGate::Issue,
-        "В issue",
-    )] {
+    for (status, gate, approve_label) in
+        [("proposed", self_improve::DecisionGate::Issue, "В issue")]
+    {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().join("self-improve");
         write_outbox(
             &root,
             "plan-1.json",
             json!({
-                "id": "plan-1", "status": status, "requested_by": 1, "goal": "x", "created_at": 1,
+                "id": "plan-1", "status": status, "requested_by": 1_i64, "goal": "x", "created_at": 1_i64,
             }),
         );
         let pool = open_database(&format!(
@@ -1564,7 +1562,7 @@ async fn feature_confirmation_attaches_validated_buttons() {
             ChatId(10),
             UserId(1),
             "tester",
-            5,
+            5_i32,
             true,
             "делаем?",
             None,
@@ -1575,7 +1573,7 @@ async fn feature_confirmation_attaches_validated_buttons() {
         let decision = reply.decision.expect("decision");
         assert_eq!(decision.id, "plan-1");
         assert_eq!(decision.gate, gate);
-        let markup = crate::self_improve::decision_markup(&decision).unwrap();
+        let markup = self_improve::decision_markup(&decision).unwrap();
         let labels = serde_json::to_string(&markup).unwrap();
         assert!(labels.contains(approve_label), "{labels}");
         assert!(labels.contains("В помойку"), "{labels}");
@@ -1585,16 +1583,16 @@ async fn feature_confirmation_attaches_validated_buttons() {
         assert!(!marker_exists(&root, "rejections", "plan-1"));
         llm.task.abort();
     }
-    let invalid = crate::self_improve::PendingDecision {
+    let invalid = self_improve::PendingDecision {
         id: "bad/id".into(),
-        gate: crate::self_improve::DecisionGate::Issue,
+        gate: self_improve::DecisionGate::Issue,
     };
-    assert!(crate::self_improve::decision_markup(&invalid).is_none());
-    let long = crate::self_improve::PendingDecision {
+    assert!(self_improve::decision_markup(&invalid).is_none());
+    let long = self_improve::PendingDecision {
         id: "a".repeat(80),
-        gate: crate::self_improve::DecisionGate::Issue,
+        gate: self_improve::DecisionGate::Issue,
     };
-    assert!(crate::self_improve::decision_markup(&long).is_none());
+    assert!(self_improve::decision_markup(&long).is_none());
 }
 
 #[tokio::test]
@@ -1605,14 +1603,14 @@ async fn feature_confirmation_multiple_tasks_buttons_newest() {
         &root,
         "old.json",
         json!({
-            "id": "old", "status": "proposed", "requested_by": 1, "goal": "old", "created_at": 1,
+            "id": "old", "status": "proposed", "requested_by": 1_i64, "goal": "old", "created_at": 1_i64,
         }),
     );
     write_outbox(
         &root,
         "new.json",
         json!({
-            "id": "new", "status": "proposed", "requested_by": 1, "goal": "new", "created_at": 5,
+            "id": "new", "status": "proposed", "requested_by": 1_i64, "goal": "new", "created_at": 5_i64,
         }),
     );
     let pool = open_database(&format!(
@@ -1646,7 +1644,7 @@ async fn feature_confirmation_multiple_tasks_buttons_newest() {
         ChatId(10),
         UserId(1),
         "tester",
-        5,
+        5_i32,
         true,
         "что ждёт?",
         None,
@@ -1686,7 +1684,7 @@ async fn paraphrases_are_forwarded_verbatim() {
         &root,
         "plan-1.json",
         json!({
-            "id": "plan-1", "status": "planning", "requested_by": 1, "goal": "x", "created_at": 1,
+            "id": "plan-1", "status": "planning", "requested_by": 1_i64, "goal": "x", "created_at": 1_i64,
         }),
     );
     let pool = open_database(&format!(
@@ -1722,7 +1720,7 @@ async fn paraphrases_are_forwarded_verbatim() {
             ChatId(10),
             UserId(1),
             "tester",
-            5,
+            5_i32,
             true,
             phrase,
             None,
@@ -1779,7 +1777,7 @@ async fn text_phrases_cannot_approve() {
         &root,
         "plan-1.json",
         json!({
-            "id": "plan-1", "status": "planned", "requested_by": 1, "goal": "x", "created_at": 1,
+            "id": "plan-1", "status": "planned", "requested_by": 1_i64, "goal": "x", "created_at": 1_i64,
         }),
     );
     let llm = mock_server(vec![reply_response("понял"); phrases.len()]).await;
@@ -1804,7 +1802,7 @@ async fn text_phrases_cannot_approve() {
             ChatId(10),
             UserId(1),
             "tester",
-            5,
+            5_i32,
             true,
             phrase,
             None,
@@ -1832,7 +1830,7 @@ async fn unknown_tool_cannot_approve() {
         &root,
         "plan-1.json",
         json!({
-            "id": "plan-1", "status": "planned", "requested_by": 1, "goal": "x", "created_at": 1,
+            "id": "plan-1", "status": "planned", "requested_by": 1_i64, "goal": "x", "created_at": 1_i64,
         }),
     );
     let pool = open_database(&format!(
@@ -1869,7 +1867,7 @@ async fn unknown_tool_cannot_approve() {
             ChatId(10),
             UserId(1),
             "tester",
-            5,
+            5_i32,
             true,
             phrase,
             None,
@@ -1882,7 +1880,7 @@ async fn unknown_tool_cannot_approve() {
     for request in [&requests[1], &requests[3]] {
         assert_eq!(
             tool_contents(request),
-            vec!["Инструмент недоступен.".to_string()]
+            vec!["Инструмент недоступен.".to_owned()]
         );
     }
     for name in ["plan-approvals", "approvals", "rejections"] {
@@ -1895,7 +1893,7 @@ async fn unknown_tool_cannot_approve() {
 async fn lookup_in_tasks_matches_github_issue_number_and_strips_duplicate_self_fact_topic() {
     let tasks = vec![(
         1_i64,
-        "20261103T120000Z-aaaa1111".to_string(),
+        "20261103T120000Z-aaaa1111".to_owned(),
         json!({
             "id": "20261103T120000Z-aaaa1111",
             "status": "issue_created",
@@ -1905,16 +1903,16 @@ async fn lookup_in_tasks_matches_github_issue_number_and_strips_duplicate_self_f
         true,
     )];
     assert_eq!(
-        crate::improve_commands::lookup_in_tasks(&tasks, "#70", &|_| true),
-        crate::improve_commands::TaskIdMatch::Found("20261103T120000Z-aaaa1111".into())
+        improve_commands::lookup_in_tasks(&tasks, "#70", &|_| true),
+        improve_commands::TaskIdMatch::Found("20261103T120000Z-aaaa1111".into())
     );
     assert_eq!(
-        crate::improve_commands::lookup_in_tasks(&tasks, "70", &|_| true),
-        crate::improve_commands::TaskIdMatch::Found("20261103T120000Z-aaaa1111".into())
+        improve_commands::lookup_in_tasks(&tasks, "70", &|_| true),
+        improve_commands::TaskIdMatch::Found("20261103T120000Z-aaaa1111".into())
     );
-    let (_dir, pool) = crate::test_support::test_pool().await;
+    let (_dir, pool) = test_pool().await;
     let code_dir = tempfile::tempdir().unwrap();
-    crate::code_inspect::record_self_fact(
+    code_inspect::record_self_fact(
         &offline_chat(),
         &pool,
         code_dir.path(),
@@ -1924,10 +1922,7 @@ async fn lookup_in_tasks_matches_github_issue_number_and_strips_duplicate_self_f
     )
     .await
     .unwrap();
-    let mem = crate::self_memory::load_self_memory(&pool)
-        .await
-        .unwrap()
-        .unwrap();
+    let mem = self_memory::load_self_memory(&pool).await.unwrap().unwrap();
     assert!(
         mem.contains("- [owner] вадик (@cptidea): называть хозяином при обращении"),
         "duplicate topic prefix must be stripped: {mem}"

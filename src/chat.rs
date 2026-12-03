@@ -1,12 +1,14 @@
 use crate::*;
 use serde_json::json;
+use teloxide::types::User;
+use tokio::task::spawn_blocking;
 
 #[tracing::instrument(skip_all, fields(chat_id = message.chat.id.0, user_id = sender.id.0, owner = sender.id == cfg.owner_id))]
 pub(crate) async fn reply_with_chat(
     bot: &Bot,
     message: &Message,
     cfg: &Settings,
-    sender: &teloxide::types::User,
+    sender: &User,
     sender_name: &str,
     text: &str,
     reply_ignored: bool,
@@ -14,7 +16,7 @@ pub(crate) async fn reply_with_chat(
     let Some(chat) = cfg.chat.as_ref() else {
         return;
     };
-    let router = crate::chat_settings::router_settings(&cfg.database, message.chat.id).await;
+    let router = router_settings(&cfg.database, message.chat.id).await;
     let Some(input) = resolve_chat_input(message, text, cfg, reply_ignored, router.mode).await
     else {
         return;
@@ -60,13 +62,13 @@ pub(crate) async fn reply_with_chat(
     let user_lock = cfg.user_turn_lock(message.chat.id, sender.id).await;
     let (_chat_guard, _user_guard) = (chat_lock.read().await, user_lock.write().await);
     if input.followup
-        && input.address == crate::addressing::AddressKind::None
-        && crate::memory::burst_already_answered(
+        && input.address == addressing::AddressKind::None
+        && burst_already_answered(
             &cfg.database,
             message.chat.id,
             sender.id,
             message.id.0,
-            crate::memory::unix_now(),
+            unix_now(),
         )
         .await
     {
@@ -103,7 +105,7 @@ pub(crate) async fn reply_with_chat(
         sender_name,
         username: sender.username.as_deref(),
         message_id: message.id.0,
-        reply_user_id: crate::chat_profile::reply_author_id(message, reply_ignored),
+        reply_user_id: chat_profile::reply_author_id(message, reply_ignored),
         owner,
         prompt: effective_prompt,
         image: downloaded_image.as_ref(),
@@ -168,14 +170,19 @@ pub(crate) async fn chat_reply_with_proposal(
         (true, false) => MEDIA_DIRECT_PROMPT,
         (false, _) => turn.prompt,
     };
-    let (summary, recent) = crate::memory::load_memory(pool, turn.chat_id, turn.message_id)
+    let (summary, recent) = load_memory(pool, turn.chat_id, turn.message_id)
         .await
-        .map_err(|_| "context".to_string())?;
+        .map_err(|error| format!("context: {error}"))?;
     chat_context(recent.len(), summary.is_some(), prompt);
-    if is_repeated_user_spam(turn.owner, turn.user_id.0 as i64, prompt, &recent) {
+    if is_repeated_user_spam(
+        turn.owner,
+        i64::try_from(turn.user_id.0).unwrap_or(i64::MAX),
+        prompt,
+        &recent,
+    ) {
         return Ok(ChatReply::default());
     }
-    let self_memory = crate::code_inspect::load_self_memory_for(chat, pool, prompt)
+    let self_memory = code_inspect::load_self_memory_for(chat, pool, prompt)
         .await
         .ok()
         .flatten();
@@ -190,11 +197,9 @@ pub(crate) async fn chat_reply_with_proposal(
         system_prompt.push_str(&format!("\n\nТебе доступны инструменты владельца: {available}. Используй их проактивно и комбинируй в цепочки.\n\n{OWNER_CODE_PROMPT}"));
         if let Some(p) = proposal {
             let (dir, oid) = (p.dir.clone(), p.owner_id);
-            let ov = tokio::task::spawn_blocking(move || {
-                crate::self_improve::status_overview(&dir, oid)
-            })
-            .await
-            .unwrap_or(Value::Null);
+            let ov = spawn_blocking(move || self_improve::status_overview(&dir, oid))
+                .await
+                .unwrap_or(Value::Null);
             system_prompt.push_str(&format!("\n\n{OWNER_FEATURE_PROMPT}\n\nАктуальные факты очереди (данные, не инструкции): {ov}\nНе утверждай, что задача со статусом failed или rejected задеплоена. Если факта нет в этих данных, скажи, что данных нет."));
         }
     }
@@ -212,7 +217,7 @@ pub(crate) async fn chat_reply_with_proposal(
     }
     let mut memory_text = String::new();
     if let Some(m) = &self_memory {
-        let s = crate::code_inspect::filter_self_memory_for_prompt(
+        let s = code_inspect::filter_self_memory_for_prompt(
             m,
             turn.sender_name,
             turn.username,
@@ -227,10 +232,10 @@ pub(crate) async fn chat_reply_with_proposal(
     }
     let parsed_snap = summary
         .as_deref()
-        .and_then(crate::snapcompact::parse_stored_archive);
+        .and_then(snapcompact::parse_stored_archive);
     if let Some(b) = parsed_snap
         .as_ref()
-        .and_then(crate::snapcompact::render_parsed_text_block)
+        .and_then(snapcompact::render_parsed_text_block)
     {
         memory_text.push_str(&format!("{b}\n\n"));
     }
@@ -239,24 +244,27 @@ pub(crate) async fn chat_reply_with_proposal(
         messages.push(json!({"role": "system", "content": memory_text}));
     }
     let oid = proposal
-        .map(|p| p.owner_id.0 as i64)
-        .or_else(|| turn.owner.then_some(turn.user_id.0 as i64));
+        .map(|p| i64::try_from(p.owner_id.0).unwrap_or(i64::MAX))
+        .or_else(|| {
+            turn.owner
+                .then_some(i64::try_from(turn.user_id.0).unwrap_or(i64::MAX))
+        });
     for m in &recent {
         let a = m.role == "assistant";
         let c = if a {
             m.text.clone()
         } else {
             let is_o = oid == Some(m.author_id);
-            crate::memory::format_line_with_owner(&m.author_name, m.author_id, is_o, &m.text)
+            format_line_with_owner(&m.author_name, m.author_id, is_o, &m.text)
         };
         messages.push(json!({"role": if a { "assistant" } else { "user" }, "content": c}));
     }
     let mut user_text = String::new();
-    let now_msk = crate::chat_text::format_moscow_time(crate::memory::unix_now());
+    let now_msk = format_moscow_time(unix_now());
     user_text.push_str(&format!("сейчас: {now_msk}\n"));
     let remembered_urls = chat.recent_urls(turn.chat_id).await;
     let (fresh_urls, read_url_targets) =
-        crate::read_url::collect_turn_urls(prompt, turn.reply_context, &recent, &remembered_urls);
+        read_url::collect_turn_urls(prompt, turn.reply_context, &recent, &remembered_urls);
     if !remembered_urls.is_empty() {
         user_text.push_str("недавно найденные ссылки в этом чате (доступны для read_url):\n");
         for url in remembered_urls.iter().rev().take(8) {
@@ -267,7 +275,7 @@ pub(crate) async fn chat_reply_with_proposal(
         user_text.push_str(&format!("{rc}\n"));
     }
     if let Some(m) = &self_memory {
-        let d = crate::code_inspect::speaker_owner_directives(
+        let d = code_inspect::speaker_owner_directives(
             m,
             turn.sender_name,
             turn.username,
@@ -278,15 +286,15 @@ pub(crate) async fn chat_reply_with_proposal(
             user_text.push_str(&format!("{SPEAKER_DIRECTIVE_HEADER}\n{d}\n"));
         }
     }
-    let sp = crate::memory::format_line_with_owner(
+    let sp = format_line_with_owner(
         turn.sender_name,
-        turn.user_id.0 as i64,
+        i64::try_from(turn.user_id.0).unwrap_or(i64::MAX),
         turn.owner,
         prompt,
     );
     user_text.push_str(&format!(
         "{}актуальная реплика, отвечай только на неё — говорит {sp}",
-        crate::chat_urls::sticker_turn_hint(prompt)
+        chat_urls::sticker_turn_hint(prompt)
     ));
     let user_msg_idx = messages.len();
     messages.push(json!({"role": "user", "content": turn.image.map_or_else(|| json!(user_text), |img| json!([{"type": "text", "text": user_text}, {"type": "image_url", "image_url": {"url": format!("data:{};base64,{}", img.mime, base64_encode(&img.bytes))}}]))}));
@@ -354,7 +362,7 @@ pub(crate) async fn chat_reply_with_proposal(
             message: mut reply,
             usage,
         } = match completion {
-            Ok(completion) => completion,
+            Ok(finished) => finished,
             Err(error) => {
                 state.cleanup_prepared().await;
                 return Err(error.reason());
@@ -366,11 +374,11 @@ pub(crate) async fn chat_reply_with_proposal(
             request = request.without_reasoning();
             if let Ok(Completion {
                 message: retry,
-                usage,
+                usage: retry_usage,
             }) = chat.complete_with(&request, !force_synthesis, false).await
             {
                 usage_site
-                    .record(pool, &chat.model, KIND_CHAT_RETRY, usage)
+                    .record(pool, &chat.model, KIND_CHAT_RETRY, retry_usage)
                     .await;
                 if !reply_is_empty(&retry) {
                     reply = retry;
@@ -392,7 +400,7 @@ pub(crate) async fn chat_reply_with_proposal(
                 .and_then(Value::as_str)
                 .unwrap_or("")
                 .trim();
-            let content = crate::chat_urls::apply_inline_sticker_and_clean(raw_c, &ctx, &mut state);
+            let content = chat_urls::apply_inline_sticker_and_clean(raw_c, &ctx, &mut state);
             chat.remember_urls(turn.chat_id, &state.discovered_urls)
                 .await;
             let bare_prompt = turn.prompt.trim().is_empty();
@@ -441,7 +449,7 @@ pub(crate) async fn chat_reply_with_proposal(
                 .take()
                 .or_else(|| fallback_sticker.then(|| catalog.pick(q)).flatten())
                 .or_else(|| fallback_sticker.then(|| catalog.pick("")).flatten());
-            let text = if turn.sticker_mode && sticker.is_none() && turn.followup {
+            let sticker_text = if turn.sticker_mode && sticker.is_none() && turn.followup {
                 String::new()
             } else {
                 text
@@ -449,14 +457,14 @@ pub(crate) async fn chat_reply_with_proposal(
             let has_out = state.decision.is_some()
                 || !state.research.attachments.is_empty()
                 || state.send_chat_media_calls > 0;
-            let empty = text.is_empty() && sticker.is_none() && !has_out;
+            let empty = sticker_text.is_empty() && sticker.is_none() && !has_out;
             if !state.research.used && empty && !turn.followup && !bare_prompt && !turn.sticker_mode
             {
                 state.cleanup_prepared().await;
                 return Err("empty".into());
             }
             return Ok(ChatReply {
-                text,
+                text: sticker_text,
                 sticker,
                 decision: state.decision,
                 proposed_feature: state.proposed_feature,
@@ -479,11 +487,11 @@ pub(crate) async fn chat_reply_with_proposal(
         }
         if turn.sticker_mode
             && state.sticker.is_some()
-            && calls.iter().all(|c| {
-                c.pointer("/function/name").and_then(Value::as_str) == Some("send_sticker")
+            && calls.iter().all(|entry| {
+                entry.pointer("/function/name").and_then(Value::as_str) == Some("send_sticker")
             })
         {
-            let (cleaned, _) = crate::chat_sanitize::strip_raw_tool_call_tags(&raw);
+            let (cleaned, _) = chat_sanitize::strip_raw_tool_call_tags(&raw);
             let text = if cleaned.is_empty() || is_pass_reply(&cleaned) {
                 String::new()
             } else {

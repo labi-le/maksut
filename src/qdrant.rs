@@ -62,9 +62,9 @@ pub(crate) struct Hit {
 /// keeping the high bit clear avoids any client that reads ids as `i64`.
 pub(crate) fn point_id(key: &str) -> u64 {
     let digest = Sha256::digest(key.as_bytes());
-    let mut id = 0u64;
+    let mut id = 0_u64;
     for byte in digest.iter().take(8) {
-        id = (id << 8) | u64::from(*byte);
+        id = (id << 8_u32) | u64::from(*byte);
     }
     id >> 1
 }
@@ -152,8 +152,8 @@ impl QdrantClient {
         loop {
             let next = time::timeout(self.timeout, response.chunk())
                 .await
-                .map_err(|_| "qdrant timeout".to_string())?
-                .map_err(|_| "qdrant transport".to_string())?;
+                .map_err(|error| format!("qdrant timeout: {error}"))?
+                .map_err(|error| format!("qdrant transport: {error}"))?;
             let Some(chunk) = next else {
                 break;
             };
@@ -180,15 +180,15 @@ impl QdrantClient {
             url.set_query(Some("wait=true"));
         }
         let mut request = self.http.request(method, url).timeout(self.timeout);
-        if let Some(body) = body {
+        if let Some(payload) = body {
             request = request
                 .header("content-type", "application/json")
-                .body(body.to_string());
+                .body(payload.to_string());
         }
         let response = time::timeout(self.timeout, request.send())
             .await
-            .map_err(|_| "qdrant timeout".to_string())?
-            .map_err(|_| "qdrant transport".to_string())?;
+            .map_err(|error| format!("qdrant timeout: {error}"))?
+            .map_err(|error| format!("qdrant transport: {error}"))?;
         let status = response.status().as_u16();
         let bytes = self.read_bounded(response).await?;
         if !accept.contains(&status) {
@@ -203,7 +203,7 @@ impl QdrantClient {
         if bytes.is_empty() {
             return Ok(Value::Null);
         }
-        serde_json::from_slice(&bytes).map_err(|_| "qdrant json".to_string())
+        serde_json::from_slice(&bytes).map_err(|error| format!("qdrant json: {error}"))
     }
 
     /// Creates the collection and its payload indexes once per `(endpoint,
@@ -240,7 +240,7 @@ impl QdrantClient {
             .pointer("/result/config/params/vectors/size")
             .and_then(Value::as_u64)
         {
-            if existing_dim as usize != dim {
+            if usize::try_from(existing_dim).unwrap_or_default() != dim {
                 self.send(
                     reqwest::Method::DELETE,
                     &format!("/collections/{}", self.collection),
@@ -272,7 +272,7 @@ impl QdrantClient {
             if let Some(existing_dim) = info
                 .pointer("/result/config/params/vectors/size")
                 .and_then(Value::as_u64)
-                && existing_dim as usize != dim
+                && usize::try_from(existing_dim).unwrap_or_default() != dim
             {
                 self.send(
                     reqwest::Method::DELETE,
@@ -364,7 +364,7 @@ impl QdrantClient {
             .get("result")
             .and_then(|result| result.get("points"))
             .and_then(Value::as_array)
-            .ok_or_else(|| "qdrant query shape".to_string())?;
+            .ok_or_else(|| "qdrant query shape".to_owned())?;
         Ok(parse_hits(points, limit))
     }
 
@@ -404,7 +404,7 @@ impl QdrantClient {
             .get("result")
             .and_then(|result| result.get("points"))
             .and_then(Value::as_array)
-            .ok_or_else(|| "qdrant scroll shape".to_string())?;
+            .ok_or_else(|| "qdrant scroll shape".to_owned())?;
         Ok(parse_hits(points, limit))
     }
 }
@@ -417,8 +417,7 @@ fn parse_hits(points: &[Value], limit: usize) -> Vec<Hit> {
         };
         let score = point
             .get("score")
-            .and_then(Value::as_f64)
-            .map(|score| score as f32)
+            .and_then(|value| serde_json::from_value::<f32>(value.clone()).ok())
             .unwrap_or(0.0);
         let payload = point.get("payload").cloned().unwrap_or(Value::Null);
         hits.push(Hit { id, score, payload });

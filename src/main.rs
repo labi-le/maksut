@@ -1,3 +1,4 @@
+//! Telegram bot for media download, LLM chat, and the self-improvement pipeline.
 #![cfg_attr(
     test,
     allow(
@@ -31,6 +32,7 @@ pub(crate) use config_sections::*;
 pub(crate) use log_fields::*;
 pub(crate) use maksut_macros::retryable;
 pub(crate) use retry::*;
+use std::process::exit;
 
 mod media_cache;
 mod user_errors;
@@ -210,14 +212,14 @@ async fn main() {
         Ok(cfg) => cfg,
         Err(reason) => {
             eprintln!("{reason}");
-            std::process::exit(1);
+            exit(1);
         }
     };
     let token = match env::var("BOT_TOKEN") {
         Ok(token) if !token.trim().is_empty() => token,
         _ => {
             tracing::error!("BOT_TOKEN is required");
-            std::process::exit(1);
+            exit(1);
         }
     };
     cleanup_old_downloads(&cfg.download_dir);
@@ -225,7 +227,7 @@ async fn main() {
         Ok(bot) => bot,
         Err(_) => {
             tracing::error!("Unable to initialize Telegram HTTP client");
-            std::process::exit(1);
+            exit(1);
         }
     };
     cfg.bot_username = loop {
@@ -244,7 +246,7 @@ async fn main() {
             }
             Err(_) => {
                 tracing::error!(kind = "request", "unable to identify bot");
-                std::process::exit(1);
+                exit(1);
             }
         }
     };
@@ -256,29 +258,29 @@ async fn main() {
         router = ?config().router.mode,
         "bot identified"
     );
-    let cfg = Arc::new(cfg);
-    let catalog_cfg = Arc::clone(&cfg);
+    let settings = Arc::new(cfg);
+    let catalog_cfg = Arc::clone(&settings);
     let catalog_bot = bot.clone();
     tokio::spawn(async move {
         let catalog = load_sticker_catalog(&catalog_bot).await;
         *catalog_cfg.sticker_catalog.write().await = catalog;
     });
-    tokio::spawn(memory_compactor(Arc::clone(&cfg)));
-    tokio::spawn(crate::chat_embeddings::chat_indexer(Arc::clone(&cfg)));
-    tokio::spawn(crate::self_improve::improvement_notifier(
+    tokio::spawn(memory_compactor(Arc::clone(&settings)));
+    tokio::spawn(chat_embeddings::chat_indexer(Arc::clone(&settings)));
+    tokio::spawn(self_improve::improvement_notifier(
         bot.clone(),
-        Arc::clone(&cfg),
+        Arc::clone(&settings),
     ));
     tracing::info!("background tasks started");
-    crate::web::start(Arc::clone(&cfg), token);
-    let handler = teloxide::dptree::entry()
-        .branch(teloxide::types::Update::filter_message().endpoint(message_endpoint))
-        .branch(teloxide::types::Update::filter_callback_query().endpoint(callback_endpoint));
-    teloxide::dispatching::Dispatcher::builder(bot, handler)
+    web::start(Arc::clone(&settings), token);
+    let handler = dptree::entry()
+        .branch(Update::filter_message().endpoint(message_endpoint))
+        .branch(Update::filter_callback_query().endpoint(callback_endpoint));
+    Dispatcher::builder(bot, handler)
         // Distribute by nothing (rather than chat id): a slow download in one
         // chat must not serialize unrelated messages or conversations.
         .distribution_function(|_| None::<i64>)
-        .dependencies(teloxide::dptree::deps![cfg])
+        .dependencies(teloxide::dptree::deps![settings])
         .enable_ctrlc_handler()
         .build()
         .dispatch()
@@ -291,7 +293,7 @@ async fn message_endpoint(bot: Bot, message: Message, cfg: Arc<Settings>) -> Res
 
 async fn callback_endpoint(
     bot: Bot,
-    query: teloxide::types::CallbackQuery,
+    query: CallbackQuery,
     cfg: Arc<Settings>,
 ) -> ResponseResult<()> {
     handle_callback_query(bot, query, cfg).await

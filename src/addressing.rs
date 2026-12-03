@@ -1,3 +1,6 @@
+use crate::chat_media::message_has_attachment;
+use teloxide::types::Message;
+
 pub(crate) const BOT_NAME_FORMS: &[&str] = &[
     "максут",
     "максута",
@@ -53,9 +56,9 @@ pub(crate) enum AddressKind {
 /// (`От <name>`) and a trailing `Ссылка` line (`src/caption.rs`). A reply to
 /// such a post is a comment to the human who shared the link, not a reply to
 /// the bot unless the message also mentions the bot by name or `@username`.
-pub(crate) fn is_bot_media_post(reply: &teloxide::types::Message) -> bool {
+pub(crate) fn is_bot_media_post(reply: &Message) -> bool {
     let Some(caption) = reply.caption().or_else(|| {
-        crate::chat_media::message_has_attachment(reply)
+        message_has_attachment(reply)
             .then(|| reply.text())
             .flatten()
     }) else {
@@ -68,7 +71,7 @@ pub(crate) fn is_bot_media_post(reply: &teloxide::types::Message) -> bool {
             .is_some_and(|line| line.starts_with("От ") && line.len() > "От ".len())
 }
 
-pub(crate) fn reply_to_bot(message: &teloxide::types::Message, bot_username: &str) -> bool {
+pub(crate) fn reply_to_bot(message: &Message, bot_username: &str) -> bool {
     message.reply_to_message().is_some_and(|reply| {
         !is_bot_media_post(reply)
             && reply.from.as_ref().is_some_and(|user| {
@@ -103,11 +106,7 @@ pub(crate) fn explicit_mention(text: &str, bot_username: &str) -> bool {
     found && !trim_name_edges(&rest).is_empty()
 }
 
-pub(crate) fn address_kind(
-    message: &teloxide::types::Message,
-    text: &str,
-    bot_username: &str,
-) -> AddressKind {
+pub(crate) fn address_kind(message: &Message, text: &str, bot_username: &str) -> AddressKind {
     let private = message.chat.is_private() || reply_to_bot(message, bot_username);
     let kind = if private || explicit_mention(text, bot_username) {
         AddressKind::Explicit

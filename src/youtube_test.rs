@@ -1,15 +1,17 @@
+use core::sync::atomic::Ordering;
+
 use crate::test_support::*;
 use crate::*;
 
 #[test]
 fn youtube_format_selection_uses_exact_combined_sizes_and_compatible_codecs() {
     let mut info = serde_json::json!({
-        "live_status": "not_live", "duration": 130, "formats": [
-            {"format_id":"399","ext":"mp4","vcodec":"av01.0","acodec":"none","width":1920,"height":1080,"fps":30,"filesize":15787421},
-            {"format_id":"251","ext":"webm","vcodec":"none","acodec":"opus","filesize":2136775},
-            {"format_id":"137","ext":"mp4","vcodec":"avc1.640028","acodec":"none","width":1920,"height":1080,"fps":30,"filesize":48819050},
-            {"format_id":"136","ext":"mp4","vcodec":"avc1.4d401f","acodec":"none","width":1280,"height":720,"fps":30,"filesize":26711969},
-            {"format_id":"140","ext":"m4a","vcodec":"none","acodec":"mp4a.40.2","abr":128,"filesize":2108456}
+        "live_status": "not_live", "duration": 130_u64, "formats": [
+            {"format_id":"399","ext":"mp4","vcodec":"av01.0","acodec":"none","width":1920_u64,"height":1080_u64,"fps":30_u64,"filesize":15787421_u64},
+            {"format_id":"251","ext":"webm","vcodec":"none","acodec":"opus","filesize":2136775_u64},
+            {"format_id":"137","ext":"mp4","vcodec":"avc1.640028","acodec":"none","width":1920_u64,"height":1080_u64,"fps":30_u64,"filesize":48819050_u64},
+            {"format_id":"136","ext":"mp4","vcodec":"avc1.4d401f","acodec":"none","width":1280_u64,"height":720_u64,"fps":30_u64,"filesize":26711969_u64},
+            {"format_id":"140","ext":"m4a","vcodec":"none","acodec":"mp4a.40.2","abr":128_u64,"filesize":2108456_u64}
         ]
     });
     assert_eq!(
@@ -26,11 +28,11 @@ fn youtube_format_selection_uses_exact_combined_sizes_and_compatible_codecs() {
     info["formats"][3]["filesize"] = serde_json::json!(u64::MAX);
     info["formats"][2]["filesize"] = serde_json::json!(u64::MAX);
     assert_eq!(choose_youtube_mp4(&info, u64::MAX), None); // checked sum
-    info["formats"][2]["filesize"] = serde_json::json!(48_819_050);
+    info["formats"][2]["filesize"] = serde_json::json!(48_819_050_u64);
     info["formats"][3]["format_id"] = serde_json::json!("136/b");
     assert_eq!(choose_youtube_mp4(&info, config().max_media_bytes()), None);
     info["formats"][3]["format_id"] = serde_json::json!("136");
-    info["formats"][3]["filesize"] = serde_json::json!(26_711_969);
+    info["formats"][3]["filesize"] = serde_json::json!(26_711_969_u64);
     info["live_status"] = serde_json::json!("is_live");
     assert_eq!(choose_youtube_mp4(&info, config().max_media_bytes()), None);
     info["live_status"] = Value::Null;
@@ -41,7 +43,7 @@ fn youtube_format_selection_uses_exact_combined_sizes_and_compatible_codecs() {
     info.as_object_mut().unwrap().remove("entries");
     info["formats"] = serde_json::json!([
         {"format_id":"18","ext":"mp4","vcodec":"avc1.42001E","acodec":"mp4a.40.2",
-         "width":640,"height":360,"fps":30,"filesize":1_000_000}
+         "width":640_u64,"height":360_u64,"fps":30_u64,"filesize":1_000_000_u64}
     ]);
     assert_eq!(
         choose_youtube_mp4(&info, config().max_media_bytes()).as_deref(),
@@ -49,11 +51,11 @@ fn youtube_format_selection_uses_exact_combined_sizes_and_compatible_codecs() {
     );
     info["formats"] = serde_json::json!([
         {"format_id":"135","ext":"mp4","vcodec":"avc1.4D401F","acodec":"none",
-         "width":854,"height":480,"fps":30,"filesize_approx":19_098_836},
+         "width":854_u64,"height":480_u64,"fps":30_u64,"filesize_approx":19_098_836_u64},
         {"format_id":"140-drc","ext":"m4a","vcodec":"none","acodec":"mp4a.40.2",
-         "abr":128,"filesize_approx":12_402_534},
+         "abr":128_u64,"filesize_approx":12_402_534_u64},
         {"format_id":"140-0","ext":"m4a","vcodec":"none","acodec":"mp4a.40.2",
-         "abr":130,"filesize":12_404_076}
+         "abr":130_u64,"filesize":12_404_076_u64}
     ]);
     assert_eq!(
         choose_youtube_mp4(&info, config().max_media_bytes()).as_deref(),
@@ -77,21 +79,21 @@ fn youtube_duration_filter_rejects_live_and_long_videos() {
         Some("Video filtered")
     );
     assert_eq!(
-        youtube_reject_reason(&serde_json::json!({"live_status":"not_live","duration":1021})),
+        youtube_reject_reason(&serde_json::json!({"live_status":"not_live","duration":1021_u64})),
         Some("Video filtered")
     );
     assert_eq!(
-        youtube_reject_reason(&serde_json::json!({"live_status":"not_live","duration":1020})),
+        youtube_reject_reason(&serde_json::json!({"live_status":"not_live","duration":1020_u64})),
         None
     );
     assert_eq!(
-        youtube_reject_reason(&serde_json::json!({"live_status":"not_live","duration":130})),
+        youtube_reject_reason(&serde_json::json!({"live_status":"not_live","duration":130_u64})),
         None
     );
     // `-1`/`0` drop the duration ceiling but never admit a live stream.
     assert_eq!(
         reject_reason(
-            &serde_json::json!({"live_status":"not_live","duration":300_000}),
+            &serde_json::json!({"live_status":"not_live","duration":300_000_u64}),
             None
         ),
         None
@@ -199,7 +201,7 @@ printf '%s\n' "$dir/result.mp4" > "$manifest"
             .skip_while(|line| *line != "--cookies")
             .nth(1)
             .unwrap()
-            .to_string()
+            .to_owned()
     };
     assert_ne!(cookie_arg(&probe_args), cookie_arg(&download_args));
     assert_ne!(
@@ -218,10 +220,10 @@ printf '%s\n' "$dir/result.mp4" > "$manifest"
     )
     .await
     .unwrap();
-    let calls = calls.lock().await;
-    assert_eq!(calls.len(), 1);
-    assert!(api_method_is(&calls[0].0, "sendVideo"));
-    drop(calls);
+    let locked_calls = calls.lock().await;
+    assert_eq!(locked_calls.len(), 1);
+    assert!(api_method_is(&locked_calls[0].0, "sendVideo"));
+    drop(locked_calls);
     server.abort();
     assert_eq!(fs::read(&source).unwrap(), original);
 
@@ -369,10 +371,10 @@ printf '%s\n' "$dir/finished.mp4" > "$manifest"
     )
     .await
     .unwrap();
-    let calls = calls.lock().await;
-    assert_eq!(calls.len(), 1);
-    assert!(api_method_is(&calls[0].0, "sendVideo"));
-    drop(calls);
+    let locked_calls = calls.lock().await;
+    assert_eq!(locked_calls.len(), 1);
+    assert!(api_method_is(&locked_calls[0].0, "sendVideo"));
+    drop(locked_calls);
     server.abort();
 
     for (name, timeout) in [
@@ -382,7 +384,7 @@ printf '%s\n' "$dir/finished.mp4" > "$manifest"
         ("slow", Duration::from_millis(300)),
     ] {
         let work = tempfile::tempdir_in(root.path()).unwrap();
-        let result = download_videos(
+        let iteration_result = download_videos(
             &allowed_url(&format!("https://youtu.be/{name}")).unwrap(),
             &cfg,
             work.path(),
@@ -390,9 +392,9 @@ printf '%s\n' "$dir/finished.mp4" > "$manifest"
         )
         .await
         .unwrap();
-        assert_eq!(result.process_ok, name == "success", "{name}");
+        assert_eq!(iteration_result.process_ok, name == "success", "{name}");
         assert_eq!(
-            result.selection.files.len(),
+            iteration_result.selection.files.len(),
             usize::from(name == "success" || name == "finished"),
             "{name}"
         );
@@ -403,7 +405,7 @@ printf '%s\n' "$dir/finished.mp4" > "$manifest"
         );
     }
     let work = tempfile::tempdir_in(root.path()).unwrap();
-    let result = download_videos(
+    let unselected_result = download_videos(
         &allowed_url("https://youtu.be/unselected").unwrap(),
         &cfg,
         work.path(),
@@ -411,8 +413,8 @@ printf '%s\n' "$dir/finished.mp4" > "$manifest"
     )
     .await
     .unwrap();
-    assert!(!result.process_ok);
-    assert!(result.selection.files.is_empty());
+    assert!(!unselected_result.process_ok);
+    assert!(unselected_result.selection.files.is_empty());
     assert_eq!(
         fs::read_to_string(root.path().join("unselected-attempts")).unwrap(),
         "no\n"
@@ -440,7 +442,7 @@ printf '%s\n' "$dir/finished.mp4" > "$manifest"
         b"refreshed"
     );
     assert_eq!(
-        refresh_calls.load(std::sync::atomic::Ordering::SeqCst),
+        refresh_calls.load(Ordering::SeqCst),
         1,
         "auth error on fallback must trigger a single cookie refresh"
     );

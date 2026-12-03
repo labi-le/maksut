@@ -11,12 +11,15 @@ use crate::{llm_request_built, llm_response};
 use serde_json::json;
 use tokio::sync::{Mutex, OwnedSemaphorePermit};
 
+use crate::attachment_image::{AttachmentFetcher, HttpAttachmentFetcher};
+use crate::chat_profile::ProfileCache;
 use crate::chat_urls::RecentUrls;
+use std::sync::Mutex as StdMutex;
 
 type ActiveFollowup = (time::Instant, Option<UserId>);
 #[derive(Clone)]
 pub(crate) struct FeatureProposal {
-    pub(crate) dir: std::path::PathBuf,
+    pub(crate) dir: PathBuf,
     pub(crate) owner_id: UserId,
 }
 
@@ -35,12 +38,12 @@ pub(crate) struct ChatConfig {
     pub(crate) research_registry: Arc<ResearchRegistry>,
     last_active: Arc<Mutex<HashMap<ChatId, ActiveFollowup>>>,
     pub(crate) recent_urls: Arc<Mutex<HashMap<ChatId, RecentUrls>>>,
-    pub(crate) profile_cache: Arc<Mutex<crate::chat_profile::ProfileCache>>,
+    pub(crate) profile_cache: Arc<Mutex<ProfileCache>>,
     pub(crate) research_cooldown: Duration,
     pub(crate) code_dir: PathBuf,
     /// The one seam through which an attachment download leaves the process; a
     /// test swaps it so no case depends on a reachable host.
-    pub(crate) attachment_fetcher: Arc<dyn crate::attachment_image::AttachmentFetcher>,
+    pub(crate) attachment_fetcher: Arc<dyn AttachmentFetcher>,
     judge: Arc<ReasoningJudge>,
 }
 
@@ -82,7 +85,7 @@ impl ChatConfig {
                 provider: search_provider,
                 tavily_key,
                 http: search_http,
-                engine_cooldowns: Arc::new(std::sync::Mutex::new(HashMap::new())),
+                engine_cooldowns: Arc::new(StdMutex::new(HashMap::new())),
             }),
             tools: ToolRegistry::builtin(),
             http,
@@ -92,10 +95,10 @@ impl ChatConfig {
             research_registry: Arc::new(ResearchRegistry::from_config()),
             last_active: Arc::new(Mutex::new(HashMap::new())),
             recent_urls: Arc::new(Mutex::new(HashMap::new())),
-            profile_cache: Arc::new(Mutex::new(crate::chat_profile::ProfileCache::default())),
+            profile_cache: Arc::new(Mutex::new(ProfileCache::default())),
             research_cooldown: Duration::from_secs(settings.research.cooldown_secs),
             code_dir: PathBuf::from(&settings.paths.code_dir),
-            attachment_fetcher: Arc::new(crate::attachment_image::HttpAttachmentFetcher),
+            attachment_fetcher: Arc::new(HttpAttachmentFetcher),
             judge,
         }
     }
@@ -218,10 +221,10 @@ impl ChatConfig {
             json!({"role": "user", "content": user}),
         ];
         let mut req = CompletionRequest::new(&msgs, true, max_tokens).without_reasoning();
-        req.temperature = 0.2;
+        req.temperature = 0.2_f64;
         self.complete_with(&req, false, false)
             .await
-            .map_err(|_| "request".to_string())
+            .map_err(|error| format!("request: {error:?}"))
     }
 
     /// The GitHub issue title is written by the owner's approval, because the
@@ -272,13 +275,16 @@ impl ChatConfig {
         {
             short.truncate(cut);
         }
-        let short = short.trim().to_owned();
-        let title = if short.is_empty() {
+        let trimmed = short.trim().to_owned();
+        let final_title = if trimmed.is_empty() {
             Err("empty".to_owned())
         } else {
-            Ok(short)
+            Ok(trimmed)
         };
-        TitleResult { title, usage }
+        TitleResult {
+            title: final_title,
+            usage,
+        }
     }
 
     pub(crate) async fn complete(
@@ -339,8 +345,8 @@ fn completion_body(
         (ReasoningMode::Auto(policy), true) => Some(policy.resolve(request.effort).as_str()),
         _ => None,
     };
-    if let Some(effort) = effort {
-        body.insert("reasoning_effort".to_owned(), json!(effort));
+    if let Some(selected_effort) = effort {
+        body.insert("reasoning_effort".to_owned(), json!(selected_effort));
     } else if !with_reasoning && chat.judge.mode.is_configured() {
         body.insert("reasoning_effort".to_owned(), json!("none"));
     }
@@ -363,9 +369,10 @@ async fn completion_once(
     let policy = &config().retry.llm;
     let max_bytes = config().llm.max_response_bytes;
     let started = time::Instant::now();
-    let endpoint = chat
-        .endpoint()
-        .map_err(|_| AttemptFailure::stop(CompleteError::Failed, "endpoint"))?;
+    let endpoint = chat.endpoint().map_err(|error| {
+        tracing::warn!(error = %error, "LLM endpoint error");
+        AttemptFailure::stop(CompleteError::Failed, "endpoint")
+    })?;
     let remaining = ctx.deadline.saturating_duration_since(time::Instant::now());
     if remaining.is_zero() {
         return Err(AttemptFailure::stop(CompleteError::Timeout, "deadline"));
@@ -416,11 +423,11 @@ async fn completion_once(
             AttemptFailure::stop(failure, "status")
         });
     }
-    let remaining = ctx.deadline.saturating_duration_since(time::Instant::now());
-    if remaining.is_zero() {
+    let body_remaining = ctx.deadline.saturating_duration_since(time::Instant::now());
+    if body_remaining.is_zero() {
         return Err(AttemptFailure::stop(CompleteError::Timeout, "deadline"));
     }
-    let bytes = match time::timeout(remaining.min(per_attempt), response.bytes()).await {
+    let bytes = match time::timeout(body_remaining.min(per_attempt), response.bytes()).await {
         Ok(Ok(bytes)) => bytes,
         Ok(Err(_)) | Err(_) => {
             let failure = CompleteError::Timeout;
@@ -458,8 +465,8 @@ async fn completion_once(
     llm_response(
         started,
         finish_reason,
-        usage.map(|u| u.input_tokens as u64),
-        usage.map(|u| u.output_tokens as u64),
+        usage.map(|u| u64::try_from(u.input_tokens).unwrap_or_default()),
+        usage.map(|u| u64::try_from(u.output_tokens).unwrap_or_default()),
     );
     if with_reasoning
         && chat.judge.mode.is_configured()

@@ -133,7 +133,7 @@ impl ReasoningJudge {
         let key = env::var("JEV_API_KEY")
             .ok()
             .filter(|value| !value.trim().is_empty());
-        let Some(key) = key else {
+        let Some(api_key) = key else {
             tracing::warn!(
                 "llm.reasoning_effort = auto without JEV_API_KEY: using the fallback tier"
             );
@@ -149,7 +149,7 @@ impl ReasoningJudge {
         let policy = &settings.reasoning;
         match JevClient::new(
             url,
-            key,
+            api_key,
             policy.model.clone(),
             Duration::from_millis(policy.timeout_ms),
             policy.max_response_bytes,

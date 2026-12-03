@@ -1,10 +1,6 @@
 use crate::bounded_fetch::{FetchCategory, FetchError, Fetched};
-use crate::chat_client::ChatConfig;
-use crate::chat_tools::{ToolContext, ToolState};
-use crate::media::MediaKind;
 use crate::read_url_attachment::queue;
 use crate::research_attachments::ResearchAttachment;
-use crate::search::SearchProvider;
 use crate::test_support::{MockAttachmentFetcher, test_pool};
 use crate::*;
 
@@ -37,7 +33,7 @@ struct FileGuard(PathBuf);
 
 impl Drop for FileGuard {
     fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.0);
+        drop(fs::remove_file(&self.0));
     }
 }
 
@@ -131,9 +127,9 @@ async fn duplicate_url_is_not_downloaded_twice() {
         .expect("prepared image");
     let _guard = FileGuard(prepared.path.clone());
 
-    let output = queue(&ctx, &mut state, first, 3).await;
+    let duplicate = queue(&ctx, &mut state, first, 3).await;
 
-    assert_eq!(output, "картинка cat.png уже в очереди на отправку");
+    assert_eq!(duplicate, "картинка cat.png уже в очереди на отправку");
     assert_eq!(fetcher.calls(), 1, "the duplicate must not be downloaded");
     assert_eq!(state.research.attachments.len(), 1);
 }
@@ -174,11 +170,11 @@ async fn a_full_attachment_budget_removes_the_prepared_file() {
     assert_eq!(output, "лимит вложений на ответ");
     assert!(state.research.attachments.is_empty());
     let dir = PathBuf::from(&config().paths.download_dir);
-    if let Ok(entries) = std::fs::read_dir(dir) {
+    if let Ok(entries) = fs::read_dir(dir) {
         for entry in entries.flatten() {
             if entry.file_name().to_string_lossy().starts_with("attach-") {
                 assert_ne!(
-                    std::fs::read(entry.path()).unwrap_or_default(),
+                    fs::read(entry.path()).unwrap_or_default(),
                     jpeg(),
                     "the rejected prepared file must be removed"
                 );
@@ -239,7 +235,7 @@ fn photo_attachment_is_recognised_by_kind() {
 
 #[tokio::test]
 async fn a_page_preview_is_labelled_and_described() {
-    let server = crate::test_support::mock_server(vec![
+    let server = test_support::mock_server(vec![
         r#"{"choices":[{"message":{"role":"assistant","content":"карточка репозитория labi-le/nixos"}}]}"#
             .to_owned(),
     ])
@@ -312,10 +308,7 @@ async fn a_page_preview_is_labelled_and_described() {
         .as_ref()
         .expect("prepared preview");
     let _guard = FileGuard(prepared.path.clone());
-    assert_eq!(
-        prepared.origin,
-        crate::attachment_image::AttachmentOrigin::Page
-    );
+    assert_eq!(prepared.origin, attachment_image::AttachmentOrigin::Page);
     assert_eq!(
         prepared.display_name("wallpaper.jpg"),
         "preview-wallpaper.png"
@@ -361,19 +354,19 @@ async fn an_exhausted_turn_budget_does_not_touch_the_network() {
 async fn cleanup_prepared_removes_a_file_left_by_a_failed_turn() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("attach-test.png");
-    std::fs::write(&path, png()).unwrap();
+    fs::write(&path, png()).unwrap();
     let mut state = ToolState::new(false, false);
     state.research.attachments.push(ResearchAttachment {
         url: "https://files.example.com/cat.png".to_owned(),
         filename: "cat.png".to_owned(),
-        prepared: Some(crate::attachment_image::PreparedAttachment {
+        prepared: Some(attachment_image::PreparedAttachment {
             path: path.clone(),
             kind: MediaKind::Photo,
             filename: "attach-test.png".to_owned(),
             host: Some("files.example.com".to_owned()),
             url_path: Some("/cat.png".to_owned()),
-            bytes: png().len() as u64,
-            origin: crate::attachment_image::AttachmentOrigin::Direct,
+            bytes: u64::try_from(png().len()).unwrap_or(u64::MAX),
+            origin: attachment_image::AttachmentOrigin::Direct,
         }),
     });
 

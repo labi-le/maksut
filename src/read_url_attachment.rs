@@ -1,8 +1,10 @@
 use crate::attachment_image::{AttachmentOrigin, prepare};
+use crate::attachment_vision::describe;
 use crate::chat_tools::{ToolContext, ToolState, ack_lookup};
 use crate::media::MediaKind;
 use crate::prelude::*;
 use crate::research_attachments::{ResearchAttachment, push_bounded};
+use tokio::fs::remove_file;
 
 /// Resolves one `read_url` attachment for the reply. A photo is downloaded,
 /// sniffed and described inside the turn so the answer can say what is on it
@@ -18,11 +20,11 @@ pub(crate) async fn queue(
     state.read_url_calls += 1;
     ack_lookup(ctx, state);
     let Ok(url) = Url::parse(&attachment.url) else {
-        return "не отправлено: ссылка невалидна; попробуй другую ссылку из поиска".to_string();
+        return "не отправлено: ссылка невалидна; попробуй другую ссылку из поиска".to_owned();
     };
     if attachment.kind() != MediaKind::Photo {
         let filename = attachment.filename.clone();
-        let _ = push_bounded(&mut state.research.attachments, attachment, limit);
+        let _: bool = push_bounded(&mut state.research.attachments, attachment, limit);
         return format!("файл {filename} будет отправлен в чат вместе с ответом");
     }
     // A second call for the same image would download it again and then be
@@ -60,7 +62,7 @@ pub(crate) async fn queue(
             "attachment budget exhausted"
         );
         return "не отправлено: лимит времени на вложения; попробуй другую ссылку из поиска"
-            .to_string();
+            .to_owned();
     }
     let started = time::Instant::now();
     let deadline = started + allowed;
@@ -76,15 +78,15 @@ pub(crate) async fn queue(
         Ok(prepared) => {
             let origin = prepared.origin;
             let filename = prepared.display_name(&attachment.filename);
-            let description = crate::attachment_vision::describe(ctx, &prepared, deadline).await;
+            let description = describe(ctx, &prepared, deadline).await;
             // Description time counts too: the turn budget bounds every
             // attachment step that holds the chat turn, not only the download.
             state.attachment_budget = Some(allowed.saturating_sub(started.elapsed()));
             let path = prepared.path.clone();
             attachment.prepared = Some(prepared);
             if !push_bounded(&mut state.research.attachments, attachment, limit) {
-                let _ = tokio::fs::remove_file(&path).await;
-                return "лимит вложений на ответ".to_string();
+                drop(remove_file(&path).await);
+                return "лимит вложений на ответ".to_owned();
             }
             let mut message = match origin {
                 AttachmentOrigin::Direct => format!("картинка {filename} готова к отправке"),
@@ -92,8 +94,8 @@ pub(crate) async fn queue(
                     "картинка {filename} готова к отправке, но это превью страницы, а не сам файл по ссылке"
                 ),
             };
-            if let Some(description) = description {
-                message.push_str(&format!("\nна картинке: {description}"));
+            if let Some(vision_text) = description {
+                message.push_str(&format!("\nна картинке: {vision_text}"));
             }
             message
         }

@@ -2,6 +2,10 @@ use crate::retry::RetryPolicy;
 use crate::telegram_file_retry::{
     TelegramFileFault, TeloxideFault, classify, http_status, teloxide_fault, transport,
 };
+use std::io::Error;
+use std::sync::Arc;
+use teloxide::types::Seconds;
+use tokio::net::TcpListener;
 
 fn policy(retry_transport: bool, retry_statuses: Vec<u16>) -> RetryPolicy {
     RetryPolicy {
@@ -101,7 +105,7 @@ fn teloxide_errors_map_to_the_same_classification() {
 fn teloxide_retry_after_maps_to_the_429_gate() {
     let enabled = policy(false, vec![429]);
     let disabled = policy(false, vec![]);
-    let error = teloxide::RequestError::RetryAfter(teloxide::types::Seconds::from_seconds(4));
+    let error = teloxide::RequestError::RetryAfter(Seconds::from_seconds(4));
     assert_eq!(
         teloxide_fault(&enabled, &error),
         TelegramFileFault::Transient
@@ -115,7 +119,7 @@ fn teloxide_retry_after_maps_to_the_429_gate() {
 #[test]
 fn teloxide_io_errors_stay_permanent() {
     let policy = policy(true, vec![429, 500]);
-    let error = teloxide::RequestError::Io(std::sync::Arc::new(std::io::Error::other("io")));
+    let error = teloxide::RequestError::Io(Arc::new(Error::other("io")));
     assert_eq!(
         teloxide_fault(&policy, &error),
         TelegramFileFault::Permanent
@@ -124,9 +128,7 @@ fn teloxide_io_errors_stay_permanent() {
 
 #[tokio::test]
 async fn teloxide_network_errors_follow_the_transport_knob() {
-    let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
-        .await
-        .unwrap();
+    let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
     let address = listener.local_addr().unwrap();
     drop(listener);
     let error = reqwest::Client::new()
@@ -134,13 +136,13 @@ async fn teloxide_network_errors_follow_the_transport_knob() {
         .send()
         .await
         .expect_err("the closed port must refuse the request");
-    let error = teloxide::RequestError::from(error);
+    let request_error = teloxide::RequestError::from(error);
     assert_eq!(
-        teloxide_fault(&policy(true, vec![]), &error),
+        teloxide_fault(&policy(true, vec![]), &request_error),
         TelegramFileFault::Transient
     );
     assert_eq!(
-        teloxide_fault(&policy(false, vec![]), &error),
+        teloxide_fault(&policy(false, vec![]), &request_error),
         TelegramFileFault::Permanent
     );
 }

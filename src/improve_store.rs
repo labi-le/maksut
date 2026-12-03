@@ -1,11 +1,15 @@
 use crate::improve_commands::{TaskIdMatch, ambiguous_reply, lookup_task_id};
+use crate::improve_views::{owned_by_owner, superseded_parent_ids};
 use crate::memory::unix_now;
 use crate::prelude::*;
 use crate::queue_write_failed;
 use crate::settings::Settings;
+use core::sync::atomic::{AtomicU64, Ordering};
 use serde_json::json;
 use std::collections::HashSet;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::io;
+use std::process;
+use std::sync::Mutex;
 
 /// Several Tokio tasks may write the same queue file, so the temp name carries
 /// a process-wide sequence to keep concurrent renames on distinct inodes.
@@ -25,21 +29,19 @@ pub(crate) fn queue_dir(cfg: &Settings) -> PathBuf {
     cfg.self_improve_dir.clone()
 }
 
-pub(crate) fn atomic_write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+pub(crate) fn atomic_write(path: &Path, bytes: &[u8]) -> io::Result<()> {
     if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent).inspect_err(|error| queue_write_failed(path, error))?;
+        fs::create_dir_all(parent).inspect_err(|error| queue_write_failed(path, error))?;
     }
     let seq = TMP_COUNTER.fetch_add(1, Ordering::Relaxed);
-    // Never ends in `.json`: the orchestrator globs `inbox/*.json` and would read
-    // a half-written file.
-    let tmp = path.with_extension(format!("tmp-{}-{seq}", std::process::id()));
-    std::fs::write(&tmp, bytes).inspect_err(|error| queue_write_failed(path, error))?;
+    let tmp = path.with_extension(format!("tmp-{}-{seq}", process::id()));
+    fs::write(&tmp, bytes).inspect_err(|error| queue_write_failed(path, error))?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600));
+        drop(fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600)));
     }
-    std::fs::rename(tmp, path).inspect_err(|error| queue_write_failed(path, error))
+    fs::rename(tmp, path).inspect_err(|error| queue_write_failed(path, error))
 }
 
 pub(crate) fn write_off_marker(dir: &Path) -> bool {
@@ -47,7 +49,7 @@ pub(crate) fn write_off_marker(dir: &Path) -> bool {
 }
 
 pub(crate) fn read_json(path: &Path) -> Option<Value> {
-    let bytes = std::fs::read(path).ok()?;
+    let bytes = fs::read(path).ok()?;
     serde_json::from_slice(&bytes).ok()
 }
 
@@ -71,7 +73,7 @@ pub(crate) fn truncate_utf16(text: &str, max_units: usize) -> (&str, bool) {
 
 /// Serializes id allocation with the inbox write, so two proposals from the
 /// same author cannot pick the same file name.
-static ID_ALLOC: std::sync::Mutex<()> = std::sync::Mutex::new(());
+static ID_ALLOC: Mutex<()> = Mutex::new(());
 
 /// `propose-<handle>` is both the queue key and the id the owner types back, so
 /// the handle is the proposer's username (case-folded) or their numeric id.
@@ -99,8 +101,8 @@ fn id_taken(dir: &Path, id: &str) -> bool {
 /// timestamp fallback keeps the id unique even after 99 repeats.
 fn next_proposal_id(dir: &Path, username: Option<&str>, user_id: UserId) -> String {
     let base = format!("propose-{}", proposal_handle(username, user_id));
-    for n in 1..=99 {
-        let candidate = if n == 1 {
+    for n in 1_i32..=99_i32 {
+        let candidate = if n == 1_i32 {
             base.clone()
         } else {
             format!("{base}-{n}")
@@ -117,14 +119,14 @@ fn write_task(
     username: Option<&str>,
     user_id: UserId,
     mut task: Value,
-) -> std::io::Result<String> {
+) -> io::Result<String> {
     let _guard = ID_ALLOC
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     let id = next_proposal_id(dir, username, user_id);
     let Some(fields) = task.as_object_mut() else {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidInput,
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
             "task is not an object",
         ));
     };
@@ -148,7 +150,7 @@ pub(crate) fn queue_owner_goal(
     chat_id: i64,
     username: Option<&str>,
     goal: &str,
-) -> std::io::Result<String> {
+) -> io::Result<String> {
     let task = json!({
         "requested_by": owner.0,
         "chat_id": chat_id,
@@ -175,7 +177,7 @@ pub(crate) struct PlanProposal<'a> {
     pub(crate) previous_review: &'a str,
 }
 
-pub(crate) fn queue_plan(proposal: PlanProposal<'_>) -> std::io::Result<String> {
+pub(crate) fn queue_plan(proposal: PlanProposal<'_>) -> io::Result<String> {
     let PlanProposal {
         dir,
         owner,
@@ -192,10 +194,7 @@ pub(crate) fn queue_plan(proposal: PlanProposal<'_>) -> std::io::Result<String> 
         previous_review,
     } = proposal;
     if goal.chars().count() > config().improve.goal_max_chars {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidInput,
-            "goal too long",
-        ));
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "goal too long"));
     }
     let task = json!({
         "requested_by": owner.0,
@@ -244,11 +243,11 @@ pub(crate) fn queue_feature_refined(proposal: RefineProposal<'_>) -> Result<Stri
         goal,
         refines,
     } = proposal;
-    let goal = goal.trim();
-    if goal.is_empty() {
+    let trimmed_goal = goal.trim();
+    if trimmed_goal.is_empty() {
         return Err("пустая заявка".to_owned());
     }
-    if goal.chars().count() > config().improve.goal_max_chars && refines.is_none() {
+    if trimmed_goal.chars().count() > config().improve.goal_max_chars && refines.is_none() {
         return Err("заявка слишком длинная".to_owned());
     }
     if proposed_by != owner && has_pending_proposal(dir, proposed_by) {
@@ -257,7 +256,7 @@ pub(crate) fn queue_feature_refined(proposal: RefineProposal<'_>) -> Result<Stri
     let notify_chat = if proposed_by == owner {
         source_chat_id
     } else {
-        owner.0 as i64
+        i64::try_from(owner.0).unwrap_or(i64::MAX)
     };
     let Some(parent_id) = refines else {
         return queue_plan(PlanProposal {
@@ -269,27 +268,29 @@ pub(crate) fn queue_feature_refined(proposal: RefineProposal<'_>) -> Result<Stri
             proposer,
             username,
             message_id,
-            goal,
+            goal: trimmed_goal,
             parent: None,
             feedback: "",
             previous_spec: "",
             previous_review: "",
         })
-        .map_err(|_| "не смог поставить план в очередь".to_owned());
+        .map_err(|error| {
+            tracing::warn!(error = %error, "plan queue write failed");
+            "не смог поставить план в очередь".to_owned()
+        });
     };
     if proposed_by != owner {
         return Err("дорабатывать план может только владелец".to_owned());
     }
-    // Chat answers show the parent as `#<short id>`, and the model hands that form back.
-    let parent_id = match lookup_task_id(dir, parent_id, &|_| true) {
+    let resolved_id = match lookup_task_id(dir, parent_id, &|_| true) {
         TaskIdMatch::Found(id) => id,
         TaskIdMatch::Ambiguous(ids) => return Err(ambiguous_reply(parent_id, &ids)),
         TaskIdMatch::Missing => return Err("план не найден".to_owned()),
     };
-    let Some((parent, _)) = find_task(dir, &parent_id) else {
+    let Some((parent, _)) = find_task(dir, &resolved_id) else {
         return Err("план не найден".to_owned());
     };
-    if !crate::improve_views::owned_by_owner(&parent, owner) {
+    if !owned_by_owner(&parent, owner) {
         return Err("план не найден".to_owned());
     }
     let status = parent.get("status").and_then(Value::as_str).unwrap_or("");
@@ -314,9 +315,9 @@ pub(crate) fn queue_feature_refined(proposal: RefineProposal<'_>) -> Result<Stri
     // The orchestrator only shows `feedback` next to a previous spec, so a
     // remark on a spec-less failed plan has to ride in the child goal.
     let child_goal = if previous_spec.trim().is_empty()
-        || (status == "rejected" && goal.chars().count() >= parent_goal.chars().count() / 2)
+        || (status == "rejected" && trimmed_goal.chars().count() >= parent_goal.chars().count() / 2)
     {
-        truncate_chars(goal, config().improve.goal_max_chars)
+        truncate_chars(trimmed_goal, config().improve.goal_max_chars)
     } else {
         parent_goal.to_owned()
     };
@@ -330,21 +331,25 @@ pub(crate) fn queue_feature_refined(proposal: RefineProposal<'_>) -> Result<Stri
         username,
         message_id,
         goal: &child_goal,
-        parent: Some(parent_id.as_str()),
-        feedback: goal,
+        parent: Some(resolved_id.as_str()),
+        feedback: trimmed_goal,
         previous_spec,
         previous_review,
     })
-    .map_err(|_| "не смог поставить план в очередь".to_owned())
+    .map_err(|error| {
+        tracing::warn!(error = %error, "plan queue write failed");
+        "не смог поставить план в очередь".to_owned()
+    })
 }
 
 pub(crate) fn has_pending_proposal(dir: &Path, proposer: UserId) -> bool {
     let raw = read_queue_tasks(dir);
-    let superseded = crate::improve_views::superseded_parent_ids(&raw);
+    let superseded = superseded_parent_ids(&raw);
     raw.iter().any(|(_, id, value, queued)| {
         !*queued
             && !superseded.contains(id)
-            && value.get("proposed_by").and_then(Value::as_i64) == Some(proposer.0 as i64)
+            && value.get("proposed_by").and_then(Value::as_i64)
+                == Some(i64::try_from(proposer.0).unwrap_or(i64::MAX))
             && matches!(
                 value.get("status").and_then(Value::as_str),
                 Some("proposed")
@@ -384,9 +389,9 @@ pub(crate) fn decision_marker(dir: &Path, id: &str, status: &str) -> Option<&'st
 pub(crate) fn read_queue_tasks(dir: &Path) -> Vec<(i64, String, Value, bool)> {
     let mut tasks = Vec::new();
     let mut seen: HashSet<String> = HashSet::new();
-    let outbox = std::fs::read_dir(dir.join("outbox")).ok();
-    if let Some(outbox) = outbox {
-        for entry in outbox.filter_map(Result::ok) {
+    let outbox = fs::read_dir(dir.join("outbox")).ok();
+    if let Some(entries) = outbox {
+        for entry in entries.filter_map(Result::ok) {
             let Some(value) = read_json(&entry.path()) else {
                 continue;
             };
@@ -401,9 +406,9 @@ pub(crate) fn read_queue_tasks(dir: &Path) -> Vec<(i64, String, Value, bool)> {
             tasks.push((created, id, value, false));
         }
     }
-    let inbox = std::fs::read_dir(dir.join("inbox")).ok();
-    if let Some(inbox) = inbox {
-        for entry in inbox.filter_map(Result::ok) {
+    let inbox = fs::read_dir(dir.join("inbox")).ok();
+    if let Some(entries) = inbox {
+        for entry in entries.filter_map(Result::ok) {
             let Some(value) = read_json(&entry.path()) else {
                 continue;
             };
@@ -474,7 +479,7 @@ pub(crate) fn task_path(dir: &Path, id: &str, queued: bool) -> PathBuf {
 /// The only writer of `approvals` and `rejections` markers. Text paths and
 /// model tools never reach these writes. The mutex serializes two rapid button
 /// presses so the first decision wins.
-static DECISION_WRITE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+static DECISION_WRITE: Mutex<()> = Mutex::new(());
 
 pub(crate) fn record_decision(
     dir: &Path,
@@ -492,13 +497,19 @@ pub(crate) fn record_decision(
     }
     match action {
         "approve" if status == "proposed" => marker(id, owner, title)
-            .map_err(|_| "не понял кнопку")
+            .map_err(|error| {
+                tracing::warn!(error = %error, "approval marker encode failed");
+                "не понял кнопку"
+            })
             .and_then(|bytes| {
                 atomic_write(
                     &dir.join(approval_dir(status)).join(format!("{id}.json")),
                     &bytes,
                 )
-                .map_err(|_| "не понял кнопку")
+                .map_err(|error| {
+                    tracing::warn!(error = %error, "approval marker write failed");
+                    "не понял кнопку"
+                })
             })
             .map(|()| "создаём issue"),
         "reject" if status == "proposed" => atomic_write(
@@ -506,7 +517,10 @@ pub(crate) fn record_decision(
             b"reject",
         )
         .map(|()| "в помойку")
-        .map_err(|_| "не понял кнопку"),
+        .map_err(|error| {
+            tracing::warn!(error = %error, "rejection marker write failed");
+            "не понял кнопку"
+        }),
         _ => Err("не понял кнопку"),
     }
 }

@@ -1,5 +1,6 @@
 use crate::prelude::*;
 use crate::read_url::truncate_chars;
+use crate::search::clean_text;
 
 pub(crate) fn rewrite_telegram_url(url: &Url, path: &str) -> Option<Url> {
     let segments: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
@@ -58,17 +59,17 @@ pub(crate) fn extract_telegram_channel(
         ["s", _, id] | [_, id] if id.chars().all(|c| c.is_ascii_digit()) => Some(*id),
         _ => None,
     };
-    let ch_title = crate::search::clean_text(
+    let ch_title = clean_text(
         &document
             .select_single(".tgme_channel_info_header_title")
             .text(),
     );
-    let ch_user = crate::search::clean_text(
+    let ch_user = clean_text(
         &document
             .select_single(".tgme_channel_info_header_username")
             .text(),
     );
-    let ch_desc = crate::search::clean_text(
+    let ch_desc = clean_text(
         &document
             .select_single(".tgme_channel_info_description")
             .text(),
@@ -130,7 +131,7 @@ fn format_telegram_post(post: &dom_query::Selection<'_>, post_id: &str, is_targe
             .select_single(".tgme_widget_message_roundvideo_player")
             .exists()
     {
-        let dur = crate::search::clean_text(
+        let dur = clean_text(
             &post
                 .select_single(".tgme_widget_message_roundvideo_duration")
                 .text(),
@@ -144,7 +145,7 @@ fn format_telegram_post(post: &dom_query::Selection<'_>, post_id: &str, is_targe
         .select_single(".tgme_widget_message_video_player")
         .exists()
     {
-        let dur = crate::search::clean_text(
+        let dur = clean_text(
             &post
                 .select_single(".tgme_widget_message_video_duration")
                 .text(),
@@ -171,7 +172,7 @@ fn format_telegram_post(post: &dom_query::Selection<'_>, post_id: &str, is_targe
         .select_single(".tgme_widget_message_document_wrap")
         .exists()
     {
-        let doc_title = crate::search::clean_text(
+        let doc_title = clean_text(
             &post
                 .select_single(".tgme_widget_message_document_title")
                 .text(),
@@ -182,19 +183,18 @@ fn format_telegram_post(post: &dom_query::Selection<'_>, post_id: &str, is_targe
             format!("файл: {doc_title}")
         });
     }
-    let fwd = crate::search::clean_text(
+    let fwd = clean_text(
         &post
             .select_single(".tgme_widget_message_forwarded_from")
             .text(),
     );
-    let reply_text = crate::search::clean_text(
+    let reply_text = clean_text(
         &post
             .select_single(".tgme_widget_message_reply .js-message_reply_text")
             .text(),
     );
-    let msg_text =
-        crate::search::clean_text(&post.select_single(".js-message_text").formatted_text());
-    let views = crate::search::clean_text(&post.select_single(".tgme_widget_message_views").text());
+    let msg_text = clean_text(&post.select_single(".js-message_text").formatted_text());
+    let views = clean_text(&post.select_single(".tgme_widget_message_views").text());
     let date = post
         .select_single(".tgme_widget_message_date time")
         .attr("datetime")

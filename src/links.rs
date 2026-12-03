@@ -1,4 +1,5 @@
 use crate::*;
+use reqwest::header::LOCATION;
 
 pub(crate) fn allowed_url(raw: &str) -> Option<Url> {
     let mut url = Url::parse(raw).ok()?;
@@ -86,10 +87,10 @@ pub(crate) fn pinterest_region_host(host: &str) -> bool {
         let (prefix, suffix) = host.split_once(".pinterest.")?;
         valid_label(prefix).then_some(suffix)
     });
-    let Some(suffix) = suffix else { return false };
-    suffix == "com"
-        || (suffix.len() == 2 && suffix.bytes().all(|byte| byte.is_ascii_lowercase()))
-        || suffix.split_once('.').is_some_and(|(base, country)| {
+    let Some(region) = suffix else { return false };
+    region == "com"
+        || (region.len() == 2 && region.bytes().all(|byte| byte.is_ascii_lowercase()))
+        || region.split_once('.').is_some_and(|(base, country)| {
             matches!(base, "com" | "co")
                 && country.len() == 2
                 && country.bytes().all(|byte| byte.is_ascii_lowercase())
@@ -160,7 +161,7 @@ pub(crate) async fn resolve_short_link(url: &Url, deadline: time::Instant) -> Op
     // takes the photo path instead of a video-only download.
     time::timeout_at(deadline, async {
         let mut current = url.clone();
-        for redirects in 0..=5 {
+        for redirects in 0_u32..=5_u32 {
             if current.scheme() != "https"
                 || !current.username().is_empty()
                 || current.password().is_some()
@@ -180,7 +181,7 @@ pub(crate) async fn resolve_short_link(url: &Url, deadline: time::Instant) -> Op
                 return None;
             }
             let next = next_hop(&current).await?;
-            if redirects == 5 {
+            if redirects == 5_u32 {
                 return None;
             }
             if next.scheme() != "https" || !short_link_host_allowed(next.host_str()?, family) {
@@ -224,24 +225,28 @@ async fn send_hop(current: &Url, rotate: bool) -> Hop {
         } else {
             pinned_client(current).await
         }
-        .map_err(|_| ())?;
-        client.get(current.clone()).send().await.map_err(|_| ())
+        .map_err(|error| format!("pinned client: {error}"))?;
+        client
+            .get(current.clone())
+            .send()
+            .await
+            .map_err(|error| format!("short link request: {error}"))
     };
     let response = match time::timeout(Duration::from_secs(10), request).await {
         Ok(Ok(response)) => response,
-        Ok(Err(())) => return Hop::Failed,
+        Ok(Err(_)) => return Hop::Failed,
         Err(_) => return Hop::TimedOut,
     };
     if !response.status().is_redirection() {
         return Hop::NotRedirect;
     }
-    let Some(location) = response.headers().get(reqwest::header::LOCATION) else {
+    let Some(location) = response.headers().get(LOCATION) else {
         return Hop::NotRedirect;
     };
     match location
         .to_str()
         .ok()
-        .and_then(|location| current.join(location).ok())
+        .and_then(|raw_location| current.join(raw_location).ok())
     {
         Some(next) => Hop::Redirect(next),
         None => Hop::NotRedirect,
@@ -250,8 +255,9 @@ async fn send_hop(current: &Url, rotate: bool) -> Hop {
 
 pub(crate) fn first_link(text: &str) -> Option<Url> {
     text.split_whitespace().find_map(|word| {
-        let word = word.trim_start_matches(['(', '[', '<', '"', '\'']);
-        let word = word.trim_end_matches(['.', ',', ';', ':', '!', '?', ')', ']', '>', '"', '\'']);
-        allowed_url(word)
+        let trimmed_start = word.trim_start_matches(['(', '[', '<', '"', '\'']);
+        let trimmed = trimmed_start
+            .trim_end_matches(['.', ',', ';', ':', '!', '?', ')', ']', '>', '"', '\'']);
+        allowed_url(trimmed)
     })
 }

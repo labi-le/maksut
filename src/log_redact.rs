@@ -28,13 +28,13 @@ pub(crate) fn secret_values() -> Vec<String> {
 /// A log line safe to hand to the model: URL query strings and credentials are
 /// replaced by [`MASK`], and the line is bounded to [`LINE_MAX_CHARS`].
 pub(crate) fn sanitize_line(line: &str, secrets: &[String]) -> String {
-    let line = head(line, RAW_LINE_MAX_CHARS).trim_end_matches(['\n', '\r']);
-    let mut text = strip_url_queries(line);
+    let bounded = head(line, RAW_LINE_MAX_CHARS).trim_end_matches(['\n', '\r']);
+    let mut text = strip_url_queries(bounded);
     for secret in secrets.iter().filter(|secret| !secret.is_empty()) {
         text = text.replace(secret.as_str(), MASK);
     }
-    let text = mask_credential_tokens(&text);
-    truncate_chars(&text, LINE_MAX_CHARS)
+    let masked = mask_credential_tokens(&text);
+    truncate_chars(&masked, LINE_MAX_CHARS)
 }
 
 pub(crate) fn truncate_chars(text: &str, max: usize) -> String {
@@ -85,7 +85,11 @@ fn find_url(text: &str) -> Option<(usize, usize)> {
     let https = text.find("https://").map(|index| (index, "https://".len()));
     let http = text.find("http://").map(|index| (index, "http://".len()));
     match (https, http) {
-        (Some(https), Some(http)) => Some(if https.0 <= http.0 { https } else { http }),
+        (Some(https_at), Some(http_at)) => Some(if https_at.0 <= http_at.0 {
+            https_at
+        } else {
+            http_at
+        }),
         (found, None) | (None, found) => found,
     }
 }
@@ -97,7 +101,7 @@ fn mask_credential_tokens(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for chunk in text.split_inclusive(char::is_whitespace) {
         let token = chunk.trim_end_matches(char::is_whitespace);
-        if !token.is_empty() && crate::memory_guard::credential_like(token) {
+        if !token.is_empty() && memory_guard::credential_like(token) {
             out.push_str(MASK);
             out.push_str(chunk.split_at(token.len()).1);
         } else {

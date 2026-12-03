@@ -1,4 +1,4 @@
-use crate::self_improve::short_task_id;
+use crate::self_improve::{redact_secret, short_task_id};
 use crate::{Completion, KIND_STATUS_REPAIR, UsageSite};
 use serde_json::Value;
 
@@ -94,7 +94,7 @@ fn status_details_answer(tasks: &[Value], overview: Option<&Value>) -> String {
 
 fn status_summary_answer(tasks: &[Value], overview: Option<&Value>) -> String {
     let mut lines = vec!["Очередь".to_owned()];
-    let mut active = 0;
+    let mut active = 0_u32;
     for task in tasks {
         let Some(status) = task.get("status").and_then(Value::as_str) else {
             continue;
@@ -108,9 +108,9 @@ fn status_summary_answer(tasks: &[Value], overview: Option<&Value>) -> String {
             short_task_id(id),
             task_status_label(task)
         ));
-        active += 1;
+        active += 1_u32;
     }
-    if active == 0 {
+    if active == 0_u32 {
         lines.push("• активных нет".to_owned());
     }
     status_totals(&mut lines, tasks, overview);
@@ -158,7 +158,7 @@ fn status_totals(lines: &mut Vec<String>, tasks: &[Value], overview: Option<&Val
             .and_then(|counts| counts.get(status))
             .and_then(Value::as_u64)
             .unwrap_or_else(|| {
-                tasks
+                let matched = tasks
                     .iter()
                     .filter(|task| {
                         let raw = task.get("status").and_then(Value::as_str).unwrap_or("");
@@ -173,7 +173,8 @@ fn status_totals(lines: &mut Vec<String>, tasks: &[Value], overview: Option<&Val
                         };
                         effective == status
                     })
-                    .count() as u64
+                    .count();
+                u64::try_from(matched).unwrap_or_default()
             });
         if count > 0 {
             totals.push(format!("{label}: {count}"));
@@ -320,10 +321,10 @@ fn status_line_claims_emptiness(line: &str) -> bool {
 /// must match the snapshot. This rejects the classic "everything is deployed"
 /// hallucination while leaving room for explanations and clarifying questions.
 pub(crate) fn status_answer_grounded(text: &str, snapshot: Option<&Value>, view: &str) -> bool {
-    let Some(snapshot) = snapshot else {
+    let Some(snapshot_json) = snapshot else {
         return false;
     };
-    let tasks = snapshot
+    let tasks = snapshot_json
         .get("tasks")
         .and_then(Value::as_array)
         .cloned()
@@ -333,21 +334,21 @@ pub(crate) fn status_answer_grounded(text: &str, snapshot: Option<&Value>, view:
     }
     let mut has_url = false;
     for line in text.lines() {
-        let line = line.trim();
-        if line.is_empty() {
+        let trimmed_line = line.trim();
+        if trimmed_line.is_empty() {
             continue;
         }
-        if status_line_has_unknown_reference(line, &tasks)
-            || (!tasks.is_empty() && status_line_claims_emptiness(line))
+        if status_line_has_unknown_reference(trimmed_line, &tasks)
+            || (!tasks.is_empty() && status_line_claims_emptiness(trimmed_line))
         {
             return false;
         }
-        has_url |= line.contains("https://github.com/");
+        has_url |= trimmed_line.contains("https://github.com/");
         let matched: Vec<&Value> = tasks
             .iter()
-            .filter(|task| task_matches_line(task, line))
+            .filter(|task| task_matches_line(task, trimmed_line))
             .collect();
-        let claims = status_claims(line);
+        let claims = status_claims(trimmed_line);
         if claims.is_empty() {
             continue;
         }
@@ -393,14 +394,18 @@ pub(crate) fn status_answer_grounded(text: &str, snapshot: Option<&Value>, view:
 pub(crate) fn style_status_reply(text: &str) -> String {
     let mut lines = Vec::new();
     for line in text.lines() {
-        let line = line.trim();
-        if line.is_empty() {
-            if !lines.is_empty() && lines.last().is_some_and(|line: &String| !line.is_empty()) {
+        let trimmed_line = line.trim();
+        if trimmed_line.is_empty() {
+            if !lines.is_empty()
+                && lines
+                    .last()
+                    .is_some_and(|last_line: &String| !last_line.is_empty())
+            {
                 lines.push(String::new());
             }
             continue;
         }
-        lines.push(line.trim_end_matches(['.', '…']).to_owned());
+        lines.push(trimmed_line.trim_end_matches(['.', '…']).to_owned());
     }
     while lines.last().is_some_and(String::is_empty) {
         lines.pop();
@@ -419,10 +424,7 @@ pub(crate) async fn resolve_status_reply(
     let snapshot = state.status_snapshot.as_ref();
     let view = state.status_view.as_str();
     if status_answer_grounded(content, snapshot, view) {
-        let styled = style_status_reply(&crate::self_improve::redact_secret(
-            content,
-            &ctx.chat.api_key,
-        ));
+        let styled = style_status_reply(&redact_secret(content, &ctx.chat.api_key));
         tracing::trace!(
             view = %crate::sanitize_text(view),
             redactions = styled.matches("[redacted]").count(),
@@ -460,9 +462,9 @@ pub(crate) async fn resolve_status_reply(
         Err(_) => None,
     };
     Some(match repaired {
-        Some(repaired) if status_answer_grounded(&repaired, snapshot, view) => style_status_reply(
-            &crate::self_improve::redact_secret(&repaired, &ctx.chat.api_key),
-        ),
+        Some(candidate) if status_answer_grounded(&candidate, snapshot, view) => {
+            style_status_reply(&redact_secret(&candidate, &ctx.chat.api_key))
+        }
         _ => fallback,
     })
 }

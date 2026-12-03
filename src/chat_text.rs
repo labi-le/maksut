@@ -1,5 +1,11 @@
 //! Text primitives, fence-aware chunking, prose/code flattening, and HTML rendering.
+use crate::chat_sanitize::strip_raw_tool_call_tags;
+use crate::chat_urls::{resolve_repo_target, strip_prose_at_mentions};
+use crate::code_inspect::GITHUB_BLOB_BASE;
 use crate::config::config;
+use core::iter::repeat_n;
+use core::mem::take;
+use std::borrow::Cow;
 
 pub(crate) fn split_message(text: &str) -> Vec<String> {
     let max_chars = config().chat.reply_max_chars;
@@ -8,18 +14,21 @@ pub(crate) fn split_message(text: &str) -> Vec<String> {
     let mut in_code = false;
     let mut fence_ticks = 0;
     let mut fence_header = String::new();
-    let flush =
-        |chunks: &mut Vec<String>, cur: &mut String, in_code: bool, ticks: usize, hdr: &str| {
-            if !cur.trim().is_empty() {
-                let mut chunk = std::mem::take(cur);
-                if in_code {
-                    chunk.push('\n');
-                    chunk.extend(std::iter::repeat_n('`', ticks));
-                    cur.push_str(hdr);
-                }
-                chunks.push(chunk);
+    let flush = |chunk_sink: &mut Vec<String>,
+                 cur: &mut String,
+                 inside_code: bool,
+                 ticks: usize,
+                 hdr: &str| {
+        if !cur.trim().is_empty() {
+            let mut chunk = take(cur);
+            if inside_code {
+                chunk.push('\n');
+                chunk.extend(repeat_n('`', ticks));
+                cur.push_str(hdr);
             }
-        };
+            chunk_sink.push(chunk);
+        }
+    };
     for line in text.lines() {
         let reserve = if in_code { fence_ticks + 1 } else { 0 };
         let budget = max_chars.saturating_sub(reserve).max(1);
@@ -93,26 +102,26 @@ pub(crate) fn split_message(text: &str) -> Vec<String> {
 }
 
 pub(crate) fn flatten_reply_text(text: &str) -> String {
-    let (cleaned_input, _) = crate::chat_sanitize::strip_raw_tool_call_tags(text);
+    let (cleaned_input, _) = strip_raw_tool_call_tags(text);
     let mut out = String::with_capacity(cleaned_input.len());
     let mut in_code = false;
     let mut fence_ticks = 0;
     let mut pending_blank = false;
     for line in cleaned_input.lines() {
-        let line = line.trim_end_matches('\r');
+        let trimmed_line = line.trim_end_matches('\r');
         if in_code {
-            push_line(&mut out, line.trim_end());
-            in_code = !is_fence_close(line, fence_ticks);
-        } else if let Some(ticks) = fence_open_ticks(line) {
+            push_line(&mut out, trimmed_line.trim_end());
+            in_code = !is_fence_close(trimmed_line, fence_ticks);
+        } else if let Some(ticks) = fence_open_ticks(trimmed_line) {
             if pending_blank && !out.is_empty() {
                 out.push('\n');
                 pending_blank = false;
             }
-            push_line(&mut out, line.trim_end());
+            push_line(&mut out, trimmed_line.trim_end());
             in_code = true;
             fence_ticks = ticks;
         } else {
-            let trimmed = line.trim_end();
+            let trimmed = trimmed_line.trim_end();
             if trimmed.trim().is_empty() {
                 if !out.is_empty() {
                     pending_blank = true;
@@ -128,15 +137,12 @@ pub(crate) fn flatten_reply_text(text: &str) -> String {
                     trimmed.trim_start()
                 };
                 let prose = if row.contains(['—', '–']) {
-                    std::borrow::Cow::Owned(row.replace(['—', '–'], "-"))
+                    Cow::Owned(row.replace(['—', '–'], "-"))
                 } else {
-                    std::borrow::Cow::Borrowed(row)
+                    Cow::Borrowed(row)
                 };
                 let expanded = expand_repo_blob_links(&prose);
-                push_line(
-                    &mut out,
-                    &crate::chat_urls::strip_prose_at_mentions(&expanded),
-                );
+                push_line(&mut out, &strip_prose_at_mentions(&expanded));
             }
         }
     }
@@ -160,28 +166,28 @@ pub(crate) fn render_telegram_html(text: &str) -> Option<String> {
     let mut in_code = false;
     let mut fence_ticks = 0;
     let mut formatted = false;
-    let flush_table = |out: &mut String, table: &mut Vec<String>, formatted: &mut bool| {
-        if table.len() >= 2 {
-            let mut block = String::with_capacity(table.iter().map(|l| l.len() + 1).sum());
-            for (idx, row) in table.iter().enumerate() {
+    let flush_table = |html_out: &mut String, rows: &mut Vec<String>, did_format: &mut bool| {
+        if rows.len() >= 2 {
+            let mut block = String::with_capacity(rows.iter().map(|l| l.len() + 1).sum());
+            for (idx, row) in rows.iter().enumerate() {
                 if idx > 0 {
                     block.push('\n');
                 }
                 push_escaped_html(&mut block, row);
             }
-            push_html_pre(out, "", &block);
-            *formatted = true;
-            table.clear();
-        } else if let Some(single) = table.pop() {
+            push_html_pre(html_out, "", &block);
+            *did_format = true;
+            rows.clear();
+        } else if let Some(single) = rows.pop() {
             let (rendered, line_has_code) = render_inline_code_html(&single);
-            *formatted |= line_has_code;
-            push_line(out, &rendered);
+            *did_format |= line_has_code;
+            push_line(html_out, &rendered);
         }
     };
     for line in text.lines() {
-        let line = line.trim_end_matches('\r');
+        let trimmed_line = line.trim_end_matches('\r');
         if in_code {
-            if is_fence_close(line, fence_ticks) {
+            if is_fence_close(trimmed_line, fence_ticks) {
                 push_html_pre(&mut out, &lang, &code);
                 code.clear();
                 lang.clear();
@@ -191,23 +197,23 @@ pub(crate) fn render_telegram_html(text: &str) -> Option<String> {
                 if !code.is_empty() {
                     code.push('\n');
                 }
-                code.push_str(&escape_html(line));
+                code.push_str(&escape_html(trimmed_line));
             }
-        } else if let Some(ticks) = fence_open_ticks(line) {
+        } else if let Some(ticks) = fence_open_ticks(trimmed_line) {
             flush_table(&mut out, &mut table, &mut formatted);
             in_code = true;
             fence_ticks = ticks;
-            lang = fence_language(line, ticks);
-        } else if has_table && is_markdown_table_row(line) {
-            table.push(line.trim_end().to_owned());
+            lang = fence_language(trimmed_line, ticks);
+        } else if has_table && is_markdown_table_row(trimmed_line) {
+            table.push(trimmed_line.trim_end().to_owned());
         } else {
             flush_table(&mut out, &mut table, &mut formatted);
-            if let Some(heading) = markdown_heading_body(line) {
+            if let Some(heading) = markdown_heading_body(trimmed_line) {
                 let (rendered, _) = render_inline_code_html(heading);
                 push_line(&mut out, &format!("<b>{rendered}</b>"));
                 formatted = true;
             } else {
-                let (rendered, line_has_code) = render_inline_code_html(line);
+                let (rendered, line_has_code) = render_inline_code_html(trimmed_line);
                 formatted |= line_has_code;
                 push_line(&mut out, &rendered);
             }
@@ -272,7 +278,7 @@ fn render_inline_code_html(line: &str) -> (String, bool) {
                 out.push_str("</code>");
                 formatted = true;
             } else {
-                out.extend(std::iter::repeat_n('`', ticks * 2));
+                out.extend(repeat_n('`', ticks * 2));
             }
             rest = after_open.get(close + ticks..).unwrap_or("");
         } else {
@@ -316,7 +322,7 @@ fn is_markdown_table_row(line: &str) -> bool {
 
 fn has_markdown_table(text: &str) -> bool {
     text.lines()
-        .scan(0usize, |run, line| {
+        .scan(0_usize, |run, line| {
             *run = if is_markdown_table_row(line) {
                 *run + 1
             } else {
@@ -366,12 +372,9 @@ fn push_prose_with_links_html(out: &mut String, text: &str) -> bool {
         let after_mid = after_open.get(mid + 2..).unwrap_or("");
         if let Some(close) = after_mid.find(')') {
             let raw_url = after_mid.get(..close).unwrap_or("").trim();
-            let resolved = match crate::chat_urls::resolve_repo_target(raw_url) {
-                Some(rel) => std::borrow::Cow::Owned(format!(
-                    "{}/{rel}",
-                    crate::code_inspect::GITHUB_BLOB_BASE
-                )),
-                None => std::borrow::Cow::Borrowed(raw_url),
+            let resolved = match resolve_repo_target(raw_url) {
+                Some(rel) => Cow::Owned(format!("{}/{rel}", GITHUB_BLOB_BASE)),
+                None => Cow::Borrowed(raw_url),
             };
             if !label.is_empty()
                 && !label.contains('\n')

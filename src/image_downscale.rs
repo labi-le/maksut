@@ -1,5 +1,7 @@
 use crate::prelude::*;
 use crate::process::DownloadProcess;
+use tokio::fs::metadata;
+use tokio::task::spawn_blocking;
 
 /// The VLM gets a bounded copy, never the original: a 22 MiB wallpaper is
 /// downscaled for the description while the delivered file stays untouched.
@@ -22,7 +24,7 @@ pub(crate) async fn jpeg_preview(
         return None;
     }
     let parent = source.parent()?.to_owned();
-    let output = tokio::task::spawn_blocking(move || {
+    let output = spawn_blocking(move || {
         tempfile::Builder::new()
             .prefix("preview-")
             .suffix(".jpg")
@@ -70,11 +72,11 @@ pub(crate) async fn jpeg_preview(
         Ok(Ok(status)) if status.success() => {}
         _ => {
             process.stop();
-            let _ = process.wait().await;
+            drop(process.wait().await);
             return None;
         }
     }
-    let bytes = tokio::fs::metadata(output_path).await.ok()?.len();
+    let bytes = metadata(output_path).await.ok()?.len();
     if bytes == 0 || bytes > max_bytes {
         return None;
     }

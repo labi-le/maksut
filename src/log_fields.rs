@@ -1,4 +1,5 @@
 use crate::*;
+use std::io::Error;
 
 /// Two shapes only: `abc***xy` for a credential of 12+ characters, `***` below
 /// that. The width never follows the input, because the length of a key is
@@ -44,7 +45,7 @@ pub(crate) fn sanitize_text(text: &str) -> String {
                 '"' | '\'' | ',' | ':' | ';' | '{' | '}' | '[' | ']' | '(' | ')'
             )
         });
-        if !probe.is_empty() && crate::memory_guard::credential_like(probe) {
+        if !probe.is_empty() && memory_guard::credential_like(probe) {
             out.push_str(&mask_secret(probe));
         } else {
             out.push_str(word);
@@ -64,15 +65,15 @@ pub(crate) fn sanitize_json(value: &Value) -> Value {
         Value::Array(items) => Value::Array(items.iter().map(sanitize_json).collect()),
         Value::Object(map) => Value::Object(
             map.iter()
-                .map(|(key, value)| {
+                .map(|(key, entry_value)| {
                     let field = if sensitive_key(key) {
                         Value::String(
-                            value
+                            entry_value
                                 .as_str()
-                                .map_or_else(|| mask_secret(&value.to_string()), mask_secret),
+                                .map_or_else(|| mask_secret(&entry_value.to_string()), mask_secret),
                         )
                     } else {
-                        sanitize_json(value)
+                        sanitize_json(entry_value)
                     };
                     (key.clone(), field)
                 })
@@ -87,13 +88,13 @@ pub(crate) fn sanitize_json_text(value: &Value) -> String {
 }
 
 fn sensitive_key(key: &str) -> bool {
-    let key = key.to_ascii_lowercase();
+    let lowered = key.to_ascii_lowercase();
     matches!(
-        key.as_str(),
+        lowered.as_str(),
         "api_key" | "apikey" | "authorization" | "cookie" | "password" | "secret" | "token"
-    ) || key.ends_with("_key")
-        || key.ends_with("_token")
-        || key.ends_with("_secret")
+    ) || lowered.ends_with("_key")
+        || lowered.ends_with("_token")
+        || lowered.ends_with("_secret")
 }
 
 pub(crate) fn elapsed_ms(start: time::Instant) -> u64 {
@@ -149,7 +150,7 @@ pub(crate) fn finish_kind(reason: &str) -> &'static str {
 }
 
 pub(crate) fn search_finished(
-    provider: crate::search::SearchProvider,
+    provider: SearchProvider,
     recency: Option<&str>,
     hits: usize,
     elapsed: u64,
@@ -165,9 +166,9 @@ pub(crate) fn search_finished(
 }
 
 pub(crate) fn search_failed(
-    provider: crate::search::SearchProvider,
+    provider: SearchProvider,
     recency: Option<&str>,
-    error: &crate::search::SearchFailure,
+    error: &SearchFailure,
     elapsed: u64,
 ) {
     tracing::warn!(
@@ -205,7 +206,7 @@ pub(crate) fn delivery_batch(delivered: usize, failed: bool) {
     tracing::info!(delivered, failed, "batch result");
 }
 
-pub(crate) fn queue_write_failed(path: &Path, error: &std::io::Error) {
+pub(crate) fn queue_write_failed(path: &Path, error: &Error) {
     tracing::warn!(file = ?path.file_name(), kind = ?error.kind(), "queue write failed");
 }
 
@@ -233,7 +234,7 @@ pub(crate) fn tool_finished(
 /// Tool results are unstructured text, so this is a best-effort log label, not
 /// a control-flow decision: a failed tool still returns its own WARN line.
 pub(crate) fn tool_outcome(text: &str) -> &'static str {
-    let text = text.trim_start();
+    let trimmed = text.trim_start();
     const ERROR_PREFIXES: &[&str] = &[
         "ошибка",
         "не удалось",
@@ -257,7 +258,11 @@ pub(crate) fn tool_outcome(text: &str) -> &'static str {
         "read_url:",
         "chat_search:",
     ];
-    if text.is_empty() || ERROR_PREFIXES.iter().any(|prefix| text.starts_with(prefix)) {
+    if trimmed.is_empty()
+        || ERROR_PREFIXES
+            .iter()
+            .any(|prefix| trimmed.starts_with(prefix))
+    {
         "error"
     } else {
         "ok"

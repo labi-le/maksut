@@ -1,3 +1,8 @@
+use core::str::from_utf8;
+use std::io;
+
+use tokio::task::spawn_blocking;
+
 use crate::prelude::*;
 
 /// Which jar rows may be sent for one request. `subdomain_hosts` receives
@@ -29,29 +34,33 @@ pub(crate) fn page_cookies(
     page: &Url,
     scope: &CookieScope<'_>,
 ) -> Result<Option<String>, String> {
-    let Some(source) = source else {
+    let Some(jar_source) = source else {
         return Ok(None);
     };
-    let error = || "Не удалось подготовить cookies".to_string();
-    if fs::metadata(source).map_err(|_| error())?.len() > config().cookies.max_jar_bytes {
+    let error = || "Не удалось подготовить cookies".to_owned();
+    if fs::metadata(jar_source)
+        .map_err(|cause| format!("{}: {cause}", error()))?
+        .len()
+        > config().cookies.max_jar_bytes
+    {
         return Err(error());
     }
-    let file = fs::File::open(source).map_err(|_| error())?;
+    let file = fs::File::open(jar_source).map_err(|cause| format!("{}: {cause}", error()))?;
     let mut bytes = Vec::new();
     file.take(config().cookies.max_jar_bytes)
         .read_to_end(&mut bytes)
-        .map_err(|_| error())?;
-    let jar = std::str::from_utf8(&bytes).map_err(|_| error())?;
+        .map_err(|cause| format!("{}: {cause}", error()))?;
+    let jar = from_utf8(&bytes).map_err(|cause| format!("{}: {cause}", error()))?;
     let mut lines = jar.lines();
     if lines.next().map(|line| line.trim_end_matches('\r')) != Some("# Netscape HTTP Cookie File") {
         return Err(error());
     }
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .map_err(|_| error())?
+        .map_err(|cause| format!("{}: {cause}", error()))?
         .as_secs();
     let mut header = String::new();
-    let mut cookie_count = 0usize;
+    let mut cookie_count = 0_usize;
     let mut found = false;
     let mut auth_found = false;
     for line in lines {
@@ -80,18 +89,18 @@ pub(crate) fn page_cookies(
         else {
             return Err(error());
         };
-        let domain = domain.strip_prefix("#HttpOnly_").unwrap_or(domain);
+        let bare_domain = domain.strip_prefix("#HttpOnly_").unwrap_or(domain);
         let host_matches = if subdomains == "TRUE" {
-            let domain = domain.strip_prefix('.').unwrap_or(domain);
+            let host_domain = bare_domain.strip_prefix('.').unwrap_or(bare_domain);
             scope
                 .subdomain_hosts
                 .iter()
-                .any(|host| domain.eq_ignore_ascii_case(host))
+                .any(|host| host_domain.eq_ignore_ascii_case(host))
         } else {
             scope
                 .exact_hosts
                 .iter()
-                .any(|host| domain.eq_ignore_ascii_case(host))
+                .any(|host| bare_domain.eq_ignore_ascii_case(host))
         };
         if !host_matches {
             continue;
@@ -112,8 +121,8 @@ pub(crate) fn page_cookies(
         let valid_name =
             |byte: u8| byte.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&byte);
         if fields.next().is_some()
-            || domain.is_empty()
-            || !valid_field(domain)
+            || bare_domain.is_empty()
+            || !valid_field(bare_domain)
             || !valid_field(path)
             || !path.starts_with('/')
             || !valid_field(expiry)
@@ -132,7 +141,9 @@ pub(crate) fn page_cookies(
         }) {
             continue;
         }
-        let expires = expiry.parse::<u64>().map_err(|_| error())?;
+        let expires = expiry
+            .parse::<u64>()
+            .map_err(|cause| format!("{}: {cause}", error()))?;
         found = true;
         if secure == "TRUE" && page.scheme() != "https" || (expires != 0 && expires <= now) {
             continue;
@@ -179,18 +190,24 @@ pub(crate) fn validate_cookie_jar(source: &Path) -> Result<(), String> {
 }
 
 fn count_valid_cookie_rows(source: &Path) -> Result<usize, String> {
-    let error = || "Не удалось подготовить cookies".to_string();
-    let file = fs::File::open(source).map_err(|_| error())?;
+    let error = || "Не удалось подготовить cookies".to_owned();
+    let file = fs::File::open(source).map_err(|cause| format!("{}: {cause}", error()))?;
     let mut reader = BufReader::new(file);
     let mut line = String::new();
-    reader.read_line(&mut line).map_err(|_| error())?;
+    reader
+        .read_line(&mut line)
+        .map_err(|cause| format!("{}: {cause}", error()))?;
     if line.trim_end_matches(['\r', '\n']) != "# Netscape HTTP Cookie File" {
         return Err(error());
     }
-    let mut cookies = 0usize;
+    let mut cookies = 0_usize;
     loop {
         line.clear();
-        if reader.read_line(&mut line).map_err(|_| error())? == 0 {
+        if reader
+            .read_line(&mut line)
+            .map_err(|cause| format!("{}: {cause}", error()))?
+            == 0
+        {
             break;
         }
         let row = line.trim_end_matches(['\r', '\n']);
@@ -241,32 +258,33 @@ fn count_valid_cookie_rows(source: &Path) -> Result<usize, String> {
 async fn blocking_cookies<T: Send + 'static>(
     task: impl FnOnce() -> Result<T, String> + Send + 'static,
 ) -> Result<T, String> {
-    tokio::task::spawn_blocking(task)
+    spawn_blocking(task)
         .await
-        .unwrap_or_else(|_| Err("Не удалось подготовить cookies".to_string()))
+        .unwrap_or_else(|_| Err("Не удалось подготовить cookies".to_owned()))
 }
 
 pub(crate) async fn process_cookies_async(
     source: Option<&Path>,
     dir: &Path,
 ) -> Result<Option<(tempfile::TempDir, PathBuf)>, String> {
-    let source = source.map(Path::to_path_buf);
-    let dir = dir.to_path_buf();
-    blocking_cookies(move || process_cookies(source.as_deref(), &dir)).await
+    let source_path = source.map(Path::to_path_buf);
+    let work_dir = dir.to_path_buf();
+    blocking_cookies(move || process_cookies(source_path.as_deref(), &work_dir)).await
 }
 
 pub(crate) async fn validate_cookie_jar_async(source: &Path) -> Result<(), String> {
-    let source = source.to_path_buf();
-    blocking_cookies(move || validate_cookie_jar(&source)).await
+    let source_path = source.to_path_buf();
+    blocking_cookies(move || validate_cookie_jar(&source_path)).await
 }
 
 pub(crate) async fn tiktok_page_cookies_async(
     source: Option<&Path>,
     page: &Url,
 ) -> Result<Option<String>, String> {
-    let source = source.map(Path::to_path_buf);
-    let page = page.clone();
-    let result = blocking_cookies(move || tiktok_page_cookies(source.as_deref(), &page)).await;
+    let source_path = source.map(Path::to_path_buf);
+    let page_url = page.clone();
+    let result =
+        blocking_cookies(move || tiktok_page_cookies(source_path.as_deref(), &page_url)).await;
     if let Err(reason) = &result {
         tracing::warn!(reason = %reason, "cookies preparation failed");
     }
@@ -278,9 +296,10 @@ pub(crate) async fn page_cookies_async(
     page: &Url,
     scope: CookieScope<'static>,
 ) -> Result<Option<String>, String> {
-    let source = source.map(Path::to_path_buf);
-    let page = page.clone();
-    let result = blocking_cookies(move || page_cookies(source.as_deref(), &page, &scope)).await;
+    let source_path = source.map(Path::to_path_buf);
+    let page_url = page.clone();
+    let result =
+        blocking_cookies(move || page_cookies(source_path.as_deref(), &page_url, &scope)).await;
     if let Err(reason) = &result {
         tracing::warn!(reason = %reason, "cookies preparation failed");
     }
@@ -293,22 +312,22 @@ pub(crate) fn process_cookies(
     source: Option<&Path>,
     dir: &Path,
 ) -> Result<Option<(tempfile::TempDir, PathBuf)>, String> {
-    let Some(source) = source else {
+    let Some(jar_source) = source else {
         return Ok(None);
     };
-    validate_cookie_jar(source)?;
-    let error = || "Не удалось подготовить cookies".to_string();
-    let mut file = fs::File::open(source).map_err(|_| error())?;
+    validate_cookie_jar(jar_source)?;
+    let error = || "Не удалось подготовить cookies".to_owned();
+    let mut file = fs::File::open(jar_source).map_err(|cause| format!("{}: {cause}", error()))?;
     let temp = tempfile::Builder::new()
         .prefix("cookies-")
         .tempdir_in(dir)
-        .map_err(|_| error())?;
+        .map_err(|cause| format!("{}: {cause}", error()))?;
     let path = temp.path().join("cookies.txt");
     let mut copy = fs::OpenOptions::new()
         .write(true)
         .create_new(true)
         .open(&path)
-        .map_err(|_| error())?;
-    std::io::copy(&mut file, &mut copy).map_err(|_| error())?;
+        .map_err(|cause| format!("{}: {cause}", error()))?;
+    io::copy(&mut file, &mut copy).map_err(|cause| format!("{}: {cause}", error()))?;
     Ok(Some((temp, path)))
 }

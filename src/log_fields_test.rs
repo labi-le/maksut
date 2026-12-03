@@ -38,7 +38,7 @@ fn sanitize_json_masks_sensitive_fields_and_nested_strings() {
         "api_key": format!("sk-proj-{}", "1".repeat(16)),
         "access_token": "abcdefghijklmnopqrstuvwxyz",
         "client_secret": "shhhh",
-        "options": {"Authorization": format!("Bearer {}", "a".repeat(16)), "limit": 5}
+        "options": {"Authorization": format!("Bearer {}", "a".repeat(16)), "limit": 5_u32}
     });
     let out = sanitize_json(&args);
     assert_eq!(out["api_key"], "sk-***11", "{out}");
@@ -46,7 +46,7 @@ fn sanitize_json_masks_sensitive_fields_and_nested_strings() {
     assert_eq!(out["client_secret"], "***", "{out}");
     assert_eq!(out["options"]["Authorization"], "Bea***aa", "{out}");
     assert_eq!(out["query"], "обычный запрос", "{out}");
-    assert_eq!(out["options"]["limit"], 5, "{out}");
+    assert_eq!(out["options"]["limit"], 5_u32, "{out}");
 }
 
 #[test]

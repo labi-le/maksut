@@ -5,6 +5,7 @@
 //! words and one candidate row.
 
 use crate::*;
+use core::iter::repeat_n;
 
 pub(crate) struct SearchRequest {
     pub(crate) query: String,
@@ -18,7 +19,7 @@ pub(crate) struct SearchRequest {
 /// MSK; a malformed date is a caller error, never silently dropped.
 pub(crate) fn parse_search_request(args: &Value) -> Result<SearchRequest, String> {
     let raw = args.get("query").and_then(Value::as_str).unwrap_or("");
-    let query = crate::chat_text::truncate_text(raw.trim(), config().memory.embedding_max_chars);
+    let query = truncate_text(raw.trim(), config().memory.embedding_max_chars);
     if query.is_empty() {
         return Err("укажи query".into());
     }
@@ -29,8 +30,8 @@ pub(crate) fn parse_search_request(args: &Value) -> Result<SearchRequest, String
     };
     let since = parse_optional_date(args, "since")?;
     let until = parse_optional_date(args, "until")?;
-    if let (Some(since), Some(until)) = (since, until)
-        && since >= until
+    if let (Some(since_value), Some(until_value)) = (since, until)
+        && since_value >= until_value
     {
         return Err("since должен быть раньше until".into());
     }
@@ -38,7 +39,7 @@ pub(crate) fn parse_search_request(args: &Value) -> Result<SearchRequest, String
     let limit = args
         .get("limit")
         .and_then(Value::as_u64)
-        .map(|value| value as usize)
+        .map(|value| usize::try_from(value).unwrap_or(max))
         .unwrap_or(max)
         .clamp(1, max);
     Ok(SearchRequest {
@@ -91,9 +92,9 @@ fn is_leap(year: i64) -> bool {
 
 /// Days since 1970-01-01 for a proleptic Gregorian date.
 fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
-    let year = year - i64::from(month <= 2);
-    let era = year.div_euclid(400);
-    let yoe = year - era * 400;
+    let adjusted_year = year - i64::from(month <= 2);
+    let era = adjusted_year.div_euclid(400);
+    let yoe = adjusted_year - era * 400;
     let mp = if month > 2 { month - 3 } else { month + 9 };
     let doy = (153 * mp + 2) / 5 + day - 1;
     let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
@@ -103,8 +104,8 @@ fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
 pub(crate) fn lexical_score(query_words: &[(&str, &str)], text: &str, author: &str) -> f32 {
     let text_lower = text.to_lowercase();
     let author_lower = author.to_lowercase();
-    let mut score = 0.0f32;
-    let mut matched = 0usize;
+    let mut score = 0.0_f32;
+    let mut matched = 0_usize;
     for &(word, stem) in query_words {
         let exact_text = text_lower.contains(word);
         let stem_text = !exact_text && text_lower.contains(stem);
@@ -150,13 +151,11 @@ pub(crate) async fn lookup_media_meta(
     pool: &SqlitePool,
     chat_id: ChatId,
     hits: &[(f32, i64, i64, String, i64, String)],
-) -> std::collections::HashMap<i64, MediaMeta> {
+) -> HashMap<i64, MediaMeta> {
     if hits.is_empty() {
-        return std::collections::HashMap::new();
+        return HashMap::new();
     }
-    let placeholders = std::iter::repeat_n("?", hits.len())
-        .collect::<Vec<_>>()
-        .join(",");
+    let placeholders = repeat_n("?", hits.len()).collect::<Vec<_>>().join(",");
     let sql = format!(
         "SELECT m.id, c.message_id, c.kind, c.storage_key, COALESCE(b.description, '') \
          FROM chat_messages m \

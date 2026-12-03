@@ -74,20 +74,23 @@ fn zero_retry_attempts_are_rejected() {
 #[test]
 fn router_bounds_are_validated() {
     let mut cfg = Config::default();
-    cfg.router.jev_min_confidence = 1.5;
+    cfg.router.jev_min_confidence = 1.5_f64;
     let error = cfg.validate().unwrap_err();
     assert!(error.contains("router.jev_min_confidence"), "{error}");
 
-    let mut cfg = Config::default();
-    cfg.router.mode = RouterMode::Jev;
-    cfg.router.jev_url = "file:///tmp/systemone".into();
-    let error = cfg.validate().unwrap_err();
-    assert!(error.contains("router.jev_url"), "{error}");
+    let mut mode_cfg = Config::default();
+    mode_cfg.router.mode = RouterMode::Jev;
+    mode_cfg.router.jev_url = "file:///tmp/systemone".into();
+    let mode_error = mode_cfg.validate().unwrap_err();
+    assert!(mode_error.contains("router.jev_url"), "{mode_error}");
 
-    let mut cfg = Config::default();
-    cfg.router.jev_timeout_ms = 0;
-    let error = cfg.validate().unwrap_err();
-    assert!(error.contains("router.jev_timeout_ms"), "{error}");
+    let mut timeout_cfg = Config::default();
+    timeout_cfg.router.jev_timeout_ms = 0;
+    let timeout_error = timeout_cfg.validate().unwrap_err();
+    assert!(
+        timeout_error.contains("router.jev_timeout_ms"),
+        "{timeout_error}"
+    );
 }
 
 #[test]
@@ -142,11 +145,9 @@ fn html_bounds_cannot_be_disabled() {
 
 #[tokio::test]
 async fn explicit_missing_config_path_is_an_error() {
-    let error = Config::load_explicit(Some(std::path::Path::new(
-        "/nonexistent/maksut-config.toml",
-    )))
-    .await
-    .unwrap_err();
+    let error = Config::load_explicit(Some(Path::new("/nonexistent/maksut-config.toml")))
+        .await
+        .unwrap_err();
     assert!(error.contains("maksut-config.toml"), "{error}");
 }
 
@@ -258,10 +259,10 @@ fn subprocess_retry_plans_reject_http_statuses() {
     assert!(error.contains("retry.download.retry_statuses"), "{error}");
     cfg.retry.download.retry_statuses.clear();
     cfg.retry.download_fallback.retry_statuses = vec![429];
-    let error = cfg.validate().unwrap_err();
+    let fallback_error = cfg.validate().unwrap_err();
     assert!(
-        error.contains("retry.download_fallback.retry_statuses"),
-        "{error}"
+        fallback_error.contains("retry.download_fallback.retry_statuses"),
+        "{fallback_error}"
     );
 }
 

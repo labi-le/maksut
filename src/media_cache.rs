@@ -31,7 +31,7 @@ pub(crate) fn cache_key(bot_token: &str, url: &Url) -> String {
 // sha2 0.11 dropped `LowerHex` for the digest array; the key is persisted in
 // `media_cache`, so the encoding has to stay lowercase hex.
 pub(crate) fn hex_lower(bytes: &[u8]) -> String {
-    use std::fmt::Write as _;
+    use core::fmt::Write as _;
     let mut out = String::with_capacity(bytes.len() * 2);
     for byte in bytes {
         // Writing into a String is infallible; the result carries no signal.
@@ -92,7 +92,7 @@ pub(crate) async fn lookup_cache(
             THEN items_json ELSE NULL END
          FROM media_cache WHERE chat_id = ? AND cache_key = ?",
     )
-    .bind(max_items_json_bytes() as i64)
+    .bind(i64::try_from(max_items_json_bytes()).unwrap_or(i64::MAX))
     .bind(chat_id)
     .bind(key)
     .fetch_optional(&mut *transaction)
@@ -100,7 +100,7 @@ pub(crate) async fn lookup_cache(
     let items = match row {
         None => None,
         Some(json) => {
-            let items = json.and_then(|json| parse_items(&json));
+            let items = json.and_then(|items_json| parse_items(&items_json));
             if items.is_none() {
                 sqlx::query("DELETE FROM media_cache WHERE chat_id = ? AND cache_key = ?")
                     .bind(chat_id)
@@ -115,7 +115,7 @@ pub(crate) async fn lookup_cache(
     tracing::debug!(
         chat_id,
         hit = items.is_some(),
-        items = items.as_ref().map_or(0, |items| items.len()),
+        items = items.as_ref().map_or(0, |cached| cached.len()),
         "media cache lookup"
     );
     Ok(items)
@@ -211,17 +211,20 @@ fn serialize_items(items: &[CachedMedia]) -> Result<String, sqlx::Error> {
             MediaKind::Document => b"{\"kind\":\"document\",\"file_id\":".as_slice(),
         };
         json.extend_from_slice(kind);
-        serde_json::to_writer(&mut json, &item.file_id)
-            .map_err(|_| sqlx::Error::Protocol("Unable to encode cache publication".into()))?;
+        serde_json::to_writer(&mut json, &item.file_id).map_err(|error| {
+            sqlx::Error::Protocol(format!("Unable to encode cache publication: {error}"))
+        })?;
         json.extend_from_slice(b",\"description\":");
         let description = item.description.as_deref().map(description_prefix);
-        serde_json::to_writer(&mut json, &description)
-            .map_err(|_| sqlx::Error::Protocol("Unable to encode cache publication".into()))?;
+        serde_json::to_writer(&mut json, &description).map_err(|error| {
+            sqlx::Error::Protocol(format!("Unable to encode cache publication: {error}"))
+        })?;
         json.push(b'}');
     }
     json.push(b']');
-    String::from_utf8(json)
-        .map_err(|_| sqlx::Error::Protocol("Unable to encode cache publication".into()))
+    String::from_utf8(json).map_err(|error| {
+        sqlx::Error::Protocol(format!("Unable to encode cache publication: {error}"))
+    })
 }
 
 fn parse_items(json: &str) -> Option<Vec<CachedMedia>> {

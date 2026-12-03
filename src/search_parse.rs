@@ -1,6 +1,7 @@
 use crate::prelude::*;
+use crate::read_url::html_is_too_complex;
 use crate::search::SearchHit;
-use serde_json::Value;
+use url::form_urlencoded;
 
 pub(crate) fn parse_mcp_jsonrpc_result(bytes: &[u8]) -> Option<Value> {
     let text = String::from_utf8_lossy(bytes);
@@ -11,11 +12,11 @@ pub(crate) fn parse_mcp_jsonrpc_result(bytes: &[u8]) -> Option<Value> {
             let Some(data) = line.strip_prefix("data:") else {
                 continue;
             };
-            let data = data.trim();
-            if data.is_empty() || data == "[DONE]" {
+            let trimmed_data = data.trim();
+            if trimmed_data.is_empty() || trimmed_data == "[DONE]" {
                 continue;
             }
-            if let Ok(value) = serde_json::from_str::<Value>(data)
+            if let Ok(value) = serde_json::from_str::<Value>(trimmed_data)
                 && let Some(result) = extract_rpc_result(&value)
             {
                 return Some(result);
@@ -119,7 +120,7 @@ pub(crate) fn parse_exa_mcp_hits(result: &Value, limit: usize) -> Vec<SearchHit>
 
 fn parse_json_hits(items: &[Value], limit: usize) -> Vec<SearchHit> {
     let mut hits = Vec::new();
-    let mut skipped = 0usize;
+    let mut skipped = 0_usize;
     for item in items.iter().take(limit) {
         let Some(url) = item
             .get("url")
@@ -172,11 +173,11 @@ fn parse_exa_text_blocks(raw: &str, limit: usize) -> Vec<SearchHit> {
         if hits.len() >= limit {
             break;
         }
-        let section = section.trim();
-        if section.is_empty() {
+        let trimmed_section = section.trim();
+        if trimmed_section.is_empty() {
             continue;
         }
-        let mut lines = section.lines();
+        let mut lines = trimmed_section.lines();
         let title = lines.next().unwrap_or("").trim().to_owned();
         let mut url = String::new();
         let mut text = String::new();
@@ -208,7 +209,7 @@ fn parse_exa_text_blocks(raw: &str, limit: usize) -> Vec<SearchHit> {
 
 pub(crate) fn extract_search_results(html: &str, limit: usize) -> Vec<(String, String, String)> {
     let mut results = Vec::new();
-    let mut skipped = 0usize;
+    let mut skipped = 0_usize;
     let mut cursor = 0;
     while results.len() < limit {
         let Some(relative) = html
@@ -318,12 +319,12 @@ fn extract_dom_results(
     snippet_sel: &str,
     self_domain: &str,
 ) -> Vec<SearchHit> {
-    if crate::read_url::html_is_too_complex(html) {
+    if html_is_too_complex(html) {
         return Vec::new();
     }
     let document = dom_query::Document::from(html);
     let mut hits = Vec::new();
-    let mut skipped = 0usize;
+    let mut skipped = 0_usize;
     for item in document.select(item_sel).iter() {
         if hits.len() >= limit {
             break;
@@ -368,7 +369,7 @@ fn decode_link(raw: &str) -> String {
     let href = raw.replace("&amp;", "&");
     if let Some((_, query)) = href.split_once("uddg=") {
         let encoded = query.split('&').next().unwrap_or(query);
-        let decoded: String = url::form_urlencoded::parse(format!("u={encoded}").as_bytes())
+        let decoded: String = form_urlencoded::parse(format!("u={encoded}").as_bytes())
             .map(|(_, value)| value.into_owned())
             .collect();
         if decoded.starts_with("http://") || decoded.starts_with("https://") {
@@ -391,8 +392,8 @@ pub(crate) fn clean_text(raw: &str) -> String {
             _ => {}
         }
     }
-    let text = decode_entities(&text);
-    text.split_whitespace().collect::<Vec<_>>().join(" ")
+    let cleaned = decode_entities(&text);
+    cleaned.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 fn decode_entities(text: &str) -> String {

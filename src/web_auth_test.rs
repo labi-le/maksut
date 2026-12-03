@@ -7,7 +7,9 @@ const OWNER: UserId = UserId(7);
 fn now() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .map_or(0, |elapsed| elapsed.as_secs() as i64)
+        .map_or(0, |elapsed| {
+            i64::try_from(elapsed.as_secs()).unwrap_or(i64::MAX)
+        })
 }
 
 fn hex(bytes: &[u8]) -> String {
@@ -20,20 +22,20 @@ fn verify_owner(data: &str) -> Result<u64, AuthError> {
 
 #[test]
 fn hmac_matches_rfc4231_vectors() {
-    let case1 = crate::web_auth::hmac_sha256(&[0x0b; 20], b"Hi There");
+    let case1 = web_auth::hmac_sha256(&[0x0b; 20], b"Hi There");
     assert_eq!(
         hex(&case1),
         "b0344c61d8db38535ca8afceaf0bf12b881dc200c9833da726e9376c2e32cff7"
     );
 
-    let case2 = crate::web_auth::hmac_sha256(b"Jefe", b"what do ya want for nothing?");
+    let case2 = web_auth::hmac_sha256(b"Jefe", b"what do ya want for nothing?");
     assert_eq!(
         hex(&case2),
         "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843"
     );
 
     // Key longer than the 64-byte block: the key must be hashed first.
-    let case6 = crate::web_auth::hmac_sha256(
+    let case6 = web_auth::hmac_sha256(
         &[0xaa; 131],
         b"Test Using Larger Than Block-Size Key - Hash Key First",
     );
@@ -45,13 +47,13 @@ fn hmac_matches_rfc4231_vectors() {
 
 #[test]
 fn accepts_a_fresh_payload_for_the_owner() {
-    let data = crate::test_support::signed_init_data(TOKEN, OWNER.0, now());
+    let data = test_support::signed_init_data(TOKEN, OWNER.0, now());
     assert_eq!(verify_owner(&data), Ok(OWNER.0));
 }
 
 #[test]
 fn accepts_uppercase_hash() {
-    let data = crate::test_support::signed_init_data(TOKEN, OWNER.0, now());
+    let data = test_support::signed_init_data(TOKEN, OWNER.0, now());
     let (prefix, hash) = data.rsplit_once("hash=").unwrap();
     let upper = format!("{prefix}hash={}", hash.to_uppercase());
     assert_eq!(verify_owner(&upper), Ok(OWNER.0));
@@ -59,7 +61,7 @@ fn accepts_uppercase_hash() {
 
 #[test]
 fn rejects_another_bot_token() {
-    let data = crate::test_support::signed_init_data(TOKEN, OWNER.0, now());
+    let data = test_support::signed_init_data(TOKEN, OWNER.0, now());
     assert_eq!(
         verify(&data, "999:other", OWNER, 86_400),
         Err(AuthError::BadSignature)
@@ -68,22 +70,22 @@ fn rejects_another_bot_token() {
 
 #[test]
 fn rejects_a_tampered_user() {
-    let data = crate::test_support::signed_init_data_with(TOKEN, OWNER.0, 8, now());
+    let data = test_support::signed_init_data_with(TOKEN, OWNER.0, 8, now());
     assert_eq!(verify_owner(&data), Err(AuthError::BadSignature));
 }
 
 #[test]
 fn rejects_another_user_with_a_valid_signature() {
-    let data = crate::test_support::signed_init_data(TOKEN, 8, now());
+    let data = test_support::signed_init_data(TOKEN, 8, now());
     assert_eq!(verify_owner(&data), Err(AuthError::NotOwner { user_id: 8 }));
 }
 
 #[test]
 fn rejects_stale_and_future_payloads() {
-    let stale = crate::test_support::signed_init_data(TOKEN, OWNER.0, now() - 2 * 86_400);
+    let stale = test_support::signed_init_data(TOKEN, OWNER.0, now() - 2 * 86_400);
     assert_eq!(verify_owner(&stale), Err(AuthError::Expired));
 
-    let future = crate::test_support::signed_init_data(TOKEN, OWNER.0, now() + 3_600);
+    let future = test_support::signed_init_data(TOKEN, OWNER.0, now() + 3_600);
     assert_eq!(verify_owner(&future), Err(AuthError::Expired));
 }
 
@@ -114,8 +116,8 @@ fn rejects_missing_or_broken_fields() {
     // A correctly signed payload without `user` must fail as malformed, not
     // reach the owner comparison.
     let signed_without_user = format!("auth_date={stamp}");
-    let secret = crate::web_auth::hmac_sha256(b"WebAppData", TOKEN.as_bytes());
-    let digest = crate::web_auth::hmac_sha256(&secret, signed_without_user.as_bytes());
+    let secret = web_auth::hmac_sha256(b"WebAppData", TOKEN.as_bytes());
+    let digest = web_auth::hmac_sha256(&secret, signed_without_user.as_bytes());
     let no_user = format!("{signed_without_user}&hash={}", hex(&digest));
     assert_eq!(verify_owner(&no_user), Err(AuthError::Malformed));
 }

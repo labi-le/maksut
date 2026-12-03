@@ -6,7 +6,10 @@
 //! still reject these requests (ADR 019).
 
 use crate::prelude::*;
-use reqwest::header::{HeaderName, HeaderValue};
+use reqwest::header::{
+    ACCEPT as REQWEST_ACCEPT, ACCEPT_LANGUAGE as REQWEST_ACCEPT_LANGUAGE, HeaderName, HeaderValue,
+    USER_AGENT as REQWEST_USER_AGENT,
+};
 
 pub(crate) const USER_AGENT: HeaderValue = HeaderValue::from_static(
     "Mozilla/5.0 (X11; Linux x86_64; rv:147.0) Gecko/20100101 Firefox/147.0",
@@ -45,18 +48,18 @@ pub(crate) fn navigation_headers(
     accept: HeaderValue,
     site: Option<HeaderValue>,
 ) -> reqwest::RequestBuilder {
-    let request = request
-        .header(reqwest::header::USER_AGENT, USER_AGENT)
-        .header(reqwest::header::ACCEPT, accept)
-        .header(reqwest::header::ACCEPT_LANGUAGE, ACCEPT_LANGUAGE)
+    let with_common_headers = request
+        .header(REQWEST_USER_AGENT, USER_AGENT)
+        .header(REQWEST_ACCEPT, accept)
+        .header(REQWEST_ACCEPT_LANGUAGE, ACCEPT_LANGUAGE)
         .header(UPGRADE_INSECURE_REQUESTS, ENABLED);
-    let Some(site) = site else {
-        return request;
+    let Some(fetch_site) = site else {
+        return with_common_headers;
     };
-    request
+    with_common_headers
         .header(SEC_FETCH_DEST, DOCUMENT)
         .header(SEC_FETCH_MODE, NAVIGATE)
-        .header(SEC_FETCH_SITE, site)
+        .header(SEC_FETCH_SITE, fetch_site)
         .header(SEC_FETCH_USER, USER_ACTIVATED)
 }
 
@@ -65,17 +68,18 @@ pub(crate) fn navigation_headers(
 /// Same-host comparison is conservative: a sibling subdomain is reported as
 /// `cross-site` because only a public-suffix list could call it `same-site`.
 pub(crate) fn referer_site(url: &Url, referer: &str) -> HeaderValue {
-    let Ok(referer) = Url::parse(referer) else {
+    let Ok(parsed_referer) = Url::parse(referer) else {
         return CROSS_SITE;
     };
-    let same_scheme = referer.scheme() == url.scheme();
-    let same_host = referer
+    let same_scheme = parsed_referer.scheme() == url.scheme();
+    let same_host = parsed_referer
         .host_str()
         .zip(url.host_str())
         .is_some_and(|(from, target)| from.eq_ignore_ascii_case(target));
-    // `Origin` equality without `Url::origin()`, which allocates scheme and
-    // host strings on both sides. Only http/https targets reach this helper.
-    if same_scheme && same_host && referer.port_or_known_default() == url.port_or_known_default() {
+    if same_scheme
+        && same_host
+        && parsed_referer.port_or_known_default() == url.port_or_known_default()
+    {
         return SAME_ORIGIN_SITE;
     }
     if same_scheme && same_host {

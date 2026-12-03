@@ -13,6 +13,8 @@ use axum::routing::get;
 use teloxide::types::{
     InlineKeyboardButton, InlineKeyboardButtonKind, InlineKeyboardMarkup, WebAppInfo,
 };
+use tokio::net::TcpListener;
+use tokio::sync::Mutex;
 
 /// Every endpoint answers from SQLite, one small file, or a memory write whose
 /// Qdrant mirror is bounded (`self_memory::SELF_INDEX_BUDGET`), so ten seconds
@@ -25,20 +27,20 @@ pub(crate) struct WebState {
     pub(crate) bot_token: Arc<str>,
     /// Serializes `config.toml` rewrites so two tabs cannot interleave a
     /// backup and a rename.
-    pub(crate) config_lock: Arc<tokio::sync::Mutex<()>>,
+    pub(crate) config_lock: Arc<Mutex<()>>,
 }
 
 pub(crate) fn router(state: WebState) -> Router {
     let limit = config().web.max_body_bytes;
     Router::new()
-        .route("/", get(crate::web_static::index))
-        .route("/app.js", get(crate::web_static::app_js))
-        .route("/style.css", get(crate::web_static::style_css))
+        .route("/", get(web_static::index))
+        .route("/app.js", get(web_static::app_js))
+        .route("/style.css", get(web_static::style_css))
         .route(
             "/favicon.ico",
-            get(|| async { StatusCode::NO_CONTENT.into_response() }),
+            get(async || StatusCode::NO_CONTENT.into_response()),
         )
-        .nest("/api", crate::web_api::router(state.clone()))
+        .nest("/api", web_api::router(state.clone()))
         .layer(middleware::from_fn(request_timeout))
         .layer(DefaultBodyLimit::max(limit))
         .with_state(state)
@@ -71,11 +73,11 @@ pub(crate) fn start(settings: Arc<Settings>, bot_token: String) {
     let state = WebState {
         settings,
         bot_token: Arc::from(bot_token),
-        config_lock: Arc::new(tokio::sync::Mutex::new(())),
+        config_lock: Arc::new(Mutex::new(())),
     };
     let app = router(state);
     tokio::spawn(async move {
-        let listener = match tokio::net::TcpListener::bind(address).await {
+        let listener = match TcpListener::bind(address).await {
             Ok(listener) => listener,
             Err(_) => {
                 tracing::error!(stage = "web-bind", address = %address, "unable to bind mini app listener");
@@ -147,13 +149,13 @@ pub(crate) async fn handle_settings_command(bot: &Bot, message: &Message, cfg: &
                 tracing::warn!(stage = "web-button", "unable to send web app button");
             }
         }
-        SettingsReply::Text(text) => send_text(bot, message, text).await,
+        SettingsReply::Text(notice) => send_text(bot, message, notice).await,
     }
     true
 }
 
 async fn send_text(bot: &Bot, message: &Message, text: &str) {
-    if !crate::rich_message::send_quiet_message(bot, message.chat.id, text).await {
+    if !rich_message::send_quiet_message(bot, message.chat.id, text).await {
         tracing::warn!(stage = "web-button", "unable to send mini app notice");
     }
 }

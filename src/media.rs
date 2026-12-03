@@ -1,4 +1,6 @@
 use crate::*;
+use std::io::{self, ErrorKind};
+use tokio::task::spawn_blocking;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum MediaKind {
@@ -55,11 +57,7 @@ pub(crate) struct Selection {
     pub(crate) limit_skipped: usize,
 }
 
-pub(crate) fn select_media(
-    dir: &Path,
-    manifest: &Path,
-    max_bytes: u64,
-) -> std::io::Result<Selection> {
+pub(crate) fn select_media(dir: &Path, manifest: &Path, max_bytes: u64) -> io::Result<Selection> {
     let mut selected = Selection {
         files: Vec::new(),
         skipped: 0,
@@ -68,13 +66,13 @@ pub(crate) fn select_media(
     };
     let confirmed = match fs::File::open(manifest) {
         Ok(file) => file,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(selected),
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(selected),
         Err(error) => return Err(error),
     };
     let mut canonical_dir = None;
     for line in BufReader::new(confirmed).lines() {
-        let line = line?;
-        let path = PathBuf::from(line.trim_end_matches('\r'));
+        let line_text = line?;
+        let path = PathBuf::from(line_text.trim_end_matches('\r'));
         // yt-dlp's output template places finished files directly in this work directory.
         if path.parent() != Some(dir)
             || path
@@ -88,7 +86,7 @@ pub(crate) fn select_media(
         let kind = media_kind(&path);
         let metadata = match fs::symlink_metadata(&path) {
             Ok(metadata) => metadata,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) if error.kind() == ErrorKind::NotFound => continue,
             Err(error) => return Err(error),
         };
         if metadata.file_type().is_symlink() || !metadata.file_type().is_file() {
@@ -100,7 +98,7 @@ pub(crate) fn select_media(
         if fs::canonicalize(&path)?.parent() != canonical_dir.as_deref() {
             continue;
         }
-        let Some(kind) = kind else {
+        let Some(file_kind) = kind else {
             selected.skipped += 1;
             continue;
         };
@@ -118,16 +116,19 @@ pub(crate) fn select_media(
             selected.limit_skipped += 1;
             continue;
         }
-        selected.files.push(MediaFile { path, kind });
+        selected.files.push(MediaFile {
+            path,
+            kind: file_kind,
+        });
     }
     Ok(selected)
 }
 
-pub(crate) fn disk_usage(dir: &Path) -> std::io::Result<u64> {
-    let mut size = 0u64;
+pub(crate) fn disk_usage(dir: &Path) -> io::Result<u64> {
+    let mut size = 0_u64;
     for entry in fs::read_dir(dir)? {
-        let entry = entry?;
-        let metadata = fs::symlink_metadata(entry.path())?;
+        let dir_entry = entry?;
+        let metadata = fs::symlink_metadata(dir_entry.path())?;
         if metadata.file_type().is_file() {
             size = size.saturating_add(metadata.len());
         }
@@ -136,24 +137,24 @@ pub(crate) fn disk_usage(dir: &Path) -> std::io::Result<u64> {
 }
 
 async fn spawn_blocking_scan<T: Send + 'static>(
-    task: impl FnOnce() -> std::io::Result<T> + Send + 'static,
-) -> std::io::Result<T> {
-    tokio::task::spawn_blocking(task)
+    task: impl FnOnce() -> io::Result<T> + Send + 'static,
+) -> io::Result<T> {
+    spawn_blocking(task)
         .await
-        .unwrap_or_else(|_| Err(std::io::Error::other("media scan task failed")))
+        .unwrap_or_else(|_| Err(io::Error::other("media scan task failed")))
 }
 
 pub(crate) async fn select_media_async(
     dir: &Path,
     manifest: &Path,
     max_bytes: u64,
-) -> std::io::Result<Selection> {
-    let dir = dir.to_path_buf();
-    let manifest = manifest.to_path_buf();
-    spawn_blocking_scan(move || select_media(&dir, &manifest, max_bytes)).await
+) -> io::Result<Selection> {
+    let dir_path = dir.to_path_buf();
+    let manifest_path = manifest.to_path_buf();
+    spawn_blocking_scan(move || select_media(&dir_path, &manifest_path, max_bytes)).await
 }
 
-pub(crate) async fn disk_usage_async(dir: &Path) -> std::io::Result<u64> {
-    let dir = dir.to_path_buf();
-    spawn_blocking_scan(move || disk_usage(&dir)).await
+pub(crate) async fn disk_usage_async(dir: &Path) -> io::Result<u64> {
+    let dir_path = dir.to_path_buf();
+    spawn_blocking_scan(move || disk_usage(&dir_path)).await
 }

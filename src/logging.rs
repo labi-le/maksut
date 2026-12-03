@@ -1,7 +1,9 @@
 use crate::*;
 use std::collections::VecDeque;
+use std::io;
 use std::sync::{Mutex, MutexGuard};
 use tracing::Metadata;
+use tracing::dispatcher::has_been_set;
 use tracing_subscriber::filter::LevelFilter;
 use tracing_subscriber::fmt::MakeWriter;
 
@@ -148,7 +150,7 @@ fn ring() -> MutexGuard<'static, Option<LogRing>> {
 /// the bounded in-process ring that `read_logs` serves, so the container needs
 /// no docker socket to read its own output.
 pub(crate) fn init() -> Result<(), String> {
-    if tracing::dispatcher::has_been_set() {
+    if has_been_set() {
         return Ok(());
     }
     let level = match config().log.level.as_str() {
@@ -174,7 +176,7 @@ pub(crate) fn init() -> Result<(), String> {
         .with_ansi(false)
         .with_writer(LogTee)
         .try_init()
-        .map_err(|_| "logging subscriber was already installed".to_string())?;
+        .map_err(|error| format!("logging subscriber was already installed: {error}"))?;
     tracing::info!(level = %config().log.level, "logging installed");
     Ok(())
 }
@@ -212,15 +214,15 @@ impl<'a> MakeWriter<'a> for LogTee {
     }
 }
 
-impl std::io::Write for TeeWriter {
-    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        std::io::stderr().write_all(buf)?;
+impl Write for TeeWriter {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        io::stderr().write_all(buf)?;
         self.buffer.push_str(&String::from_utf8_lossy(buf));
         Ok(buf.len())
     }
 
-    fn flush(&mut self) -> std::io::Result<()> {
-        std::io::stderr().flush()
+    fn flush(&mut self) -> io::Result<()> {
+        io::stderr().flush()
     }
 }
 
@@ -252,15 +254,15 @@ pub(crate) fn read_logs(query: &LogQuery<'_>) -> String {
     if lines.is_empty() {
         return "по фильтру в буфере логов ничего нет".to_owned();
     }
-    render_lines(&lines, &crate::log_redact::secret_values())
+    render_lines(&lines, &log_redact::secret_values())
 }
 
 pub(crate) fn render_lines(lines: &[LogLine], secrets: &[String]) -> String {
     let budget = ANSWER_MAX_CHARS.saturating_sub(ANSWER_HEADER.chars().count() + 1);
     let mut selected: Vec<String> = Vec::new();
-    let mut used = 0usize;
+    let mut used = 0_usize;
     for line in lines.iter().rev() {
-        let sanitized = crate::log_redact::sanitize_line(line.text(), secrets);
+        let sanitized = log_redact::sanitize_line(line.text(), secrets);
         let cost = sanitized.chars().count() + 1;
         if !selected.is_empty() && used + cost > budget {
             break;

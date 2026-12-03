@@ -1,4 +1,7 @@
 use crate::*;
+use core::mem::take;
+use std::io::{Error, ErrorKind};
+use tokio::fs;
 
 pub(crate) struct DownloadResult {
     pub(crate) selection: Selection,
@@ -17,24 +20,24 @@ pub(crate) async fn tiktok_metadata_with_refresh(
     dir: &Path,
     deadline: time::Instant,
 ) -> Result<ImageMetadata, DownloadFailure> {
-    let first = extract_tiktok_images(url, cfg, deadline).await;
-    let first = match first {
+    let attempt = extract_tiktok_images(url, cfg, deadline).await;
+    let first = match attempt {
         Ok(metadata) => return Ok(metadata),
         Err(failure) => failure,
     };
     let mut events = Vec::new();
     if !refresh_after_auth_failure(cfg, "tiktok", dir, deadline, &mut events, &first).await {
-        let mut first = first;
-        first.events = events;
-        return Err(first);
+        let mut early_failure = first;
+        early_failure.events = events;
+        return Err(early_failure);
     }
     if time::Instant::now() >= deadline {
-        let mut first = first;
-        let mut merged = first.events;
+        let mut timed_out = first;
+        let mut merged = timed_out.events;
         merged.extend(events);
         trace_event(&mut merged, FailureDiagnostic::new("retry", "Timed out"));
-        first.events = merged;
-        return Err(first);
+        timed_out.events = merged;
+        return Err(timed_out);
     }
     match extract_tiktok_images(url, cfg, deadline).await {
         Ok(metadata) => Ok(metadata),
@@ -57,7 +60,7 @@ pub(crate) async fn images_metadata_with_refresh(
     dir: &Path,
     deadline: time::Instant,
 ) -> Result<ImageMetadata, DownloadFailure> {
-    let first = extract_images(
+    let attempt = extract_images(
         url,
         cfg,
         source,
@@ -65,23 +68,23 @@ pub(crate) async fn images_metadata_with_refresh(
         deadline.saturating_duration_since(time::Instant::now()),
     )
     .await;
-    let first = match first {
+    let first = match attempt {
         Ok(metadata) => return Ok(metadata),
         Err(failure) => failure,
     };
     let mut events = Vec::new();
     if !refresh_after_auth_failure(cfg, source, dir, deadline, &mut events, &first).await {
-        let mut first = first;
-        first.events = events;
-        return Err(first);
+        let mut early_failure = first;
+        early_failure.events = events;
+        return Err(early_failure);
     }
     if time::Instant::now() >= deadline {
-        let mut first = first;
-        let mut merged = first.events;
+        let mut timed_out = first;
+        let mut merged = timed_out.events;
         merged.extend(events);
         trace_event(&mut merged, FailureDiagnostic::new("retry", "Timed out"));
-        first.events = merged;
-        return Err(first);
+        timed_out.events = merged;
+        return Err(timed_out);
     }
     match extract_images(
         url,
@@ -115,7 +118,7 @@ pub(crate) async fn download_with_timeout(
     let started = time::Instant::now();
     tracing::info!(
         host = url.host_str(),
-        timeout_ms = duration.as_millis() as u64,
+        timeout_ms = u64::try_from(duration.as_millis()).unwrap_or(u64::MAX),
         "download started"
     );
     let deadline = time::Instant::now() + duration;
@@ -165,25 +168,26 @@ pub(crate) async fn download_with_timeout(
     } else {
         None
     };
-    let url = resolved.as_ref().unwrap_or(url);
-    let source = image_source(url);
+    let target_url = resolved.as_ref().unwrap_or(url);
+    let source = image_source(target_url);
     let mut twitter_failed = false;
     let mut twitter_events = Vec::new();
     let mut photo_diagnostic = None;
     // The helper may time out; start yt-dlp at the same time so finished videos
     // are still available when photo extraction fails.
-    let (metadata, video_result) = if source == Some("twitter") && twitter_status_id(url).is_some()
+    let (metadata, video_result) = if source == Some("twitter")
+        && twitter_status_id(target_url).is_some()
     {
         let remaining = deadline.saturating_duration_since(time::Instant::now());
         let (photos, video) = tokio::join!(
-            extract_twitter_images(url, cfg, dir, remaining),
-            download_videos(url, cfg, dir, remaining)
+            extract_twitter_images(target_url, cfg, dir, remaining),
+            download_videos(target_url, cfg, dir, remaining)
         );
         let video_has_files = video
             .as_ref()
             .is_ok_and(|result| !result.selection.files.is_empty());
-        let photos = match photos {
-            Ok(photos) => Some(photos),
+        let photo_metadata = match photos {
+            Ok(media) => Some(media),
             Err(error) => {
                 twitter_failed = true;
                 let detail = if error.auth {
@@ -201,24 +205,28 @@ pub(crate) async fn download_with_timeout(
                     && time::Instant::now() < deadline
                     && (retryable_output(dir, cfg.max_media_bytes).await || video_has_files)
                 {
-                    let mut refresh_events = Vec::new();
+                    let mut twitter_refresh_events = Vec::new();
                     tracing::warn!(
-                        host = url.host_str(),
+                        host = target_url.host_str(),
                         source = "twitter",
                         "refreshing cookies after auth failure"
                     );
-                    if request_cookie_refresh(cfg, "twitter", deadline, &mut refresh_events).await {
+                    if request_cookie_refresh(cfg, "twitter", deadline, &mut twitter_refresh_events)
+                        .await
+                    {
                         if time::Instant::now() >= deadline {
-                            twitter_events.append(&mut refresh_events);
+                            twitter_events.append(&mut twitter_refresh_events);
                             trace_event(
                                 &mut twitter_events,
                                 FailureDiagnostic::new("retry", "Timed out"),
                             );
                             None
                         } else {
-                            let remaining =
+                            let retry_remaining =
                                 deadline.saturating_duration_since(time::Instant::now());
-                            match extract_twitter_images(url, cfg, dir, remaining).await {
+                            match extract_twitter_images(target_url, cfg, dir, retry_remaining)
+                                .await
+                            {
                                 Ok(recovered) => {
                                     twitter_failed = false;
                                     photo_diagnostic = None;
@@ -226,22 +234,22 @@ pub(crate) async fn download_with_timeout(
                                     Some(recovered)
                                 }
                                 Err(retry_error) => {
-                                    twitter_events.append(&mut refresh_events);
-                                    let detail = if retry_error.auth {
+                                    twitter_events.append(&mut twitter_refresh_events);
+                                    let retry_detail = if retry_error.auth {
                                         "Authentication required"
                                     } else {
                                         "Photo metadata failed"
                                     };
                                     trace_event(
                                         &mut twitter_events,
-                                        FailureDiagnostic::new("metadata", detail),
+                                        FailureDiagnostic::new("metadata", retry_detail),
                                     );
                                     None
                                 }
                             }
                         }
                     } else {
-                        twitter_events.append(&mut refresh_events);
+                        twitter_events.append(&mut twitter_refresh_events);
                         None
                     }
                 } else {
@@ -249,15 +257,15 @@ pub(crate) async fn download_with_timeout(
                 }
             }
         };
-        (photos, Some(video))
+        (photo_metadata, Some(video))
     } else if source == Some("tiktok") {
         (
-            Some(tiktok_metadata_with_refresh(url, cfg, dir, deadline).await?),
+            Some(tiktok_metadata_with_refresh(target_url, cfg, dir, deadline).await?),
             None,
         )
-    } else if let Some(source @ ("pinterest" | "instagram")) = source {
+    } else if let Some(cdn_source @ ("pinterest" | "instagram")) = source {
         (
-            Some(images_metadata_with_refresh(url, cfg, source, dir, deadline).await?),
+            Some(images_metadata_with_refresh(target_url, cfg, cdn_source, dir, deadline).await?),
             None,
         )
     } else {
@@ -268,7 +276,7 @@ pub(crate) async fn download_with_timeout(
             Some(video) => video,
             None => {
                 download_videos(
-                    url,
+                    target_url,
                     cfg,
                     dir,
                     deadline.saturating_duration_since(time::Instant::now()),
@@ -302,7 +310,7 @@ pub(crate) async fn download_with_timeout(
             }
             Err(mut error) => {
                 if twitter_failed {
-                    error.events.extend(std::mem::take(&mut twitter_events));
+                    error.events.extend(take(&mut twitter_events));
                 }
                 return Err(error);
             }
@@ -324,18 +332,18 @@ pub(crate) async fn download_with_timeout(
             events: Vec::new(),
         }
     };
-    if let Some(metadata) = metadata {
-        result.description = metadata.description;
-        result.selection.skipped += metadata.skipped;
-        result.selection.limit_skipped += metadata.limit_skipped;
+    if let Some(media_metadata) = metadata {
+        result.description = media_metadata.description;
+        result.selection.skipped += media_metadata.skipped;
+        result.selection.limit_skipped += media_metadata.limit_skipped;
         let max_images = if source == Some("tiktok") {
             config().media.max_tiktok_photos
         } else {
             config().media.max_files
         };
         if let Err(failures) = add_images(
-            &metadata.images,
-            &metadata.alternates,
+            &media_metadata.images,
+            &media_metadata.alternates,
             cfg,
             dir,
             max_images,
@@ -390,7 +398,7 @@ pub(crate) async fn download_with_timeout(
         }
     }
     tracing::info!(
-        host = url.host_str(),
+        host = target_url.host_str(),
         files = result.selection.files.len(),
         skipped = result.selection.skipped,
         elapsed_ms = elapsed_ms(started),
@@ -402,25 +410,24 @@ pub(crate) async fn download_with_timeout(
 pub(crate) async fn retryable_output(dir: &Path, max_bytes: u64) -> bool {
     // A manifest entry may be finished but unsendable; never discard it.
     let manifest = dir.join("completed-paths.txt");
-    match tokio::fs::read_to_string(&manifest).await {
+    match fs::read_to_string(&manifest).await {
         Ok(paths) if !paths.trim().is_empty() => return false,
-        Err(error) if error.kind() != std::io::ErrorKind::NotFound => return false,
+        Err(error) if error.kind() != ErrorKind::NotFound => return false,
         _ => {}
     }
-    let limit = max_bytes.saturating_mul(config().media.max_files as u64);
+    let files = u64::try_from(config().media.max_files).unwrap_or(u64::MAX);
+    let limit = max_bytes.saturating_mul(files);
     matches!(disk_usage_async(dir).await, Ok(usage) if usage <= limit)
 }
 
 pub(crate) async fn clear_failed_attempt(dir: &Path) -> Result<(), String> {
-    let error = || "Ошибка очистки загрузки".to_string();
+    let describe = |cause: Error| format!("Ошибка очистки загрузки: {cause}");
     // The previous yt-dlp process has exited; only incomplete outputs remain.
-    let mut entries = tokio::fs::read_dir(dir).await.map_err(|_| error())?;
-    while let Some(entry) = entries.next_entry().await.map_err(|_| error())? {
-        let kind = entry.file_type().await.map_err(|_| error())?;
+    let mut entries = fs::read_dir(dir).await.map_err(describe)?;
+    while let Some(entry) = entries.next_entry().await.map_err(describe)? {
+        let kind = entry.file_type().await.map_err(describe)?;
         if kind.is_file() || kind.is_symlink() {
-            tokio::fs::remove_file(entry.path())
-                .await
-                .map_err(|_| error())?;
+            fs::remove_file(entry.path()).await.map_err(describe)?;
         }
     }
     Ok(())

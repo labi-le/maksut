@@ -1,4 +1,13 @@
+use crate::addressing::{AddressKind, address_kind};
+use crate::chat_media::download_raw_file;
+use crate::chat_style::display_author_name;
+use crate::memory::{FLAG_INJECTION, FLAG_SECRET};
+use crate::memory_guard::detect_flags;
 use crate::prelude::*;
+use std::borrow::Cow;
+use std::sync::LazyLock;
+use teloxide::types::Document;
+use tokio::sync::Mutex;
 
 const DOC_MAX_BYTES: u64 = 512 * 1024;
 const DOC_MAX_CHARS: usize = 12_000;
@@ -70,9 +79,8 @@ pub(crate) struct DocTurn {
     pub(crate) quoted: bool,
 }
 
-static RECENT_DOCS: std::sync::LazyLock<
-    tokio::sync::Mutex<std::collections::HashMap<ChatId, (time::Instant, DocCandidate)>>,
-> = std::sync::LazyLock::new(|| tokio::sync::Mutex::new(std::collections::HashMap::new()));
+static RECENT_DOCS: LazyLock<Mutex<HashMap<ChatId, (time::Instant, DocCandidate)>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
 
 async fn note_recent_doc(chat_id: ChatId, cand: &DocCandidate) {
     let mut guard = RECENT_DOCS.lock().await;
@@ -121,7 +129,7 @@ async fn take_recent_doc(
 }
 
 /// Checks whether `doc` is a text/code/log/CSV document within `DOC_MAX_BYTES`.
-pub(crate) fn is_text_document(doc: &teloxide::types::Document) -> bool {
+pub(crate) fn is_text_document(doc: &Document) -> bool {
     if u64::from(doc.file.size) > DOC_MAX_BYTES {
         return false;
     }
@@ -183,10 +191,7 @@ pub(crate) fn candidate(message: &Message, reply_ignored: bool) -> Option<DocCan
     let reply = message.reply_to_message()?;
     let doc = reply.document().filter(|d| is_text_document(d))?;
     let name = sanitize_doc_name(doc.file_name.as_deref());
-    let author = reply
-        .from
-        .as_ref()
-        .map(crate::chat_style::display_author_name);
+    let author = reply.from.as_ref().map(display_author_name);
     Some(DocCandidate {
         file_id: doc.file.id.clone(),
         name,
@@ -200,7 +205,7 @@ pub(crate) fn pending(message: &Message) -> bool {
     candidate(message, false).is_some()
 }
 
-pub(crate) fn reply_label(doc: &teloxide::types::Document) -> String {
+pub(crate) fn reply_label(doc: &Document) -> String {
     format!("[файл {}]", sanitize_doc_name(doc.file_name.as_deref()))
 }
 
@@ -211,10 +216,10 @@ pub(crate) fn select_injection_text<'a>(
     doc_text: Option<&'a str>,
     doc_quoted: bool,
     merged: &'a str,
-) -> std::borrow::Cow<'a, str> {
+) -> Cow<'a, str> {
     match (voice_quoted, doc_quoted) {
-        (false, false) => std::borrow::Cow::Borrowed(merged),
-        (false, true) => std::borrow::Cow::Borrowed(voice_text.unwrap_or(typed)),
+        (false, false) => Cow::Borrowed(merged),
+        (false, true) => Cow::Borrowed(voice_text.unwrap_or(typed)),
         (true, false) => match (voice_text, doc_text) {
             (Some(vt), Some(dt)) => {
                 let doc_only = dt
@@ -222,17 +227,17 @@ pub(crate) fn select_injection_text<'a>(
                     .and_then(|s| s.strip_prefix('\n'))
                     .unwrap_or("");
                 if typed.trim().is_empty() {
-                    std::borrow::Cow::Borrowed(doc_only)
+                    Cow::Borrowed(doc_only)
                 } else if doc_only.is_empty() {
-                    std::borrow::Cow::Borrowed(typed)
+                    Cow::Borrowed(typed)
                 } else {
-                    std::borrow::Cow::Owned(format!("{typed}\n{doc_only}"))
+                    Cow::Owned(format!("{typed}\n{doc_only}"))
                 }
             }
-            (None, Some(dt)) => std::borrow::Cow::Borrowed(dt),
-            _ => std::borrow::Cow::Borrowed(typed),
+            (None, Some(dt)) => Cow::Borrowed(dt),
+            _ => Cow::Borrowed(typed),
         },
-        (true, true) => std::borrow::Cow::Borrowed(typed),
+        (true, true) => Cow::Borrowed(typed),
     }
 }
 fn sanitize_doc_name(raw: Option<&str>) -> String {
@@ -277,10 +282,7 @@ pub(crate) async fn turn(
             .await
             .is_ok_and(|enabled| enabled)
         {
-            cand.author = message
-                .from
-                .as_ref()
-                .map(crate::chat_style::display_author_name);
+            cand.author = message.from.as_ref().map(display_author_name);
             note_recent_doc(message.chat.id, &cand).await;
             if typed.trim().is_empty() {
                 return DocTurn {
@@ -306,8 +308,7 @@ pub(crate) async fn turn(
         };
     }
     let addressed = message.chat.is_private()
-        || crate::addressing::address_kind(message, typed.trim(), &cfg.bot_username)
-            != crate::addressing::AddressKind::None;
+        || address_kind(message, typed.trim(), &cfg.bot_username) != AddressKind::None;
     if !addressed {
         let active = match cfg.chat.as_ref() {
             Some(chat) => chat.followup_active(message.chat.id).await,
@@ -324,7 +325,7 @@ pub(crate) async fn turn(
     let cand = match direct_cand {
         Some(cand) => {
             if !cand.from_reply && !message.chat.is_private() {
-                let _ = take_recent_doc(message.chat.id, sender_id, true).await;
+                drop(take_recent_doc(message.chat.id, sender_id, true).await);
             }
             cand
         }
@@ -344,8 +345,7 @@ pub(crate) async fn turn(
             };
         }
     };
-    let Some(bytes) = crate::chat_media::download_raw_file(bot, &cand.file_id, DOC_MAX_BYTES).await
-    else {
+    let Some(bytes) = download_raw_file(bot, &cand.file_id, DOC_MAX_BYTES).await else {
         return DocTurn {
             text: None,
             quoted: false,
@@ -358,12 +358,7 @@ pub(crate) async fn turn(
         };
     };
     let foreign = cand.from_reply || (cand.author_id.is_some() && cand.author_id != sender_id);
-    if foreign
-        && !cand.from_reply
-        && (crate::memory_guard::detect_flags(&block)
-            & (crate::memory::FLAG_INJECTION | crate::memory::FLAG_SECRET))
-            != 0
-    {
+    if foreign && !cand.from_reply && (detect_flags(&block) & (FLAG_INJECTION | FLAG_SECRET)) != 0 {
         return DocTurn {
             text: None,
             quoted: false,

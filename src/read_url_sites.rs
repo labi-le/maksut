@@ -1,6 +1,7 @@
 use crate::prelude::*;
 use crate::read_url::{ReadPage, html_is_too_complex, prompt_urls, truncate_chars, validate_url};
-use serde_json::Value;
+use crate::read_url_telegram::rewrite_telegram_url;
+use crate::search::clean_text;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum UrlSelector {
@@ -51,12 +52,12 @@ fn parse_line_suffix(raw: &str, mut is_raw: bool) -> Option<(&str, UrlSelector)>
     if !after_scheme.contains('/') && suffix.chars().all(|c| c.is_ascii_digit()) {
         return None;
     }
-    let suffix = suffix.strip_prefix('L').unwrap_or(suffix);
-    if let Some(tail_str) = suffix.strip_prefix('-') {
+    let line_suffix = suffix.strip_prefix('L').unwrap_or(suffix);
+    if let Some(tail_str) = line_suffix.strip_prefix('-') {
         let count = tail_str.parse::<usize>().ok().filter(|&n| n >= 1)?;
         return Some((candidate_base, UrlSelector::Tail { count, raw: is_raw }));
     }
-    if let Some((start_s, count_s)) = suffix.split_once('+') {
+    if let Some((start_s, count_s)) = line_suffix.split_once('+') {
         let start = start_s.parse::<usize>().ok().filter(|&n| n >= 1)?;
         let count = count_s.parse::<usize>().ok().filter(|&n| n >= 1)?;
         let end = Some(start.saturating_add(count).saturating_sub(1));
@@ -69,7 +70,10 @@ fn parse_line_suffix(raw: &str, mut is_raw: bool) -> Option<(&str, UrlSelector)>
             },
         ));
     }
-    if let Some((start_s, end_s)) = suffix.split_once("..").or_else(|| suffix.split_once('-')) {
+    if let Some((start_s, end_s)) = line_suffix
+        .split_once("..")
+        .or_else(|| line_suffix.split_once('-'))
+    {
         let start = start_s.parse::<usize>().ok().filter(|&n| n >= 1)?;
         let end = (!end_s.is_empty())
             .then(|| end_s.parse::<usize>().ok().filter(|&e| e >= start))
@@ -86,7 +90,7 @@ fn parse_line_suffix(raw: &str, mut is_raw: bool) -> Option<(&str, UrlSelector)>
             },
         ));
     }
-    let start = suffix.parse::<usize>().ok().filter(|&n| n >= 1)?;
+    let start = line_suffix.parse::<usize>().ok().filter(|&n| n >= 1)?;
     Some((
         candidate_base,
         UrlSelector::Range {
@@ -134,8 +138,8 @@ pub(crate) fn apply_url_selector(page: ReadPage, selector: &UrlSelector) -> Read
         };
     }
     let mut numbered = String::new();
-    if let Some(header) = header {
-        numbered.push_str(header);
+    if let Some(section_header) = header {
+        numbered.push_str(section_header);
         numbered.push_str(&format!(
             "\nShowing lines {}-{} of {total}\n\n---\n\n",
             start_idx + 1,
@@ -190,14 +194,17 @@ pub(crate) fn rewrite_special_target(url: &Url) -> Option<(Url, &'static str)> {
         return Some((json_url, "reddit"));
     }
     if let Some(lang) = host.strip_suffix(".wikipedia.org") {
-        let lang = lang.strip_suffix(".m").unwrap_or(lang);
-        if !lang.is_empty()
-            && lang.chars().all(|c| c.is_ascii_alphabetic() || c == '-')
+        let lang_clean = lang.strip_suffix(".m").unwrap_or(lang);
+        if !lang_clean.is_empty()
+            && lang_clean
+                .chars()
+                .all(|c| c.is_ascii_alphabetic() || c == '-')
             && let Some(title) = path.strip_prefix("/wiki/")
             && !title.is_empty()
             && !title.contains(':')
         {
-            let api = format!("https://{lang}.wikipedia.org/api/rest_v1/page/summary/{title}");
+            let api =
+                format!("https://{lang_clean}.wikipedia.org/api/rest_v1/page/summary/{title}");
             if let Ok(parsed) = Url::parse(&api) {
                 return Some((parsed, "wikipedia"));
             }
@@ -241,7 +248,7 @@ pub(crate) fn rewrite_special_target(url: &Url) -> Option<(Url, &'static str)> {
     if matches!(
         host.as_str(),
         "t.me" | "www.t.me" | "telegram.me" | "www.telegram.me"
-    ) && let Some(rewritten) = crate::read_url_telegram::rewrite_telegram_url(url, path)
+    ) && let Some(rewritten) = rewrite_telegram_url(url, path)
     {
         return Some((rewritten, "telegram"));
     }
@@ -490,7 +497,7 @@ fn append_feed_entry(
 }
 
 fn clean_xml_field(raw: &str) -> String {
-    crate::search::clean_text(&raw.replace("<![CDATA[", "").replace("]]>", ""))
+    clean_text(&raw.replace("<![CDATA[", "").replace("]]>", ""))
 }
 
 fn extract_xml_tag_text(xml: &str, tag: &str) -> Option<String> {

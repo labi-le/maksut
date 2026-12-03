@@ -54,7 +54,7 @@ fn apibay_failure_and_empty_are_different_outcomes() {
 
 #[test]
 fn apibay_respects_the_row_limit() {
-    let rows: Vec<serde_json::Value> = (1..=5)
+    let rows: Vec<serde_json::Value> = (1_u32..=5_u32)
         .map(|id| {
             serde_json::json!({
                 "id": id.to_string(),

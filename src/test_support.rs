@@ -1,6 +1,12 @@
 use crate::*;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use core::str::from_utf8;
+use core::sync::atomic::{AtomicUsize, Ordering};
+use std::process::Command;
+use std::sync::LazyLock;
 pub(crate) use tokio::io::AsyncWriteExt;
+use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::Mutex as TokioMutex;
+use tokio::task::JoinHandle;
 
 /// Builds a Telegram `initData` string. `signed_user` is the id inside the
 /// signed payload and `sent_user` the id actually sent, so a test can prove a
@@ -11,11 +17,11 @@ pub(crate) fn signed_init_data_with(
     sent_user: u64,
     auth_date: i64,
 ) -> String {
-    let signed_user = format!(r#"{{"id":{signed_user},"first_name":"Test"}}"#);
-    let sent_user = format!(r#"{{"id":{sent_user},"first_name":"Test"}}"#);
+    let signed_payload = format!(r#"{{"id":{signed_user},"first_name":"Test"}}"#);
+    let sent_payload = format!(r#"{{"id":{sent_user},"first_name":"Test"}}"#);
     let mut signed = [
-        ("auth_date".to_string(), auth_date.to_string()),
-        ("user".to_string(), signed_user),
+        ("auth_date".to_owned(), auth_date.to_string()),
+        ("user".to_owned(), signed_payload),
     ];
     signed.sort_by(|left, right| left.0.cmp(&right.0));
     let check = signed
@@ -23,11 +29,11 @@ pub(crate) fn signed_init_data_with(
         .map(|(key, value)| format!("{key}={value}"))
         .collect::<Vec<_>>()
         .join("\n");
-    let secret = crate::web_auth::hmac_sha256(b"WebAppData", token.as_bytes());
-    let digest = crate::web_auth::hmac_sha256(&secret, check.as_bytes());
+    let secret = web_auth::hmac_sha256(b"WebAppData", token.as_bytes());
+    let digest = web_auth::hmac_sha256(&secret, check.as_bytes());
     let mut query = url::form_urlencoded::Serializer::new(String::new());
     query.append_pair("auth_date", &auth_date.to_string());
-    query.append_pair("user", &sent_user);
+    query.append_pair("user", &sent_payload);
     query.append_pair(
         "hash",
         &digest
@@ -43,10 +49,10 @@ pub(crate) fn signed_init_data(token: &str, user_id: u64, auth_date: i64) -> Str
 }
 
 pub(crate) fn av_fixture() -> &'static Path {
-    static FILE: std::sync::LazyLock<tempfile::NamedTempFile> = std::sync::LazyLock::new(|| {
+    static FILE: LazyLock<tempfile::NamedTempFile> = LazyLock::new(|| {
         let file = tempfile::NamedTempFile::new().unwrap();
         assert!(
-            std::process::Command::new("ffmpeg")
+            Command::new("ffmpeg")
                 .args([
                     "-nostdin",
                     "-v",
@@ -88,12 +94,12 @@ pub(crate) async fn fake_settings(root: &Path, script: &str) -> Settings {
     use std::os::unix::fs::PermissionsExt;
     let fake = root.join("fake-dlp");
     let metadata = "for arg in \"$@\"; do\n  if [ \"$arg\" = --dump-single-json ]; then\n    printf '%s\\n' '{\"formats\":[{\"url\":\"https://example.org/video.mp4\"}]}'\n    exit 0\n  fi\ndone\n";
-    let script = if script.contains("CUSTOM_METADATA") {
-        script.to_string()
+    let script_contents = if script.contains("CUSTOM_METADATA") {
+        script.to_owned()
     } else {
         script.replacen("#!/bin/sh\n", &format!("#!/bin/sh\n{metadata}"), 1)
     };
-    fs::write(&fake, script).unwrap();
+    fs::write(&fake, script_contents).unwrap();
     fs::set_permissions(&fake, fs::Permissions::from_mode(0o700)).unwrap();
     let db = open_database(&format!("sqlite://{}", root.join("state.db").display()))
         .await
@@ -112,10 +118,10 @@ pub(crate) async fn fake_settings(root: &Path, script: &str) -> Settings {
         voice_base_url: Url::parse("http://127.0.0.1:9/").unwrap(),
         garage: None,
         router: Router::default(),
-        chat_locks: Arc::new(tokio::sync::Mutex::new(HashMap::new())),
+        chat_locks: Arc::new(TokioMutex::new(HashMap::new())),
         self_improve_dir: root.join("self-improve"),
         sticker_replies: StickerReplies::for_tests(),
-        sticker_catalog: Arc::new(RwLock::new(crate::stickers::StickerCatalog::default())),
+        sticker_catalog: Arc::new(RwLock::new(StickerCatalog::default())),
         max_media_bytes: 100,
         downloads: Arc::new(Semaphore::new(2)),
         user_rate_limits: Arc::new(RwLock::new(HashMap::new())),
@@ -235,16 +241,14 @@ pub(crate) async fn fake_cookie_service(
     status: u16,
 ) -> (
     Url,
-    std::sync::Arc<std::sync::atomic::AtomicUsize>,
-    std::sync::Arc<std::sync::Mutex<Vec<String>>>,
-    tokio::task::JoinHandle<()>,
+    Arc<AtomicUsize>,
+    Arc<Mutex<Vec<String>>>,
+    JoinHandle<()>,
 ) {
-    use std::sync::atomic::{AtomicUsize, Ordering};
-    use tokio::net::TcpListener;
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
-    let calls = std::sync::Arc::new(AtomicUsize::new(0));
-    let sources = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let calls = Arc::new(AtomicUsize::new(0));
+    let sources = Arc::new(Mutex::new(Vec::new()));
     let calls_task = calls.clone();
     let sources_task = sources.clone();
     let task = tokio::spawn(async move {
@@ -252,27 +256,30 @@ pub(crate) async fn fake_cookie_service(
             let Ok((mut stream, _)) = listener.accept().await else {
                 break;
             };
-            let source = source.clone();
-            let calls = calls_task.clone();
-            let sources = sources_task.clone();
+            let connection_source = source.clone();
+            let connection_calls = calls_task.clone();
+            let connection_sources = sources_task.clone();
             tokio::spawn(async move {
-                let mut buffer = vec![0u8; 8192];
+                let mut buffer = vec![0_u8; 8192];
                 let size = stream.read(&mut buffer).await.unwrap_or(0);
                 let request = String::from_utf8_lossy(&buffer[..size]);
                 if !request.starts_with("POST /refresh") {
                     return;
                 }
-                calls.fetch_add(1, Ordering::SeqCst);
+                connection_calls.fetch_add(1, Ordering::SeqCst);
                 if let Some((_, body)) = request.split_once("\r\n\r\n")
                     && let Ok(value) = serde_json::from_str::<Value>(body.trim())
-                    && let Some(source) = value.get("source").and_then(Value::as_str)
+                    && let Some(source_text) = value.get("source").and_then(Value::as_str)
                 {
-                    sources.lock().unwrap().push(source.to_owned());
+                    connection_sources
+                        .lock()
+                        .unwrap()
+                        .push(source_text.to_owned());
                 }
                 if status == 200 {
-                    let replacement = source.with_extension("new");
+                    let replacement = connection_source.with_extension("new");
                     fs::write(&replacement, cookie_refresh_jar(true)).unwrap();
-                    fs::rename(&replacement, &source).unwrap();
+                    fs::rename(&replacement, &connection_source).unwrap();
                 }
                 let body = if status == 200 {
                     r#"{"ok":true,"host":"pc","cookies":1}"#
@@ -289,7 +296,7 @@ pub(crate) async fn fake_cookie_service(
                     body.len(),
                     body
                 );
-                let _ = stream.write_all(response.as_bytes()).await;
+                drop(stream.write_all(response.as_bytes()).await);
             });
         }
     });
@@ -360,14 +367,12 @@ pub(crate) async fn mock_photo_response(
     with_length: bool,
     content_type: &'static str,
 ) -> reqwest::Response {
-    let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
-        .await
-        .unwrap();
+    let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
     let address = listener.local_addr().unwrap();
     tokio::spawn(async move {
         let (mut stream, _) = listener.accept().await.unwrap();
-        let mut request = [0u8; 1024];
-        let _ = stream.read(&mut request).await.unwrap();
+        let mut request = [0_u8; 1024];
+        let _: usize = stream.read(&mut request).await.unwrap();
         let length = if with_length {
             format!("Content-Length: {}\r\n", body.len())
         } else {
@@ -377,7 +382,7 @@ pub(crate) async fn mock_photo_response(
             "HTTP/1.1 {status}\r\n{length}Content-Type: {content_type}\r\nLocation: http://127.0.0.1/private\r\nConnection: close\r\n\r\n"
         );
         stream.write_all(headers.as_bytes()).await.unwrap();
-        let _ = stream.write_all(body).await;
+        drop(stream.write_all(body).await);
     });
     reqwest::Client::builder()
         .redirect(Policy::none())
@@ -393,11 +398,7 @@ pub(crate) async fn mock_photo_response(
 pub(crate) async fn recording_bot(
     video_ok: bool,
     delete_ok: bool,
-) -> (
-    Bot,
-    Arc<tokio::sync::Mutex<Vec<(String, String)>>>,
-    tokio::task::JoinHandle<()>,
-) {
+) -> (Bot, Arc<TokioMutex<Vec<(String, String)>>>, JoinHandle<()>) {
     recording_bot_with_rich(video_ok, delete_ok, true).await
 }
 
@@ -406,16 +407,10 @@ pub(crate) async fn recording_bot_with_rich(
     video_ok: bool,
     delete_ok: bool,
     rich_ok: bool,
-) -> (
-    Bot,
-    Arc<tokio::sync::Mutex<Vec<(String, String)>>>,
-    tokio::task::JoinHandle<()>,
-) {
-    let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
-        .await
-        .unwrap();
+) -> (Bot, Arc<TokioMutex<Vec<(String, String)>>>, JoinHandle<()>) {
+    let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
     let address = listener.local_addr().unwrap();
-    let requests = Arc::new(tokio::sync::Mutex::new(Vec::new()));
+    let requests = Arc::new(TokioMutex::new(Vec::new()));
     let records = Arc::clone(&requests);
     let server = tokio::spawn(async move {
         loop {
@@ -426,7 +421,7 @@ pub(crate) async fn recording_bot_with_rich(
                 .nth(1)
                 .expect("Bot API request path")
                 .to_owned();
-            let body = String::from_utf8_lossy(&body).into_owned();
+            let body_text = String::from_utf8_lossy(&body).into_owned();
             let response = if (api_method_is(&path, "sendVideo") && !video_ok)
                 || (api_method_is(&path, "deleteMessage") && !delete_ok)
                 || (api_method_is(&path, "sendRichMessage") && !rich_ok)
@@ -437,7 +432,7 @@ pub(crate) async fn recording_bot_with_rich(
             {
                 r#"{"ok":true,"result":true}"#
             } else if api_method_is(&path, "getChatMember") {
-                if serde_json::from_str::<Value>(&body)
+                if serde_json::from_str::<Value>(&body_text)
                     .ok()
                     .and_then(|request| request["user_id"].as_u64())
                     == Some(2)
@@ -449,7 +444,7 @@ pub(crate) async fn recording_bot_with_rich(
             } else {
                 r#"{"ok":true,"result":{"message_id":99,"date":1700000000,"chat":{"id":1,"type":"private"}}}"#
             };
-            records.lock().await.push((path.clone(), body));
+            records.lock().await.push((path.clone(), body_text));
             let headers = format!(
                 "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
                 response.len()
@@ -469,7 +464,7 @@ const FIXTURE_REQUEST_LIMIT: usize = 8 * 1024 * 1024;
 
 /// Teloxide streams multipart uploads chunked, so every Bot API fixture decodes the
 /// head and body through this one bounded parser.
-pub(crate) async fn read_bot_api_request(stream: &mut tokio::net::TcpStream) -> (String, Vec<u8>) {
+pub(crate) async fn read_bot_api_request(stream: &mut TcpStream) -> (String, Vec<u8>) {
     let mut bytes = Vec::new();
     let header_end = loop {
         if let Some(end) = test_find(&bytes, b"\r\n\r\n") {
@@ -504,8 +499,8 @@ pub(crate) async fn read_bot_api_request(stream: &mut tokio::net::TcpStream) -> 
     (head, body)
 }
 
-async fn read_fixture_bytes(stream: &mut tokio::net::TcpStream, bytes: &mut Vec<u8>, stage: &str) {
-    let mut chunk = [0u8; 4096];
+async fn read_fixture_bytes(stream: &mut TcpStream, bytes: &mut Vec<u8>, stage: &str) {
+    let mut chunk = [0_u8; 4096];
     let count = stream.read(&mut chunk).await.unwrap();
     assert_ne!(count, 0, "incomplete {stage}");
     bytes.extend_from_slice(&chunk[..count]);
@@ -516,7 +511,7 @@ async fn read_fixture_bytes(stream: &mut tokio::net::TcpStream, bytes: &mut Vec<
 }
 
 async fn read_chunked_body(
-    stream: &mut tokio::net::TcpStream,
+    stream: &mut TcpStream,
     bytes: &mut Vec<u8>,
     mut cursor: usize,
 ) -> Vec<u8> {
@@ -528,16 +523,19 @@ async fn read_chunked_body(
             }
             read_fixture_bytes(stream, bytes, "HTTP chunk header").await;
         };
-        let size = std::str::from_utf8(&bytes[cursor..line_end])
+        let size = from_utf8(&bytes[cursor..line_end])
             .expect("ASCII HTTP chunk size")
             .split(';')
             .next()
             .expect("HTTP chunk size")
             .trim();
-        let size = usize::from_str_radix(size, 16).expect("hexadecimal HTTP chunk size");
-        assert!(size <= FIXTURE_REQUEST_LIMIT, "bounded HTTP chunk size");
+        let chunk_size = usize::from_str_radix(size, 16).expect("hexadecimal HTTP chunk size");
+        assert!(
+            chunk_size <= FIXTURE_REQUEST_LIMIT,
+            "bounded HTTP chunk size"
+        );
         cursor = line_end + 2;
-        if size == 0 {
+        if chunk_size == 0 {
             // Trailers, not a raw-body terminator, follow the last chunk.
             loop {
                 let end = loop {
@@ -552,12 +550,15 @@ async fn read_chunked_body(
                 cursor = end + 2;
             }
         }
-        while bytes.len() < cursor + size + 2 {
+        while bytes.len() < cursor + chunk_size + 2 {
             read_fixture_bytes(stream, bytes, "HTTP chunk payload").await;
         }
-        body.extend_from_slice(&bytes[cursor..cursor + size]);
-        assert_eq!(&bytes[cursor + size..cursor + size + 2], b"\r\n");
-        cursor += size + 2;
+        body.extend_from_slice(&bytes[cursor..cursor + chunk_size]);
+        assert_eq!(
+            &bytes[cursor + chunk_size..cursor + chunk_size + 2],
+            b"\r\n"
+        );
+        cursor += chunk_size + 2;
     }
 }
 
@@ -571,7 +572,7 @@ pub(crate) fn api_method_is(path: &str, method: &str) -> bool {
 #[cfg(target_os = "linux")]
 pub(crate) async fn assert_descendant_stopped(pid: i32) {
     // A reparented child can briefly remain as a zombie awaiting init; allow signal delivery.
-    for _ in 0..100 {
+    for _ in 0_usize..100_usize {
         let state = fs::read_to_string(format!("/proc/{pid}/stat")).unwrap_or_default();
         if state.is_empty() || state.split_whitespace().nth(2) == Some("Z") {
             return;
@@ -634,8 +635,8 @@ printf '"%s"\t%s\t%s\n' "$dir/finished.mp4" '{}' '{}'
     settings.max_media_bytes = 1_000_000;
     let (bot, records, server) = recording_bot(video_ok, true).await;
     let message = serde_json::from_value::<Message>(serde_json::json!({
-        "message_id": 73, "date": 1700000000,
-        "chat": {"id": 1, "type": "private"},
+        "message_id": 73_i64, "date": 1_700_000_000_i64,
+        "chat": {"id": 1_i64, "type": "private"},
         "from": sender, "text": message_text.unwrap_or(url)
     }))
     .unwrap();
@@ -696,34 +697,33 @@ pub(crate) const ONE_PIXEL_PNG: &[u8] = &[
 
 pub(crate) struct MockServer {
     pub(crate) url: Url,
-    pub(crate) requests: Arc<std::sync::Mutex<Vec<String>>>,
-    pub(crate) task: tokio::task::JoinHandle<()>,
+    pub(crate) requests: Arc<Mutex<Vec<String>>>,
+    pub(crate) task: JoinHandle<()>,
 }
 
 /// Minimal OpenAI-compatible endpoint: one queued response per request.
 pub(crate) async fn mock_server(responses: Vec<String>) -> MockServer {
-    let responses = responses.into_iter().map(|body| (200, body)).collect();
-    mock_server_with_statuses(responses).await
+    let statuses = responses.into_iter().map(|body| (200, body)).collect();
+    mock_server_with_statuses(statuses).await
 }
 
 /// Same endpoint with explicit status codes, for retry paths.
 pub(crate) async fn mock_server_with_statuses(responses: Vec<(u16, String)>) -> MockServer {
-    use tokio::net::TcpListener;
     let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
     let address = listener.local_addr().unwrap();
-    let requests = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let requests = Arc::new(Mutex::new(Vec::new()));
     let captured = requests.clone();
-    let queue = Arc::new(std::sync::Mutex::new(responses));
+    let queue = Arc::new(Mutex::new(responses));
     let task = tokio::spawn(async move {
         loop {
             let Ok((mut stream, _)) = listener.accept().await else {
                 break;
             };
-            let captured = captured.clone();
-            let queue = queue.clone();
+            let connection_captured = captured.clone();
+            let connection_queue = queue.clone();
             tokio::spawn(async move {
                 let mut buffer = Vec::new();
-                let mut chunk = [0u8; 4096];
+                let mut chunk = [0_u8; 4096];
                 loop {
                     let read = stream.read(&mut chunk).await.unwrap_or(0);
                     if read == 0 {
@@ -745,22 +745,27 @@ pub(crate) async fn mock_server_with_statuses(responses: Vec<(u16, String)>) -> 
                         }
                     }
                 }
-                captured
+                connection_captured
                     .lock()
                     .unwrap()
                     .push(String::from_utf8_lossy(&buffer).into_owned());
-                let (status, body) = queue.lock().unwrap().drain(..1).next().unwrap_or_else(|| {
-                    (
-                        200,
-                        r#"{"choices":[{"message":{"role":"assistant","content":""}}]}"#.into(),
-                    )
-                });
+                let (status, body) = connection_queue
+                    .lock()
+                    .unwrap()
+                    .drain(..1)
+                    .next()
+                    .unwrap_or_else(|| {
+                        (
+                            200,
+                            r#"{"choices":[{"message":{"role":"assistant","content":""}}]}"#.into(),
+                        )
+                    });
                 let response = format!(
                     "HTTP/1.1 {status} Status\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
                     body.len(),
                     body
                 );
-                let _ = stream.write_all(response.as_bytes()).await;
+                drop(stream.write_all(response.as_bytes()).await);
             });
         }
     });
@@ -833,7 +838,7 @@ impl StickerCatalog {
                         set_name: (*set_name).to_owned(),
                         set_title: (*set_title).to_owned(),
                         emoji: (*emoji).to_owned(),
-                        index: offset as u32 + 1,
+                        index: u32::try_from(offset + 1).unwrap_or(u32::MAX),
                         description: (*description).to_owned(),
                     },
                 )
@@ -906,8 +911,8 @@ pub(crate) fn write_inbox(root: &Path, name: &str, value: Value) {
 }
 
 fn write_json(dir: PathBuf, name: &str, value: Value) {
-    std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join(name), value.to_string()).unwrap();
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join(name), value.to_string()).unwrap();
 }
 
 pub(crate) fn tool_response(name: &str, arguments: Value) -> String {
@@ -1007,8 +1012,8 @@ pub(crate) use chat_reply_with_proposal;
 pub(crate) struct JevStub {
     pub(crate) url: Url,
     pub(crate) requests: Arc<AtomicUsize>,
-    pub(crate) bodies: Arc<std::sync::Mutex<Vec<String>>>,
-    task: tokio::task::JoinHandle<()>,
+    pub(crate) bodies: Arc<Mutex<Vec<String>>>,
+    task: JoinHandle<()>,
 }
 
 impl Drop for JevStub {
@@ -1018,13 +1023,13 @@ impl Drop for JevStub {
 }
 
 pub(crate) async fn jev_stub(status: &'static str, body: String, delay: Duration) -> JevStub {
-    let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+    let listener = TcpListener::bind(("127.0.0.1", 0))
         .await
         .expect("bind stub");
     let address = listener.local_addr().expect("stub address");
     let url = Url::parse(&format!("http://{address}/v1/systemone")).expect("stub url");
     let requests = Arc::new(AtomicUsize::new(0));
-    let bodies = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let bodies = Arc::new(Mutex::new(Vec::new()));
     let captured_requests = Arc::clone(&requests);
     let captured_bodies = Arc::clone(&bodies);
     let task = tokio::spawn(async move {
@@ -1033,11 +1038,11 @@ pub(crate) async fn jev_stub(status: &'static str, body: String, delay: Duration
                 break;
             };
             captured_requests.fetch_add(1, Ordering::SeqCst);
-            let body = body.clone();
-            let bodies = Arc::clone(&captured_bodies);
+            let response_body = body.clone();
+            let connection_bodies = Arc::clone(&captured_bodies);
             tokio::spawn(async move {
                 let mut buffer = Vec::new();
-                let mut chunk = [0u8; 4096];
+                let mut chunk = [0_u8; 4096];
                 loop {
                     let read = stream.read(&mut chunk).await.unwrap_or(0);
                     if read == 0 {
@@ -1057,7 +1062,7 @@ pub(crate) async fn jev_stub(status: &'static str, body: String, delay: Duration
                         if buffer.len() >= head_end + 4 + length {
                             let start = head_end + 4;
                             let end = (start + length).min(buffer.len());
-                            bodies
+                            connection_bodies
                                 .lock()
                                 .unwrap()
                                 .push(String::from_utf8_lossy(&buffer[start..end]).to_string());
@@ -1069,11 +1074,11 @@ pub(crate) async fn jev_stub(status: &'static str, body: String, delay: Duration
                     time::sleep(delay).await;
                 }
                 let response = format!(
-                    "HTTP/1.1 {status}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
-                    body.len()
+                    "HTTP/1.1 {status}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{response_body}",
+                    response_body.len()
                 );
-                let _ = stream.write_all(response.as_bytes()).await;
-                let _ = stream.flush().await;
+                drop(stream.write_all(response.as_bytes()).await);
+                drop(stream.flush().await);
             });
         }
     });
@@ -1087,9 +1092,8 @@ pub(crate) async fn jev_stub(status: &'static str, body: String, delay: Duration
 
 use crate::attachment_image::AttachmentFetcher;
 use crate::bounded_fetch::{FetchCategory, FetchError, Fetched};
+use core::pin::Pin;
 use std::collections::VecDeque;
-use std::future::Future;
-use std::pin::Pin;
 use std::sync::Mutex;
 
 /// Replays a scripted response per `fetch` call, so an image-attachment test

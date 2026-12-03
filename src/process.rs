@@ -1,12 +1,19 @@
 use crate::*;
+use core::str;
+use std::io::{Error, Result};
+use std::process::ExitStatus;
+use tokio::io::Take;
+use tokio::process::{Child, ChildStdout};
+use tokio::runtime::Handle;
+use tokio::task::JoinHandle;
 
 pub(crate) struct DownloadProcess {
-    child: Option<tokio::process::Child>,
+    child: Option<Child>,
     #[cfg(unix)]
     group: i32,
     pub(crate) reaped: bool,
-    pub(crate) stderr: Option<tokio::task::JoinHandle<Vec<u8>>>,
-    pub(crate) stdout: Option<tokio::task::JoinHandle<Vec<(PathBuf, String)>>>,
+    pub(crate) stderr: Option<JoinHandle<Vec<u8>>>,
+    pub(crate) stdout: Option<JoinHandle<Vec<(PathBuf, String)>>>,
 }
 
 pub(crate) fn stderr_detail(text: &str) -> &'static str {
@@ -95,27 +102,28 @@ pub(crate) fn stderr_detail(text: &str) -> &'static str {
 }
 
 impl DownloadProcess {
-    pub(crate) fn new(mut child: tokio::process::Child) -> std::io::Result<Self> {
+    pub(crate) fn new(mut child: Child) -> Result<Self> {
         #[cfg(unix)]
         let group = match child.id() {
             Some(pid) => {
                 tracing::debug!(pid, "download process started");
-                pid as i32
+                i32::try_from(pid)
+                    .map_err(|error| Error::other(format!("process id out of range: {error}")))?
             }
             None => {
                 tracing::warn!("spawned child has no process id");
-                return Err(std::io::Error::other("spawned child has no process id"));
+                return Err(Error::other("spawned child has no process id"));
             }
         };
         let stderr = child.stderr.take().map(|mut pipe| {
             tokio::spawn(async move {
                 let mut captured = Vec::new();
-                let mut buffer = [0u8; 1024];
+                let mut buffer = [0_u8; 1024];
                 while let Ok(size) = pipe.read(&mut buffer).await {
                     if size == 0 {
                         break;
                     }
-                    let keep = size.min(4096usize.saturating_sub(captured.len()));
+                    let keep = size.min(4096_usize.saturating_sub(captured.len()));
                     captured.extend_from_slice(buffer.get(..keep).unwrap_or_default());
                 }
                 captured
@@ -131,15 +139,12 @@ impl DownloadProcess {
         })
     }
 
-    pub(crate) fn take_stdout(
-        &mut self,
-        limit: u64,
-    ) -> std::io::Result<tokio::io::Take<tokio::process::ChildStdout>> {
+    pub(crate) fn take_stdout(&mut self, limit: u64) -> Result<Take<ChildStdout>> {
         self.child
             .as_mut()
             .and_then(|child| child.stdout.take())
             .map(|pipe| pipe.take(limit))
-            .ok_or_else(|| std::io::Error::other("spawned child has no piped stdout"))
+            .ok_or_else(|| Error::other("spawned child has no piped stdout"))
     }
 
     pub(crate) fn capture_stdout(&mut self) {
@@ -153,22 +158,28 @@ impl DownloadProcess {
                     let mut records = Vec::new();
                     let mut line = Vec::new();
                     let mut overlong = false;
-                    let mut buffer = [0u8; 1024];
-                    let finish_line = |line: &mut Vec<u8>, records: &mut Vec<(PathBuf, String)>| {
-                        if let Ok(text) = std::str::from_utf8(line)
-                            && let Some((path, rest)) = text.split_once('\t')
-                            && let Some((title, description)) = rest.split_once('\t')
-                            && let (Ok(path), Ok(title), Ok(description)) = (
-                                serde_json::from_str::<String>(path),
-                                serde_json::from_str::<String>(title),
-                                serde_json::from_str::<String>(description),
-                            )
-                            && let Some(body) = caption_text(Some(&title), Some(&description))
-                        {
-                            records.push((PathBuf::from(path), body));
-                        }
-                        line.clear();
-                    };
+                    let mut buffer = [0_u8; 1024];
+                    let finish_line =
+                        |raw_line: &mut Vec<u8>, collected: &mut Vec<(PathBuf, String)>| {
+                            if let Ok(text) = str::from_utf8(raw_line)
+                                && let Some((raw_path, rest)) = text.split_once('\t')
+                                && let Some((raw_title, raw_description)) = rest.split_once('\t')
+                                && let (
+                                    Ok(decoded_path),
+                                    Ok(decoded_title),
+                                    Ok(decoded_description),
+                                ) = (
+                                    serde_json::from_str::<String>(raw_path),
+                                    serde_json::from_str::<String>(raw_title),
+                                    serde_json::from_str::<String>(raw_description),
+                                )
+                                && let Some(body) =
+                                    caption_text(Some(&decoded_title), Some(&decoded_description))
+                            {
+                                collected.push((PathBuf::from(decoded_path), body));
+                            }
+                            raw_line.clear();
+                        };
                     while let Ok(size) = pipe.read(&mut buffer).await {
                         if size == 0 {
                             break;
@@ -246,12 +257,12 @@ impl DownloadProcess {
         }
     }
 
-    pub(crate) async fn wait(&mut self) -> std::io::Result<std::process::ExitStatus> {
+    pub(crate) async fn wait(&mut self) -> Result<ExitStatus> {
         let started = time::Instant::now();
         let child = self
             .child
             .as_mut()
-            .ok_or_else(|| std::io::Error::other("child process already reaped"))?;
+            .ok_or_else(|| Error::other("child process already reaped"))?;
         let status = child.wait().await?;
         self.reaped = true;
         tracing::debug!(
@@ -278,7 +289,7 @@ impl DownloadProcess {
                 return "Download failed";
             }
         };
-        let text = std::str::from_utf8(&bytes).unwrap_or("");
+        let text = str::from_utf8(&bytes).unwrap_or("");
         let label = stderr_detail(text);
         tracing::trace!(bytes = bytes.len(), "stderr captured");
         tracing::debug!(label, "stderr classified");
@@ -297,10 +308,10 @@ impl Drop for DownloadProcess {
         if !self.reaped {
             self.stop();
             if let Some(mut child) = self.child.take()
-                && let Ok(runtime) = tokio::runtime::Handle::try_current()
+                && let Ok(runtime) = Handle::try_current()
             {
                 runtime.spawn(async move {
-                    let _ = child.wait().await;
+                    drop(child.wait().await);
                 });
                 // Without a runtime, kill_on_drop still kills the leader.
             }

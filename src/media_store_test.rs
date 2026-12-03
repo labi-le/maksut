@@ -82,11 +82,11 @@ async fn blob_description_and_binding_lookup_support_telegram_and_internal_ids()
         Some("рыжий кот на клавиатуре")
     );
 
-    crate::memory::record_message(
+    record_message(
         &pool,
         RecordMessage::new(ChatId(5), 42, "аня", "user", "[вложение]")
-            .with_message_id(Some(777))
-            .with_flags(crate::memory::FLAG_JUNK),
+            .with_message_id(Some(777_i32))
+            .with_flags(FLAG_JUNK),
     )
     .await
     .unwrap();

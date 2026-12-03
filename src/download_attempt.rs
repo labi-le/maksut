@@ -290,15 +290,15 @@ async fn download_videos_attempt(
     cmd.as_std_mut().process_group(0);
     let child = cmd
         .spawn()
-        .map_err(|_| "Не удалось запустить yt-dlp".to_string())?;
+        .map_err(|error| format!("Не удалось запустить yt-dlp: {error}"))?;
     let binary = cfg
         .ytdlp_bin
         .file_name()
         .and_then(|name| name.to_str())
         .unwrap_or("yt-dlp");
     tracing::debug!(binary, "download process spawned");
-    let mut process =
-        DownloadProcess::new(child).map_err(|_| "Не удалось запустить yt-dlp".to_string())?;
+    let mut process = DownloadProcess::new(child)
+        .map_err(|error| format!("Не удалось запустить yt-dlp: {error}"))?;
     process.capture_stdout();
     // Checking once per second detects storage overflow before it becomes critical.
     let mut interval = time::interval_at(
@@ -311,25 +311,29 @@ async fn download_videos_attempt(
     let mut interrupted = false;
     let status = loop {
         tokio::select! {
-            result = process.wait() => break result.map_err(|_| "Ошибка процесса yt-dlp".to_string())?,
+            result = process.wait() => break result.map_err(|error| format!("Ошибка процесса yt-dlp: {error}"))?,
             _ = &mut timeout => {
                 interrupted = true;
                 process.stop();
-                break process.wait().await.map_err(|_| "Ошибка процесса yt-dlp".to_string())?;
+                break process.wait().await.map_err(|error| format!("Ошибка процесса yt-dlp: {error}"))?;
             }
             _ = interval.tick() => {
                 let usage = match disk_usage_async(dir).await {
                     Ok(usage) => usage,
                     Err(_) => {
                         process.stop();
-                        let _ = process.wait().await;
+                        drop(process.wait().await);
                         return Err("Ошибка проверки места для загрузки".into());
                     }
                 };
-                if usage > cfg.max_media_bytes.saturating_mul(config().media.max_files as u64) {
+                if usage
+                    > cfg
+                        .max_media_bytes
+                        .saturating_mul(u64::try_from(config().media.max_files).unwrap_or(u64::MAX))
+                {
                     limited = true;
                     process.stop();
-                    break process.wait().await.map_err(|_| "Ошибка процесса yt-dlp".to_string())?;
+                    break process.wait().await.map_err(|error| format!("Ошибка процесса yt-dlp: {error}"))?;
                 }
             }
         }
@@ -337,7 +341,7 @@ async fn download_videos_attempt(
     let label = process.stderr_label(deadline).await;
     let selection = select_media_async(dir, &manifest, cfg.max_media_bytes)
         .await
-        .map_err(|_| "Ошибка чтения загруженных файлов".to_string())?;
+        .map_err(|error| format!("Ошибка чтения загруженных файлов: {error}"))?;
     let file_descriptions = process
         .stdout_records(deadline)
         .await
@@ -348,11 +352,12 @@ async fn download_videos_attempt(
     let process_ok = !interrupted
         && !limited
         && (status.success()
-            || (status.code() == Some(101) && selection.files.len() == config().media.max_files));
+            || (status.code() == Some(101_i32)
+                && selection.files.len() == config().media.max_files));
     let size_skipped = selection.size_skipped != 0 || label == "Size limit";
-    let diagnostic =
-        (!process_ok || size_skipped || status.code() == Some(101)).then_some(FailureDiagnostic {
-            stage: if !interrupted && !limited && (size_skipped || status.code() == Some(101)) {
+    let diagnostic = (!process_ok || size_skipped || status.code() == Some(101_i32)).then_some(
+        FailureDiagnostic {
+            stage: if !interrupted && !limited && (size_skipped || status.code() == Some(101_i32)) {
                 "selection"
             } else {
                 "yt-dlp"
@@ -363,13 +368,14 @@ async fn download_videos_attempt(
                 "Temporary storage limit"
             } else if size_skipped {
                 "Size limit"
-            } else if status.code() == Some(101) {
+            } else if status.code() == Some(101_i32) {
                 "Media limit"
             } else {
                 label
             },
             exit_code: status.code(),
-        });
+        },
+    );
     tracing::info!(
         files = selection.files.len(),
         skipped = selection.skipped,

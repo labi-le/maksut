@@ -1,3 +1,5 @@
+use crate::attachment_image::PreparedAttachment;
+use crate::chat_text::is_bidi_or_control;
 use crate::media::MediaKind;
 use crate::prelude::*;
 use crate::research::ResearchSource;
@@ -15,7 +17,7 @@ pub(crate) struct ResearchAttachment {
     pub(crate) filename: String,
     /// Filled in once the download pipeline has resolved the planned file;
     /// selection only ever produces the plan, so everything here is unprepared.
-    pub(crate) prepared: Option<crate::attachment_image::PreparedAttachment>,
+    pub(crate) prepared: Option<PreparedAttachment>,
 }
 
 impl ResearchAttachment {
@@ -79,7 +81,7 @@ pub(crate) fn select(
             break;
         }
         if let Some(attachment) = source_attachment(&source.url) {
-            let _ = push_bounded(&mut attachments, attachment, limit);
+            let _: bool = push_bounded(&mut attachments, attachment, limit);
         }
     }
     attachments
@@ -87,12 +89,12 @@ pub(crate) fn select(
 
 fn torrent_filename(hit: &TorrentHit) -> String {
     let stem = sanitize_stem(&hit.title);
-    let stem = if stem.is_empty() {
-        "release".to_string()
+    let release_stem = if stem.is_empty() {
+        "release".to_owned()
     } else {
         stem
     };
-    format!("{stem}.torrent")
+    format!("{release_stem}.torrent")
 }
 
 /// A direct link only qualifies when its path ends in an attachable extension;
@@ -125,14 +127,14 @@ pub(crate) fn source_attachment_url(url: &Url) -> Option<ResearchAttachment> {
     }
     let cut = name.len().checked_sub(ext.len() + 1)?;
     let stem = sanitize_stem(name.get(..cut)?);
-    let stem = if stem.is_empty() {
-        "file".to_string()
+    let file_stem = if stem.is_empty() {
+        "file".to_owned()
     } else {
         stem
     };
     Some(ResearchAttachment {
         url: url.as_str().to_owned(),
-        filename: format!("{stem}.{ext}"),
+        filename: format!("{file_stem}.{ext}"),
         prepared: None,
     })
 }
@@ -143,7 +145,7 @@ pub(crate) fn source_attachment_url(url: &Url) -> Option<ResearchAttachment> {
 fn sanitize_stem(raw: &str) -> String {
     let mut stem = String::new();
     for ch in raw.chars() {
-        if crate::chat_text::is_bidi_or_control(ch)
+        if is_bidi_or_control(ch)
             || matches!(ch, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|')
         {
             stem.push('_');
@@ -154,5 +156,5 @@ fn sanitize_stem(raw: &str) -> String {
             break;
         }
     }
-    stem.trim_matches(['.', ' ', '_']).to_string()
+    stem.trim_matches(['.', ' ', '_']).to_owned()
 }

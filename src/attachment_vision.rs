@@ -3,6 +3,8 @@ use crate::chat_tools::ToolContext;
 use crate::media::MediaKind;
 use crate::prelude::*;
 use crate::usage::{KIND_MEDIA_DESCRIBE, UsageSite};
+use crate::{image_downscale, media_describe, memory, memory_guard};
+use tokio::fs as tokio_fs;
 
 /// One bounded VLM pass over a prepared image. Every failure is optional: a
 /// missing key, a broken gateway, an unreadable temp file, or a flagged
@@ -12,7 +14,7 @@ pub(crate) async fn describe(
     prepared: &PreparedAttachment,
     deadline: time::Instant,
 ) -> Option<String> {
-    if prepared.kind != MediaKind::Photo || !crate::media_describe::enabled() {
+    if prepared.kind != MediaKind::Photo || !media_describe::enabled() {
         return None;
     }
     if time::Instant::now() >= deadline {
@@ -21,7 +23,7 @@ pub(crate) async fn describe(
     }
     let cap = usize::try_from(config().chat.image_max_bytes).unwrap_or(usize::MAX);
     let (bytes, mime) = if prepared.bytes <= u64::try_from(cap).unwrap_or(u64::MAX) {
-        let Some(bytes) = tokio::fs::read(&prepared.path).await.ok() else {
+        let Some(bytes) = tokio_fs::read(&prepared.path).await.ok() else {
             unavailable(prepared, "read");
             return None;
         };
@@ -33,13 +35,13 @@ pub(crate) async fn describe(
     } else {
         let max_bytes = u64::try_from(cap).unwrap_or(u64::MAX);
         let Some(preview) =
-            crate::image_downscale::jpeg_preview(&prepared.path, max_bytes, deadline).await
+            image_downscale::jpeg_preview(&prepared.path, max_bytes, deadline).await
         else {
             unavailable(prepared, "downscale");
             return None;
         };
         let preview_path: &Path = preview.as_ref();
-        let Some(bytes) = tokio::fs::read(preview_path).await.ok() else {
+        let Some(bytes) = tokio_fs::read(preview_path).await.ok() else {
             unavailable(prepared, "read");
             return None;
         };
@@ -53,7 +55,7 @@ pub(crate) async fn describe(
     }
     let described = time::timeout_at(
         deadline,
-        crate::media_describe::describe_bytes(&bytes, mime, &ctx.chat.api_key, &ctx.chat.base_url),
+        media_describe::describe_bytes(&bytes, mime, &ctx.chat.api_key, &ctx.chat.base_url),
     )
     .await
     .ok()
@@ -74,8 +76,8 @@ pub(crate) async fn describe(
         usage,
     )
     .await;
-    let flags = crate::memory_guard::detect_flags(&description);
-    if flags & (crate::memory::FLAG_SECRET | crate::memory::FLAG_INJECTION) != 0 {
+    let flags = memory_guard::detect_flags(&description);
+    if flags & (memory::FLAG_SECRET | memory::FLAG_INJECTION) != 0 {
         tracing::warn!(
             host = prepared.host.as_deref(),
             path = prepared.url_path.as_deref(),

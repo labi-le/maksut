@@ -1,5 +1,6 @@
 use crate::code_inspect_finished;
 use crate::prelude::*;
+use std::collections::HashSet;
 
 pub(crate) const GITHUB_BLOB_BASE: &str = "https://github.com/labi-le/maksut/blob/main";
 const SKIP_DIRS: &[&str] = &[
@@ -61,7 +62,7 @@ fn normalize_inspect_path(relative: &str) -> &str {
 }
 
 fn safe_path(base: &Path, relative: &str) -> Option<PathBuf> {
-    let candidate = std::fs::canonicalize(base.join(relative)).ok()?;
+    let candidate = fs::canonicalize(base.join(relative)).ok()?;
     if !candidate.starts_with(base) || !candidate.is_file() || !allowed(&candidate) {
         return None;
     }
@@ -73,7 +74,7 @@ fn safe_dir(base: &Path, relative: &str) -> Option<PathBuf> {
     if trimmed.is_empty() || trimmed == "." {
         return Some(base.to_path_buf());
     }
-    let candidate = std::fs::canonicalize(base.join(trimmed)).ok()?;
+    let candidate = fs::canonicalize(base.join(trimmed)).ok()?;
     if !candidate.starts_with(base) || !candidate.is_dir() {
         return None;
     }
@@ -83,7 +84,7 @@ fn collect_files(root: &Path, files: &mut Vec<PathBuf>) {
     if files.len() >= 400 {
         return;
     }
-    let Ok(entries) = std::fs::read_dir(root) else {
+    let Ok(entries) = fs::read_dir(root) else {
         return;
     };
     for entry in entries.filter_map(Result::ok) {
@@ -110,12 +111,12 @@ fn collect_files(root: &Path, files: &mut Vec<PathBuf>) {
 }
 
 fn read_text(path: &Path) -> Option<String> {
-    let metadata = std::fs::metadata(path).ok()?;
+    let metadata = fs::metadata(path).ok()?;
     if metadata.len() > config().code.max_file_bytes {
         tracing::warn!(bytes = metadata.len(), "code file rejected");
         return None;
     }
-    std::fs::read_to_string(path).ok()
+    fs::read_to_string(path).ok()
 }
 
 fn search_file(
@@ -142,13 +143,13 @@ fn search_file(
             continue;
         }
         let line_no = number + 1;
-        let line: String = line
+        let snippet: String = line
             .trim()
             .chars()
             .take(config().code.max_line_chars)
             .collect();
         let block =
-            format!("{relative}:{line_no} ({GITHUB_BLOB_BASE}/{relative}#L{line_no}): {line}\n");
+            format!("{relative}:{line_no} ({GITHUB_BLOB_BASE}/{relative}#L{line_no}): {snippet}\n");
         *used_chars += block.chars().count();
         output.push_str(&block);
         *matches += 1;
@@ -157,18 +158,21 @@ fn search_file(
 
 /// Read-only code inspection over the mounted snapshot. Confines every path to
 /// `base` and refuses unknown extensions or skipped directories.
-pub(crate) fn inspect(base: &Path, query: &str, path: Option<&str>) -> String {
-    let base = match std::fs::canonicalize(base) {
-        Ok(base) => base,
+pub(crate) fn inspect(snapshot_base: &Path, raw_query: &str, path: Option<&str>) -> String {
+    let base = match fs::canonicalize(snapshot_base) {
+        Ok(canonical) => canonical,
         Err(_) => {
             tracing::warn!(reason = "snapshot", "code inspection rejected");
             return "Снимок кода недоступен.".to_owned();
         }
     };
-    let query = query.trim();
+    let query = raw_query.trim();
     let started = time::Instant::now();
     let mut search_root = base.clone();
-    if let Some(raw_path) = path.map(str::trim).filter(|path| !path.is_empty()) {
+    if let Some(raw_path) = path
+        .map(str::trim)
+        .filter(|candidate| !candidate.is_empty())
+    {
         let normalized_path = normalize_inspect_path(raw_path);
         if let Some(file_path) = safe_path(&base, normalized_path) {
             let Some(text) = read_text(&file_path) else {
@@ -252,11 +256,11 @@ pub(crate) fn inspect(base: &Path, query: &str, path: Option<&str>) -> String {
         let rank = |p: &Path| {
             let rel = p.strip_prefix(&base).unwrap_or(p);
             if rel.starts_with("src") || rel == Path::new("Cargo.toml") {
-                0u8
+                0_u8
             } else if rel.starts_with("tools") {
-                1u8
+                1_u8
             } else {
-                2u8
+                2_u8
             }
         };
         rank(a).cmp(&rank(b)).then_with(|| a.cmp(b))
@@ -265,10 +269,10 @@ pub(crate) fn inspect(base: &Path, query: &str, path: Option<&str>) -> String {
     let mut matches = 0;
     let mut used_chars = output.chars().count();
     let needle = query.to_lowercase();
-    for path in files {
+    for file in files {
         search_file(
             &base,
-            &path,
+            &file,
             &needle,
             &mut output,
             &mut matches,
@@ -287,14 +291,17 @@ pub(crate) fn inspect(base: &Path, query: &str, path: Option<&str>) -> String {
 }
 
 pub(crate) fn valid_self_source_url(base: &Path, url: &str) -> bool {
-    let url = url.trim();
-    if url.chars().count() > config().code.url_max_chars || url.chars().any(char::is_whitespace) {
+    let trimmed_url = url.trim();
+    if trimmed_url.chars().count() > config().code.url_max_chars
+        || trimmed_url.chars().any(char::is_whitespace)
+    {
         return false;
     }
-    let Some(rest) = url.strip_prefix("https://github.com/labi-le/maksut/blob/main/") else {
+    let Some(rest) = trimmed_url.strip_prefix("https://github.com/labi-le/maksut/blob/main/")
+    else {
         return false;
     };
-    let (path, frag) = match rest.split_once('#') {
+    let path = match rest.split_once('#') {
         Some((path, frag)) => {
             let Some(digits) = frag.strip_prefix('L') else {
                 return false;
@@ -305,11 +312,10 @@ pub(crate) fn valid_self_source_url(base: &Path, url: &str) -> bool {
             {
                 return false;
             }
-            (path, Some(digits))
+            path
         }
-        None => (rest, None),
+        None => rest,
     };
-    let _ = frag;
     if path.is_empty()
         || path.contains("..")
         || path.starts_with('/')
@@ -319,7 +325,7 @@ pub(crate) fn valid_self_source_url(base: &Path, url: &str) -> bool {
     {
         return false;
     }
-    let Ok(canon_base) = std::fs::canonicalize(base) else {
+    let Ok(canon_base) = fs::canonicalize(base) else {
         return false;
     };
     safe_path(&canon_base, path).is_some()
@@ -329,13 +335,13 @@ pub(crate) use crate::self_memory::{
     filter_self_memory_for_prompt, load_self_memory_for, record_self_fact, speaker_owner_directives,
 };
 
-pub(crate) fn snapshot_relative_files(base: &Path) -> std::collections::HashSet<String> {
-    let Ok(base) = std::fs::canonicalize(base) else {
-        return std::collections::HashSet::new();
+pub(crate) fn snapshot_relative_files(snapshot_base: &Path) -> HashSet<String> {
+    let Ok(base) = fs::canonicalize(snapshot_base) else {
+        return HashSet::new();
     };
     let mut files = Vec::new();
     collect_files(&base, &mut files);
-    let mut set: std::collections::HashSet<String> = files
+    let mut set: HashSet<String> = files
         .into_iter()
         .filter_map(|p| {
             p.strip_prefix(&base)

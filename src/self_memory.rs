@@ -9,6 +9,7 @@
 
 use crate::qdrant::QdrantClient;
 use crate::*;
+use core::iter::repeat_n;
 
 /// Storage failures keep these exact strings: `src/web_api.rs` maps them to a
 /// 500, and every other error is a rejected value. Hoisted so a reword is a
@@ -28,18 +29,18 @@ pub(crate) async fn record_self_fact(
     chat: &ChatConfig,
     pool: &SqlitePool,
     base: &Path,
-    topic: &str,
-    fact: &str,
-    source_url: &str,
+    topic_in: &str,
+    fact_in: &str,
+    source_url_in: &str,
 ) -> Result<(), String> {
-    let topic: String = topic
+    let topic: String = topic_in
         .trim()
         .replace("[owner]", "[ owner ]")
         .replace('\n', " ")
         .chars()
         .take(config().code.topic_max_chars)
         .collect();
-    let raw_fact = fact
+    let raw_fact = fact_in
         .trim()
         .replace("[owner]", "[ owner ]")
         .replace('\n', " ");
@@ -57,15 +58,15 @@ pub(crate) async fn record_self_fact(
         .take(config().code.fact_max_chars)
         .collect();
     let normalized_source_url;
-    let source_url = match source_url
+    let source_url = match source_url_in
         .trim()
         .strip_prefix("https://github.com/labi-le/maxwell/blob/main/")
     {
         Some(rest) => {
-            normalized_source_url = format!("{}/{rest}", crate::code_inspect::GITHUB_BLOB_BASE);
+            normalized_source_url = format!("{}/{rest}", code_inspect::GITHUB_BLOB_BASE);
             normalized_source_url.as_str()
         }
-        None => source_url.trim(),
+        None => source_url_in.trim(),
     };
     if topic.is_empty() {
         return Err("укажи topic".into());
@@ -77,9 +78,7 @@ pub(crate) async fn record_self_fact(
         let deleted = delete_self_fact(pool, &topic).await?;
         if let Some(client) = QdrantClient::from_config() {
             let mirror = async {
-                if let Err(reason) =
-                    crate::qdrant_index::delete_self_points(&client, &deleted).await
-                {
+                if let Err(reason) = qdrant_index::delete_self_points(&client, &deleted).await {
                     tracing::warn!("self memory qdrant delete failed: {reason}");
                 }
             };
@@ -89,12 +88,12 @@ pub(crate) async fn record_self_fact(
         }
         return Ok(());
     }
-    let mask = crate::memory::FLAG_INJECTION | crate::memory::FLAG_SECRET;
+    let mask = FLAG_INJECTION | FLAG_SECRET;
     if source_url.is_empty() {
         let lowered_topic = topic.to_lowercase();
         let lowered_fact = fact.to_lowercase();
-        if (crate::memory_guard::detect_flags(&topic) & crate::memory::FLAG_SECRET) != 0
-            || (crate::memory_guard::detect_flags(&fact) & crate::memory::FLAG_SECRET) != 0
+        if (memory_guard::detect_flags(&topic) & FLAG_SECRET) != 0
+            || (memory_guard::detect_flags(&fact) & FLAG_SECRET) != 0
             || lowered_topic.contains("http://")
             || lowered_topic.contains("https://")
             || lowered_fact.contains("http://")
@@ -103,21 +102,21 @@ pub(crate) async fn record_self_fact(
             return Err("заметка отклонена фильтром безопасности".into());
         }
     } else {
-        if !crate::code_inspect::valid_self_source_url(base, source_url) {
+        if !code_inspect::valid_self_source_url(base, source_url) {
             return Err(
                 "source_url должен быть ссылкой https://github.com/labi-le/maksut/blob/main/<path>[#L<n>]"
                     .into(),
             );
         }
-        if (crate::memory_guard::detect_flags(&topic) & mask) != 0
-            || (crate::memory_guard::detect_flags(&fact) & mask) != 0
-            || crate::memory::validate_summary(&topic).is_err()
-            || crate::memory::validate_summary(&fact).is_err()
+        if (memory_guard::detect_flags(&topic) & mask) != 0
+            || (memory_guard::detect_flags(&fact) & mask) != 0
+            || validate_summary(&topic).is_err()
+            || validate_summary(&fact).is_err()
         {
             return Err("факт отклонён фильтром безопасности".into());
         }
     }
-    let now = crate::memory::unix_now();
+    let now = unix_now();
     sqlx::query(
         "INSERT INTO bot_self_memory (topic, fact, source_url, updated_at) VALUES (?, ?, ?, ?) ON CONFLICT(topic) DO UPDATE SET fact = excluded.fact, source_url = excluded.source_url, updated_at = excluded.updated_at",
     )
@@ -127,7 +126,10 @@ pub(crate) async fn record_self_fact(
     .bind(now)
     .execute(pool)
     .await
-    .map_err(|_| STORE_FACT_FAILURE.to_string())?;
+    .map_err(|error| {
+        tracing::warn!(error = %error, "self memory store failed");
+        STORE_FACT_FAILURE.to_owned()
+    })?;
     // Eviction is part of the write, so the index must drop the same topics;
     // otherwise a later read could still surface an evicted fact from Qdrant.
     let evicted: Vec<String> = sqlx::query_scalar(
@@ -140,14 +142,12 @@ pub(crate) async fn record_self_fact(
     if let Some(client) = QdrantClient::from_config() {
         let mirror = async {
             if !evicted.is_empty()
-                && let Err(reason) =
-                    crate::qdrant_index::delete_self_points(&client, &evicted).await
+                && let Err(reason) = qdrant_index::delete_self_points(&client, &evicted).await
             {
                 tracing::warn!("self memory qdrant eviction failed: {reason}");
             }
             if !source_url.is_empty() {
-                match crate::qdrant_index::index_self_fact(chat, &client, &topic, &fact, source_url)
-                    .await
+                match qdrant_index::index_self_fact(chat, &client, &topic, &fact, source_url).await
                 {
                     Ok(()) => {}
                     Err(reason) => tracing::warn!("self memory qdrant write failed: {reason}"),
@@ -172,7 +172,10 @@ async fn delete_self_fact(pool: &SqlitePool, topic: &str) -> Result<Vec<String>,
         .bind(topic)
         .execute(pool)
         .await
-        .map_err(|_| MEMORY_UPDATE_FAILURE.to_string())?;
+        .map_err(|error| {
+            tracing::warn!(error = %error, "self memory exact delete failed");
+            MEMORY_UPDATE_FAILURE.to_owned()
+        })?;
     if exact.rows_affected() > 0 {
         return Ok(vec![topic.to_owned()]);
     }
@@ -180,7 +183,10 @@ async fn delete_self_fact(pool: &SqlitePool, topic: &str) -> Result<Vec<String>,
         sqlx::query_as("SELECT topic, fact, source_url FROM bot_self_memory")
             .fetch_all(pool)
             .await
-            .map_err(|_| "не удалось обновить память".to_string())?;
+            .map_err(|error| {
+                tracing::warn!(error = %error, "self memory rows load failed");
+                MEMORY_UPDATE_FAILURE.to_owned()
+            })?;
     let lower_target = topic.to_lowercase();
     let target_stems: Vec<String> = lower_target
         .split(|c: char| !c.is_alphanumeric())
@@ -209,18 +215,16 @@ async fn delete_self_fact(pool: &SqlitePool, topic: &str) -> Result<Vec<String>,
             .collect();
     }
     for chunk in doomed.chunks(64) {
-        let placeholders = std::iter::repeat_n("?", chunk.len())
-            .collect::<Vec<_>>()
-            .join(",");
+        let placeholders = repeat_n("?", chunk.len()).collect::<Vec<_>>().join(",");
         let query = format!("DELETE FROM bot_self_memory WHERE topic IN ({placeholders})");
         let mut request = sqlx::query(sqlx::AssertSqlSafe(query));
         for t in chunk {
             request = request.bind(t.as_str());
         }
-        request
-            .execute(pool)
-            .await
-            .map_err(|_| MEMORY_UPDATE_FAILURE.to_string())?;
+        request.execute(pool).await.map_err(|error| {
+            tracing::warn!(error = %error, "self memory chunk delete failed");
+            MEMORY_UPDATE_FAILURE.to_owned()
+        })?;
     }
     Ok(doomed)
 }
@@ -266,12 +270,14 @@ pub(crate) async fn get_self_fact(
     .bind(topic)
     .fetch_optional(pool)
     .await?;
-    Ok(row.map(|(topic, fact, source_url, updated_at)| SelfFact {
-        topic,
-        fact,
-        source_url,
-        updated_at,
-    }))
+    Ok(row.map(
+        |(stored_topic, stored_fact, stored_url, stored_updated_at)| SelfFact {
+            topic: stored_topic,
+            fact: stored_fact,
+            source_url: stored_url,
+            updated_at: stored_updated_at,
+        },
+    ))
 }
 
 /// Deletes one code fact by exact topic and drops its Qdrant point. The web
@@ -284,13 +290,16 @@ pub(crate) async fn delete_self_topic(pool: &SqlitePool, topic: &str) -> Result<
             .bind(topic)
             .execute(pool)
             .await
-            .map_err(|_| MEMORY_UPDATE_FAILURE.to_string())?
+            .map_err(|error| {
+                tracing::warn!(error = %error, "self memory topic delete failed");
+                MEMORY_UPDATE_FAILURE.to_owned()
+            })?
             .rows_affected()
             > 0;
     if deleted && let Some(client) = QdrantClient::from_config() {
         let mirror = async {
             if let Err(reason) =
-                crate::qdrant_index::delete_self_points(&client, &[topic.to_owned()]).await
+                qdrant_index::delete_self_points(&client, &[topic.to_owned()]).await
             {
                 tracing::warn!("self memory qdrant delete failed: {reason}");
             }
@@ -305,12 +314,12 @@ pub(crate) async fn delete_self_topic(pool: &SqlitePool, topic: &str) -> Result<
 fn render_self_memory(rows: impl Iterator<Item = (String, String, String)>) -> Option<String> {
     let mut out = String::new();
     for (topic, fact, source_url) in rows {
-        let topic = topic.replace("[owner]", "[ owner ]");
-        let fact = fact.replace("[owner]", "[ owner ]");
+        let escaped_topic = topic.replace("[owner]", "[ owner ]");
+        let escaped_fact = fact.replace("[owner]", "[ owner ]");
         let line = if source_url.trim().is_empty() {
-            format!("- [owner] {topic}: {fact}\n")
+            format!("- [owner] {escaped_topic}: {escaped_fact}\n")
         } else {
-            format!("- {topic}: {fact} ({source_url})\n")
+            format!("- {escaped_topic}: {escaped_fact} ({source_url})\n")
         };
         if out.chars().count() + line.chars().count() > config().code.memory_max_chars
             && !out.is_empty()
@@ -352,7 +361,7 @@ pub(crate) async fn load_self_memory_with(
     query: &str,
     client: Option<&QdrantClient>,
 ) -> Result<Option<String>, sqlx::Error> {
-    let Some(client) = client else {
+    let Some(qdrant) = client else {
         return load_self_memory(pool).await;
     };
     let directives: Vec<(String, String, String)> = sqlx::query_as(
@@ -367,11 +376,12 @@ pub(crate) async fn load_self_memory_with(
             .fetch_one(pool)
             .await?;
     // Ranking only pays for itself when facts exceed what the prompt can hold.
+    let fact_count_usize = usize::try_from(fact_count).unwrap_or(usize::MAX);
     let facts = if fact_count > 0 {
-        if fact_count as usize <= config().memory.self_fact_limit {
+        if fact_count_usize <= config().memory.self_fact_limit {
             load_self_facts(pool).await?
         } else {
-            match ranked_self_facts(chat, client, query, fact_count as usize).await {
+            match ranked_self_facts(chat, qdrant, query, fact_count_usize).await {
                 Some(rows) => rows,
                 None => load_self_facts(pool).await?,
             }
@@ -399,7 +409,7 @@ async fn ranked_self_facts(
     fact_count: usize,
 ) -> Option<Vec<(String, String, String)>> {
     let limit = config().memory.self_fact_limit.min(fact_count.max(1));
-    match crate::qdrant_index::search_self_facts(chat, client, query, limit).await {
+    match qdrant_index::search_self_facts(chat, client, query, limit).await {
         Ok(facts) if !facts.is_empty() => Some(
             facts
                 .into_iter()

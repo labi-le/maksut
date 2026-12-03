@@ -1,5 +1,6 @@
 use crate::chat_text::truncate_text;
 use crate::prelude::*;
+use tokio::sync::watch::error::SendError;
 use tokio::sync::{Mutex, watch};
 
 /// Upper bound on the rows `research_status` returns in one call, so the tool
@@ -254,7 +255,7 @@ impl ResearchRegistry {
                     && (request.owner || entry.user_id == request.user_id)
             }),
         };
-        let Some(entry) = index.and_then(|index| inner.entries.get_mut(index)) else {
+        let Some(entry) = index.and_then(|position| inner.entries.get_mut(position)) else {
             return Err(match request.research_id {
                 Some(id) => format!("ресерч {id} не найден"),
                 None => "нет активного ресерча".into(),
@@ -274,7 +275,7 @@ impl ResearchRegistry {
         entry.finished_at = Some(now);
         // A closed receiver means the pass already returned; the terminal
         // status it recorded stands and the signal is simply unobserved.
-        let _ = entry.cancel.send(true);
+        let _: Result<(), SendError<bool>> = entry.cancel.send(true);
         Ok(entry.snapshot(now))
     }
 }

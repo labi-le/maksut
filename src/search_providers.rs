@@ -1,6 +1,6 @@
 use crate::browser::{HTML_ACCEPT, USER_AGENT, navigation_headers, referer_site};
 use crate::prelude::*;
-use crate::search::{SearchClient, SearchFailure, SearchHit};
+use crate::search::{SearchClient, SearchFailure, SearchHit, SearchProvider};
 use crate::search_parse::*;
 use crate::search_provider_common::{recency_ddg, recency_tavily, recency_tbs, search_once};
 use crate::{search_request, search_response};
@@ -41,7 +41,7 @@ impl SearchClient {
         let max_bytes = config().search.max_bytes;
         if response
             .content_length()
-            .is_some_and(|length| length > max_bytes as u64)
+            .is_some_and(|length| length > u64::try_from(max_bytes).unwrap_or(u64::MAX))
         {
             return Err(SearchFailure::TooLarge);
         }
@@ -54,7 +54,7 @@ impl SearchClient {
 
     async fn get_html(
         &self,
-        engine: crate::search::SearchProvider,
+        engine: SearchProvider,
         url: Url,
         referer: &str,
         blocked_markers: &[&str],
@@ -111,7 +111,7 @@ impl SearchClient {
         {
             obj.insert("time_range".into(), json!(range));
         }
-        let body = body.to_string();
+        let body_json = body.to_string();
         search_request("tavily", url, query);
         let deadline = self.retry_deadline();
         let response = self
@@ -120,14 +120,14 @@ impl SearchClient {
                     self.http
                         .post(url.clone())
                         .header("content-type", "application/json")
-                        .body(body.clone())
+                        .body(body_json.clone())
                 },
                 deadline,
             )
             .await?;
         let status = response.status();
         if !status.is_success() {
-            self.note_engine_cooldown(crate::search::SearchProvider::Tavily, status.as_u16());
+            self.note_engine_cooldown(SearchProvider::Tavily, status.as_u16());
             tracing::debug!(
                 engine = "tavily",
                 status = status.as_u16(),
@@ -137,7 +137,10 @@ impl SearchClient {
         }
         let bytes = Self::response_bytes(response).await?;
         search_response("tavily", status.as_u16(), bytes.len());
-        let value: Value = serde_json::from_slice(&bytes).map_err(|_| SearchFailure::Malformed)?;
+        let value: Value = serde_json::from_slice(&bytes).map_err(|error| {
+            tracing::debug!(%error, "search response body is not valid json");
+            SearchFailure::Malformed
+        })?;
         if value
             .get("error")
             .and_then(Value::as_str)
@@ -190,7 +193,7 @@ impl SearchClient {
         {
             obj.insert("tbs".into(), json!(tbs));
         }
-        let body = body.to_string();
+        let body_json = body.to_string();
         search_request("firecrawl", url, query);
         let deadline = self.retry_deadline();
         let response = self
@@ -199,14 +202,14 @@ impl SearchClient {
                     self.http
                         .post(url.clone())
                         .header("content-type", "application/json")
-                        .body(body.clone())
+                        .body(body_json.clone())
                 },
                 deadline,
             )
             .await?;
         let status = response.status();
         if !status.is_success() {
-            self.note_engine_cooldown(crate::search::SearchProvider::Firecrawl, status.as_u16());
+            self.note_engine_cooldown(SearchProvider::Firecrawl, status.as_u16());
             tracing::debug!(
                 engine = "firecrawl",
                 status = status.as_u16(),
@@ -216,7 +219,10 @@ impl SearchClient {
         }
         let bytes = Self::response_bytes(response).await?;
         search_response("firecrawl", status.as_u16(), bytes.len());
-        let value: Value = serde_json::from_slice(&bytes).map_err(|_| SearchFailure::Malformed)?;
+        let value: Value = serde_json::from_slice(&bytes).map_err(|error| {
+            tracing::debug!(%error, "search response body is not valid json");
+            SearchFailure::Malformed
+        })?;
         if value.get("success").and_then(Value::as_bool) == Some(false) {
             return Err(SearchFailure::Unavailable);
         }
@@ -282,7 +288,7 @@ impl SearchClient {
                 }
             }
         });
-        let body = body.to_string();
+        let body_json = body.to_string();
         search_request("parallel", url, query);
         let deadline = self.retry_deadline();
         let response = self
@@ -293,14 +299,14 @@ impl SearchClient {
                         .header("content-type", "application/json")
                         .header("accept", "application/json, text/event-stream")
                         .header("user-agent", "omp/18.13.2")
-                        .body(body.clone())
+                        .body(body_json.clone())
                 },
                 deadline,
             )
             .await?;
         let status = response.status();
         if !status.is_success() {
-            self.note_engine_cooldown(crate::search::SearchProvider::Parallel, status.as_u16());
+            self.note_engine_cooldown(SearchProvider::Parallel, status.as_u16());
             tracing::debug!(
                 engine = "parallel",
                 status = status.as_u16(),
@@ -332,7 +338,7 @@ impl SearchClient {
                 }
             }
         });
-        let body = body.to_string();
+        let body_json = body.to_string();
         search_request("exa", url, query);
         let deadline = self.retry_deadline();
         let response = self
@@ -343,14 +349,14 @@ impl SearchClient {
                         .header("content-type", "application/json")
                         .header("accept", "application/json, text/event-stream")
                         .header("user-agent", USER_AGENT)
-                        .body(body.clone())
+                        .body(body_json.clone())
                 },
                 deadline,
             )
             .await?;
         let status = response.status();
         if !status.is_success() {
-            self.note_engine_cooldown(crate::search::SearchProvider::Exa, status.as_u16());
+            self.note_engine_cooldown(SearchProvider::Exa, status.as_u16());
             tracing::debug!(
                 engine = "exa",
                 status = status.as_u16(),
@@ -382,7 +388,7 @@ impl SearchClient {
         search_request("duckduckgo", &url, query);
         let html = self
             .get_html(
-                crate::search::SearchProvider::DuckDuckGo,
+                SearchProvider::DuckDuckGo,
                 url,
                 "https://html.duckduckgo.com/",
                 &["anomaly-modal", "anomaly.js"],
@@ -390,9 +396,9 @@ impl SearchClient {
             .await?;
         Ok(extract_search_results(&html, limit)
             .into_iter()
-            .map(|(title, url, snippet)| SearchHit {
+            .map(|(title, hit_url, snippet)| SearchHit {
                 title,
-                url,
+                url: hit_url,
                 snippet,
             })
             .collect())
@@ -416,7 +422,7 @@ impl SearchClient {
         search_request("startpage", &url, query);
         let html = self
             .get_html(
-                crate::search::SearchProvider::Startpage,
+                SearchProvider::Startpage,
                 url,
                 "https://www.startpage.com/",
                 &["/sp/captcha", "anubis_challenge"],
@@ -445,7 +451,7 @@ impl SearchClient {
         search_request("mojeek", &url, query);
         let html = self
             .get_html(
-                crate::search::SearchProvider::Mojeek,
+                SearchProvider::Mojeek,
                 url,
                 "https://www.mojeek.com/",
                 &["altcha-widget", "sending automated queries"],
@@ -465,7 +471,7 @@ impl SearchClient {
         search_request("ecosia", &url, query);
         let html = self
             .get_html(
-                crate::search::SearchProvider::Ecosia,
+                SearchProvider::Ecosia,
                 url,
                 "https://www.ecosia.org/",
                 &["Ecosia Firewall", "_cf_chl_opt"],

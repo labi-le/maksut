@@ -40,7 +40,10 @@ pub(crate) fn count(key: &str, value: u64, min: u64, max: u64) -> Result<(), Str
 }
 
 pub(crate) fn usize_count(key: &str, value: usize, min: usize, max: usize) -> Result<(), String> {
-    count(key, value as u64, min as u64, max as u64)
+    if value < min || value > max {
+        return Err(format!("{key} must be between {min} and {max}"));
+    }
+    Ok(())
 }
 
 pub(crate) fn signed(key: &str, value: i64, min: i64, max: i64) -> Result<(), String> {
@@ -335,8 +338,8 @@ impl ReasoningSettings {
             1024 * 1024,
         )?;
         usize_count("llm.reasoning.concurrency", self.concurrency, 1, 64)?;
-        if !self.min_confidence.is_finite() || !(0.0..=1.0).contains(&self.min_confidence) {
-            return Err("llm.reasoning.min_confidence must be between 0 and 1".to_string());
+        if !self.min_confidence.is_finite() || !(0.0_f64..=1.0_f64).contains(&self.min_confidence) {
+            return Err("llm.reasoning.min_confidence must be between 0 and 1".to_owned());
         }
         parse_http_endpoint(&self.url, "llm.reasoning.url").map(|_| ())
     }

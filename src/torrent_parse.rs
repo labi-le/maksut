@@ -1,4 +1,6 @@
+use crate::chat_text::truncate_text;
 use crate::prelude::*;
+use crate::read_url_html::html_is_too_complex;
 use crate::torrent::TorrentHit;
 
 const APIBAY_PAGE: &str = "https://thepiratebay.org/description.php?id=";
@@ -10,10 +12,10 @@ const RUTRACKER_DOWNLOAD: &str = "https://rutracker.org/forum/dl.php?t=";
 /// tracker pass was incomplete.
 pub(crate) fn parse_apibay(body: &str, limit: usize) -> Result<Vec<TorrentHit>, String> {
     let parsed: Value =
-        serde_json::from_str(body).map_err(|_| "ответ apibay не разобран".to_string())?;
+        serde_json::from_str(body).map_err(|error| format!("ответ apibay не разобран: {error}"))?;
     let rows = parsed
         .as_array()
-        .ok_or_else(|| "ответ apibay не массив".to_string())?;
+        .ok_or_else(|| "ответ apibay не массив".to_owned())?;
     let mut hits = Vec::new();
     for row in rows {
         if hits.len() >= limit {
@@ -60,7 +62,7 @@ pub(crate) fn parse_apibay(body: &str, limit: usize) -> Result<Vec<TorrentHit>, 
 pub(crate) fn parse_rutracker(html: &str, limit: usize) -> Vec<TorrentHit> {
     // The tracker body is untrusted; reject pathological nesting before the
     // parser walks it, same bound as `read_url`.
-    if crate::read_url_html::html_is_too_complex(html) {
+    if html_is_too_complex(html) {
         return Vec::new();
     }
     let doc = dom_query::Document::from(html);
@@ -105,13 +107,14 @@ fn row_topic_id(topic: Option<&str>, row: Option<&str>) -> Option<String> {
         Some(id) => id,
         None => row?.strip_prefix("trs-tr-")?,
     };
-    let id = id.trim();
-    (!id.is_empty() && id.bytes().all(|byte| byte.is_ascii_digit())).then(|| id.to_owned())
+    let trimmed = id.trim();
+    (!trimmed.is_empty() && trimmed.bytes().all(|byte| byte.is_ascii_digit()))
+        .then(|| trimmed.to_owned())
 }
 
 fn counter(value: Option<&Value>) -> u64 {
     value
-        .and_then(|value| value.as_u64().or_else(|| value.as_str()?.parse().ok()))
+        .and_then(|raw| raw.as_u64().or_else(|| raw.as_str()?.parse().ok()))
         .unwrap_or(0)
 }
 
@@ -124,7 +127,7 @@ fn counter_text(raw: &str) -> u64 {
 }
 
 pub(crate) fn clean_title(raw: &str) -> String {
-    let capped = crate::chat_text::truncate_text(raw.trim(), config().research.title_chars);
+    let capped = truncate_text(raw.trim(), config().research.title_chars);
     capped.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
@@ -134,24 +137,40 @@ pub(crate) fn human_size(bytes: u64) -> String {
     if bytes < 1024 {
         return format!("{bytes} B");
     }
-    let mut value = bytes as f64 / 1024.0;
-    let mut unit = 0;
-    while value >= 1024.0 && unit + 1 < UNITS.len() {
-        value /= 1024.0;
+    let mut divisor: u64 = 1024;
+    let mut unit = 0_usize;
+    while bytes / divisor >= 1024 && unit + 1 < UNITS.len() {
+        divisor *= 1024;
         unit += 1;
     }
     let label = UNITS.get(unit).copied().unwrap_or("TB");
-    if value < 10.0 {
-        format!("{value:.1} {label}")
+    let whole = bytes / divisor;
+    let remainder = bytes % divisor;
+    if whole < 10 {
+        let scaled = remainder * 10;
+        let mut tenths = scaled / divisor;
+        let rest = scaled % divisor;
+        if rest * 2 > divisor || (rest * 2 == divisor && tenths % 2 == 1) {
+            tenths += 1;
+        }
+        if tenths == 10 {
+            format!("{}.0 {label}", whole + 1)
+        } else {
+            format!("{whole}.{tenths} {label}")
+        }
     } else {
-        format!("{value:.0} {label}")
+        let mut rounded = whole;
+        if remainder * 2 > divisor || (remainder * 2 == divisor && whole % 2 == 1) {
+            rounded += 1;
+        }
+        format!("{rounded} {label}")
     }
 }
 
 /// One dossier line: what the release is, how big, how alive, and where.
 pub(crate) fn hit_snippet(hit: &TorrentHit) -> String {
     let size = if hit.size.is_empty() {
-        "размер неизвестен".to_string()
+        "размер неизвестен".to_owned()
     } else {
         hit.size.clone()
     };

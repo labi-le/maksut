@@ -1,10 +1,14 @@
 use crate::RouterMode;
+use crate::addressing::{AddressKind, address_kind};
+use crate::chat_style::{format_reply_context, resolve_addressed_chat};
 use crate::prelude::*;
 use crate::retry::{AttemptCtx, AttemptFailure, Category, RetryPolicy};
 use crate::retryable;
 use crate::telegram_file_retry::{
     TelegramFileFault, http_status, teloxide_fault, timeout, transport,
 };
+use std::sync::LazyLock;
+use tokio::sync::{Mutex, SemaphorePermit};
 
 #[derive(Clone)]
 pub(crate) struct ChatImage {
@@ -57,12 +61,12 @@ pub(crate) fn message_image(message: &Message) -> Option<(FileId, String)> {
     None
 }
 
-static IMAGE_SEMAPHORE: std::sync::LazyLock<tokio::sync::Semaphore> =
-    std::sync::LazyLock::new(|| tokio::sync::Semaphore::new(config().chat.image_concurrency));
+static IMAGE_SEMAPHORE: LazyLock<Semaphore> =
+    LazyLock::new(|| Semaphore::new(config().chat.image_concurrency));
 
 /// One client for every attachment download: building a fresh one per photo
 /// message threw away the connection pool and its TLS setup.
-static IMAGE_CLIENT: std::sync::LazyLock<reqwest::Client> = std::sync::LazyLock::new(|| {
+static IMAGE_CLIENT: LazyLock<reqwest::Client> = LazyLock::new(|| {
     let cfg = config();
     reqwest::Client::builder()
         .connect_timeout(Duration::from_secs(cfg.telegram.connect_timeout_secs))
@@ -76,9 +80,8 @@ static IMAGE_CLIENT: std::sync::LazyLock<reqwest::Client> = std::sync::LazyLock:
 type PendingImage = (FileId, String);
 type RecentImageEntry = (time::Instant, Option<UserId>, PendingImage);
 
-static RECENT_IMAGES: std::sync::LazyLock<
-    tokio::sync::Mutex<std::collections::HashMap<ChatId, RecentImageEntry>>,
-> = std::sync::LazyLock::new(|| tokio::sync::Mutex::new(std::collections::HashMap::new()));
+static RECENT_IMAGES: LazyLock<Mutex<HashMap<ChatId, RecentImageEntry>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
 
 async fn note_recent_image(chat_id: ChatId, author_id: Option<UserId>, img: &PendingImage) {
     let mut guard = RECENT_IMAGES.lock().await;
@@ -194,10 +197,7 @@ fn references_recent_image(text: &str, private: bool) -> bool {
 pub(crate) async fn download_pending_image(
     bot: &Bot,
     pending: Option<&(FileId, String)>,
-) -> (
-    Option<ChatImage>,
-    Option<tokio::sync::SemaphorePermit<'static>>,
-) {
+) -> (Option<ChatImage>, Option<SemaphorePermit<'static>>) {
     let Some((file_id, mime)) = pending else {
         return (None, None);
     };
@@ -287,12 +287,14 @@ async fn download_bytes_once(
     let url = bot
         .api_url()
         .join(&format!("file/bot{}/{}", bot.token(), file.path))
-        .map_err(|_| TelegramFileFault::Permanent)?;
-    let mut response = IMAGE_CLIENT
-        .get(url)
-        .send()
-        .await
-        .map_err(|_| transport(policy))?;
+        .map_err(|error| {
+            tracing::debug!(%error, "chat file url is unusable");
+            TelegramFileFault::Permanent
+        })?;
+    let mut response = IMAGE_CLIENT.get(url).send().await.map_err(|error| {
+        tracing::debug!(%error, "chat attachment download request failed");
+        transport(policy)
+    })?;
     let status = response.status();
     if !status.is_success() {
         return Err(http_status(policy, status.as_u16()));
@@ -301,8 +303,12 @@ async fn download_bytes_once(
         return Err(TelegramFileFault::Permanent);
     }
     let mut bytes = Vec::new();
-    while let Some(chunk) = response.chunk().await.map_err(|_| transport(policy))? {
-        if bytes.len() as u64 + chunk.len() as u64 > max_bytes {
+    while let Some(chunk) = response.chunk().await.map_err(|error| {
+        tracing::debug!(%error, "chat attachment chunk read failed");
+        transport(policy)
+    })? {
+        let next_len = u64::try_from(bytes.len().saturating_add(chunk.len())).unwrap_or(u64::MAX);
+        if next_len > max_bytes {
             return Err(TelegramFileFault::Permanent);
         }
         bytes.extend_from_slice(&chunk);
@@ -315,7 +321,7 @@ async fn download_bytes_once(
 pub(crate) struct ResolvedChatInput {
     pub(crate) prompt: String,
     pub(crate) followup: bool,
-    pub(crate) address: crate::addressing::AddressKind,
+    pub(crate) address: AddressKind,
     pub(crate) pending_media: Option<(FileId, String)>,
     pub(crate) warn_missing_image: bool,
     pub(crate) reply_context: Option<String>,
@@ -371,16 +377,12 @@ pub(crate) async fn resolve_chat_input(
     // The classifier repeats the name-form scan `resolve_addressed_chat` does
     // next; mode `off` never reads the result, so do not pay for it.
     let address = if router_mode == RouterMode::Off {
-        crate::addressing::AddressKind::None
+        AddressKind::None
     } else {
-        crate::addressing::address_kind(message, text, &cfg.bot_username)
+        address_kind(message, text, &cfg.bot_username)
     };
-    let (addressed, bare_sticker_reply) = crate::chat_style::resolve_addressed_chat(
-        message,
-        text,
-        &cfg.bot_username,
-        media.is_some(),
-    );
+    let (addressed, bare_sticker_reply) =
+        resolve_addressed_chat(message, text, &cfg.bot_username, media.is_some());
     let is_addressed = addressed.is_some();
     let (prompt, followup) = match addressed {
         Some(pair) => pair,
@@ -406,12 +408,12 @@ pub(crate) async fn resolve_chat_input(
     };
     let reply_context = message
         .reply_to_message()
-        .and_then(|reply| crate::chat_style::format_reply_context(reply, reply_ignored));
+        .and_then(|reply| format_reply_context(reply, reply_ignored));
     let direct_media = media.filter(|_| !followup || has_current_media || has_reply_photo);
     let pending_media = match direct_media {
         Some(img) => {
             if has_current_media && !own_text.trim().is_empty() {
-                let _ = take_recent_image(message.chat.id).await;
+                let _: Option<PendingImage> = take_recent_image(message.chat.id).await;
             }
             Some(img)
         }
@@ -452,9 +454,9 @@ pub(crate) fn base64_encode(bytes: &[u8]) -> String {
         let second = rest.first().copied().unwrap_or(0);
         let third = rest.get(1).copied().unwrap_or(0);
         let quad = [
-            usize::from(first >> 2),
-            usize::from((first & 0x03) << 4 | second >> 4),
-            usize::from((second & 0x0f) << 2 | third >> 6),
+            usize::from(first >> 2_u8),
+            usize::from((first & 0x03) << 4_u8 | second >> 4_u8),
+            usize::from((second & 0x0f) << 2_u8 | third >> 6_u8),
             usize::from(third & 0x3f),
         ];
         for (index, padded) in quad

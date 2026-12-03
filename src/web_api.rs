@@ -53,20 +53,20 @@ fn authenticate(state: &WebState, headers: &HeaderMap) -> Option<Response> {
     let header = headers
         .get(header::AUTHORIZATION)
         .and_then(|value| value.to_str().ok());
-    let Some(init_data) = crate::web_auth::init_data_from_authorization(header) else {
+    let Some(init_data) = web_auth::init_data_from_authorization(header) else {
         return Some(error(
             StatusCode::UNAUTHORIZED,
             "нужна авторизация Telegram",
         ));
     };
-    match crate::web_auth::verify(
+    match web_auth::verify(
         init_data,
         &state.bot_token,
         state.settings.owner_id,
         config().web.auth_max_age_secs,
     ) {
         Ok(_) => None,
-        Err(crate::web_auth::AuthError::NotOwner { user_id }) => {
+        Err(web_auth::AuthError::NotOwner { user_id }) => {
             // A valid signed payload for another user cannot be forged, so this
             // is the one rejection worth a warning.
             tracing::warn!(user_id, "mini app auth rejected: not owner");
@@ -96,7 +96,7 @@ struct MemoryItem {
 }
 
 impl MemoryItem {
-    fn from_fact(fact: crate::self_memory::SelfFact) -> Self {
+    fn from_fact(fact: self_memory::SelfFact) -> Self {
         Self {
             topic: fact.topic,
             fact: fact.fact,
@@ -108,11 +108,8 @@ impl MemoryItem {
 }
 
 pub(crate) async fn list_memory(State(state): State<WebState>) -> Response {
-    match crate::self_memory::list_self_facts(
-        &state.settings.database,
-        config().code.memory_max_rows,
-    )
-    .await
+    match self_memory::list_self_facts(&state.settings.database, config().code.memory_max_rows)
+        .await
     {
         Ok(rows) => {
             let items: Vec<MemoryItem> = rows.into_iter().map(MemoryItem::from_fact).collect();
@@ -138,7 +135,7 @@ pub(crate) async fn update_memory(
     Path(topic): Path<String>,
     Json(edit): Json<MemoryEdit>,
 ) -> Response {
-    let Some(topic) = topic_key(&topic) else {
+    let Some(key) = topic_key(&topic) else {
         return error(StatusCode::NOT_FOUND, "запись не найдена");
     };
     let Some(chat) = state.settings.chat.as_ref() else {
@@ -147,7 +144,7 @@ pub(crate) async fn update_memory(
             "правка памяти недоступна: LLM не настроен",
         );
     };
-    let existing = match crate::self_memory::get_self_fact(&state.settings.database, topic).await {
+    let existing = match self_memory::get_self_fact(&state.settings.database, key).await {
         Ok(Some(row)) => row,
         Ok(None) => return error(StatusCode::NOT_FOUND, "запись не найдена"),
         Err(_) => {
@@ -169,11 +166,11 @@ pub(crate) async fn update_memory(
             "пустой факт; для удаления есть DELETE",
         );
     }
-    if let Err(reason) = crate::self_memory::record_self_fact(
+    if let Err(reason) = self_memory::record_self_fact(
         chat,
         &state.settings.database,
         &chat.code_dir,
-        topic,
+        key,
         &edit.fact,
         &existing.source_url,
     )
@@ -182,14 +179,14 @@ pub(crate) async fn update_memory(
         // `record_self_fact` has no error type: its two storage failures are
         // fixed strings, everything else is a rejected value.
         let status = match reason.as_str() {
-            crate::self_memory::STORE_FACT_FAILURE | crate::self_memory::MEMORY_UPDATE_FAILURE => {
+            self_memory::STORE_FACT_FAILURE | self_memory::MEMORY_UPDATE_FAILURE => {
                 StatusCode::INTERNAL_SERVER_ERROR
             }
             _ => StatusCode::BAD_REQUEST,
         };
         return error(status, reason);
     }
-    match crate::self_memory::get_self_fact(&state.settings.database, topic).await {
+    match self_memory::get_self_fact(&state.settings.database, key).await {
         Ok(Some(row)) => Json(MemoryItem::from_fact(row)).into_response(),
         Ok(None) => error(StatusCode::NOT_FOUND, "запись не найдена"),
         Err(_) => error(
@@ -203,10 +200,10 @@ pub(crate) async fn delete_memory(
     State(state): State<WebState>,
     Path(topic): Path<String>,
 ) -> Response {
-    let Some(topic) = topic_key(&topic) else {
+    let Some(key) = topic_key(&topic) else {
         return error(StatusCode::NOT_FOUND, "запись не найдена");
     };
-    match crate::self_memory::get_self_fact(&state.settings.database, topic).await {
+    match self_memory::get_self_fact(&state.settings.database, key).await {
         Ok(Some(row)) if !row.source_url.trim().is_empty() => {}
         Ok(Some(_)) => {
             return error(
@@ -222,15 +219,15 @@ pub(crate) async fn delete_memory(
             );
         }
     }
-    match crate::self_memory::delete_self_topic(&state.settings.database, topic).await {
+    match self_memory::delete_self_topic(&state.settings.database, topic.as_str()).await {
         Ok(true) => Json(serde_json::json!({ "deleted": true, "topic": topic })).into_response(),
         Ok(false) => error(StatusCode::NOT_FOUND, "запись не найдена"),
-        Err(reason) => error(StatusCode::INTERNAL_SERVER_ERROR, reason),
+        Err(reason) => error(StatusCode::INTERNAL_SERVER_ERROR, reason.as_str()),
     }
 }
 
 pub(crate) async fn get_config() -> Response {
-    Json(crate::web_config::ConfigEditor::resolve().describe(config())).into_response()
+    Json(web_config::ConfigEditor::resolve().describe(config())).into_response()
 }
 
 #[derive(serde::Deserialize)]
@@ -243,7 +240,7 @@ pub(crate) async fn put_config(
     State(state): State<WebState>,
     Json(edit): Json<ConfigEdit>,
 ) -> Response {
-    let Some(entry) = crate::web_config::EDITABLE
+    let Some(entry) = web_config::EDITABLE
         .iter()
         .find(|entry| entry.key == edit.key)
     else {
@@ -270,7 +267,7 @@ pub(crate) async fn put_config(
         },
     };
     let _guard = state.config_lock.lock().await;
-    let editor = crate::web_config::ConfigEditor::resolve();
+    let editor = web_config::ConfigEditor::resolve();
     match editor.write(entry.key, &value).await {
         Ok(()) => {
             tracing::info!(key = entry.key, "config.toml edited from mini app");
@@ -319,7 +316,7 @@ struct ChatSettingsList {
     chats: Vec<ChatSettingsItem>,
 }
 
-fn chat_item(chat_id: i64, settings: crate::chat_settings::ChatRouterSettings) -> ChatSettingsItem {
+fn chat_item(chat_id: i64, settings: ChatRouterSettings) -> ChatSettingsItem {
     ChatSettingsItem {
         chat_id,
         router_mode: settings.mode.as_str(),
@@ -328,9 +325,9 @@ fn chat_item(chat_id: i64, settings: crate::chat_settings::ChatRouterSettings) -
 }
 
 pub(crate) async fn list_chats(State(state): State<WebState>) -> Response {
-    match crate::chat_settings::list(&state.settings.database).await {
+    match list(&state.settings.database).await {
         Ok(rows) => {
-            let global = crate::chat_settings::ChatRouterSettings::global();
+            let global = ChatRouterSettings::global();
             Json(ChatSettingsList {
                 defaults: ChatDefaults {
                     router_mode: global.mode.as_str(),
@@ -358,7 +355,7 @@ pub(crate) struct ChatEdit {
     pub(crate) router_min_confidence: Option<f64>,
 }
 
-fn chat_update(edit: ChatEdit) -> Result<crate::chat_settings::RouterSettingsUpdate, String> {
+fn chat_update(edit: ChatEdit) -> Result<RouterSettingsUpdate, String> {
     let mode = match edit.router_mode.as_deref().map(str::trim) {
         None | Some("") => None,
         Some(name) => Some(RouterMode::from_name(name).ok_or_else(|| {
@@ -368,7 +365,7 @@ fn chat_update(edit: ChatEdit) -> Result<crate::chat_settings::RouterSettingsUpd
             )
         })?),
     };
-    Ok(crate::chat_settings::RouterSettingsUpdate {
+    Ok(RouterSettingsUpdate {
         mode,
         min_confidence: edit.router_min_confidence,
     })
@@ -383,11 +380,9 @@ pub(crate) async fn update_chat(
         Ok(update) => update,
         Err(reason) => return error(StatusCode::BAD_REQUEST, reason),
     };
-    match crate::chat_settings::set(&state.settings.database, ChatId(chat_id), update).await {
+    match set(&state.settings.database, ChatId(chat_id), update).await {
         Ok(settings) => Json(chat_item(chat_id, settings)).into_response(),
-        Err(crate::chat_settings::SettingsError::Refused(reason)) => {
-            error(StatusCode::BAD_REQUEST, reason)
-        }
+        Err(SettingsError::Refused(reason)) => error(StatusCode::BAD_REQUEST, reason),
         Err(failure) => error(StatusCode::INTERNAL_SERVER_ERROR, failure.message()),
     }
 }
@@ -396,7 +391,7 @@ pub(crate) async fn delete_chat(
     State(state): State<WebState>,
     Path(chat_id): Path<i64>,
 ) -> Response {
-    match crate::chat_settings::reset(&state.settings.database, ChatId(chat_id)).await {
+    match reset(&state.settings.database, ChatId(chat_id)).await {
         Ok(deleted) => {
             Json(serde_json::json!({ "chat_id": chat_id, "deleted": deleted })).into_response()
         }

@@ -3,9 +3,16 @@ use crate::prelude::*;
 
 use crate::chat_client::ChatConfig;
 use crate::chat_text::{is_bidi_or_control, strip_url_schemes, truncate_text};
+use crate::research_attachments::{ResearchAttachment, select};
 use crate::research_dossier::{Interrupted, fit_dossier};
 use crate::research_registry::{ResearchJob, ResearchStatus};
 use crate::search::{SearchClient, SearchFailure, SearchHit, clean_text};
+use crate::torrent::{TorrentHit, search as search_torrents, wants_torrents};
+use crate::torrent_parse::hit_snippet;
+use std::collections::HashSet;
+use std::collections::hash_map::Entry;
+use tokio::sync::watch::Receiver;
+use tokio::task::{Id, JoinError, JoinSet};
 
 const TRACKER_NOTE: &str = "\n[трекеры: часть источников недоступна]\n";
 
@@ -37,13 +44,13 @@ pub(crate) struct ResearchOutcome {
     pub(crate) queries_used: usize,
     /// Files the reply attaches after the dossier: tracker releases and direct
     /// file links, already bounded by `research.max_attachments`.
-    pub(crate) attachments: Vec<crate::research_attachments::ResearchAttachment>,
+    pub(crate) attachments: Vec<ResearchAttachment>,
 }
 
 #[derive(Default)]
 pub(crate) struct ResearchState {
     pub(crate) sources: Vec<ResearchSource>,
-    pub(crate) attachments: Vec<crate::research_attachments::ResearchAttachment>,
+    pub(crate) attachments: Vec<ResearchAttachment>,
     pub(crate) used: bool,
     pub(crate) announced: bool,
 }
@@ -61,9 +68,11 @@ impl ChatConfig {
         raw_queries: &[String],
         budget: usize,
     ) -> Result<ResearchOutcome, String> {
-        let question = question.split_whitespace().collect::<Vec<_>>().join(" ");
+        let normalized_question = question.split_whitespace().collect::<Vec<_>>().join(" ");
         let question_max_chars = config().research.question_max_chars;
-        if question.is_empty() || question.chars().count() > question_max_chars {
+        if normalized_question.is_empty()
+            || normalized_question.chars().count() > question_max_chars
+        {
             return Err(format!("нужен вопрос до {question_max_chars} символов"));
         }
         let (queries, dropped_queries) = validate_research_queries(raw_queries)?;
@@ -78,7 +87,7 @@ impl ChatConfig {
         }
         let job = self
             .research_registry
-            .start(chat_id, user_id, &question, execute)
+            .start(chat_id, user_id, &normalized_question, execute)
             .await?;
         tracing::debug!(
             research_id = job.id(),
@@ -89,7 +98,7 @@ impl ChatConfig {
         let research_started = time::Instant::now();
         let (result, sources, attachments) = collect_research(
             Arc::clone(&self.search),
-            &question,
+            &normalized_question,
             queries.get(..execute).unwrap_or_default(),
             truncated_queries,
             Duration::from_secs(config().research.timeout_secs),
@@ -134,21 +143,17 @@ pub(crate) async fn collect_research(
     truncated_queries: usize,
     timeout: Duration,
     job: Option<ResearchJob<'_>>,
-) -> (
-    String,
-    Vec<ResearchSource>,
-    Vec<crate::research_attachments::ResearchAttachment>,
-) {
+) -> (String, Vec<ResearchSource>, Vec<ResearchAttachment>) {
     let started = time::Instant::now();
-    let mut tasks = tokio::task::JoinSet::new();
+    let mut tasks = JoinSet::new();
     let mut task_indices = HashMap::new();
     let results_per_query = config().research.results_per_query;
     for (index, query) in queries.iter().cloned().enumerate() {
-        let client = Arc::clone(&client);
+        let task_client = Arc::clone(&client);
         let handle = tasks.spawn(async move {
             (
                 index,
-                client
+                task_client
                     .public_web_search(&query, results_per_query, None)
                     .await,
             )
@@ -161,19 +166,19 @@ pub(crate) async fn collect_research(
     let collected = time::timeout(timeout, async {
         loop {
             let joined = match receiver.as_mut() {
-                Some(receiver) => tokio::select! {
+                Some(cancel_receiver) => tokio::select! {
                     joined = tasks.join_next() => joined,
-                    _ = wait_cancel(receiver) => return Err(()),
+                    _ = wait_cancel(cancel_receiver) => return Err(()),
                 },
                 None => tasks.join_next().await,
             };
-            let Some(joined) = joined else {
+            let Some(task_result) = joined else {
                 return Ok(());
             };
-            record_research_task(joined, &task_indices, &mut completed, &mut results);
-            if let Some(job) = job.as_ref() {
+            record_research_task(task_result, &task_indices, &mut completed, &mut results);
+            if let Some(active_job) = job.as_ref() {
                 let (done, sources) = research_progress(&results);
-                job.progress(done, sources).await;
+                active_job.progress(done, sources).await;
             }
         }
     })
@@ -210,7 +215,7 @@ pub(crate) async fn collect_research(
                         continue;
                     };
                     match by_key.entry(key) {
-                        std::collections::hash_map::Entry::Occupied(mut entry) => {
+                        Entry::Occupied(mut entry) => {
                             let existing = entry.get_mut();
                             if !existing.queries.contains(&(index + 1)) {
                                 existing.queries.push(index + 1);
@@ -223,7 +228,7 @@ pub(crate) async fn collect_research(
                                 existing.title = source.title;
                             }
                         }
-                        std::collections::hash_map::Entry::Vacant(entry) => {
+                        Entry::Vacant(entry) => {
                             entry.insert(source);
                         }
                     }
@@ -241,16 +246,13 @@ pub(crate) async fn collect_research(
     // sources intact and notes the gap instead of pretending nothing exists.
     let mut torrent_hits = Vec::new();
     let mut tracker_failed = false;
-    if interrupted.is_none() && crate::torrent::wants_torrents(question, queries) {
+    if interrupted.is_none() && wants_torrents(question, queries) {
         let tracker_query = queries.first().map_or(question, String::as_str);
-        let tracker_query = crate::chat_text::truncate_text(
-            tracker_query.trim(),
-            config().research.query_max_chars,
-        );
+        let bounded_query = truncate_text(tracker_query.trim(), config().research.query_max_chars);
         let remaining = timeout.saturating_sub(started.elapsed());
         match time::timeout(
             remaining,
-            crate::torrent::search(&tracker_query, config().research.torrent_hits),
+            search_torrents(&bounded_query, config().research.torrent_hits),
         )
         .await
         {
@@ -267,11 +269,11 @@ pub(crate) async fn collect_research(
             // An interrupted pass never established that the provider is down:
             // the header already says how much was collected, and claiming
             // "поиск недоступен" for a user-initiated cancel would be wrong.
-            Some(interrupted) => interrupted.header(),
+            Some(partial) => partial.header(),
             None if !queries.is_empty() && failures.len() == queries.len() => {
-                "поиск недоступен".to_string()
+                "поиск недоступен".to_owned()
             }
-            None => "ничего не найдено".to_string(),
+            None => "ничего не найдено".to_owned(),
         };
         if tracker_failed {
             result.push_str(TRACKER_NOTE);
@@ -311,16 +313,12 @@ pub(crate) async fn collect_research(
     }
     // Attach only what the dossier shows, so a trimmed source cannot arrive as
     // an unexplained file.
-    let shown_hits: Vec<crate::torrent::TorrentHit> = torrent_hits
+    let shown_hits: Vec<TorrentHit> = torrent_hits
         .iter()
         .filter(|hit| displayed.iter().any(|source| source.url == hit.page_url))
         .cloned()
         .collect();
-    let attachments = crate::research_attachments::select(
-        &displayed,
-        &shown_hits,
-        config().research.max_attachments,
-    );
+    let attachments = select(&displayed, &shown_hits, config().research.max_attachments);
     let sources_total = sources.len();
     finish_job(job, status, completed_queries, sources_total).await;
     (dossier, sources, attachments)
@@ -328,22 +326,19 @@ pub(crate) async fn collect_research(
 
 /// Tracker rows are dossier sources without a query number: `queries` stays
 /// empty and the renderer labels them as tracker finds instead of `qN`.
-fn torrent_sources(hits: &[crate::torrent::TorrentHit]) -> Vec<ResearchSource> {
+fn torrent_sources(hits: &[TorrentHit]) -> Vec<ResearchSource> {
     hits.iter()
         .enumerate()
         .map(|(position, hit)| {
             let domain = normalize_url(&hit.page_url)
                 .map(|normalized| normalized.domain)
-                .unwrap_or_else(|| hit.provider.to_string());
+                .unwrap_or_else(|| hit.provider.to_owned());
             ResearchSource {
                 id: 0,
                 title: sanitize_research_text(&hit.title, config().research.title_chars),
                 url: hit.page_url.clone(),
                 domain,
-                snippet: sanitize_research_text(
-                    &crate::torrent_parse::hit_snippet(hit),
-                    config().research.snippet_chars,
-                ),
+                snippet: sanitize_research_text(&hit_snippet(hit), config().research.snippet_chars),
                 queries: Vec::new(),
                 best_position: position,
             }
@@ -360,20 +355,22 @@ async fn finish_job(
     completed_queries: usize,
     sources: usize,
 ) {
-    if let Some(job) = job {
-        job.finish(status, completed_queries, sources).await;
+    if let Some(finished_job) = job {
+        finished_job
+            .finish(status, completed_queries, sources)
+            .await;
     }
 }
 
-async fn wait_cancel(receiver: &mut tokio::sync::watch::Receiver<bool>) {
-    let _ = receiver.wait_for(|canceled| *canceled).await;
+async fn wait_cancel(receiver: &mut Receiver<bool>) {
+    drop(receiver.wait_for(|canceled| *canceled).await);
 }
 
 /// Completed queries and distinct source URLs gathered so far; the running
 /// pass publishes both to the registry after every finished query.
 fn research_progress(results: &[(usize, Result<Vec<SearchHit>, SearchFailure>)]) -> (usize, usize) {
     let mut done = 0;
-    let mut seen = std::collections::HashSet::new();
+    let mut seen = HashSet::new();
     for (_, result) in results {
         let Ok(hits) = result else {
             continue;
@@ -389,8 +386,8 @@ fn research_progress(results: &[(usize, Result<Vec<SearchHit>, SearchFailure>)])
 }
 
 fn record_research_task(
-    joined: Result<(usize, Result<Vec<SearchHit>, SearchFailure>), tokio::task::JoinError>,
-    task_indices: &HashMap<tokio::task::Id, usize>,
+    joined: Result<(usize, Result<Vec<SearchHit>, SearchFailure>), JoinError>,
+    task_indices: &HashMap<Id, usize>,
     completed: &mut [bool],
     results: &mut Vec<(usize, Result<Vec<SearchHit>, SearchFailure>)>,
 ) {
@@ -417,10 +414,10 @@ fn validate_research_queries(raw: &[String]) -> Result<(Vec<String>, usize), Str
     let query_min_chars = config().research.query_min_chars;
     let query_max_chars = config().research.query_max_chars;
     let max_queries = config().research.max_queries;
-    let mut seen = std::collections::HashSet::new();
+    let mut seen = HashSet::new();
     let mut queries = Vec::new();
-    for raw in raw {
-        let query = raw.split_whitespace().collect::<Vec<_>>().join(" ");
+    for candidate in raw {
+        let query = candidate.split_whitespace().collect::<Vec<_>>().join(" ");
         let length = query.chars().count();
         if !(query_min_chars..=query_max_chars).contains(&length) {
             continue;
@@ -445,7 +442,7 @@ fn research_source(
 ) -> Option<(String, ResearchSource)> {
     let normalized = normalize_url(&hit.url)?;
     let title = sanitize_research_text(&hit.title, config().research.title_chars);
-    let title = if title.is_empty() {
+    let display_title = if title.is_empty() {
         normalized.domain.clone()
     } else {
         title
@@ -455,7 +452,7 @@ fn research_source(
         normalized.canonical.clone(),
         ResearchSource {
             id: 0,
-            title,
+            title: display_title,
             url: normalized.display,
             domain: normalized.domain,
             snippet,
@@ -529,10 +526,10 @@ pub(crate) fn normalize_url(raw: &str) -> Option<NormalizedUrl> {
 }
 
 fn is_tracking_parameter(key: &str) -> bool {
-    let key = key.to_ascii_lowercase();
-    key.starts_with("utm_")
+    let lowered = key.to_ascii_lowercase();
+    lowered.starts_with("utm_")
         || matches!(
-            key.as_str(),
+            lowered.as_str(),
             "fbclid" | "gclid" | "yclid" | "mc_cid" | "mc_eid" | "igshid"
         )
 }
@@ -541,8 +538,8 @@ fn is_tracking_parameter(key: &str) -> bool {
 /// neutralizes citation brackets and mentions, and cuts on a word boundary.
 pub(crate) fn sanitize_research_text(raw: &str, max_chars: usize) -> String {
     let raw_limit = max_chars.saturating_mul(8).max(512);
-    let raw = truncate_text(raw, raw_limit);
-    let cleaned = clean_text(&raw);
+    let bounded = truncate_text(raw, raw_limit);
+    let cleaned = clean_text(&bounded);
     let mut text = String::with_capacity(cleaned.len());
     for ch in cleaned.chars() {
         if is_bidi_or_control(ch) {
@@ -555,9 +552,9 @@ pub(crate) fn sanitize_research_text(raw: &str, max_chars: usize) -> String {
             _ => text.push(ch),
         }
     }
-    let text = strip_url_schemes(&text);
+    let stripped = strip_url_schemes(&text);
     truncate_text(
-        &text.split_whitespace().collect::<Vec<_>>().join(" "),
+        &stripped.split_whitespace().collect::<Vec<_>>().join(" "),
         max_chars,
     )
 }

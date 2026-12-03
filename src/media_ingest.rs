@@ -1,5 +1,9 @@
 use crate::garage::GarageClient;
 use crate::*;
+use core::error::Error;
+use core::fmt::{self, Display};
+use std::sync::LazyLock;
+use teloxide::types::PhotoSize;
 
 /// One attachment chosen for storage. Only message metadata is read here, so the
 /// dispatch path pays no network cost for the decision.
@@ -14,17 +18,14 @@ pub(crate) struct MediaCandidate {
     pub(crate) is_group: bool,
 }
 
-fn thumb_id(
-    thumb: Option<&teloxide::types::PhotoSize>,
-    settings: &GarageSettings,
-) -> Option<FileId> {
+fn thumb_id(thumb: Option<&PhotoSize>, settings: &GarageSettings) -> Option<FileId> {
     thumb
         .filter(|t| fits_size(t.file.size, settings))
         .map(|t| t.file.id.clone())
 }
 
-static INGEST_SEMAPHORE: std::sync::LazyLock<Semaphore> =
-    std::sync::LazyLock::new(|| Semaphore::new(config().garage.concurrency));
+static INGEST_SEMAPHORE: LazyLock<Semaphore> =
+    LazyLock::new(|| Semaphore::new(config().garage.concurrency));
 
 /// Picks the attachment of a message that fits the storage bounds. Messages with
 /// several photo sizes store the largest one; animations and videos are gated by
@@ -163,11 +164,11 @@ fn fits_duration(seconds: u32, settings: &GarageSettings) -> bool {
 }
 
 fn mime_or<M: AsRef<str>>(mime: Option<&M>, fallback: &str) -> String {
-    mime.map_or_else(|| fallback.to_owned(), |mime| mime.as_ref().to_owned())
+    mime.map_or_else(|| fallback.to_owned(), |value| value.as_ref().to_owned())
 }
 
 pub(crate) fn ingest_allowed(garage_enabled: bool, flags: i64) -> bool {
-    garage_enabled && flags & (crate::memory::FLAG_SECRET | crate::memory::FLAG_INJECTION) == 0
+    garage_enabled && flags & (FLAG_SECRET | FLAG_INJECTION) == 0
 }
 
 /// Starts storage for one message without delaying its reply. Secret or
@@ -177,18 +178,18 @@ pub(crate) fn spawn(bot: &Bot, cfg: &Arc<Settings>, message: &Message, flags: i6
     if !ingest_allowed(cfg.garage.is_some(), flags) {
         return;
     }
-    let Some(candidate) = candidate(message, &config().garage) else {
+    let Some(chosen) = candidate(message, &config().garage) else {
         return;
     };
-    let bot = bot.clone();
-    let cfg = Arc::clone(cfg);
+    let bot_clone = bot.clone();
+    let cfg_clone = Arc::clone(cfg);
     let usage_site = message.from.as_ref().map(|sender| UsageSite {
         chat_id: message.chat.id,
         user_id: sender.id,
-        author_name: crate::chat_style::display_author_name(sender),
+        author_name: display_author_name(sender),
     });
     tokio::spawn(async move {
-        ingest(bot, cfg, candidate, usage_site).await;
+        ingest(bot_clone, cfg_clone, chosen, usage_site).await;
     });
 }
 
@@ -212,9 +213,7 @@ async fn ingest(
         return;
     }
     let max_bytes = config().garage.max_bytes;
-    let Some(bytes) =
-        crate::chat_media::download_raw_file(&bot, &candidate.file_id, max_bytes).await
-    else {
+    let Some(bytes) = download_raw_file(&bot, &candidate.file_id, max_bytes).await else {
         tracing::warn!(
             stage = "download",
             kind = candidate.kind,
@@ -238,18 +237,14 @@ async fn ingest(
         let vlm_pair = match remaining_bytes {
             Some(image_bytes) => Some((image_bytes, candidate.content_type.as_str())),
             None => match candidate.thumb_file_id.as_ref() {
-                Some(thumb_id) => crate::chat_media::download_raw_file(
-                    &bot,
-                    thumb_id,
-                    config().chat.image_max_bytes,
-                )
-                .await
-                .map(|bytes| (bytes, "image/jpeg")),
+                Some(thumb_id) => download_raw_file(&bot, thumb_id, config().chat.image_max_bytes)
+                    .await
+                    .map(|thumb_bytes| (thumb_bytes, "image/jpeg")),
                 None => None,
             },
         };
         if let Some((image_bytes, mime)) = vlm_pair {
-            let _ = crate::media_describe::ensure_described(
+            let _: bool = media_describe::ensure_described(
                 chat,
                 &cfg.database,
                 &storage_key,
@@ -270,26 +265,24 @@ pub(crate) async fn persist(
     candidate: &MediaCandidate,
     bytes: Vec<u8>,
 ) -> Result<(String, Option<Vec<u8>>), IngestError> {
-    let now = crate::memory::unix_now();
+    let now = unix_now();
     let storage_key = sha256_hex(&bytes);
-    let stored_bytes = bytes.len() as i64;
-    let describable = crate::media_describe::is_describable_image(
-        candidate.kind,
-        &candidate.content_type,
-        bytes.len(),
-    );
-    let remaining = if !crate::media_store::blob_known(pool, &storage_key)
+    let stored_bytes = i64::try_from(bytes.len())
+        .map_err(|error| IngestError::Store(format!("размер блоба не влезает в i64: {error}")))?;
+    let describable =
+        media_describe::is_describable_image(candidate.kind, &candidate.content_type, bytes.len());
+    let remaining = if !media_store::blob_known(pool, &storage_key)
         .await
-        .map_err(|_| IngestError::Store)?
+        .map_err(|error| IngestError::Store(format!("проверка блоба: {error}")))?
     {
         let vlm_copy = describable.then(|| bytes.clone());
         client
             .put(&storage_key, bytes, &candidate.content_type)
             .await
-            .map_err(|_| IngestError::Upload)?;
-        crate::media_store::insert_blob(
+            .map_err(|error| IngestError::Upload(format!("загрузка блоба: {error:?}")))?;
+        media_store::insert_blob(
             pool,
-            &crate::media_store::BlobRecord {
+            &media_store::BlobRecord {
                 sha256: &storage_key,
                 kind: candidate.kind,
                 bytes: stored_bytes,
@@ -297,14 +290,14 @@ pub(crate) async fn persist(
             },
         )
         .await
-        .map_err(|_| IngestError::Store)?;
+        .map_err(|error| IngestError::Store(format!("запись блоба: {error}")))?;
         vlm_copy
     } else {
         describable.then_some(bytes)
     };
-    crate::media_store::insert_binding(
+    media_store::insert_binding(
         pool,
-        &crate::media_store::MediaBinding {
+        &media_store::MediaBinding {
             chat_id: candidate.chat_id,
             message_id: candidate.message_id,
             kind: candidate.kind,
@@ -315,7 +308,7 @@ pub(crate) async fn persist(
         now,
     )
     .await
-    .map_err(|_| IngestError::Store)?;
+    .map_err(|error| IngestError::Store(format!("запись привязки: {error}")))?;
     Ok((storage_key, remaining))
 }
 
@@ -323,22 +316,33 @@ pub(crate) async fn persist(
 /// same way download stderr does.
 #[derive(Debug)]
 pub(crate) enum IngestError {
-    Store,
-    Upload,
+    Store(String),
+    Upload(String),
 }
+
+impl Display for IngestError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Store(detail) => write!(formatter, "store: {detail}"),
+            Self::Upload(detail) => write!(formatter, "upload: {detail}"),
+        }
+    }
+}
+
+impl Error for IngestError {}
 
 impl IngestError {
     fn stage(&self) -> &'static str {
         match self {
-            Self::Store => "store",
-            Self::Upload => "upload",
+            Self::Store(_) => "store",
+            Self::Upload(_) => "upload",
         }
     }
 }
 
 fn sha256_hex(bytes: &[u8]) -> String {
+    use core::fmt::Write as _;
     use sha2::{Digest, Sha256};
-    use std::fmt::Write as _;
     let digest = Sha256::digest(bytes);
     let mut key = String::with_capacity(64);
     for byte in digest {

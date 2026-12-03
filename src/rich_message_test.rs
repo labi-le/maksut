@@ -1,6 +1,7 @@
 use crate::retry::{RetryDecision, RetryPolicy};
 use crate::rich_message::{DeliveryFault, delivery_action, delivery_failure_with};
-use std::time::Duration;
+use core::time::Duration;
+use teloxide::types::Seconds;
 
 fn policy(retry_transport: bool, retry_statuses: Vec<u16>) -> RetryPolicy {
     RetryPolicy {
@@ -66,16 +67,16 @@ fn delivery_failure_keeps_server_errors_ambiguous_and_stopped() {
 
 #[test]
 fn delivery_failure_carries_the_rate_limit_wait_only_when_429_is_listed() {
-    let error = teloxide::RequestError::RetryAfter(teloxide::types::Seconds::from_seconds(30));
+    let error = teloxide::RequestError::RetryAfter(Seconds::from_seconds(30));
     let failure = delivery_failure_with(&policy(true, vec![429]), error);
     assert_eq!(failure.decision, RetryDecision::Retry);
     assert!(!failure.ambiguous);
     assert_eq!(failure.retry_after, Some(Duration::from_secs(5)));
 
-    let error = teloxide::RequestError::RetryAfter(teloxide::types::Seconds::from_seconds(30));
-    let failure = delivery_failure_with(&policy(true, vec![]), error);
-    assert_eq!(failure.decision, RetryDecision::Stop);
-    assert_eq!(failure.retry_after, None);
+    let retry_after_error = teloxide::RequestError::RetryAfter(Seconds::from_seconds(30));
+    let retry_after_failure = delivery_failure_with(&policy(true, vec![]), retry_after_error);
+    assert_eq!(retry_after_failure.decision, RetryDecision::Stop);
+    assert_eq!(retry_after_failure.retry_after, None);
 }
 
 #[test]
