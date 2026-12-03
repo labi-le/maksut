@@ -41,7 +41,7 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.REVIEWER_TOKEN }}
           LLM_API_KEY: ${{ secrets.REVIEWER_LLM_API_KEY }}
-          LLM_MODEL: ${{ vars.PR_REVIEW_MODEL || 'deepseek-v4.1-flash' }}
+          LLM_MODEL: ${{ vars.PR_REVIEW_MODEL || 'gemini-4-argon' }}
           GITHUB_REPOSITORY: ${{ github.repository }}
           PR_NUMBER: ${{ github.event.pull_request.number || inputs.pr }}
           PR_REVIEW_FORCE: ${{ github.event_name == 'workflow_dispatch' && '1' || '0' }}

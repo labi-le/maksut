@@ -30,12 +30,12 @@ Then store two repository secrets:
 
 ```sh
 gh secret set REVIEWER_TOKEN --repo labi-le/maksut       # PAT of the chosen reviewer identity
-gh secret set REVIEWER_LLM_API_KEY --repo labi-le/maksut # LiteLLM key with access to the review model
+gh secret set REVIEWER_LLM_API_KEY --repo labi-le/maksut # LiteLLM key with gemini-4-argon access
 ```
 
-The reviewer key must list the model named by `PR_REVIEW_MODEL`; the gateway currently serves only `deepseek-v4.1-flash`, so that is the default. Switching identities later only means replacing `REVIEWER_TOKEN`; reviews already published stay attributed to the account that posted them.
+The bot's own `LLM_API_KEY` is restricted to `deepseek-v4.1-flash` and answers `403 The requested model 'gemini-4-argon' is not available for this API key`; the reviewer needs a key that lists that model. Switching identities later only means replacing `REVIEWER_TOKEN`; reviews already published stay attributed to the account that posted them.
 
-Optionally pin the model per repository without editing the workflow: `gh variable set PR_REVIEW_MODEL --repo labi-le/maksut --body deepseek-v4.1-flash`. `LLM_BASE_URL` defaults to `https://llm.labile.cc/v1`.
+Optionally pin the model per repository without editing the workflow: `gh variable set PR_REVIEW_MODEL --repo labi-le/maksut --body gemini-4-argon`. `LLM_BASE_URL` defaults to `https://llm.labile.cc/v1`.
 
 ## Token scope and trust boundary
 
@@ -87,7 +87,7 @@ With `enforce_admins: false` an administrator can still merge without the approv
 |---|---|
 | `skip #N: GH_TOKEN is empty` | fork PR, or `REVIEWER_TOKEN` missing/not yet set |
 | `skip #N: reviewer is the pull request author` | the PR was opened by the reviewer account itself |
-| `HTTP 403`/`503` on the gateway | the key may not use the configured review model, or the gateway has no channel for it |
+| `HTTP 403` on the gateway | the key may not use `gemini-4-argon` |
 | `HTTP 403`/`422` on `POST .../reviews` | reviewer is not a collaborator, the PAT lost `repo`, or a fine-grained PAT is read-only; the error prints `(accepted: pull_requests=write)` in that case |
 | `model answer contains no JSON object` | the model ignored the schema twice; the job fails and the PR stays unreviewed |
 | `diff needs N chunks, above MAX_REVIEW_CHUNKS` | the diff is too large for the per-chunk budget; raise `MAX_DIFF_CHUNK_CHARS`/`MAX_REVIEW_CHUNKS` in `tools/pr_review.py` |

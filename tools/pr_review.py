@@ -11,7 +11,7 @@ Environment:
                        (fork pull requests never receive repository secrets)
     LLM_API_KEY        gateway key that has access to `LLM_MODEL`
     LLM_BASE_URL       OpenAI-compatible base URL, default https://llm.labile.cc/v1
-    LLM_MODEL          model name, default deepseek-v4.1-flash
+    LLM_MODEL          model name, default gemini-4-argon
     GITHUB_REPOSITORY  owner/repo, supplied by Actions
     PR_NUMBER          pull-request number, supplied by Actions
     PR_REVIEW_DRY_RUN  "1" prints the review instead of submitting it
@@ -33,7 +33,7 @@ import urllib.request
 
 API_ROOT = "https://api.github.com"
 DEFAULT_LLM_BASE = "https://llm.labile.cc/v1"
-DEFAULT_LLM_MODEL = "deepseek-v4.1-flash"
+DEFAULT_LLM_MODEL = "gemini-4-argon"
 GITHUB_ACCEPT = "application/vnd.github+json"
 
 REVIEW_TIMEOUT_SECS = 3600
