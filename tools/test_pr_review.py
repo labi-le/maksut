@@ -145,20 +145,33 @@ class DiffSplitTests(unittest.TestCase):
         diff = self.section("a.rs", 1)
         self.assertEqual(pr_review.split_diff(diff), [diff])
 
-    def test_split_preserves_every_byte_and_respects_the_limit(self):
+    def test_every_chunk_repeats_the_file_header_and_respects_the_limit(self):
         diff = self.section("a.rs", 3) + self.section("b.rs", 3)
         chunks = pr_review.split_diff(diff, limit=700)
         self.assertGreater(len(chunks), 1)
-        self.assertEqual("".join(chunks), diff)
         for chunk in chunks:
             self.assertLessEqual(len(chunk), 700)
+            self.assertTrue(chunk.startswith(("diff --git a/a.rs ", "diff --git a/b.rs ")))
+        self.assertEqual(sum(chunk.count("+line\n") for chunk in chunks), 6 * 40)
 
-    def test_single_oversized_file_is_split_at_hunks(self):
-        diff = self.section("big.rs", 4)
+    def test_hunks_are_packed_up_to_the_limit(self):
+        diff = self.section("a.rs", 4)
+        header = "diff --git a/a.rs b/a.rs\n--- a/a.rs\n+++ b/a.rs\n"
+        chunks = pr_review.split_diff(diff, limit=700)
+        self.assertEqual(len(chunks), 2)
+        self.assertTrue(all(chunk.startswith(header) for chunk in chunks))
+        self.assertTrue(all(chunk.count("@@ ") == 2 for chunk in chunks))
+
+    def test_single_huge_hunk_keeps_header_and_hunk_marker(self):
+        header = "diff --git a/big.rs b/big.rs\n--- a/big.rs\n+++ b/big.rs\n"
+        diff = header + "@@ -1,200 +1,200 @@\n" + "+0123456789\n" * 200
         chunks = pr_review.split_diff(diff, limit=700)
         self.assertGreater(len(chunks), 1)
-        self.assertEqual("".join(chunks), diff)
-        self.assertTrue(all(chunk.startswith(("diff --git ", "@@ ")) for chunk in chunks))
+        for chunk in chunks:
+            self.assertLessEqual(len(chunk), 700)
+            self.assertTrue(chunk.startswith(header))
+            self.assertIn("@@ -1,200 +1,200 @@\n", chunk)
+        self.assertEqual(sum(chunk.count("+0123456789\n") for chunk in chunks), 200)
 
 
 class GitHubErrorTests(unittest.TestCase):

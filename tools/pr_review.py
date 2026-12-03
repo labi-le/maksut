@@ -242,22 +242,58 @@ def _diff_sections(diff):
     return [part for part in re.split(r"(?m)^(?=diff --git )", diff) if part]
 
 
-def _split_section(section, limit):
+def _split_lines(block, limit):
     pieces = []
-    for hunk in re.split(r"(?m)^(?=@@ )", section):
-        if not hunk:
-            continue
-        if len(hunk) <= limit:
-            pieces.append(hunk)
-            continue
-        current = ""
-        for line in hunk.splitlines(keepends=True):
-            if current and len(current) + len(line) > limit:
-                pieces.append(current)
-                current = ""
-            current += line
-        if current:
+    current = ""
+    for line in block.splitlines(keepends=True):
+        if current and len(current) + len(line) > limit:
             pieces.append(current)
+            current = ""
+        current += line
+    if current:
+        pieces.append(current)
+    return pieces
+
+
+def _split_hunk(hunk, budget):
+    if len(hunk) <= budget:
+        return [hunk]
+    lines = hunk.splitlines(keepends=True)
+    head = ""
+    if lines and lines[0].startswith("@@ "):
+        head = lines[0]
+        lines = lines[1:]
+    if len(head) >= budget:
+        return _split_lines(hunk, budget)
+    pieces = []
+    current = head
+    for line in lines:
+        if len(current) + len(line) > budget and current != head:
+            pieces.append(current)
+            current = head
+        current += line
+    if current != head:
+        pieces.append(current)
+    return pieces
+
+
+def _split_section(section, limit):
+    """Split one file's diff so every piece repeats its header and stays under the limit."""
+    parts = re.split(r"(?m)^(?=@@ )", section)
+    header, hunks = parts[0], parts[1:]
+    if not hunks or len(header) >= limit:
+        return _split_lines(section, limit)
+    budget = limit - len(header)
+    pieces = []
+    current = header
+    for hunk in hunks:
+        for piece in _split_hunk(hunk, budget):
+            if current != header and len(current) + len(piece) > limit:
+                pieces.append(current)
+                current = header
+            current += piece
+    if current != header:
+        pieces.append(current)
     return pieces
 
 
