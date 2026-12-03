@@ -79,6 +79,18 @@ pub(crate) async fn queue(
         Ok(prepared) => {
             let origin = prepared.origin;
             let filename = prepared.display_name(&attachment.filename);
+            // The limit is checked before any paid vision call: a full queue must
+            // not spend tokens or turn budget describing a file it will drop.
+            if state.research.attachments.len() >= limit
+                || state
+                    .research
+                    .attachments
+                    .iter()
+                    .any(|existing| existing.url == attachment.url)
+            {
+                drop(remove_file(&prepared.path).await);
+                return "лимит вложений на ответ".to_owned();
+            }
             let description = describe(ctx, &prepared, deadline).await;
             // Description time counts too: the turn budget bounds every
             // attachment step that holds the chat turn, not only the download.

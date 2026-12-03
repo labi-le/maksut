@@ -356,12 +356,8 @@ async fn attempt_once(
     let response = time::timeout(remaining(deadline, url)?, request.send())
         .await
         .map_err(|error| elapsed_error(url, error))?
-        .map_err(|error| {
-            FetchError::new(
-                FetchCategory::Transport,
-                format!("хост недоступен: {error}"),
-            )
-            .at(url)
+        .map_err(|_error| {
+            FetchError::new(FetchCategory::Transport, "хост недоступен").at(url)
         })?;
     let status = response.status();
     if status.is_redirection() {
@@ -479,12 +475,8 @@ async fn read_bounded(
         return Err(FetchError::new(FetchCategory::TooLarge, "ответ слишком большой").at(url));
     }
     let mut body = Vec::new();
-    while let Some(chunk) = response.chunk().await.map_err(|error| {
-        FetchError::new(
-            FetchCategory::Transport,
-            format!("соединение оборвалось: {error}"),
-        )
-        .at(url)
+    while let Some(chunk) = response.chunk().await.map_err(|_error| {
+        FetchError::new(FetchCategory::Transport, "соединение оборвалось").at(url)
     })? {
         let total = body.len().saturating_add(chunk.len());
         if total > max_bytes {

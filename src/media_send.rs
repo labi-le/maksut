@@ -140,13 +140,19 @@ pub(crate) async fn deliver_stored_media(
     let bytes = client
         .get(&stored.storage_key)
         .await
-        .map_err(|error| format!("не удалось загрузить блоб из Garage: {error:?}"))?;
+        .map_err(|error| {
+            tracing::warn!(?error, "garage blob fetch failed");
+            "не удалось загрузить блоб из Garage".to_owned()
+        })?;
     let prefix = stored.storage_key.get(..12).unwrap_or(&stored.storage_key);
     let name = format!("media-{prefix}.{}", extension_for_kind(&stored.kind));
     let input = InputFile::memory(bytes).file_name(name);
     let sent = send_by_kind(bot, chat_id, &stored.kind, input)
         .await
-        .map_err(|error| format!("не удалось отправить медиа в Telegram: {error}"))?;
+        .map_err(|error| {
+            tracing::warn!(%error, "telegram media send failed");
+            "не удалось отправить медиа в Telegram".to_owned()
+        })?;
     if let Some(fresh_id) = extract_sent_file_id(&sent)
         && fresh_id != stored.file_id
     {
