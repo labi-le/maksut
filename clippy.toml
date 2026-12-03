@@ -1,0 +1,16 @@
+avoid-breaking-exported-api = false
+check-private-items = true
+allow-unwrap-in-tests = false
+allow-expect-in-tests = false
+allow-panic-in-tests = false
+allow-dbg-in-tests = false
+allow-print-in-tests = false
+allow-indexing-slicing-in-tests = false
+warn-on-all-wildcard-imports = true
+allow-mixed-uninlined-format-args = false
+cognitive-complexity-threshold = 25
+too-many-lines-threshold = 100
+max-fn-params-bools = 3
+enum-variant-size-threshold = 200
+allowed-duplicate-crates = []
+doc-valid-idents = [".."]
