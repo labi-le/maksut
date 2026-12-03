@@ -5,7 +5,6 @@ use serde_json::json;
 use teloxide::types::ChatMember;
 use tokio::net::TcpListener;
 use tokio::sync::Mutex as TokioMutex;
-use tokio::task::JoinHandle;
 
 struct Fixture {
     _dir: tempfile::TempDir,
@@ -15,6 +14,9 @@ struct Fixture {
     catalog: StickerCatalog,
 }
 
+/// # Panics
+///
+/// Panics when the test pool or chat config cannot be built.
 async fn fixture() -> Fixture {
     let (dir, pool) = test_pool().await;
     let url = Url::parse("http://127.0.0.1:9/").unwrap();
@@ -35,13 +37,13 @@ async fn fixture() -> Fixture {
     }
 }
 
-fn context<'a>(
-    fixture: &'a Fixture,
-    bot: Option<&'a Bot>,
+fn context<'test>(
+    fixture: &'test Fixture,
+    bot: Option<&'test Bot>,
     owner: bool,
     user_id: UserId,
     reply_user_id: Option<UserId>,
-) -> ToolContext<'a> {
+) -> ToolContext<'test> {
     ToolContext {
         chat: &fixture.chat,
         pool: &fixture.pool,
@@ -60,6 +62,9 @@ fn context<'a>(
     }
 }
 
+/// # Panics
+///
+/// Panics when the author message cannot be recorded.
 async fn record_author(pool: &SqlitePool, chat_id: i64, author_id: i64, name: &str) {
     record_message(
         pool,
@@ -71,6 +76,10 @@ async fn record_author(pool: &SqlitePool, chat_id: i64, author_id: i64, name: &s
 
 /// Bot API double that echoes the requested `user_id` back with a full
 /// administrator profile, and records every request it answered.
+///
+/// # Panics
+///
+/// Panics when the listener cannot bind.
 async fn echoing_bot() -> (Bot, Arc<TokioMutex<Vec<(String, String)>>>, JoinHandle<()>) {
     let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
     let address = listener.local_addr().unwrap();
@@ -138,11 +147,17 @@ async fn member_requests(records: &TokioMutex<Vec<(String, String)>>) -> Vec<Val
         .collect()
 }
 
+/// # Panics
+///
+/// Panics when the tool answer is not JSON.
 fn profile_of(answer: &str) -> Value {
     let value: Value = serde_json::from_str(answer).expect("tool answer is JSON");
     value["profile"].clone()
 }
 
+/// # Panics
+///
+/// Panics when cache expiry or eviction differs from the expectation.
 #[test]
 fn cache_expires_by_ttl_and_evicts_the_oldest_entry() {
     let now = time::Instant::now();
@@ -177,6 +192,9 @@ fn cache_expires_by_ttl_and_evicts_the_oldest_entry() {
     );
 }
 
+/// # Panics
+///
+/// Panics when undocumented member fields are kept.
 #[test]
 fn profile_from_member_keeps_only_documented_fields() {
     let member: ChatMember = serde_json::from_value(json!({
@@ -214,6 +232,9 @@ fn profile_from_member_keeps_only_documented_fields() {
     assert!(profile.get("can_manage_chat").is_none());
 }
 
+/// # Panics
+///
+/// Panics when a non-owner does not get their own profile.
 #[tokio::test]
 async fn non_owner_gets_own_profile_by_default() {
     let fixture = fixture().await;
@@ -227,6 +248,9 @@ async fn non_owner_gets_own_profile_by_default() {
     server.abort();
 }
 
+/// # Panics
+///
+/// Panics when a non-owner can read a stranger.
 #[tokio::test]
 async fn non_owner_cannot_read_a_stranger() {
     let fixture = fixture().await;
@@ -238,10 +262,13 @@ async fn non_owner_cannot_read_a_stranger() {
         let answer = run(&json!({"user_id": target}), &ctx).await;
         assert!(answer.contains("только свой профиль"), "{answer}");
     }
-    assert!(member_requests(&records).await.is_empty());
+    assert_eq!(member_requests(&records).await, Vec::<Value>::new());
     server.abort();
 }
 
+/// # Panics
+///
+/// Panics when recent or replied authors cannot be read.
 #[tokio::test]
 async fn non_owner_reads_recent_authors_and_the_replied_author() {
     let fixture = fixture().await;
@@ -256,6 +283,9 @@ async fn non_owner_reads_recent_authors_and_the_replied_author() {
     server.abort();
 }
 
+/// # Panics
+///
+/// Panics when a username does not resolve through chat history.
 #[tokio::test]
 async fn username_resolves_through_chat_history() {
     let fixture = fixture().await;
@@ -267,6 +297,9 @@ async fn username_resolves_through_chat_history() {
     server.abort();
 }
 
+/// # Panics
+///
+/// Panics when a Cyrillic display name does not match case-insensitively.
 #[tokio::test]
 async fn cyrillic_display_name_matches_case_insensitively() {
     let fixture = fixture().await;
@@ -280,6 +313,9 @@ async fn cyrillic_display_name_matches_case_insensitively() {
     server.abort();
 }
 
+/// # Panics
+///
+/// Panics when an author outside the prompt window is no longer authorized.
 #[tokio::test]
 async fn author_older_than_the_prompt_window_stays_authorized() {
     let fixture = fixture().await;
@@ -294,6 +330,9 @@ async fn author_older_than_the_prompt_window_stays_authorized() {
     server.abort();
 }
 
+/// # Panics
+///
+/// Panics when an ambiguous display name is accepted.
 #[tokio::test]
 async fn ambiguous_display_name_is_rejected() {
     let fixture = fixture().await;
@@ -303,10 +342,13 @@ async fn ambiguous_display_name_is_rejected() {
     let ctx = context(&fixture, Some(&bot), false, UserId(5), None);
     let answer = run(&json!({"username": "даня"}), &ctx).await;
     assert!(answer.contains("несколько участников"), "{answer}");
-    assert!(member_requests(&records).await.is_empty());
+    assert_eq!(member_requests(&records).await, Vec::<Value>::new());
     server.abort();
 }
 
+/// # Panics
+///
+/// Panics when the owner cannot read a participant or caching fails.
 #[tokio::test]
 async fn owner_reads_any_participant_and_cached_replies_skip_the_api() {
     let fixture = fixture().await;
@@ -320,6 +362,9 @@ async fn owner_reads_any_participant_and_cached_replies_skip_the_api() {
     server.abort();
 }
 
+/// # Panics
+///
+/// Panics when a missing bot does not make the profile unavailable.
 #[tokio::test]
 async fn profile_without_a_bot_is_unavailable() {
     let fixture = fixture().await;

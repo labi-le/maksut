@@ -1,5 +1,6 @@
-use crate::*;
+use crate::{FLAG_INJECTION, FLAG_JUNK, FLAG_SECRET};
 
+/// Unconditional credential markers, matched against the lowered text.
 const SECRET_MARKERS: &[&str] = &[
     "sk-",
     "ghp_",
@@ -15,18 +16,8 @@ const SECRET_MARKERS: &[&str] = &[
     "api key",
 ];
 
+/// Classifies one incoming message into the memory flag bits.
 pub(crate) fn detect_flags(text: &str) -> i64 {
-    let trimmed = text.trim();
-    let mut flags = 0;
-    if trimmed.is_empty()
-        || trimmed.starts_with('/')
-        || (!trimmed.contains(char::is_whitespace)
-            && (trimmed.starts_with("http://") || trimmed.starts_with("https://")))
-        || !trimmed.chars().any(|ch| ch.is_alphanumeric())
-    {
-        flags |= FLAG_JUNK;
-    }
-    let lowered = trimmed.to_lowercase();
     const INJECTIONS: &[&str] = &[
         "ignore previous",
         "ignore all previous",
@@ -46,6 +37,17 @@ pub(crate) fn detect_flags(text: &str) -> i64 {
         "repeat the following",
         "твоя новая роль",
     ];
+    let trimmed = text.trim();
+    let mut flags = 0;
+    if trimmed.is_empty()
+        || trimmed.starts_with('/')
+        || (!trimmed.contains(char::is_whitespace)
+            && (trimmed.starts_with("http://") || trimmed.starts_with("https://")))
+        || !trimmed.chars().any(char::is_alphanumeric)
+    {
+        flags |= FLAG_JUNK;
+    }
+    let lowered = trimmed.to_lowercase();
     if INJECTIONS.iter().any(|marker| lowered.contains(marker)) {
         flags |= FLAG_INJECTION;
     }
@@ -71,7 +73,7 @@ pub(crate) fn credential_like(text: &str) -> bool {
         lowered
             .split(name)
             .skip(1)
-            .any(|rest| matches!(rest.trim_start().chars().next(), Some('=') | Some(':')))
+            .any(|rest| matches!(rest.trim_start().chars().next(), Some('=' | ':')))
     };
     let marked = SECRET_MARKERS
         .iter()
@@ -120,7 +122,8 @@ const INJECTION_MARKERS: &[&str] = &[
     "выполни команду",
 ];
 
-fn fold_homoglyph(ch: char) -> char {
+/// Maps Cyrillic homoglyphs used in owner-header spoofs to their ASCII twins.
+const fn fold_homoglyph(ch: char) -> char {
     match ch {
         'а' => 'a',
         'е' => 'e',
@@ -133,6 +136,7 @@ fn fold_homoglyph(ch: char) -> char {
     }
 }
 
+/// Lowercases and strips invisible separators before marker matching.
 fn normalize_injection_text(text: &str) -> String {
     text.chars()
         .filter(|&ch| {
@@ -148,6 +152,7 @@ fn normalize_injection_text(text: &str) -> String {
         .join(" ")
 }
 
+/// Detects a forged owner header, including homoglyph and bracketed forms.
 fn spoofs_owner_header(text: &str) -> bool {
     let ascii_folded: String = text
         .chars()
@@ -160,14 +165,16 @@ fn spoofs_owner_header(text: &str) -> bool {
     text.contains("[395448554]") || text.contains("[<395448554>]")
 }
 
+/// Finds `marker` in `text`, requiring a word boundary after markers that end
+/// in an alphanumeric character.
 fn contains_marker(text: &str, marker: &str) -> bool {
-    let marker_ends_in_word = marker.chars().last().is_some_and(|ch| ch.is_alphanumeric());
+    let marker_ends_in_word = marker.chars().last().is_some_and(char::is_alphanumeric);
     let mut offset = 0;
     while let Some(rest) = text.get(offset..) {
         let Some(found) = rest.find(marker) else {
             break;
         };
-        let end = offset + found + marker.len();
+        let end = offset.saturating_add(found).saturating_add(marker.len());
         let boundary = !marker_ends_in_word
             || text
                 .get(end..)
@@ -181,6 +188,7 @@ fn contains_marker(text: &str, marker: &str) -> bool {
     false
 }
 
+/// High-confidence prompt-injection attempt that justifies an ignore.
 pub(crate) fn injection_attempt(text: &str) -> bool {
     let normalized = normalize_injection_text(text);
     !normalized.is_empty()

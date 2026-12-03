@@ -15,28 +15,39 @@ pub(crate) const UNRECOGNISED: &str = "[не удалось распознать
 /// the transcription model.
 #[derive(Clone, Debug)]
 pub(crate) struct VoiceAttachment {
-    pub(crate) file_id: FileId,
-    pub(crate) duration_secs: u32,
+    /// Telegram file to download.
+    pub file_id: FileId,
+    /// Duration reported by Telegram, used for the prompt label and the limit.
+    pub duration_secs: u32,
     /// Container name used for the uploaded filename and MIME type: ogg, mp3,
     /// wav, flac, m4a, webm.
-    pub(crate) format: &'static str,
-    pub(crate) label: &'static str,
+    pub format: &'static str,
+    /// Human label for the prompt block, such as `голосовое`.
+    pub label: &'static str,
     /// Set only for a replied attachment, so the block never attributes the
     /// quoted speech to the person quoting it.
-    pub(crate) author: Option<String>,
+    pub author: Option<String>,
 }
 /// The attachment chosen for this message plus where it came from.
 pub(crate) struct VoiceCandidate {
-    pub(crate) attachment: VoiceAttachment,
-    pub(crate) from_reply: bool,
+    /// Attachment that will be downloaded.
+    pub attachment: VoiceAttachment,
+    /// Whether the attachment belongs to a replied message.
+    pub from_reply: bool,
 }
 
+/// Why a voice attachment could not be transcribed.
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum VoiceError {
+    /// Voice transcription is disabled or unconfigured.
     Disabled,
+    /// The attachment exceeds the configured duration.
     TooLong,
+    /// Download or transcription exceeded the voice timeout.
     Timeout,
+    /// The attachment could not be downloaded.
     Download,
+    /// The provider rejected the request or returned no transcript.
     Transcription,
 }
 
@@ -52,6 +63,7 @@ impl fmt::Display for VoiceError {
     }
 }
 
+/// Bounds concurrent voice downloads and transcriptions; both share one permit.
 static VOICE_SEMAPHORE: LazyLock<Semaphore> =
     LazyLock::new(|| Semaphore::new(config().voice.concurrency));
 
@@ -70,6 +82,7 @@ static VOICE_CLIENT: LazyLock<reqwest::Client> = LazyLock::new(|| {
         .unwrap_or_else(|_| reqwest::Client::new())
 });
 
+/// Whether voice transcription is enabled and has a model.
 pub(crate) fn enabled() -> bool {
     let voice = &config().voice;
     voice.enabled && !voice.model.trim().is_empty()
@@ -92,10 +105,12 @@ pub(crate) fn candidate(message: &Message) -> Option<VoiceCandidate> {
     })
 }
 
+/// Whether `size` fits under `voice.max_bytes`.
 fn fits_voice_limit(size: u32) -> bool {
     u64::from(size) <= config().voice.max_bytes
 }
 
+/// Builds an attachment from a Telegram file descriptor.
 fn new_att(id: &FileId, secs: u32, format: &'static str, label: &'static str) -> VoiceAttachment {
     VoiceAttachment {
         file_id: id.clone(),
@@ -106,41 +121,56 @@ fn new_att(id: &FileId, secs: u32, format: &'static str, label: &'static str) ->
     }
 }
 
-fn msg_text(m: &Message) -> &str {
-    m.text().or_else(|| m.caption()).unwrap_or("").trim()
+/// Text or caption of `message`, trimmed.
+fn msg_text(message: &Message) -> &str {
+    message
+        .text()
+        .or_else(|| message.caption())
+        .unwrap_or("")
+        .trim()
 }
 
+/// The attachment a replied message carries, when it is usable in this context.
 fn reply_attachment(reply: &Message, parent: &Message) -> Option<VoiceAttachment> {
     if let Some(att) = attachment(reply) {
         return Some(att);
     }
-    let v = reply
+    let video = reply
         .video()
-        .filter(|v| !msg_text(parent).is_empty() && fits_voice_limit(v.file.size))?;
-    Some(new_att(&v.file.id, v.duration.seconds(), "m4a", "видео"))
+        .filter(|video| !msg_text(parent).is_empty() && fits_voice_limit(video.file.size))?;
+    Some(new_att(
+        &video.file.id,
+        video.duration.seconds(),
+        "m4a",
+        "видео",
+    ))
 }
 
+/// The message's own voice note, audio, video note, or addressed video.
 fn attachment(message: &Message) -> Option<VoiceAttachment> {
-    if let Some(v) = message.voice() {
-        let secs = v.duration.seconds();
-        return Some(new_att(&v.file.id, secs, "ogg", "голосовое"));
+    if let Some(voice) = message.voice() {
+        let secs = voice.duration.seconds();
+        return Some(new_att(&voice.file.id, secs, "ogg", "голосовое"));
     }
-    if let Some(a) = message.audio() {
-        let (secs, fmt) = (a.duration.seconds(), audio_format(a)?);
-        return Some(new_att(&a.file.id, secs, fmt, "аудио"));
+    if let Some(audio) = message.audio() {
+        let (secs, fmt) = (audio.duration.seconds(), audio_format(audio)?);
+        return Some(new_att(&audio.file.id, secs, fmt, "аудио"));
     }
-    if let Some(n) = message
+    if let Some(note) = message
         .video_note()
-        .filter(|n| fits_voice_limit(n.file.size))
+        .filter(|note| fits_voice_limit(note.file.size))
     {
-        let secs = n.duration.seconds();
-        return Some(new_att(&n.file.id, secs, "m4a", "видеокружок"));
+        let secs = note.duration.seconds();
+        return Some(new_att(&note.file.id, secs, "m4a", "видеокружок"));
     }
-    let v = message.video().filter(|v| fits_voice_limit(v.file.size))?;
-    let t = msg_text(message);
-    (!t.is_empty() && first_link(t).is_none())
-        .then(|| new_att(&v.file.id, v.duration.seconds(), "m4a", "видео"))
+    let video = message
+        .video()
+        .filter(|video| fits_voice_limit(video.file.size))?;
+    let text = msg_text(message);
+    (!text.is_empty() && first_link(text).is_none())
+        .then(|| new_att(&video.file.id, video.duration.seconds(), "m4a", "видео"))
 }
+/// Container format implied by `audio`'s filename or MIME type.
 fn audio_format(audio: &Audio) -> Option<&'static str> {
     if let Some(name) = audio.file_name.as_deref() {
         let extension = name.rsplit('.').next().unwrap_or_default();
@@ -161,6 +191,7 @@ fn audio_format(audio: &Audio) -> Option<&'static str> {
     }
 }
 
+/// Normalizes a known file extension to its container name.
 fn known_format(ext: &str) -> Option<&'static str> {
     match ext.trim_start_matches('.').to_ascii_lowercase().as_str() {
         "ogg" | "oga" | "opus" => Some("ogg"),
@@ -175,6 +206,12 @@ fn known_format(ext: &str) -> Option<&'static str> {
 
 /// Downloads the attachment, transcribes it, and returns the prompt block with
 /// its duration, the untrusted-input label, and the provider-reported usage.
+///
+/// # Errors
+///
+/// Returns [`VoiceError::Disabled`] when transcription is off, `TooLong` above
+/// the duration limit, `Timeout` when the shared deadline expires, `Download`
+/// when the file cannot be fetched, and `Transcription` when the provider fails.
 pub(crate) async fn transcribe(
     bot: &Bot,
     attachment: &VoiceAttachment,
@@ -209,21 +246,24 @@ pub(crate) async fn transcribe(
     Ok((format_block(attachment, &transcript), usage))
 }
 
+/// Formats the prompt block that carries the transcript and its label.
 pub(crate) fn format_block(att: &VoiceAttachment, transcript: &str) -> String {
     let max = config().voice.max_transcript_chars;
-    let (lbl, s) = (att.label, att.duration_secs);
-    let head = match att.author.as_deref() {
-        Some(author) => format!("[{lbl} {s}с, {author}]: "),
-        None => format!("[{lbl} {s}с]: "),
-    };
+    let (label, secs) = (att.label, att.duration_secs);
+    let head = att.author.as_deref().map_or_else(
+        || format!("[{label} {secs}с]: "),
+        |author| format!("[{label} {secs}с, {author}]: "),
+    );
     format!("{head}{}", truncate_chars(transcript, max))
 }
 
 /// The transcript block plus whether it quotes a replied message rather than
 /// the sender's own attachment.
 pub(crate) struct VoiceBlock {
-    pub(crate) text: String,
-    pub(crate) from_reply: bool,
+    /// Transcript text to append to the turn.
+    pub text: String,
+    /// Whether the transcript belongs to a replied message.
+    pub from_reply: bool,
 }
 
 /// Cheap predicate for `handle_message`'s early return.
@@ -232,8 +272,10 @@ pub(crate) fn pending(message: &Message) -> bool {
 }
 
 /// Transcribes the message's own attachment, or the one it replies to, when
-/// the turn may reach the model. Ignored senders, non-owner private chats and
-/// disabled groups never pay for a download or an STT call.
+/// the turn may reach the model.
+///
+/// Ignored senders, non-owner private chats and disabled groups never pay for
+/// a download or an STT call.
 pub(crate) async fn transcription(
     bot: &Bot,
     message: &Message,
@@ -276,11 +318,11 @@ pub(crate) async fn transcription(
             (UNRECOGNISED.to_owned(), None)
         }
     };
-    if let Some(s) = message.from.as_ref() {
+    if let Some(sender) = message.from.as_ref() {
         let site = UsageSite {
             chat_id: message.chat.id,
-            user_id: s.id,
-            author_name: display_author_name(s),
+            user_id: sender.id,
+            author_name: display_author_name(sender),
         };
         site.record(&cfg.database, &config().voice.model, KIND_VOICE_STT, usage)
             .await;
@@ -294,8 +336,10 @@ pub(crate) async fn transcription(
 /// A transcribed turn: the text to append plus whether it quotes someone
 /// else, which decides if injection markers may be blamed on this sender.
 pub(crate) struct VoiceTurn {
-    pub(crate) text: Option<String>,
-    pub(crate) quoted: bool,
+    /// Text to send, or `None` when nothing was transcribed.
+    pub text: Option<String>,
+    /// Whether the transcript quotes a replied message.
+    pub quoted: bool,
 }
 
 /// Prepares the turn text: the sender's own transcript, or the quoted one,
@@ -310,7 +354,9 @@ pub(crate) async fn turn(
     reply_ignored: bool,
 ) -> VoiceTurn {
     let block = transcription(bot, message, cfg, owner, sender_ignored, reply_ignored).await;
-    let quoted = block.as_ref().is_some_and(|b| b.from_reply);
+    let quoted = block
+        .as_ref()
+        .is_some_and(|voice_block| voice_block.from_reply);
     VoiceTurn {
         text: append_transcript(typed, block),
         quoted,
@@ -319,14 +365,15 @@ pub(crate) async fn turn(
 
 /// Original typed text plus the transcript, typed text first.
 pub(crate) fn append_transcript(text: &str, block: Option<VoiceBlock>) -> Option<String> {
-    let b = block?;
+    let voice_block = block?;
     Some(if text.trim().is_empty() {
-        b.text
+        voice_block.text
     } else {
-        format!("{text}\n{}", b.text)
+        format!("{text}\n{}", voice_block.text)
     })
 }
 
+/// First `max` characters of `text`.
 fn truncate_chars(text: &str, max: usize) -> &str {
     match text.char_indices().nth(max) {
         Some((index, _)) => text.get(..index).unwrap_or(text),
@@ -334,30 +381,40 @@ fn truncate_chars(text: &str, max: usize) -> &str {
     }
 }
 
+/// Why a bounded body read failed.
 #[derive(Debug)]
 enum BodyReadError {
+    /// The body exceeded the configured maximum.
     TooLarge,
+    /// Reading the body failed at the transport level.
     Transport,
 }
 
+/// Downloads the attachment under the Telegram-file retry plan.
+///
+/// # Errors
+///
+/// Returns `Download` when every retry fails.
 async fn download(bot: &Bot, attachment: &VoiceAttachment) -> Result<Vec<u8>, VoiceError> {
-    let deadline = time::Instant::now() + Duration::from_secs(60);
-    match voice_once(deadline, bot, attachment).await {
-        Ok(bytes) => Ok(bytes),
-        Err(_) => {
-            tracing::warn!("Voice download failed");
-            Err(VoiceError::Download)
-        }
-    }
+    let deadline = time::Instant::now()
+        .checked_add(Duration::from_secs(60))
+        .unwrap_or_else(time::Instant::now);
+    voice_once(deadline, bot, attachment)
+        .await
+        .map_err(|error| {
+            tracing::warn!(error = ?error, "Voice download failed");
+            VoiceError::Download
+        })
 }
 
 #[retryable(plan = TelegramFile, at_least_once)]
 async fn voice_once(
     ctx: AttemptCtx,
-    _deadline: time::Instant,
+    deadline: time::Instant,
     bot: &Bot,
     attachment: &VoiceAttachment,
 ) -> Result<Vec<u8>, AttemptFailure<TelegramFileFault>> {
+    let _: time::Instant = deadline;
     let policy = &config().retry.telegram_file;
     let remaining = ctx.deadline.saturating_duration_since(time::Instant::now());
     if remaining.is_zero() {
@@ -380,6 +437,12 @@ async fn voice_once(
     }
 }
 
+/// One download attempt classified for the retry driver.
+///
+/// # Errors
+///
+/// Returns a permanent fault for an unusable file or URL and an empty or
+/// oversized body, and a policy-classified fault for HTTP or transport failures.
 async fn download_once(
     bot: &Bot,
     attachment: &VoiceAttachment,
@@ -415,6 +478,12 @@ async fn download_once(
         .ok_or(TelegramFileFault::Permanent)
 }
 
+/// Reads `response` up to `max_bytes`.
+///
+/// # Errors
+///
+/// Returns `TooLarge` when the declared or streamed length exceeds the limit,
+/// and `Transport` when a chunk read fails.
 async fn read_bounded_body(
     mut response: reqwest::Response,
     max_bytes: u64,
@@ -436,6 +505,12 @@ async fn read_bounded_body(
     Ok(bytes)
 }
 
+/// Sends `bytes` to the transcription endpoint and extracts text and usage.
+///
+/// # Errors
+///
+/// Returns `Transcription` for an invalid MIME type, transport or HTTP failure,
+/// an unreadable body, or an empty transcript.
 pub(crate) async fn transcribe_bytes(
     bytes: Vec<u8>,
     format: &str,
@@ -493,6 +568,7 @@ pub(crate) async fn transcribe_bytes(
         .ok_or(VoiceError::Transcription)
 }
 
+/// MIME type for the upload container `format`.
 fn audio_mime(format: &str) -> &'static str {
     match format {
         "ogg" => "audio/ogg",

@@ -32,6 +32,9 @@ fn hit(page: &str, download: Option<&str>, title: &str) -> TorrentHit {
     }
 }
 
+/// # Panics
+///
+/// Panics when the selection order or an assertion fails.
 #[test]
 fn torrent_files_come_first_then_direct_links() {
     let hits = vec![hit(
@@ -49,6 +52,9 @@ fn torrent_files_come_first_then_direct_links() {
     assert_eq!(attachments[1].filename, "book.pdf");
 }
 
+/// # Panics
+///
+/// Panics when the limit or deduplication assertion fails.
 #[test]
 fn limit_and_deduplication_hold() {
     let hits = vec![
@@ -67,6 +73,9 @@ fn limit_and_deduplication_hold() {
     assert_eq!(select(&[], &hits, 0).len(), 0);
 }
 
+/// # Panics
+///
+/// Panics when the sanitized name or an assertion fails.
 #[test]
 fn torrent_filename_is_display_safe() {
     let hits = vec![hit(
@@ -79,6 +88,9 @@ fn torrent_filename_is_display_safe() {
     assert!(!attachments[0].filename.contains('/'));
 }
 
+/// # Panics
+///
+/// Panics when the fallback name or an assertion fails.
 #[test]
 fn empty_title_falls_back_to_a_plain_name() {
     let hits = vec![hit(
@@ -90,6 +102,9 @@ fn empty_title_falls_back_to_a_plain_name() {
     assert_eq!(attachments[0].filename, "release.torrent");
 }
 
+/// # Panics
+///
+/// Panics when the page filtering or an assertion fails.
 #[test]
 fn page_urls_are_not_files() {
     let sources = vec![
@@ -102,6 +117,9 @@ fn page_urls_are_not_files() {
     assert_eq!(attachments[0].filename, "archive.zip");
 }
 
+/// # Panics
+///
+/// Panics when an extension assertion fails.
 #[test]
 fn extension_selects_the_telegram_kind() {
     assert_eq!(attachment_kind("x.torrent"), Some(MediaKind::Document));
@@ -113,6 +131,9 @@ fn extension_selects_the_telegram_kind() {
     assert_eq!(attachment_kind("noext"), None);
 }
 
+/// # Panics
+///
+/// Panics when a spoofed name survives or an assertion fails.
 #[test]
 fn bidi_and_zero_width_characters_cannot_spoof_a_filename() {
     let hits = vec![hit(
@@ -139,6 +160,9 @@ fn prepared_fixture() -> PreparedAttachment {
     }
 }
 
+/// # Panics
+///
+/// Panics when a plan is unexpectedly prepared or an assertion fails.
 #[test]
 fn selection_only_plans_downloads() {
     let hits = vec![hit(
@@ -149,7 +173,11 @@ fn selection_only_plans_downloads() {
     let sources = vec![source("https://example.com/book.pdf")];
     let attachments = select(&sources, &hits, 3);
     assert_eq!(attachments.len(), 2);
-    assert!(attachments.iter().all(|a| a.prepared.is_none()));
+    assert!(
+        attachments
+            .iter()
+            .all(|attachment| attachment.prepared.is_none())
+    );
 
     let direct = source_attachment("https://example.com/book.pdf").expect("direct link");
     assert!(direct.prepared.is_none());
@@ -157,6 +185,9 @@ fn selection_only_plans_downloads() {
     assert!(source_attachment_url(&url).expect("url").prepared.is_none());
 }
 
+/// # Panics
+///
+/// Panics when a comparison or clone assertion fails.
 #[test]
 fn a_prepared_attachment_still_compares_and_clones() {
     let unprepared = ResearchAttachment {
@@ -170,7 +201,7 @@ fn a_prepared_attachment_still_compares_and_clones() {
     assert_ne!(prepared, unprepared);
     assert_eq!(prepared, prepared.clone());
     assert_eq!(
-        prepared.prepared.as_ref().map(|p| p.bytes),
+        prepared.prepared.as_ref().map(|plan| plan.bytes),
         Some(4096),
         "a clone keeps the same prepared descriptor"
     );

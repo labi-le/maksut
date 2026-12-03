@@ -12,5 +12,21 @@ cognitive-complexity-threshold = 25
 too-many-lines-threshold = 100
 max-fn-params-bools = 3
 enum-variant-size-threshold = 200
-allowed-duplicate-crates = []
+# Each entry is forced by a transitive dependency chain we do not control;
+# removing the duplicate would require the upstream crate to upgrade.
+allowed-duplicate-crates = [
+    "base64",         # aws-smithy-* on 0.22, sqlx/teloxide on 0.23
+    "bitflags",       # windows-sys 0.52 vs 0.61
+    "crypto-common",  # digest 0.10 vs 0.11
+    "derive_more",    # schemars 0.9 vs 1.x
+    "derive_more-impl",
+    "digest",         # sha2 0.11 vs sqlx 0.10
+    "getrandom",      # rand 0.8 vs 0.9
+    "hashbrown",      # indexmap 1.x/2.x and std raw-table consumers
+    "indexmap",       # toml_edit 2.x vs schemars 1.x
+    "schemars",       # aws-smithy-types vs serde_json schema
+    "spin",           # ring vs std
+    "syn",            # proc-macro2 2.x vs 3.x
+    "windows-sys",    # windows-targets 0.52 vs 0.61
+]
 doc-valid-idents = [".."]

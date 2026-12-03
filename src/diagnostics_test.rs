@@ -3,6 +3,9 @@ use crate::test_support::*;
 use crate::*;
 use core::sync::atomic::Ordering;
 
+/// # Panics
+///
+/// Panics when a stderr line maps to the wrong category or leaks a secret.
 #[test]
 fn stderr_categories_are_specific_and_never_copy_secrets() {
     for (line, expected) in [
@@ -54,6 +57,9 @@ fn stderr_categories_are_specific_and_never_copy_secrets() {
     assert!(!stderr_detail(secret).contains("secret"));
 }
 
+/// # Panics
+///
+/// Panics when a selection detail is reported for the wrong skip mix.
 #[test]
 fn selection_detail_stays_reportable_when_one_skip_is_not_a_limit() {
     let mut selection = Selection {
@@ -74,6 +80,9 @@ fn selection_detail_stays_reportable_when_one_skip_is_not_a_limit() {
     assert_eq!(limit_selection_detail(&selection), None);
 }
 
+/// # Panics
+///
+/// Panics when the download does not record one sanitized diagnostic.
 #[cfg(unix)]
 #[tokio::test]
 async fn failed_tiktok_download_persists_sanitized_http_diagnostic_after_reopen() {
@@ -86,16 +95,16 @@ async fn failed_tiktok_download_persists_sanitized_http_diagnostic_after_reopen(
     let database_url = format!("sqlite://{}", root.path().join("state.db").display());
     let (bot, calls, server) = recording_bot(true, true).await;
     let message = serde_json::from_value::<Message>(serde_json::json!({
-        "message_id": 73_u32, "date": 1700000000_u32,
+        "message_id": 73_u32, "date": 1_700_000_000_u32,
         "chat": {"id": 1_i64, "type": "private"},
         "from": {"id": 1_u64, "is_bot": false, "first_name": "Owner"},
         "text": "https://www.tiktok.com/@name/video/111?token=do-not-store"
     }))
     .unwrap();
-    time::timeout(
+    Box::pin(time::timeout(
         Duration::from_secs(5),
         handle_message(bot, message, Arc::new(settings)),
-    )
+    ))
     .await
     .expect("fake yt-dlp request stalled")
     .unwrap();
@@ -119,7 +128,7 @@ async fn failed_tiktok_download_persists_sanitized_http_diagnostic_after_reopen(
         "one failure should have one persistent diagnostic"
     );
     let (created_at, host, path, stage, detail, exit_code) = &rows[0];
-    assert!(!created_at.is_empty());
+    assert!(!created_at.is_empty(), "created_at: {created_at:?}");
     assert_eq!(host, "www.tiktok.com");
     assert_eq!(path, "/@name/video/111");
     assert_eq!(stage, "yt-dlp");
@@ -133,6 +142,9 @@ async fn failed_tiktok_download_persists_sanitized_http_diagnostic_after_reopen(
     }
 }
 
+/// # Panics
+///
+/// Panics when an auth refresh, ACK or retry event is missing or out of order.
 #[cfg(unix)]
 #[tokio::test]
 async fn failure_trace_persists_ordered_auth_refresh_ack_and_second_failure() {
@@ -143,16 +155,16 @@ async fn failure_trace_persists_ordered_auth_refresh_ack_and_second_failure() {
     cfg.cookie_refresh_url = Some(url);
     let (bot, _, server_bot) = recording_bot(true, true).await;
     let message = serde_json::from_value::<Message>(serde_json::json!({
-        "message_id": 74_u32, "date": 1700000000_u32,
+        "message_id": 74_u32, "date": 1_700_000_000_u32,
         "chat": {"id": 1_i64, "type": "private"},
         "from": {"id": 1_u64, "is_bot": false, "first_name": "Owner"},
         "text": "https://youtu.be/abc"
     }))
     .unwrap();
-    time::timeout(
+    Box::pin(time::timeout(
         Duration::from_secs(5),
         handle_message(bot, message, Arc::new(cfg)),
-    )
+    ))
     .await
     .expect("authentication retry stalled")
     .unwrap();
@@ -190,17 +202,20 @@ async fn failure_trace_persists_ordered_auth_refresh_ack_and_second_failure() {
         "missing lifecycle event or unbounded trace: {events:?}"
     );
     assert!(
-        events.windows(2).all(|pair| pair[0].0 < pair[1].0),
+        events
+            .iter()
+            .zip(events.iter().skip(1))
+            .all(|(left, right)| left.0 < right.0),
         "event order must be stable"
     );
     assert_eq!(
-        (&events[0].1[..], &events[0].2[..], events[0].3),
+        (&*events[0].1, &*events[0].2, events[0].3),
         ("yt-dlp", "Authentication required", Some(1))
     );
     assert_eq!(
         (
-            &events.last().unwrap().1[..],
-            &events.last().unwrap().2[..],
+            &*events.last().unwrap().1,
+            &*events.last().unwrap().2,
             events.last().unwrap().3
         ),
         ("yt-dlp", "Authentication required", Some(9)),
@@ -230,32 +245,35 @@ async fn failure_trace_persists_ordered_auth_refresh_ack_and_second_failure() {
     );
 }
 
+/// # Panics
+///
+/// Panics when the failure journal keeps evicted children or raw secrets.
 #[cfg(unix)]
 #[tokio::test]
 async fn failure_trace_retention_evicts_old_children_and_never_persists_stderr_secrets() {
     let root = tempfile::tempdir().unwrap();
     let settings = fake_settings(
         root.path(),
-        r#"#!/bin/sh
+        r"#!/bin/sh
 printf '%s\n' 'ERROR: [youtube] HTTP Error 403' 'Cookie: secret' \
   'https://youtube.com/watch?v=x&token=secret' 'BOT_TOKEN=synthetic-secret' >&2
 exit 9
-"#,
+",
     )
     .await;
     let database_url = format!("sqlite://{}", root.path().join("state.db").display());
     let (bot, _, server) = recording_bot(true, true).await;
     let message = serde_json::from_value::<Message>(serde_json::json!({
-        "message_id": 75_u32, "date": 1700000000_u32,
+        "message_id": 75_u32, "date": 1_700_000_000_u32,
         "chat": {"id": 1_i64, "type": "private"},
         "from": {"id": 1_u64, "is_bot": false, "first_name": "Owner"},
         "text": "https://youtu.be/abc"
     }))
     .unwrap();
-    time::timeout(
+    Box::pin(time::timeout(
         Duration::from_secs(5),
         handle_message(bot, message, Arc::new(settings)),
-    )
+    ))
     .await
     .expect("synthetic stderr download stalled")
     .unwrap();
@@ -280,18 +298,7 @@ exit 9
         first_events.last().unwrap(),
         &("yt-dlp".to_owned(), "HTTP 403".to_owned(), Some(9))
     );
-    for (stage, detail, _) in &first_events {
-        for secret in [
-            "Cookie: secret",
-            "token=secret",
-            "BOT_TOKEN=synthetic-secret",
-        ] {
-            assert!(
-                !stage.contains(secret) && !detail.contains(secret),
-                "persisted failure events must never contain raw stderr secrets"
-            );
-        }
-    }
+    assert_events_free_of_stderr_secrets(&first_events);
 
     let url = allowed_url("https://youtu.be/abc").unwrap();
     for _ in 0_u32..201_u32 {
@@ -337,6 +344,27 @@ exit 9
     );
 }
 
+/// # Panics
+///
+/// Panics when any persisted event contains a raw stderr secret.
+fn assert_events_free_of_stderr_secrets(events: &[(String, String, Option<i64>)]) {
+    for (stage, detail, _) in events {
+        for secret in [
+            "Cookie: secret",
+            "token=secret",
+            "BOT_TOKEN=synthetic-secret",
+        ] {
+            assert!(
+                !stage.contains(secret) && !detail.contains(secret),
+                "persisted failure events must never contain raw stderr secrets"
+            );
+        }
+    }
+}
+
+/// # Panics
+///
+/// Panics when distinct source failures collapse or leak diagnostics.
 #[tokio::test]
 async fn features_actual_source_failures_explain_distinct_causes_without_leaking_diagnostics() {
     let mut reasons = Vec::new();
@@ -369,12 +397,10 @@ async fn features_actual_source_failures_explain_distinct_causes_without_leaking
             "printf '%s\\n' 'ERROR: {stderr} https://evil.invalid/?token={SECRET} Cookie: {SECRET} BOT_TOKEN={SECRET}' >&2\nexit 9"
         );
         let fixture = FeatureFixture::new(&[], &tail).await;
-        fixture
-            .send(1, 1, "Owner", &format!("{LINK}&token={SECRET}"))
-            .await;
+        Box::pin(fixture.send(1, 1, "Owner", &format!("{LINK}&token={SECRET}"))).await;
         let requests = fixture.api.snapshot().await;
         feature_retained(&requests);
-        assert!(!requests.iter().any(|request| request.is_media()));
+        assert!(!requests.iter().any(FeatureRequest::is_media));
         let reason = feature_reason(&requests, keywords);
         assert!(
             !reasons.contains(&reason),
@@ -385,13 +411,16 @@ async fn features_actual_source_failures_explain_distinct_causes_without_leaking
     }
 }
 
+/// # Panics
+///
+/// Panics when a size-limit skip posts a chat message.
 #[tokio::test]
 async fn features_size_limit_skip_is_silent_and_journaled() {
     let mut fixture = FeatureFixture::new(&["mp4"], "exit 0").await;
     let mut cfg = (*fixture.cfg).clone();
     cfg.max_media_bytes = 5; // The completed supported file is eight bytes.
     fixture.cfg = Arc::new(cfg);
-    fixture.send(1, 1, "Owner", LINK).await;
+    Box::pin(fixture.send(1, 1, "Owner", LINK)).await;
     let requests = fixture.api.snapshot().await;
     assert!(
         !requests
@@ -403,6 +432,9 @@ async fn features_size_limit_skip_is_silent_and_journaled() {
     feature_journal_cause(&fixture.cfg.database, &["size limit"]).await;
 }
 
+/// # Panics
+///
+/// Panics when an unsupported file next to a size skip is not reported.
 #[tokio::test]
 async fn features_mixed_unsupported_and_size_skips_keep_their_chat_message() {
     let mut fixture = FeatureFixture::new(&[], "exit 0").await;
@@ -417,7 +449,7 @@ async fn features_mixed_unsupported_and_size_skips_keep_their_chat_message() {
         ),
     )
     .unwrap();
-    fixture.send(1, 1, "Owner", LINK).await;
+    Box::pin(fixture.send(1, 1, "Owner", LINK)).await;
     let requests = fixture.api.snapshot().await;
     assert!(
         requests
@@ -428,6 +460,9 @@ async fn features_mixed_unsupported_and_size_skips_keep_their_chat_message() {
     feature_journal_cause(&fixture.cfg.database, &["size limit"]).await;
 }
 
+/// # Panics
+///
+/// Panics when a duration or live-stream skip posts a chat message.
 #[tokio::test]
 async fn features_long_or_live_video_skip_is_silent_and_journaled() {
     let fixture = FeatureFixture::new(&[], "exit 0").await;
@@ -436,7 +471,7 @@ async fn features_long_or_live_video_skip_is_silent_and_journaled() {
         "#!/bin/sh\n# CUSTOM_METADATA\nprintf '%s\\n' 'ERROR: [youtube] abc: does not pass filter (!is_live & duration <= 1020), skipping' >&2\nexit 9\n",
     )
     .unwrap();
-    fixture.send(1, 1, "Owner", LINK).await;
+    Box::pin(fixture.send(1, 1, "Owner", LINK)).await;
     let requests = fixture.api.snapshot().await;
     assert!(
         !requests
@@ -448,13 +483,16 @@ async fn features_long_or_live_video_skip_is_silent_and_journaled() {
     feature_journal_cause(&fixture.cfg.database, &["video filtered"]).await;
 }
 
+/// # Panics
+///
+/// Panics when an empty source is reported as an access failure.
 #[tokio::test]
 async fn features_empty_successful_source_reports_missing_media_not_an_invented_access_failure() {
     let fixture = FeatureFixture::new(&[], "exit 0").await;
-    fixture.send(1, 1, "Owner", LINK).await;
+    Box::pin(fixture.send(1, 1, "Owner", LINK)).await;
     let requests = fixture.api.snapshot().await;
     feature_retained(&requests);
-    assert!(!requests.iter().any(|request| request.is_media()));
+    assert!(!requests.iter().any(FeatureRequest::is_media));
     let reason = feature_reason(
         &requests,
         &["не найден", "нет медиа", "медиа не", "no media"],
@@ -462,6 +500,9 @@ async fn features_empty_successful_source_reports_missing_media_not_an_invented_
     assert!(!reason.contains("403") && !reason.contains("cookies") && !reason.contains("приват"));
 }
 
+/// # Panics
+///
+/// Panics when a source restriction is unexplained or leaks its detail.
 #[tokio::test]
 async fn features_source_access_restrictions_are_explained_without_leaking_details() {
     for (url, error) in [
@@ -480,15 +521,18 @@ async fn features_source_access_restrictions_are_explained_without_leaking_detai
             format!("#!/bin/sh\nprintf '%s\\n' \"ERROR: {error} Cookie: {SECRET}\" >&2\nexit 1\n"),
         )
         .unwrap();
-        fixture.send(1, 1, "Owner", url).await;
+        Box::pin(fixture.send(1, 1, "Owner", url)).await;
         let requests = fixture.api.snapshot().await;
-        assert!(!requests.iter().any(|request| request.is_media()));
+        assert!(!requests.iter().any(FeatureRequest::is_media));
         feature_retained(&requests);
-        feature_reason(&requests, &["ограничил"]);
+        let _reason: String = feature_reason(&requests, &["ограничил"]);
         feature_journal_cause(&fixture.cfg.database, &["restricted"]).await;
     }
 }
 
+/// # Panics
+///
+/// Panics when the newest actionable cause is not the one reported.
 #[tokio::test]
 async fn features_latest_actionable_source_error_after_format_fallback_reaches_the_user() {
     let fixture = FeatureFixture::new(&[], "exit 0").await;
@@ -517,11 +561,11 @@ exit 9
         fixture.root.path().display()
     );
     fs::write(&fixture.cfg.ytdlp_bin, script).unwrap();
-    fixture.send(1, 1, "Owner", "https://youtu.be/abc").await;
+    Box::pin(fixture.send(1, 1, "Owner", "https://youtu.be/abc")).await;
     let requests = fixture.api.snapshot().await;
     feature_retained(&requests);
-    assert!(!requests.iter().any(|request| request.is_media()));
-    feature_reason(&requests, &["404", "не найден", "удал"]);
+    assert!(!requests.iter().any(FeatureRequest::is_media));
+    let _reason: String = feature_reason(&requests, &["404", "не найден", "удал"]);
     feature_journal_cause(&fixture.cfg.database, &["404"]).await;
     assert_eq!(
         cookie_refresh_attempts(fixture.root.path()),
@@ -530,6 +574,9 @@ exit 9
     );
 }
 
+/// # Panics
+///
+/// Panics when a source metadata error is misclassified or leaks its detail.
 #[tokio::test]
 async fn features_metadata_source_errors_explain_safe_http_causes_for_pinterest_and_instagram() {
     for (url, code, keywords) in [
@@ -558,21 +605,22 @@ exit 19
 "#
         );
         fs::write(&fixture.cfg.ytdlp_bin, script).unwrap();
-        fixture
-            .send(1, 1, "Owner", &format!("{url}?token={SECRET}"))
-            .await;
+        Box::pin(fixture.send(1, 1, "Owner", &format!("{url}?token={SECRET}"))).await;
         let requests = fixture.api.snapshot().await;
         assert!(
-            !requests.iter().any(|request| request.is_media()),
+            !requests.iter().any(FeatureRequest::is_media),
             "failed source metadata must not invent deliverable media"
         );
         feature_retained(&requests);
-        feature_reason(&requests, keywords);
+        let _reason: String = feature_reason(&requests, keywords);
         feature_journal_is_safe(&fixture.cfg.database).await;
         feature_journal_cause(&fixture.cfg.database, &[code]).await;
     }
 }
 
+/// # Panics
+///
+/// Panics when an ambiguous delivery is resent or cached.
 #[tokio::test]
 async fn features_fresh_single_ambiguous_errors_never_document_fallback_or_cache() {
     for (extension, method) in [("jpg", "sendphoto"), ("mp3", "sendaudio")] {
@@ -592,7 +640,7 @@ async fn features_fresh_single_ambiguous_errors_never_document_fallback_or_cache
         ] {
             let fixture = FeatureFixture::new(&[extension], "exit 0").await;
             fixture.api.reject_next(reply).await;
-            fixture.send(1, 1, "Owner", LINK).await;
+            Box::pin(fixture.send(1, 1, "Owner", LINK)).await;
             let requests = fixture.api.snapshot().await;
             let media: Vec<_> = requests
                 .iter()
@@ -611,11 +659,11 @@ async fn features_fresh_single_ambiguous_errors_never_document_fallback_or_cache
                 "document fallback is unsafe without a definitive media rejection"
             );
             feature_retained(&requests);
-            feature_reason(&requests, keywords);
+            let _reason: String = feature_reason(&requests, keywords);
             feature_journal_is_safe(&fixture.cfg.database).await;
             let calls = fixture.calls();
             fixture.api.clear().await;
-            fixture.send(1, 1, "Next request", LINK).await;
+            Box::pin(fixture.send(1, 1, "Next request", LINK)).await;
             assert_eq!(
                 fixture.calls(),
                 calls + 1,

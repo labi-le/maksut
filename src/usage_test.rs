@@ -19,6 +19,11 @@ fn site(chat_id: i64, user_id: u64, name: &str) -> UsageSite {
     }
 }
 
+/// Builds the tool-call payload from the canned provider response.
+///
+/// # Panics
+///
+/// Panics when the canned response is not valid JSON or has no tool call.
 fn tool_call(name: &str, arguments: Value) -> Value {
     serde_json::from_str::<Value>(&tool_response(name, arguments))
         .unwrap()
@@ -27,6 +32,11 @@ fn tool_call(name: &str, arguments: Value) -> Value {
         .unwrap()
 }
 
+/// Parses the provider usage shapes into normalized counters.
+///
+/// # Panics
+///
+/// Panics when an expected usage value differs.
 #[test]
 fn parses_provider_usage_shapes() {
     let openai = json!({"usage": {
@@ -57,6 +67,11 @@ fn parses_provider_usage_shapes() {
     assert_eq!(Usage::from_response(&json!({"usage": {}})), None);
 }
 
+/// Bills cached input tokens at the cached price.
+///
+/// # Panics
+///
+/// Panics when a cost calculation differs.
 #[test]
 fn bills_cached_input_at_its_own_price() {
     // Defaults: $0.27/M input, $0.07/M cached input, $1.10/M output.
@@ -68,6 +83,11 @@ fn bills_cached_input_at_its_own_price() {
     assert_eq!(tokens(0, 0, 0, 0).cost_microdollars(), 0);
 }
 
+/// Formats microdollars as a USD string.
+///
+/// # Panics
+///
+/// Panics when the formatted value differs.
 #[test]
 fn formats_cost_as_usd() {
     assert_eq!(format_cost(780), "$0.0008");
@@ -76,6 +96,11 @@ fn formats_cost_as_usd() {
     assert_eq!(format_cost(-5), "$0.0000");
 }
 
+/// Rejects usage-related configuration values outside their bounds.
+///
+/// # Panics
+///
+/// Panics when an invalid value is accepted or the error text differs.
 #[test]
 fn usage_config_bounds_are_validated() {
     let mut cfg = Config::default();
@@ -128,6 +153,11 @@ fn usage_config_bounds_are_validated() {
     );
 }
 
+/// Returns the provider usage on a successful completion.
+///
+/// # Panics
+///
+/// Panics when the request fails or the usage differs.
 #[tokio::test]
 async fn completion_returns_provider_usage() {
     let server = mock_server(vec![
@@ -155,6 +185,11 @@ async fn completion_returns_provider_usage() {
     assert_eq!(completion.message["content"], "ok");
 }
 
+/// Records per-user spend and reports it for one chat.
+///
+/// # Panics
+///
+/// Panics when recording or reporting fails, or a total differs.
 #[tokio::test]
 async fn records_and_reports_spend_for_one_chat() {
     let (_dir, pool) = test_pool().await;
@@ -206,6 +241,11 @@ async fn records_and_reports_spend_for_one_chat() {
     assert_eq!(filtered["users"][0]["user_id"], 7_i32);
 }
 
+/// Scopes reports per chat and prunes rows past retention.
+///
+/// # Panics
+///
+/// Panics when recording, reporting or pruning fails, or a total differs.
 #[tokio::test]
 async fn scopes_chat_reports_and_prunes_retention() {
     let (_dir, pool) = test_pool().await;
@@ -245,7 +285,7 @@ async fn scopes_chat_reports_and_prunes_retention() {
     assert_eq!(all_chats["totals"]["requests"], 2_i32);
     assert_eq!(all_chats["chats"].as_array().unwrap().len(), 2);
 
-    sqlx::query(
+    if let Err(error) = sqlx::query(
         "INSERT INTO llm_usage (chat_id, user_id, author_name, model, kind, input_tokens, output_tokens, cached_tokens, reasoning_tokens, cost_microdollars, created_at) \
          VALUES (?, ?, ?, ?, ?, 1, 0, 0, 0, 0, ?)",
     )
@@ -257,7 +297,9 @@ async fn scopes_chat_reports_and_prunes_retention() {
     .bind(unix_now() - 91 * 86_400)
     .execute(&pool)
     .await
-    .unwrap();
+    {
+        panic!("insert failed: {error}");
+    }
 
     // A wider request cannot see rows that retention already discards.
     let retained = report(
@@ -279,6 +321,11 @@ async fn scopes_chat_reports_and_prunes_retention() {
     assert_eq!(pruned, 1);
 }
 
+/// Caps grouped rows while keeping full totals.
+///
+/// # Panics
+///
+/// Panics when recording or reporting fails, or a total differs.
 #[tokio::test]
 async fn caps_grouped_rows_but_keeps_full_totals() {
     let (_dir, pool) = test_pool().await;
@@ -317,6 +364,11 @@ async fn caps_grouped_rows_but_keeps_full_totals() {
     assert_eq!(capped["truncated"], true);
 }
 
+/// The usage tool keeps other chats private and honors the per-reply budget.
+///
+/// # Panics
+///
+/// Panics when the pool, client or tool call setup fails, or a result differs.
 #[tokio::test]
 async fn usage_tool_keeps_other_chats_private_and_honors_budget() {
     let (_dir, pool) = test_pool().await;

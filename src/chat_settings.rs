@@ -1,11 +1,13 @@
 use crate::*;
 use std::sync::LazyLock;
 
-/// Bound on the in-memory per-chat router cache, and on how long one entry is
-/// trusted. The router runs on every candidate message, so a SQLite read must
-/// not be on that path; the TTL absorbs an edit made outside the bot (sqlite3,
-/// a restore) without requiring a restart.
+/// Maximum number of cached per-chat router settings.
+///
+/// The router runs on every candidate message, so a SQLite read must not be on
+/// that path; the TTL absorbs an edit made outside the bot (sqlite3, a restore)
+/// without requiring a restart.
 const CACHE_MAX: usize = 512;
+/// How long one cached router settings entry stays trusted, in seconds.
 const CACHE_TTL: Duration = Duration::from_secs(60);
 
 /// Bound on one owner listing for the Mini App; the `chat_settings` tool reads
@@ -16,8 +18,10 @@ pub(crate) const LIST_LIMIT: i64 = 200;
 /// a stored row overrides the global `[router]` section per field.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct ChatRouterSettings {
-    pub(crate) mode: RouterMode,
-    pub(crate) min_confidence: f64,
+    /// Router mode selected for the chat.
+    pub mode: RouterMode,
+    /// Minimum router confidence, in `0.0..=1.0`.
+    pub min_confidence: f64,
 }
 
 impl ChatRouterSettings {
@@ -39,13 +43,14 @@ impl ChatRouterSettings {
         let Some((mode, min_confidence)) = stored else {
             return effective;
         };
-        match RouterMode::from_name(&mode) {
-            Some(parsed) => effective.mode = parsed,
-            None => tracing::warn!(
+        if let Some(parsed) = RouterMode::from_name(&mode) {
+            effective.mode = parsed;
+        } else {
+            tracing::warn!(
                 chat_id = chat_id.0,
                 value = %mode,
                 "chat_settings router_mode ignored"
-            ),
+            );
         }
         if min_confidence.is_finite() && (0.0_f64..=1.0_f64).contains(&min_confidence) {
             effective.min_confidence = min_confidence;
@@ -60,23 +65,32 @@ impl ChatRouterSettings {
     }
 }
 
+/// Cached router settings for one chat, with the instant they were stored.
 struct CacheEntry {
+    /// Cached effective settings.
     settings: ChatRouterSettings,
+    /// Storage instant used for the TTL check.
     stored_at: time::Instant,
 }
 
+/// Process-wide cache of per-chat router settings.
 fn cache() -> &'static RwLock<HashMap<i64, CacheEntry>> {
     static CACHE: LazyLock<RwLock<HashMap<i64, CacheEntry>>> =
         LazyLock::new(|| RwLock::new(HashMap::new()));
     &CACHE
 }
 
+/// Returns the chat's cached settings while the entry is unexpired.
 async fn cached(chat_id: ChatId) -> Option<ChatRouterSettings> {
-    let entries = cache().read().await;
-    let entry = entries.get(&chat_id.0)?;
-    (entry.stored_at.elapsed() < CACHE_TTL).then_some(entry.settings)
+    let (settings, fresh) = cache()
+        .read()
+        .await
+        .get(&chat_id.0)
+        .map(|entry| (entry.settings, entry.stored_at.elapsed() < CACHE_TTL))?;
+    fresh.then_some(settings)
 }
 
+/// Stores or refreshes the chat's entry, evicting expired ones first.
 async fn remember(chat_id: ChatId, settings: ChatRouterSettings) {
     let mut entries = cache().write().await;
     if entries.len() >= CACHE_MAX {
@@ -89,13 +103,13 @@ async fn remember(chat_id: ChatId, settings: ChatRouterSettings) {
                 .map(|(key, _)| *key);
             match oldest {
                 Some(victim) => {
-                    entries.remove(&victim);
+                    let _: Option<CacheEntry> = entries.remove(&victim);
                 }
                 None => break,
             }
         }
     }
-    entries.insert(
+    let _: Option<CacheEntry> = entries.insert(
         chat_id.0,
         CacheEntry {
             settings,
@@ -107,7 +121,7 @@ async fn remember(chat_id: ChatId, settings: ChatRouterSettings) {
 /// Drops one chat's cached row, so the next resolution reads SQLite again. Only
 /// `reset` needs it: `set` refreshes the entry in place with `remember`.
 pub(crate) async fn invalidate(chat_id: ChatId) {
-    cache().write().await.remove(&chat_id.0);
+    let _: Option<CacheEntry> = cache().write().await.remove(&chat_id.0);
 }
 
 /// Effective router settings for one chat: in-memory cache, then the stored
@@ -117,12 +131,9 @@ pub(crate) async fn router_settings(pool: &SqlitePool, chat_id: ChatId) -> ChatR
     if let Some(settings) = cached(chat_id).await {
         return settings;
     }
-    let stored = match chat_router_row(pool, chat_id).await {
-        Ok(row) => row,
-        Err(_) => {
-            tracing::warn!(chat_id = chat_id.0, "chat settings read failed");
-            return ChatRouterSettings::global();
-        }
+    let Ok(stored) = chat_router_row(pool, chat_id).await else {
+        tracing::warn!(chat_id = chat_id.0, "chat settings read failed");
+        return ChatRouterSettings::global();
     };
     let settings = ChatRouterSettings::compose(chat_id, stored);
     remember(chat_id, settings).await;
@@ -133,8 +144,10 @@ pub(crate) async fn router_settings(pool: &SqlitePool, chat_id: ChatId) -> ChatR
 /// effective value. Shared by the owner tool and the Mini App.
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct RouterSettingsUpdate {
-    pub(crate) mode: Option<RouterMode>,
-    pub(crate) min_confidence: Option<f64>,
+    /// Replacement router mode, when supplied.
+    pub mode: Option<RouterMode>,
+    /// Replacement minimum confidence, when supplied.
+    pub min_confidence: Option<f64>,
 }
 
 /// Why a write or listing failed. `Refused` carries the operator-facing text
@@ -142,11 +155,14 @@ pub(crate) struct RouterSettingsUpdate {
 /// must not echo row data.
 #[derive(Debug)]
 pub(crate) enum SettingsError {
+    /// A value the settings layer rejected, carrying the operator-facing text.
     Refused(String),
+    /// A storage failure whose text must not echo row data.
     Storage(&'static str),
 }
 
 impl SettingsError {
+    /// Returns the operator-facing message for the failure.
     pub(crate) fn message(self) -> String {
         match self {
             Self::Refused(reason) => reason,
@@ -156,13 +172,19 @@ impl SettingsError {
 }
 
 impl RouterSettingsUpdate {
-    pub(crate) fn is_empty(self) -> bool {
+    /// Reports whether the update carries no field.
+    pub(crate) const fn is_empty(self) -> bool {
         self.mode.is_none() && self.min_confidence.is_none()
     }
 
     /// The one validation point for both write paths. Enabling `jev` without a
     /// usable client is refused here instead of storing a mode that can only
     /// fall back to the rules table.
+    ///
+    /// # Errors
+    ///
+    /// Returns the operator-facing message when `jev` is unavailable or the
+    /// confidence lies outside `0.0..=1.0`.
     pub(crate) fn validate(self, jev_available: bool) -> Result<(), String> {
         if self.mode == Some(RouterMode::Jev) && !jev_available {
             return Err(
@@ -180,6 +202,11 @@ impl RouterSettingsUpdate {
 
 /// Writes the per-chat override and refreshes the cache in one place, so the
 /// tool, the Mini App and any future caller cannot drift.
+///
+/// # Errors
+///
+/// Returns [`SettingsError::Refused`] for an empty or invalid update, and
+/// [`SettingsError::Storage`] when the row cannot be read or written.
 pub(crate) async fn set(
     pool: &SqlitePool,
     chat_id: ChatId,
@@ -221,6 +248,10 @@ pub(crate) async fn set(
 }
 
 /// Drops the per-chat override; the chat returns to the global section at once.
+///
+/// # Errors
+///
+/// Returns [`SettingsError::Storage`] when the row cannot be deleted.
 pub(crate) async fn reset(pool: &SqlitePool, chat_id: ChatId) -> Result<bool, SettingsError> {
     let deleted = delete_chat_router_row(pool, chat_id)
         .await
@@ -232,12 +263,20 @@ pub(crate) async fn reset(pool: &SqlitePool, chat_id: ChatId) -> Result<bool, Se
     Ok(deleted)
 }
 
+/// One chat with its effective router settings, as listed by the owner.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct ChatSettingsRow {
-    pub(crate) chat_id: i64,
-    pub(crate) effective: ChatRouterSettings,
+    /// Telegram chat identifier.
+    pub chat_id: i64,
+    /// Effective settings after the per-chat override is applied.
+    pub effective: ChatRouterSettings,
 }
 
+/// Lists chats that have a stored router override, up to [`LIST_LIMIT`].
+///
+/// # Errors
+///
+/// Returns [`SettingsError::Storage`] when the rows cannot be read.
 pub(crate) async fn list(pool: &SqlitePool) -> Result<Vec<ChatSettingsRow>, SettingsError> {
     let rows = list_chat_router_rows(pool, LIST_LIMIT)
         .await
@@ -291,9 +330,8 @@ pub(crate) async fn run_tool(args: &Value, ctx: &ToolContext<'_>) -> String {
     };
     match action {
         "get" => {
-            let stored = match chat_router_row(ctx.pool, chat_id).await {
-                Ok(row) => row,
-                Err(_) => return "не удалось прочитать настройки чата".to_owned(),
+            let Ok(stored) = chat_router_row(ctx.pool, chat_id).await else {
+                return "не удалось прочитать настройки чата".to_owned();
             };
             let per_chat = stored.is_some();
             let effective = ChatRouterSettings::compose(chat_id, stored);

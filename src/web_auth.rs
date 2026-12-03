@@ -7,28 +7,43 @@
 
 use crate::*;
 use core::hint::black_box;
-use sha2::{Digest, Sha256};
+use sha2::{Digest as _, Sha256};
 use std::collections::HashSet;
 use url::form_urlencoded;
 
 /// Every `initData` this bot accepts is far smaller; the cap keeps a hostile
 /// header from turning parsing into work.
 const MAX_INIT_DATA_BYTES: usize = 8 * 1024;
+/// KDF label Telegram uses when deriving the payload signing key.
 const WEB_APP_KEY: &[u8] = b"WebAppData";
 /// A payload whose `auth_date` lies further ahead is a clock anomaly, not a
 /// launch. Telegram's own clock is never this far off.
 const FUTURE_SKEW_SECS: u64 = 300;
 
+/// Reasons `verify` refuses a launch payload.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum AuthError {
+    /// No payload was supplied.
     Missing,
+    /// The payload is structurally invalid.
     Malformed,
+    /// The signature does not match the bot token.
     BadSignature,
+    /// `auth_date` is outside the accepted freshness window.
     Expired,
-    NotOwner { user_id: u64 },
+    /// The signature is valid but the user is not the owner.
+    NotOwner {
+        /// Telegram user id read from the payload.
+        user_id: u64,
+    },
 }
 
 /// The single decision endpoint: which owner, or which rejection.
+///
+/// # Errors
+///
+/// Returns the rejection reason when the payload is missing, malformed, has a
+/// bad signature, is outside the freshness window, or names another user.
 pub(crate) fn verify(
     init_data: &str,
     bot_token: &str,
@@ -112,6 +127,11 @@ pub(crate) fn init_data_from_authorization(header: Option<&str>) -> Option<&str>
     (scheme.eq_ignore_ascii_case("tma") && !trimmed.is_empty()).then_some(trimmed)
 }
 
+/// Splits `initData` into decoded pairs, rejecting duplicate keys.
+///
+/// # Errors
+///
+/// Returns `Malformed` when the same key appears more than once.
 fn parse_pairs(raw: &str) -> Result<Vec<(String, String)>, AuthError> {
     let pairs: Vec<(String, String)> = form_urlencoded::parse(raw.as_bytes())
         .map(|(key, value)| (key.into_owned(), value.into_owned()))
@@ -125,6 +145,7 @@ fn parse_pairs(raw: &str) -> Result<Vec<(String, String)>, AuthError> {
     Ok(pairs)
 }
 
+/// Decodes a 64-character hex SHA-256 digest.
 fn decode_hex(raw: &str) -> Option<[u8; 32]> {
     let bytes = raw.as_bytes();
     if bytes.len() != 64 {
@@ -142,11 +163,18 @@ fn decode_hex(raw: &str) -> Option<[u8; 32]> {
     Some(digest)
 }
 
-fn nibble(byte: u8) -> Option<u8> {
+/// Maps one ASCII hex digit to its value; other bytes yield `None`.
+const fn nibble(byte: u8) -> Option<u8> {
     match byte {
-        b'0'..=b'9' => Some(byte - b'0'),
-        b'a'..=b'f' => Some(byte - b'a' + 10),
-        b'A'..=b'F' => Some(byte - b'A' + 10),
+        b'0'..=b'9' => byte.checked_sub(b'0'),
+        b'a'..=b'f' => match byte.checked_sub(b'a') {
+            Some(offset) => offset.checked_add(10),
+            None => None,
+        },
+        b'A'..=b'F' => match byte.checked_sub(b'A') {
+            Some(offset) => offset.checked_add(10),
+            None => None,
+        },
         _ => None,
     }
 }
@@ -179,6 +207,7 @@ pub(crate) fn hmac_sha256(key: &[u8], message: &[u8]) -> [u8; 32] {
     outer.finalize().into()
 }
 
+/// Compares digests in time independent of where they first differ.
 fn constant_time_eq(left: &[u8], right: &[u8]) -> bool {
     if left.len() != right.len() {
         return false;

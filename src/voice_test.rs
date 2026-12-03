@@ -1,5 +1,5 @@
 use crate::test_support::{
-    AsyncWriteExt, body_of, fake_settings, mock_server, mock_server_with_statuses,
+    AsyncWriteExt as _, body_of, fake_settings, mock_server, mock_server_with_statuses,
     read_bot_api_request,
 };
 use crate::voice::{
@@ -10,8 +10,12 @@ use crate::*;
 use core::iter::repeat_n;
 use core::sync::atomic::{AtomicUsize, Ordering};
 use tokio::net::TcpListener;
-use tokio::task::JoinHandle;
 
+/// Decodes a Telegram message fixture.
+///
+/// # Panics
+///
+/// Panics when `value` is not a valid message.
 fn message(value: Value) -> Message {
     serde_json::from_value(value).unwrap()
 }
@@ -30,6 +34,9 @@ fn voice_message(duration: u64) -> Message {
     }))
 }
 
+/// # Panics
+///
+/// Panics when duration, format, or label differ from the fixture.
 #[test]
 fn voice_and_audio_attachments_carry_duration_and_provider_format() {
     let voice = candidate(&voice_message(17)).expect("voice candidate");
@@ -57,6 +64,9 @@ fn voice_and_audio_attachments_carry_duration_and_provider_format() {
     assert_eq!(audio_candidate.attachment.duration_secs, 42);
 }
 
+/// # Panics
+///
+/// Panics when the MIME fallback picks the wrong format.
 #[test]
 fn audio_format_falls_back_to_the_mime_type() {
     let audio = message(serde_json::json!({
@@ -70,7 +80,10 @@ fn audio_format_falls_back_to_the_mime_type() {
             "mime_type": "audio/x-wav; codecs=1"
         }
     }));
-    assert_eq!(candidate(&audio).map(|c| c.attachment.format), Some("wav"));
+    assert_eq!(
+        candidate(&audio).map(|candidate| candidate.attachment.format),
+        Some("wav")
+    );
 
     let unknown = message(serde_json::json!({
         "message_id": 4_i64,
@@ -86,6 +99,9 @@ fn audio_format_falls_back_to_the_mime_type() {
     assert!(candidate(&unknown).is_none());
 }
 
+/// # Panics
+///
+/// Panics when a reply to a voice note is not a candidate.
 #[test]
 fn reply_to_a_voice_note_is_a_candidate() {
     let reply = message(serde_json::json!({
@@ -112,6 +128,9 @@ fn reply_to_a_voice_note_is_a_candidate() {
     assert_eq!(found.attachment.author.as_deref(), Some("Даня"));
 }
 
+/// # Panics
+///
+/// Panics when the label, prefix, or truncation differs.
 #[test]
 fn transcript_block_is_labeled_and_bounded() {
     let attachment = VoiceAttachment {
@@ -145,6 +164,9 @@ fn transcript_block_is_labeled_and_bounded() {
     );
 }
 
+/// # Panics
+///
+/// Panics when string and content parts are not joined as expected.
 #[test]
 fn transcript_response_accepts_string_and_content_parts() {
     let plain = serde_json::json!({"choices": [{"message": {"content": "привет"}}]});
@@ -164,6 +186,9 @@ fn transcript_response_accepts_string_and_content_parts() {
     );
 }
 
+/// # Panics
+///
+/// Panics when a bound is accepted or rejected incorrectly.
 #[test]
 fn voice_bounds_are_validated() {
     Config::default().voice.validate().unwrap();
@@ -208,6 +233,9 @@ fn voice_bounds_are_validated() {
     );
 }
 
+/// # Panics
+///
+/// Panics when the multipart request shape differs.
 #[tokio::test]
 async fn transcription_request_is_multipart_file_and_model_without_llm_key() {
     let server = mock_server(vec![r#"{"text":"привет"}"#.into()]).await;
@@ -241,6 +269,9 @@ async fn transcription_request_is_multipart_file_and_model_without_llm_key() {
     server.task.abort();
 }
 
+/// # Panics
+///
+/// Panics when the transcription or answer flow differs.
 #[cfg(unix)]
 #[tokio::test]
 async fn voice_message_is_transcribed_recorded_and_answered() {
@@ -276,7 +307,7 @@ async fn voice_message_is_transcribed_recorded_and_answered() {
     }));
     time::timeout(
         Duration::from_secs(10),
-        handle_message(api.bot.clone(), message, Arc::clone(&cfg)),
+        Box::pin(handle_message(api.bot.clone(), message, Arc::clone(&cfg))),
     )
     .await
     .expect("voice turn stalled")
@@ -325,6 +356,9 @@ async fn voice_message_is_transcribed_recorded_and_answered() {
     llm.task.abort();
 }
 
+/// # Panics
+///
+/// Panics when the marker is missing or the answer differs.
 #[cfg(unix)]
 #[tokio::test]
 async fn failed_transcription_substitutes_the_marker_and_still_answers() {
@@ -363,7 +397,7 @@ async fn failed_transcription_substitutes_the_marker_and_still_answers() {
     }));
     time::timeout(
         Duration::from_secs(10),
-        handle_message(api.bot.clone(), message, Arc::clone(&cfg)),
+        Box::pin(handle_message(api.bot.clone(), message, Arc::clone(&cfg))),
     )
     .await
     .expect("voice turn stalled")
@@ -392,6 +426,9 @@ async fn failed_transcription_substitutes_the_marker_and_still_answers() {
     llm.task.abort();
 }
 
+/// # Panics
+///
+/// Panics when an ignored voice is downloaded or stored wrong.
 #[cfg(unix)]
 #[tokio::test]
 async fn ignored_sender_voice_is_not_downloaded_or_transcribed() {
@@ -414,7 +451,7 @@ async fn ignored_sender_voice_is_not_downloaded_or_transcribed() {
     let cfg = Arc::new(settings);
     let chat = ChatId(-100);
     set_group_enabled(&cfg.database, chat, true).await.unwrap();
-    ignore_user(&cfg.database, UserId(2), unix_now(), chat, 1)
+    let _: bool = ignore_user(&cfg.database, UserId(2), unix_now(), chat, 1)
         .await
         .unwrap();
     let message = message(serde_json::json!({
@@ -431,7 +468,7 @@ async fn ignored_sender_voice_is_not_downloaded_or_transcribed() {
     }));
     time::timeout(
         Duration::from_secs(10),
-        handle_message(api.bot.clone(), message, Arc::clone(&cfg)),
+        Box::pin(handle_message(api.bot.clone(), message, Arc::clone(&cfg))),
     )
     .await
     .expect("ignored voice turn stalled")
@@ -454,6 +491,9 @@ async fn ignored_sender_voice_is_not_downloaded_or_transcribed() {
     llm.task.abort();
 }
 
+/// # Panics
+///
+/// Panics when the replier is ignored or the transcript is stored wrong.
 #[cfg(unix)]
 #[tokio::test]
 async fn quoted_voice_injection_does_not_ignore_the_replier() {
@@ -498,7 +538,7 @@ async fn quoted_voice_injection_does_not_ignore_the_replier() {
     }));
     time::timeout(
         Duration::from_secs(10),
-        handle_message(api.bot.clone(), message, Arc::clone(&cfg)),
+        Box::pin(handle_message(api.bot.clone(), message, Arc::clone(&cfg))),
     )
     .await
     .expect("quoted voice turn stalled")
@@ -523,6 +563,9 @@ async fn quoted_voice_injection_does_not_ignore_the_replier() {
     llm.task.abort();
 }
 
+/// # Panics
+///
+/// Panics when a transcript command or link takes effect.
 #[cfg(unix)]
 #[tokio::test]
 async fn transcript_cannot_trigger_commands_or_links() {
@@ -569,7 +612,7 @@ async fn transcript_cannot_trigger_commands_or_links() {
     assert!(candidate(&message).is_some(), "reply voice candidate");
     time::timeout(
         Duration::from_secs(10),
-        handle_message(api.bot.clone(), message, Arc::clone(&cfg)),
+        Box::pin(handle_message(api.bot.clone(), message, Arc::clone(&cfg))),
     )
     .await
     .expect("voice command turn stalled")
@@ -590,6 +633,9 @@ async fn transcript_cannot_trigger_commands_or_links() {
     llm.task.abort();
 }
 
+/// # Panics
+///
+/// Panics when a forwarded voice approves a feature request.
 #[cfg(unix)]
 #[tokio::test]
 async fn forwarded_voice_cannot_approve_feature_requests() {
@@ -642,7 +688,7 @@ async fn forwarded_voice_cannot_approve_feature_requests() {
     }));
     time::timeout(
         Duration::from_secs(10),
-        handle_message(api.bot.clone(), message, Arc::clone(&cfg)),
+        Box::pin(handle_message(api.bot.clone(), message, Arc::clone(&cfg))),
     )
     .await
     .expect("forwarded voice turn stalled")
@@ -655,6 +701,9 @@ async fn forwarded_voice_cannot_approve_feature_requests() {
     llm.task.abort();
 }
 
+/// # Panics
+///
+/// Panics when a spoken URL starts the download pipeline.
 #[cfg(unix)]
 #[tokio::test]
 async fn voice_transcript_url_does_not_start_a_download() {
@@ -698,7 +747,7 @@ async fn voice_transcript_url_does_not_start_a_download() {
     }));
     time::timeout(
         Duration::from_secs(10),
-        handle_message(api.bot.clone(), message, Arc::clone(&cfg)),
+        Box::pin(handle_message(api.bot.clone(), message, Arc::clone(&cfg))),
     )
     .await
     .expect("voice link turn stalled")
@@ -711,6 +760,9 @@ async fn voice_transcript_url_does_not_start_a_download() {
     llm.task.abort();
 }
 
+/// # Panics
+///
+/// Panics when a disabled group downloads or transcribes voice.
 #[cfg(unix)]
 #[tokio::test]
 async fn disabled_group_voice_is_not_downloaded_or_transcribed() {
@@ -748,7 +800,7 @@ async fn disabled_group_voice_is_not_downloaded_or_transcribed() {
     }));
     time::timeout(
         Duration::from_secs(10),
-        handle_message(api.bot.clone(), message, Arc::clone(&cfg)),
+        Box::pin(handle_message(api.bot.clone(), message, Arc::clone(&cfg))),
     )
     .await
     .expect("disabled group voice turn stalled")
@@ -764,6 +816,9 @@ async fn disabled_group_voice_is_not_downloaded_or_transcribed() {
     llm.task.abort();
 }
 
+/// # Panics
+///
+/// Panics when video candidacy differs from the fixture.
 #[test]
 fn reply_to_video_with_question_is_a_voice_candidate_while_bare_video_is_not() {
     let bare_video = message(serde_json::json!({
@@ -791,7 +846,7 @@ fn reply_to_video_with_question_is_a_voice_candidate_while_bare_video_is_not() {
             "message_id": 80_i64,
             "date": 1_700_000_000_i64,
             "chat": {"id": -100_i64, "type": "supergroup"},
-            "from": {"id": 8399828471_u64, "is_bot": true, "first_name": "Maksut"},
+            "from": {"id": 8_399_828_471_u64, "is_bot": true, "first_name": "Maksut"},
             "video": {
                 "file_id": "video-file",
                 "file_unique_id": "video-unique",
@@ -817,6 +872,11 @@ struct FileDownloadFixture {
     task: JoinHandle<()>,
 }
 
+/// Serves Telegram file endpoints on a local socket.
+///
+/// # Panics
+///
+/// Panics when the listener cannot bind or reports its address.
 async fn file_download_fixture(file_statuses: Vec<u16>) -> FileDownloadFixture {
     let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
     let address = listener.local_addr().unwrap();
@@ -837,22 +897,20 @@ async fn file_download_fixture(file_statuses: Vec<u16>) -> FileDownloadFixture {
                 .unwrap_or_default()
                 .to_owned();
             let reply = if path.to_ascii_lowercase().ends_with("getfile") {
-                gets.fetch_add(1, Ordering::SeqCst);
+                let _: usize = gets.fetch_add(1, Ordering::SeqCst);
                 let body = r#"{"ok":true,"result":{"file_id":"file-1","file_unique_id":"unique-1","file_size":3,"file_path":"voice/file-1.oga"}}"#;
+                let body_length = body.len();
                 format!(
-                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-                    body.len(),
-                    body
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {body_length}\r\nConnection: close\r\n\r\n{body}"
                 )
             } else {
-                files.fetch_add(1, Ordering::SeqCst);
+                let _: usize = files.fetch_add(1, Ordering::SeqCst);
                 match statuses.next().unwrap_or(200) {
                     200 => {
                         let body = "OGG";
+                        let body_length = body.len();
                         format!(
-                            "HTTP/1.1 200 OK\r\nContent-Type: audio/ogg\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-                            body.len(),
-                            body
+                            "HTTP/1.1 200 OK\r\nContent-Type: audio/ogg\r\nContent-Length: {body_length}\r\nConnection: close\r\n\r\n{body}"
                         )
                     }
                     status => format!(
@@ -871,6 +929,9 @@ async fn file_download_fixture(file_statuses: Vec<u16>) -> FileDownloadFixture {
     }
 }
 
+/// # Panics
+///
+/// Panics when the download is not retried exactly once.
 #[tokio::test]
 async fn image_download_retries_a_transient_failure_once() {
     let fixture = file_download_fixture(vec![503, 200]).await;
@@ -885,6 +946,9 @@ async fn image_download_retries_a_transient_failure_once() {
     fixture.task.abort();
 }
 
+/// # Panics
+///
+/// Panics when a permanent failure is retried.
 #[tokio::test]
 async fn image_download_does_not_retry_a_permanent_failure() {
     let fixture = file_download_fixture(vec![404]).await;
@@ -909,6 +973,9 @@ fn download_attachment() -> VoiceAttachment {
     }
 }
 
+/// # Panics
+///
+/// Panics when the voice download is not retried exactly once.
 #[tokio::test]
 async fn voice_download_retries_a_transient_failure_once() {
     let fixture = file_download_fixture(vec![503, 200]).await;
@@ -929,6 +996,9 @@ async fn voice_download_retries_a_transient_failure_once() {
     stt.task.abort();
 }
 
+/// # Panics
+///
+/// Panics when a permanent voice failure is retried.
 #[tokio::test]
 async fn voice_download_does_not_retry_a_permanent_failure() {
     let fixture = file_download_fixture(vec![404]).await;

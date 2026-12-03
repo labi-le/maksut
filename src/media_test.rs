@@ -2,6 +2,12 @@ use crate::*;
 #[cfg(unix)]
 use std::os::unix::fs::symlink;
 
+/// Selects only regular media confirmed by the manifest, skipping links and
+/// partial sidecars.
+///
+/// # Panics
+///
+/// Panics when a fixture file cannot be created or the selection counts differ.
 #[test]
 fn selects_only_confirmed_regular_media_without_symlinks_or_sidecars() {
     let dir = tempfile::tempdir().unwrap();
@@ -32,6 +38,11 @@ fn selects_only_confirmed_regular_media_without_symlinks_or_sidecars() {
     assert_eq!(result.files[1].kind, MediaKind::Video);
 }
 
+/// Applies the file-count and size limits before handing media to Telegram.
+///
+/// # Panics
+///
+/// Panics when a fixture file cannot be created or a limit count differs.
 #[test]
 fn enforces_file_count_and_size_boundaries() {
     let dir = tempfile::tempdir().unwrap();
@@ -40,7 +51,8 @@ fn enforces_file_count_and_size_boundaries() {
     for index in 0_i32..12_i32 {
         let path = dir.path().join(format!("{index:02}.jpg"));
         fs::write(&path, [0_u8; 2]).unwrap();
-        paths.push_str(&format!("{}\n", path.display()));
+        paths.push_str(&path.display().to_string());
+        paths.push('\n');
     }
     fs::write(&manifest, paths).unwrap();
     let result = select_media(dir.path(), &manifest, 2).unwrap();

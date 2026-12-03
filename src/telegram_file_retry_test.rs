@@ -1,9 +1,11 @@
+extern crate alloc;
+
 use crate::retry::RetryPolicy;
 use crate::telegram_file_retry::{
     TelegramFileFault, TeloxideFault, classify, http_status, teloxide_fault, transport,
 };
+use alloc::sync::Arc;
 use std::io::Error;
-use std::sync::Arc;
 use teloxide::types::Seconds;
 use tokio::net::TcpListener;
 
@@ -18,6 +20,9 @@ fn policy(retry_transport: bool, retry_statuses: Vec<u16>) -> RetryPolicy {
     }
 }
 
+/// # Panics
+///
+/// Panics when any assertion in the test fails.
 #[test]
 fn transport_faults_follow_the_transport_knob() {
     let enabled = policy(true, Vec::new());
@@ -34,6 +39,9 @@ fn transport_faults_follow_the_transport_knob() {
     assert_eq!(transport(&disabled), TelegramFileFault::Permanent);
 }
 
+/// # Panics
+///
+/// Panics when any assertion in the test fails.
 #[test]
 fn retry_after_follows_the_429_entry() {
     let enabled = policy(false, vec![429]);
@@ -48,6 +56,9 @@ fn retry_after_follows_the_429_entry() {
     );
 }
 
+/// # Panics
+///
+/// Panics when any assertion in the test fails.
 #[test]
 fn listed_statuses_make_an_unknown_api_error_transient() {
     let policy = policy(false, vec![500, 503]);
@@ -75,6 +86,9 @@ fn listed_statuses_make_an_unknown_api_error_transient() {
     );
 }
 
+/// # Panics
+///
+/// Panics when any assertion in the test fails.
 #[test]
 fn http_status_follows_the_status_list() {
     let policy = policy(false, vec![408, 503]);
@@ -84,6 +98,9 @@ fn http_status_follows_the_status_list() {
     assert_eq!(http_status(&policy, 500), TelegramFileFault::Permanent);
 }
 
+/// # Panics
+///
+/// Panics when any assertion in the test fails.
 #[test]
 fn teloxide_errors_map_to_the_same_classification() {
     let policy = policy(true, vec![429, 500]);
@@ -101,6 +118,9 @@ fn teloxide_errors_map_to_the_same_classification() {
     );
 }
 
+/// # Panics
+///
+/// Panics when any assertion in the test fails.
 #[test]
 fn teloxide_retry_after_maps_to_the_429_gate() {
     let enabled = policy(false, vec![429]);
@@ -116,6 +136,9 @@ fn teloxide_retry_after_maps_to_the_429_gate() {
     );
 }
 
+/// # Panics
+///
+/// Panics when any assertion in the test fails.
 #[test]
 fn teloxide_io_errors_stay_permanent() {
     let policy = policy(true, vec![429, 500]);
@@ -126,6 +149,9 @@ fn teloxide_io_errors_stay_permanent() {
     );
 }
 
+/// # Panics
+///
+/// Panics when any assertion in the test fails.
 #[tokio::test]
 async fn teloxide_network_errors_follow_the_transport_knob() {
     let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();

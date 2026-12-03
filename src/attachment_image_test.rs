@@ -25,6 +25,9 @@ fn webp() -> Vec<u8> {
     b"RIFF\x24\x00\x00\x00WEBPVP8 ".to_vec()
 }
 
+/// # Panics
+///
+/// Panics when an assertion fails.
 #[test]
 fn sniff_image_accepts_jpeg_png_and_webp() {
     assert_eq!(sniff_image(&jpeg()), Some(ImageFormat::Jpeg));
@@ -32,6 +35,9 @@ fn sniff_image_accepts_jpeg_png_and_webp() {
     assert_eq!(sniff_image(&webp()), Some(ImageFormat::Webp));
 }
 
+/// # Panics
+///
+/// Panics when an assertion fails.
 #[test]
 fn sniff_image_rejects_html_truncated_and_svg() {
     assert_eq!(
@@ -48,6 +54,9 @@ fn sniff_image_rejects_html_truncated_and_svg() {
     );
 }
 
+/// # Panics
+///
+/// Panics when an assertion fails.
 #[test]
 fn looks_like_html_reads_the_header_and_the_body() {
     assert!(looks_like_html("text/html; charset=utf-8", b""));
@@ -64,6 +73,9 @@ fn looks_like_html_reads_the_header_and_the_body() {
     ));
 }
 
+/// # Panics
+///
+/// Panics when the base URL cannot be parsed or an assertion fails.
 #[test]
 fn image_candidates_prefers_og_image_over_the_rest() {
     let html = r#"<!doctype html><html><head>
@@ -89,6 +101,9 @@ fn image_candidates_prefers_og_image_over_the_rest() {
     );
 }
 
+/// # Panics
+///
+/// Panics when a URL cannot be parsed or an assertion fails.
 #[test]
 fn image_candidates_resolves_relative_urls_against_the_page() {
     let html = r#"<meta property="og:image" content="../images/cat.jpg#fragment">"#;
@@ -100,6 +115,9 @@ fn image_candidates_resolves_relative_urls_against_the_page() {
     );
 }
 
+/// # Panics
+///
+/// Panics when a URL cannot be parsed or an assertion fails.
 #[test]
 fn image_candidates_accepts_an_image_src_link() {
     let html = r#"<link rel="image_src" href="/img/other.png">"#;
@@ -111,6 +129,9 @@ fn image_candidates_accepts_an_image_src_link() {
     );
 }
 
+/// # Panics
+///
+/// Panics when the base URL cannot be parsed or an assertion fails.
 #[test]
 fn image_candidates_falls_back_to_two_extended_img_sources() {
     let html = r#"<img src="/a.jpg"><img src="/b.PNG"><img src="/c.gif">
@@ -122,15 +143,26 @@ fn image_candidates_falls_back_to_two_extended_img_sources() {
     assert_eq!(candidates[1].as_str(), "https://example.com/b.PNG");
 }
 
+/// # Panics
+///
+/// Panics when the base URL cannot be parsed or an assertion fails.
 #[test]
 fn image_candidates_caps_the_total_at_three() {
     let html = (0_u32..5_u32)
-        .map(|index| format!(r#"<meta property="og:image" content="/cat-{index}.jpg">"#))
+        .map(|index| {
+            let mut tag = String::from(r#"<meta property="og:image" content="/cat-"#);
+            tag.push_str(&index.to_string());
+            tag.push_str(".jpg\">");
+            tag
+        })
         .collect::<String>();
     let base = Url::parse("https://example.com/page").unwrap();
     assert_eq!(image_candidates(&html, &base).len(), 3);
 }
 
+/// # Panics
+///
+/// Panics when a URL cannot be parsed or an assertion fails.
 #[test]
 fn image_candidates_rejects_private_and_invalid_hosts() {
     let html = r#"
@@ -147,6 +179,9 @@ fn image_candidates_rejects_private_and_invalid_hosts() {
     );
 }
 
+/// # Panics
+///
+/// Panics when a URL cannot be parsed or an assertion fails.
 #[test]
 fn image_candidates_dedups_the_same_url() {
     let html = r#"
@@ -176,19 +211,25 @@ fn fetch_error(category: FetchCategory, status: Option<u16>, host: &str) -> Fetc
 }
 
 fn deadline() -> time::Instant {
-    time::Instant::now() + Duration::from_secs(10)
+    let now = time::Instant::now();
+    now.checked_add(Duration::from_secs(10)).unwrap_or(now)
 }
 
+/// # Panics
+///
+/// Panics when the temporary directory cannot be created.
 fn temp_dir(label: &str) -> PathBuf {
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .map(|elapsed| elapsed.as_nanos())
-        .unwrap_or(0);
+        .map_or(0, |elapsed| elapsed.as_nanos());
     let dir = env::temp_dir().join(format!("maksut-attach-{label}-{}-{nanos}", process::id()));
     fs::create_dir_all(&dir).unwrap();
     dir
 }
 
+/// # Panics
+///
+/// Panics when a fixture cannot be created or an assertion fails.
 #[tokio::test]
 async fn prepare_follows_og_image_from_a_html_page() {
     let dir = temp_dir("og");
@@ -210,7 +251,7 @@ async fn prepare_follows_og_image_from_a_html_page() {
         "/wikipedia/commons/3/3a/Cat03.jpg",
     )));
     let url = Url::parse("https://commons.wikimedia.org/wiki/File:Cat03.jpg").unwrap();
-    let prepared = prepare(&fetcher, url, 1_048_576, &dir, deadline())
+    let prepared = prepare(&fetcher, url, 0x0010_0000, &dir, deadline())
         .await
         .unwrap();
     assert_eq!(prepared.kind, MediaKind::Photo);
@@ -222,7 +263,12 @@ async fn prepare_follows_og_image_from_a_html_page() {
     assert_eq!(usize::try_from(prepared.bytes).ok(), Some(image.len()));
     assert_eq!(prepared.origin, AttachmentOrigin::Page);
     assert!(prepared.filename.starts_with("attach-"));
-    assert!(prepared.filename.ends_with(".jpg"));
+    assert_eq!(
+        Path::new(&prepared.filename)
+            .extension()
+            .and_then(|extension| extension.to_str()),
+        Some("jpg")
+    );
     assert_eq!(
         prepared.path.file_name().unwrap(),
         prepared.filename.as_str()
@@ -231,6 +277,9 @@ async fn prepare_follows_og_image_from_a_html_page() {
     drop(fs::remove_dir_all(&dir));
 }
 
+/// # Panics
+///
+/// Panics when a fixture cannot be created or an assertion fails.
 #[tokio::test]
 async fn prepare_trusts_sniffing_over_the_content_type() {
     let dir = temp_dir("sniff");
@@ -243,7 +292,7 @@ async fn prepare_trusts_sniffing_over_the_content_type() {
         "/cat.png",
     )));
     let url = Url::parse("https://cdn.example.com/cat.png").unwrap();
-    let prepared = prepare(&fetcher, url, 1_048_576, &dir, deadline())
+    let prepared = prepare(&fetcher, url, 0x0010_0000, &dir, deadline())
         .await
         .unwrap();
     assert_eq!(prepared.kind, MediaKind::Photo);
@@ -253,6 +302,9 @@ async fn prepare_trusts_sniffing_over_the_content_type() {
     drop(fs::remove_dir_all(&dir));
 }
 
+/// # Panics
+///
+/// Panics when a fixture cannot be created or an assertion fails.
 #[tokio::test]
 async fn prepare_propagates_a_429_without_its_own_retry() {
     let dir = temp_dir("429");
@@ -271,7 +323,7 @@ async fn prepare_propagates_a_429_without_its_own_retry() {
         "/cat.webp",
     )));
     let url = Url::parse("https://cdn.example.com/cat.jpg").unwrap();
-    let error = prepare(&fetcher, url, 1_048_576, &dir, deadline())
+    let error = prepare(&fetcher, url, 0x0010_0000, &dir, deadline())
         .await
         .unwrap_err();
     assert_eq!(error.kind, AttachmentErrorKind::Fetch);
@@ -283,6 +335,9 @@ async fn prepare_propagates_a_429_without_its_own_retry() {
     drop(fs::remove_dir_all(&dir));
 }
 
+/// # Panics
+///
+/// Panics when a fixture cannot be created or an assertion fails.
 #[tokio::test]
 async fn prepare_reports_a_page_without_an_image() {
     let dir = temp_dir("none");
@@ -294,7 +349,7 @@ async fn prepare_reports_a_page_without_an_image() {
         "/page",
     )));
     let url = Url::parse("https://example.com/page").unwrap();
-    let error = prepare(&fetcher, url, 1_048_576, &dir, deadline())
+    let error = prepare(&fetcher, url, 0x0010_0000, &dir, deadline())
         .await
         .unwrap_err();
     assert_eq!(error.kind, AttachmentErrorKind::NoCandidate);
@@ -304,6 +359,9 @@ async fn prepare_reports_a_page_without_an_image() {
     drop(fs::remove_dir_all(&dir));
 }
 
+/// # Panics
+///
+/// Panics when a fixture cannot be created or an assertion fails.
 #[tokio::test]
 async fn prepare_reports_a_candidate_that_is_not_an_image() {
     let dir = temp_dir("notimage");
@@ -321,7 +379,7 @@ async fn prepare_reports_a_candidate_that_is_not_an_image() {
         "/cat.jpg",
     )));
     let url = Url::parse("https://example.com/page").unwrap();
-    let error = prepare(&fetcher, url, 1_048_576, &dir, deadline())
+    let error = prepare(&fetcher, url, 0x0010_0000, &dir, deadline())
         .await
         .unwrap_err();
     assert_eq!(error.kind, AttachmentErrorKind::NotImage);
@@ -329,6 +387,9 @@ async fn prepare_reports_a_candidate_that_is_not_an_image() {
     drop(fs::remove_dir_all(&dir));
 }
 
+/// # Panics
+///
+/// Panics when a fixture cannot be created or an assertion fails.
 #[tokio::test]
 async fn prepare_rejects_a_body_over_the_cap_before_writing() {
     let dir = temp_dir("cap");
@@ -351,6 +412,9 @@ async fn prepare_rejects_a_body_over_the_cap_before_writing() {
     drop(fs::remove_dir_all(&dir));
 }
 
+/// # Panics
+///
+/// Panics when a fixture cannot be created or an assertion fails.
 #[tokio::test]
 async fn prepare_maps_a_fetcher_too_large_error() {
     let dir = temp_dir("fetchcap");
@@ -368,6 +432,9 @@ async fn prepare_maps_a_fetcher_too_large_error() {
     drop(fs::remove_dir_all(&dir));
 }
 
+/// # Panics
+///
+/// Panics when a fixture cannot be created or an assertion fails.
 #[tokio::test]
 async fn prepare_refuses_an_html_page_over_the_reader_byte_cap() {
     let dir = temp_dir("oversized-page");
@@ -392,11 +459,14 @@ async fn prepare_refuses_an_html_page_over_the_reader_byte_cap() {
     drop(fs::remove_dir_all(&dir));
 }
 
+/// # Panics
+///
+/// Panics when the base URL cannot be parsed or an assertion fails.
 #[test]
 fn image_candidates_refuses_a_complex_dom() {
     let html = "<div>".repeat(config().read_url.max_html_elements + 1);
     let base = Url::parse("https://example.com/").unwrap();
-    assert!(image_candidates(&html, &base).is_empty());
+    assert_eq!(image_candidates(&html, &base), Vec::new());
 }
 
 fn prepared(origin: AttachmentOrigin, filename: &str) -> PreparedAttachment {
@@ -411,6 +481,9 @@ fn prepared(origin: AttachmentOrigin, filename: &str) -> PreparedAttachment {
     }
 }
 
+/// # Panics
+///
+/// Panics when an assertion fails.
 #[test]
 fn a_page_preview_does_not_use_the_requested_file_name() {
     let direct = prepared(AttachmentOrigin::Direct, "attach-1-0.png");

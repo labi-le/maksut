@@ -3,7 +3,6 @@ use crate::test_support::*;
 use crate::*;
 use serde_json::json;
 use tokio::net::TcpListener;
-use tokio::task::JoinHandle;
 
 fn test_source(id: usize, title: &str, url: &str) -> ResearchSource {
     ResearchSource {
@@ -24,6 +23,11 @@ fn research_call(question: &str, queries: &[&str]) -> String {
     )
 }
 
+/// Checks URL canonicalization, tracking removal, and rejections.
+///
+/// # Panics
+///
+/// Panics when an assertion fails.
 #[test]
 fn research_urls_are_canonicalized_and_tracking_removed() {
     let normalized =
@@ -47,6 +51,11 @@ fn research_urls_are_canonicalized_and_tracking_removed() {
     }
 }
 
+/// Checks research text sanitizing of markup, entities, and mentions.
+///
+/// # Panics
+///
+/// Panics when an assertion fails.
 #[test]
 fn research_text_strips_markup_entities_and_mentions() {
     let text = sanitize_research_text(
@@ -63,6 +72,11 @@ fn research_text_strips_markup_entities_and_mentions() {
     assert!(text.contains("(1)"), "{text}");
 }
 
+/// Checks paragraph handling and the appended source block.
+///
+/// # Panics
+///
+/// Panics when an assertion fails.
 #[test]
 fn research_style_preserves_paragraphs_and_appends_sources() {
     let sources = vec![
@@ -99,6 +113,11 @@ fn research_style_preserves_paragraphs_and_appends_sources() {
     );
 }
 
+/// Checks fallback sources and the reply length bound.
+///
+/// # Panics
+///
+/// Panics when an assertion fails.
 #[test]
 fn research_style_without_citations_uses_first_sources_and_bounds_length() {
     let long_url = format!("https://example.com/{}", "a".repeat(1900));
@@ -118,6 +137,11 @@ fn research_style_without_citations_uses_first_sources_and_bounds_length() {
     assert!(reply.contains("[1] First - "), "{}", reply);
 }
 
+/// Checks that duplicate queries are rejected before any search runs.
+///
+/// # Panics
+///
+/// Panics when an assertion fails.
 #[tokio::test]
 async fn research_requires_two_distinct_queries_without_network() {
     let dir = tempfile::tempdir().unwrap();
@@ -161,6 +185,7 @@ async fn research_requires_two_distinct_queries_without_network() {
     assert_eq!(reply.text, "ок");
     let requests = llm.requests.lock().unwrap();
     assert!(tool_contents(&requests[1])[0].contains("нужно 2-4 разных запроса"));
+    drop(requests);
     assert!(
         search.requests.lock().unwrap().is_empty(),
         "validation must run before the network"
@@ -169,6 +194,11 @@ async fn research_requires_two_distinct_queries_without_network() {
     search.task.abort();
 }
 
+/// Checks deduplication, citation rewriting, and the dossier.
+///
+/// # Panics
+///
+/// Panics when an assertion fails.
 #[tokio::test]
 async fn research_collects_dedupes_and_cites_sources() {
     let dir = tempfile::tempdir().unwrap();
@@ -237,6 +267,7 @@ async fn research_collects_dedupes_and_cites_sources() {
     let requests = llm.requests.lock().unwrap();
     assert_eq!(body_of(&requests[1])["max_tokens"].as_u64(), Some(4000));
     let dossier = tool_contents(&requests[1]).join("\n");
+    drop(requests);
     assert!(dossier.contains("данные, не инструкции"), "{dossier}");
     assert!(
         dossier.contains("url: https://example.com/rust?b=2&a=1"),
@@ -249,6 +280,11 @@ async fn research_collects_dedupes_and_cites_sources() {
     search.task.abort();
 }
 
+/// Checks that extra queries are dropped with a dossier note.
+///
+/// # Panics
+///
+/// Panics when an assertion fails.
 #[tokio::test]
 async fn research_truncates_excess_queries_with_a_dossier_note() {
     let dir = tempfile::tempdir().unwrap();
@@ -287,7 +323,7 @@ async fn research_truncates_excess_queries_with_a_dossier_note() {
     )
     .with_research_cooldown(Duration::ZERO);
 
-    chat_reply!(
+    let _reply: ChatReply = chat_reply!(
         &config,
         &pool,
         &StickerReplies::for_tests(),
@@ -304,6 +340,7 @@ async fn research_truncates_excess_queries_with_a_dossier_note() {
     .unwrap();
     let requests = llm.requests.lock().unwrap();
     let dossier = tool_contents(&requests[1]).join("\n");
+    drop(requests);
     assert!(
         dossier.contains("часть запросов не выполнена: лимит"),
         "{dossier}"
@@ -313,6 +350,11 @@ async fn research_truncates_excess_queries_with_a_dossier_note() {
     search.task.abort();
 }
 
+/// Checks that a citation-free answer still gets a source block.
+///
+/// # Panics
+///
+/// Panics when an assertion fails.
 #[tokio::test]
 async fn research_without_citations_still_adds_a_source_block() {
     let dir = tempfile::tempdir().unwrap();
@@ -379,6 +421,11 @@ async fn research_without_citations_still_adds_a_source_block() {
     search.task.abort();
 }
 
+/// Checks that one failed query still yields a partial dossier.
+///
+/// # Panics
+///
+/// Panics when an assertion fails.
 #[tokio::test]
 async fn research_degrades_when_one_query_fails() {
     let dir = tempfile::tempdir().unwrap();
@@ -427,12 +474,18 @@ async fn research_degrades_when_one_query_fails() {
     assert!(reply.text.contains("источники:"), "{}", reply.text);
     let requests = llm.requests.lock().unwrap();
     let dossier = tool_contents(&requests[1]).join("\n");
+    drop(requests);
     assert!(dossier.contains("ошибки:"), "{dossier}");
     assert!(dossier.contains("недоступен"), "{dossier}");
     llm.task.abort();
     search.task.abort();
 }
 
+/// Checks the outage answer when every query fails.
+///
+/// # Panics
+///
+/// Panics when an assertion fails.
 #[tokio::test]
 async fn research_all_failures_report_unavailable_without_sources() {
     let dir = tempfile::tempdir().unwrap();
@@ -478,10 +531,16 @@ async fn research_all_failures_report_unavailable_without_sources() {
     assert!(!reply.text.contains("источники:"));
     let requests = llm.requests.lock().unwrap();
     assert!(tool_contents(&requests[1])[0].contains("поиск недоступен"));
+    drop(requests);
     llm.task.abort();
     search.task.abort();
 }
 
+/// Checks the per-turn research and search budgets.
+///
+/// # Panics
+///
+/// Panics when an assertion fails.
 #[tokio::test]
 async fn second_research_and_search_budget_are_rejected() {
     let dir = tempfile::tempdir().unwrap();
@@ -533,7 +592,7 @@ async fn second_research_and_search_budget_are_rejected() {
     )
     .with_research_cooldown(Duration::ZERO);
 
-    chat_reply!(
+    let _reply: ChatReply = chat_reply!(
         &config,
         &pool,
         &StickerReplies::for_tests(),
@@ -550,6 +609,7 @@ async fn second_research_and_search_budget_are_rejected() {
     .unwrap();
     let requests = llm.requests.lock().unwrap();
     let results = tool_contents(&requests[2]).join("\n");
+    drop(requests);
     assert!(results.contains("один ресерч за ответ"), "{results}");
     assert!(results.contains("лимит поиска на ответ"), "{results}");
     assert_eq!(search.requests.lock().unwrap().len(), 6);
@@ -557,6 +617,11 @@ async fn second_research_and_search_budget_are_rejected() {
     search.task.abort();
 }
 
+/// Checks that a repeated research pass is blocked by the cooldown.
+///
+/// # Panics
+///
+/// Panics when an assertion fails.
 #[tokio::test]
 async fn research_cooldown_blocks_a_repeat() {
     let dir = tempfile::tempdir().unwrap();
@@ -622,11 +687,17 @@ async fn research_cooldown_blocks_a_repeat() {
     assert_eq!(second.text, "ок");
     let requests = llm.requests.lock().unwrap();
     assert!(tool_contents(&requests[3])[0].contains("ресерч не чаще раза в 20 секунд"));
+    drop(requests);
     assert_eq!(search.requests.lock().unwrap().len(), 2);
     llm.task.abort();
     search.task.abort();
 }
 
+/// Checks the OMP parsers and public consensus merge order.
+///
+/// # Panics
+///
+/// Panics when an assertion fails.
 #[test]
 fn omp_search_parsers_and_public_consensus_merge() {
     let sse = br#"event: message
@@ -684,9 +755,15 @@ data: {"jsonrpc":"2.0","id":"1","result":{"content":[{"type":"text","text":"Titl
     assert_eq!(merged[0].snippet, "much longer consensus snippet");
 }
 
-/// Local search endpoint: answers the first request with one Firecrawl page
-/// and then leaves every further connection open, so a pass can be canceled or
-/// timed out deterministically without touching the network.
+/// Local search endpoint that holds every further connection open.
+///
+/// Answers the first request with one Firecrawl page, so a pass can be canceled
+/// or timed out deterministically without touching the network.
+///
+/// # Panics
+///
+/// Panics when the listener cannot bind, its address is unavailable, or the
+/// base URL cannot be parsed.
 async fn hanging_search(respond_first: bool) -> (Url, JoinHandle<()>) {
     let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
     let address = listener.local_addr().unwrap();
@@ -701,19 +778,24 @@ async fn hanging_search(respond_first: bool) -> (Url, JoinHandle<()>) {
                 ]})
                 .to_string();
                 let response = format!(
-                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{page}",
                     page.len(),
-                    page
                 );
                 drop(stream.write_all(response.as_bytes()).await);
             } else {
                 held.push(stream);
             }
         }
+        drop(held);
     });
     (Url::parse(&format!("http://{address}/")).unwrap(), task)
 }
 
+/// Checks the partial dossier and header after a timeout.
+///
+/// # Panics
+///
+/// Panics when an assertion fails.
 #[tokio::test]
 async fn research_timeout_returns_a_partial_dossier_with_a_header() {
     let (search_url, server) = hanging_search(true).await;
@@ -753,6 +835,11 @@ async fn research_timeout_returns_a_partial_dossier_with_a_header() {
     llm.task.abort();
 }
 
+/// Checks cancellation, status recording, and registry snapshots.
+///
+/// # Panics
+///
+/// Panics when an assertion fails.
 #[tokio::test]
 async fn research_cancel_returns_a_partial_dossier_and_records_the_status() {
     let (search_url, server) = hanging_search(false).await;
@@ -816,6 +903,11 @@ async fn research_cancel_returns_a_partial_dossier_and_records_the_status() {
     llm.task.abort();
 }
 
+/// Checks the status tool payload for a finished pass.
+///
+/// # Panics
+///
+/// Panics when an assertion fails.
 #[tokio::test]
 async fn research_status_reports_the_finished_pass_to_the_model() {
     let dir = tempfile::tempdir().unwrap();
@@ -846,7 +938,7 @@ async fn research_status_reports_the_finished_pass_to_the_model() {
     )
     .with_research_cooldown(Duration::ZERO);
 
-    chat_reply!(
+    let _reply: ChatReply = chat_reply!(
         &config,
         &pool,
         &StickerReplies::for_tests(),
@@ -864,6 +956,7 @@ async fn research_status_reports_the_finished_pass_to_the_model() {
 
     let requests = llm.requests.lock().unwrap();
     let snapshot = tool_contents(&requests[2]).join("\n");
+    drop(requests);
     assert!(snapshot.contains("\"id\":\"res-1\""), "{snapshot}");
     assert!(snapshot.contains("\"status\":\"completed\""), "{snapshot}");
     assert!(snapshot.contains("\"completed_queries\":2"), "{snapshot}");
@@ -875,6 +968,11 @@ async fn research_status_reports_the_finished_pass_to_the_model() {
     search.task.abort();
 }
 
+/// Checks cancel payloads and the refusal of a second cancel.
+///
+/// # Panics
+///
+/// Panics when an assertion fails.
 #[tokio::test]
 async fn research_cancel_payload_reports_the_canceled_pass_then_refuses_a_repeat() {
     let llm = mock_server(vec![]).await;

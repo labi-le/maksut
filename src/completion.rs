@@ -1,95 +1,117 @@
-use crate::*;
+use crate::{Effort, ToolMode, Usage, Value};
 
 /// One successful completion response: the assistant message plus the usage
 /// block the provider billed for it.
 pub(crate) struct Completion {
-    pub(crate) message: Value,
-    pub(crate) usage: Option<Usage>,
+    /// The assistant message the provider returned.
+    pub message: Value,
+    /// Token usage the provider reported, when it reported any.
+    pub usage: Option<Usage>,
 }
 
 /// The title generator's output; usage survives even when the reply is empty,
 /// because the request was still billed.
 pub(crate) struct TitleResult {
-    pub(crate) title: Result<String, String>,
-    pub(crate) usage: Option<Usage>,
+    /// The generated title, or the generator's failure reason.
+    pub title: Result<String, String>,
+    /// Token usage the provider reported, when it reported any.
+    pub usage: Option<Usage>,
 }
 
 /// Everything that shapes one completion request.
 #[derive(Clone, Copy)]
-pub(crate) struct CompletionRequest<'a> {
-    pub(crate) messages: &'a [Value],
-    pub(crate) owner: bool,
-    pub(crate) feature_tools: bool,
-    pub(crate) max_tokens: u32,
-    pub(crate) research_mode: bool,
-    pub(crate) allow_sticker: bool,
-    pub(crate) allow_feature: bool,
-    pub(crate) reasoning: bool,
+pub(crate) struct CompletionRequest<'messages> {
+    /// The conversation sent to the model.
+    pub messages: &'messages [Value],
+    /// Cap on generated tokens for this request.
+    pub max_tokens: u32,
+    /// Whether the provider runs its reasoning phase.
+    pub reasoning: bool,
     /// Tier the turn classifier resolved (`llm.reasoning_effort = "auto"`);
     /// ignored for a fixed mode, where the configured value wins.
-    pub(crate) effort: Option<Effort>,
-    pub(crate) temperature: f64,
+    pub effort: Option<Effort>,
+    /// Sampling temperature for the request.
+    pub temperature: f64,
+    /// Tool and addressing capabilities for this request.
+    pub tools: ToolMode,
 }
 
-impl<'a> CompletionRequest<'a> {
-    pub(crate) fn new(messages: &'a [Value], owner: bool, max_tokens: u32) -> Self {
+impl<'messages> CompletionRequest<'messages> {
+    /// A request for `messages`, addressed to `owner`, capped at `max_tokens`.
+    pub(crate) const fn new(messages: &'messages [Value], owner: bool, max_tokens: u32) -> Self {
         Self {
             messages,
-            owner,
-            feature_tools: false,
             max_tokens,
-            research_mode: false,
-            allow_sticker: false,
-            allow_feature: false,
             reasoning: true,
             effort: None,
             temperature: 0.7,
+            tools: ToolMode {
+                owner,
+                feature_tools: false,
+                research_mode: false,
+                allow_sticker: false,
+                allow_feature: false,
+            },
         }
     }
-    pub(crate) fn without_reasoning(mut self) -> Self {
+
+    /// Disables the provider's reasoning phase.
+    pub(crate) const fn without_reasoning(mut self) -> Self {
         self.reasoning = false;
         self
     }
-    pub(crate) fn effort(mut self, effort: Effort) -> Self {
+
+    /// Pins the reasoning effort tier.
+    pub(crate) const fn effort(mut self, effort: Effort) -> Self {
         self.effort = Some(effort);
         self
     }
-    pub(crate) fn tool_mode(&self) -> ToolMode {
-        ToolMode {
-            owner: self.owner,
-            feature_tools: self.feature_tools,
-            research_mode: self.research_mode,
-            allow_sticker: self.allow_sticker,
-            allow_feature: self.allow_feature,
-        }
+
+    /// The tool capabilities resolved from the request.
+    pub(crate) const fn tool_mode(&self) -> ToolMode {
+        self.tools
     }
-    pub(crate) fn feature_tools(mut self, enabled: bool) -> Self {
-        self.feature_tools = enabled;
+
+    /// Enables proposal-gated feature tools.
+    pub(crate) const fn feature_tools(mut self, enabled: bool) -> Self {
+        self.tools.feature_tools = enabled;
         self
     }
-    pub(crate) fn research_mode(mut self, enabled: bool) -> Self {
-        self.research_mode = enabled;
+
+    /// Enables the multi-source research mode.
+    pub(crate) const fn research_mode(mut self, enabled: bool) -> Self {
+        self.tools.research_mode = enabled;
         self
     }
-    pub(crate) fn allow_sticker(mut self, enabled: bool) -> Self {
-        self.allow_sticker = enabled;
+
+    /// Allows sticker delivery for this turn.
+    pub(crate) const fn allow_sticker(mut self, enabled: bool) -> Self {
+        self.tools.allow_sticker = enabled;
         self
     }
-    pub(crate) fn allow_feature(mut self, enabled: bool) -> Self {
-        self.allow_feature = enabled;
+
+    /// Allows the feature-request path for this turn.
+    pub(crate) const fn allow_feature(mut self, enabled: bool) -> Self {
+        self.tools.allow_feature = enabled;
         self
     }
 }
 
+/// Why a completion attempt failed.
 #[derive(Debug)]
 pub(crate) enum CompleteError {
+    /// The provider rejected the request.
     Rejected,
+    /// The attempt ran past its deadline.
     Timeout,
+    /// The provider answered with a non-success HTTP status.
     Status(u16),
+    /// The request failed for an unclassified reason.
     Failed,
 }
 
 impl CompleteError {
+    /// Stable log label for the failure.
     pub(crate) fn reason(&self) -> String {
         match self {
             Self::Timeout => "timeout".into(),

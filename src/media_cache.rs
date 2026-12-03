@@ -1,24 +1,37 @@
 use crate::MediaKind;
 use crate::config::config;
 use serde_json::Value;
-use sha2::{Digest, Sha256};
+use sha2::{Digest as _, Sha256};
 use sqlx::{SqliteConnection, SqlitePool};
 use url::Url;
 
-// JSON escaping can use six bytes per original UTF-16 unit or file-ID byte.
+/// JSON escaping can use six bytes per original UTF-16 unit or file identifier byte.
 fn max_items_json_bytes() -> usize {
     let cache = &config().media_cache;
-    config().media.max_files * (6 * (cache.max_file_id_bytes + cache.max_description_utf16) + 128)
-        + 2
+    let per_item = cache
+        .max_file_id_bytes
+        .saturating_add(cache.max_description_utf16)
+        .saturating_mul(6)
+        .saturating_add(128);
+    config()
+        .media
+        .max_files
+        .saturating_mul(per_item)
+        .saturating_add(2)
 }
 
 #[derive(Debug)]
+/// One cached publication item.
 pub(crate) struct CachedMedia {
+    /// Telegram media kind.
     pub kind: MediaKind,
+    /// Telegram file identifier.
     pub file_id: String,
+    /// Optional caption stored with the item.
     pub description: Option<String>,
 }
 
+/// Builds the per-publication cache key.
 pub(crate) fn cache_key(bot_token: &str, url: &Url) -> String {
     let mut digest = Sha256::new();
     digest.update(b"maksut/media-cache/v4-real-title\0");
@@ -28,21 +41,26 @@ pub(crate) fn cache_key(bot_token: &str, url: &Url) -> String {
     hex_lower(&digest.finalize())
 }
 
-// sha2 0.11 dropped `LowerHex` for the digest array; the key is persisted in
-// `media_cache`, so the encoding has to stay lowercase hex.
+/// Encodes bytes as lowercase hex for the persisted cache key.
 pub(crate) fn hex_lower(bytes: &[u8]) -> String {
     use core::fmt::Write as _;
-    let mut out = String::with_capacity(bytes.len() * 2);
+    let mut out = String::with_capacity(bytes.len().saturating_mul(2));
     for byte in bytes {
-        // Writing into a String is infallible; the result carries no signal.
-        let _ = write!(out, "{byte:02x}");
+        if let Err(error) = write!(out, "{byte:02x}") {
+            tracing::warn!(%error, "hex encode write failed");
+        }
     }
     out
 }
 
+/// Creates the media cache table and prunes stale rows.
+///
+/// # Errors
+///
+/// Returns the database error when the transaction cannot be completed.
 pub(crate) async fn init_cache(pool: &SqlitePool) -> Result<(), sqlx::Error> {
     let mut transaction = pool.begin().await?;
-    sqlx::query(
+    let _created = sqlx::query(
         "CREATE TABLE IF NOT EXISTS media_cache (
             chat_id INTEGER NOT NULL,
             cache_key TEXT NOT NULL,
@@ -57,8 +75,13 @@ pub(crate) async fn init_cache(pool: &SqlitePool) -> Result<(), sqlx::Error> {
     transaction.commit().await
 }
 
+/// Removes expired and excess cache rows.
+///
+/// # Errors
+///
+/// Returns the database error when either delete fails.
 async fn prune_cache(connection: &mut SqliteConnection) -> Result<(), sqlx::Error> {
-    sqlx::query(
+    let _pruned_expired = sqlx::query(
         "DELETE FROM media_cache
          WHERE typeof(created_at) != 'integer'
             OR created_at <= unixepoch() - ?
@@ -67,7 +90,7 @@ async fn prune_cache(connection: &mut SqliteConnection) -> Result<(), sqlx::Erro
     .bind(config().media_cache.ttl_seconds)
     .execute(&mut *connection)
     .await?;
-    sqlx::query(
+    let _pruned_excess = sqlx::query(
         "DELETE FROM media_cache WHERE rowid NOT IN (
             SELECT rowid FROM media_cache ORDER BY created_at DESC, rowid DESC LIMIT ?
         )",
@@ -78,6 +101,11 @@ async fn prune_cache(connection: &mut SqliteConnection) -> Result<(), sqlx::Erro
     Ok(())
 }
 
+/// Returns cached items for one publication key.
+///
+/// # Errors
+///
+/// Returns the database error when the transaction cannot be completed.
 pub(crate) async fn lookup_cache(
     pool: &SqlitePool,
     chat_id: i64,
@@ -102,11 +130,12 @@ pub(crate) async fn lookup_cache(
         Some(json) => {
             let items = json.and_then(|items_json| parse_items(&items_json));
             if items.is_none() {
-                sqlx::query("DELETE FROM media_cache WHERE chat_id = ? AND cache_key = ?")
-                    .bind(chat_id)
-                    .bind(key)
-                    .execute(&mut *transaction)
-                    .await?;
+                let _deleted =
+                    sqlx::query("DELETE FROM media_cache WHERE chat_id = ? AND cache_key = ?")
+                        .bind(chat_id)
+                        .bind(key)
+                        .execute(&mut *transaction)
+                        .await?;
             }
             items
         }
@@ -115,12 +144,18 @@ pub(crate) async fn lookup_cache(
     tracing::debug!(
         chat_id,
         hit = items.is_some(),
-        items = items.as_ref().map_or(0, |cached| cached.len()),
+        items = items.as_ref().map_or(0, Vec::len),
         "media cache lookup"
     );
     Ok(items)
 }
 
+/// Stores one successful publication, replacing any older entry.
+///
+/// # Errors
+///
+/// Returns the database error when the write fails, or a protocol error when
+/// the publication is empty or carries an invalid file identifier.
 pub(crate) async fn store_cache(
     pool: &SqlitePool,
     chat_id: i64,
@@ -138,7 +173,7 @@ pub(crate) async fn store_cache(
     let json = serialize_items(items)?;
     let mut transaction = pool.begin().await?;
     // Replacement gives a fresh rowid, so equally timed stores retain publication order.
-    sqlx::query(
+    let _stored = sqlx::query(
         "INSERT OR REPLACE INTO media_cache (chat_id, cache_key, created_at, items_json)
          VALUES (?, ?, unixepoch(), ?)",
     )
@@ -153,12 +188,17 @@ pub(crate) async fn store_cache(
     Ok(())
 }
 
+/// Deletes the cache entry for one publication key.
+///
+/// # Errors
+///
+/// Returns the database error when the delete fails.
 pub(crate) async fn invalidate_cache(
     pool: &SqlitePool,
     chat_id: i64,
     key: &str,
 ) -> Result<(), sqlx::Error> {
-    sqlx::query("DELETE FROM media_cache WHERE chat_id = ? AND cache_key = ?")
+    let _deleted = sqlx::query("DELETE FROM media_cache WHERE chat_id = ? AND cache_key = ?")
         .bind(chat_id)
         .bind(key)
         .execute(pool)
@@ -167,6 +207,7 @@ pub(crate) async fn invalidate_cache(
     Ok(())
 }
 
+/// Whether a file identifier fits the cache column constraints.
 fn valid_file_id(file_id: &str) -> bool {
     !file_id.is_empty()
         && file_id.len() <= config().media_cache.max_file_id_bytes
@@ -175,10 +216,11 @@ fn valid_file_id(file_id: &str) -> bool {
             .any(|ch| ch.is_whitespace() || ch.is_control())
 }
 
+/// Cuts a description to the stored UTF-16 length.
 fn description_prefix(description: &str) -> &str {
-    let mut units = 0;
+    let mut units = 0_usize;
     for (offset, ch) in description.char_indices() {
-        units += ch.len_utf16();
+        units = units.saturating_add(ch.len_utf16());
         if units > config().media_cache.max_description_utf16 {
             return description.get(..offset).unwrap_or_default();
         }
@@ -186,18 +228,26 @@ fn description_prefix(description: &str) -> &str {
     description
 }
 
+/// Serializes cached items into the persisted JSON column.
+///
+/// # Errors
+///
+/// Returns a protocol error when the items cannot be encoded as UTF-8 JSON.
 fn serialize_items(items: &[CachedMedia]) -> Result<String, sqlx::Error> {
-    let capacity = 2 + items
-        .iter()
-        .map(|item| {
-            64 + item.file_id.len()
-                + item.description.as_ref().map_or(4, |description| {
-                    description
-                        .len()
-                        .min(config().media_cache.max_description_utf16 * 4)
-                })
-        })
-        .sum::<usize>();
+    let capacity = 2_usize.saturating_add(
+        items
+            .iter()
+            .map(|item| {
+                64_usize.saturating_add(item.file_id.len()).saturating_add(
+                    item.description.as_ref().map_or(4, |description| {
+                        description
+                            .len()
+                            .min(config().media_cache.max_description_utf16.saturating_mul(4))
+                    }),
+                )
+            })
+            .sum::<usize>(),
+    );
     let mut json = Vec::with_capacity(capacity);
     json.push(b'[');
     for (index, item) in items.iter().enumerate() {
@@ -227,6 +277,7 @@ fn serialize_items(items: &[CachedMedia]) -> Result<String, sqlx::Error> {
     })
 }
 
+/// Parses and validates one persisted items blob.
 fn parse_items(json: &str) -> Option<Vec<CachedMedia>> {
     let Value::Array(values) = serde_json::from_str::<Value>(json).ok()? else {
         return None;
@@ -260,7 +311,7 @@ fn parse_items(json: &str) -> Option<Vec<CachedMedia>> {
             Value::String(description) => {
                 if description
                     .encode_utf16()
-                    .take(config().media_cache.max_description_utf16 + 1)
+                    .take(config().media_cache.max_description_utf16.saturating_add(1))
                     .count()
                     > config().media_cache.max_description_utf16
                 {

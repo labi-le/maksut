@@ -14,6 +14,11 @@ fn policy(retry_transport: bool, retry_statuses: Vec<u16>) -> RetryPolicy {
     }
 }
 
+/// Transport faults retry only when the policy allows transport retries.
+///
+/// # Panics
+///
+/// Panics when a delivery decision differs from the expected tuple.
 #[test]
 fn transport_retries_follow_the_transport_flag() {
     assert_eq!(
@@ -26,6 +31,11 @@ fn transport_retries_follow_the_transport_flag() {
     );
 }
 
+/// Only a rate limit listed in the policy is retried with a wait.
+///
+/// # Panics
+///
+/// Panics when a delivery decision differs from the expected tuple.
 #[test]
 fn only_the_definitive_rate_limit_follows_the_status_list() {
     let wait = Duration::from_secs(2);
@@ -39,6 +49,11 @@ fn only_the_definitive_rate_limit_follows_the_status_list() {
     );
 }
 
+/// Timeouts and server errors stop without a replay.
+///
+/// # Panics
+///
+/// Panics when a delivery decision differs from the expected tuple.
 #[test]
 fn timeouts_and_server_errors_stay_ambiguous_stops() {
     for fault in [DeliveryFault::Timeout, DeliveryFault::ServerError] {
@@ -54,6 +69,11 @@ fn timeouts_and_server_errors_stay_ambiguous_stops() {
     );
 }
 
+/// A server error stays ambiguous and stopped.
+///
+/// # Panics
+///
+/// Panics when the failure's decision, ambiguity, or wait differs.
 #[test]
 fn delivery_failure_keeps_server_errors_ambiguous_and_stopped() {
     let error = teloxide::RequestError::Api(teloxide::ApiError::Unknown(
@@ -65,6 +85,11 @@ fn delivery_failure_keeps_server_errors_ambiguous_and_stopped() {
     assert_eq!(failure.retry_after, None);
 }
 
+/// The rate-limit wait is carried only when 429 is listed.
+///
+/// # Panics
+///
+/// Panics when the failure's decision or wait differs.
 #[test]
 fn delivery_failure_carries_the_rate_limit_wait_only_when_429_is_listed() {
     let error = teloxide::RequestError::RetryAfter(Seconds::from_seconds(30));
@@ -79,6 +104,11 @@ fn delivery_failure_carries_the_rate_limit_wait_only_when_429_is_listed() {
     assert_eq!(retry_after_failure.retry_after, None);
 }
 
+/// Rejections stop without ambiguity.
+///
+/// # Panics
+///
+/// Panics when the failure's decision or ambiguity differs.
 #[test]
 fn delivery_rejections_stop_without_ambiguity() {
     let error = teloxide::RequestError::Api(teloxide::ApiError::Unknown("Bad Request".into()));

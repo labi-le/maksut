@@ -5,7 +5,9 @@ use core::sync::atomic::{AtomicBool, Ordering};
 use serde_json::json;
 use std::sync::LazyLock;
 
+/// Set after the endpoint answers 401/403, so `enabled` stops retrying.
 static DESCRIBE_AUTH_FAILED: AtomicBool = AtomicBool::new(false);
+/// Shared client, so every describe call reuses one connection pool.
 static DESCRIBE_CLIENT: LazyLock<reqwest::Client> = LazyLock::new(|| {
     let cfg = config();
     reqwest::Client::builder()
@@ -18,11 +20,13 @@ static DESCRIBE_CLIENT: LazyLock<reqwest::Client> = LazyLock::new(|| {
         .unwrap_or_else(|_| reqwest::Client::new())
 });
 
+/// Whether media description is configured and auth has not been rejected.
 pub(crate) fn enabled() -> bool {
     !config().garage.describe_model.trim().is_empty()
         && !DESCRIBE_AUTH_FAILED.load(Ordering::Relaxed)
 }
 
+/// Whether an attachment is a supported image below the byte cap.
 pub(crate) fn is_describable_image(kind: &str, content_type: &str, bytes_len: usize) -> bool {
     let cap = usize::try_from(config().chat.image_max_bytes).unwrap_or(usize::MAX);
     if bytes_len == 0 || bytes_len > cap {
@@ -46,6 +50,10 @@ pub(crate) fn is_describable_image(kind: &str, content_type: &str, bytes_len: us
     }
 }
 
+/// Describes `bytes` once and indexes the media rows.
+///
+/// Returns whether a description was stored; a withheld or failed description
+/// leaves the blob undescribed so a later pass can retry.
 pub(crate) async fn ensure_described(
     chat: &ChatConfig,
     pool: &SqlitePool,
@@ -88,6 +96,7 @@ pub(crate) async fn ensure_described(
     }
     true
 }
+/// Describes up to `limit` stored blobs that have no description yet.
 pub(crate) async fn backfill_blob_descriptions(
     chat: &ChatConfig,
     pool: &SqlitePool,
@@ -123,12 +132,13 @@ pub(crate) async fn backfill_blob_descriptions(
             "image/jpeg"
         };
         if ensure_described(chat, pool, &sha256, mime, &bytes, None).await {
-            done += 1;
+            done = done.saturating_add(1);
         }
     }
     done
 }
 
+/// Calls the vision endpoint and returns the trimmed description with usage.
 pub(crate) async fn describe_bytes(
     bytes: &[u8],
     content_type: &str,
@@ -182,7 +192,7 @@ pub(crate) async fn describe_bytes(
     if !response.status().is_success() {
         let local = base_url
             .host_str()
-            .is_some_and(|h| matches!(h, "127.0.0.1" | "localhost" | "::1" | "[::1]"));
+            .is_some_and(|host| matches!(host, "127.0.0.1" | "localhost" | "::1" | "[::1]"));
         if matches!(code, 400 | 401 | 403 | 404) && !local {
             DESCRIBE_AUTH_FAILED.store(true, Ordering::Relaxed);
         }
@@ -209,13 +219,15 @@ pub(crate) async fn describe_bytes(
     Some((clamped, usage))
 }
 
+/// Per-Qdrant-instance cursor key, so switching backends restarts the scan.
 fn media_cursor_key(client: Option<&QdrantClient>, model: &str) -> String {
-    match client {
-        Some(qdrant_client) => format!("qdrant_media_cursor:{}|{model}", qdrant_client.identity()),
-        None => format!("qdrant_media_cursor:{model}"),
-    }
+    client.map_or_else(
+        || format!("qdrant_media_cursor:{model}"),
+        |qdrant_client| format!("qdrant_media_cursor:{}|{model}", qdrant_client.identity()),
+    )
 }
 
+/// Last message id synced into Qdrant for this instance and model.
 pub(crate) async fn media_cursor_id(
     pool: &SqlitePool,
     client: Option<&QdrantClient>,
@@ -229,10 +241,11 @@ pub(crate) async fn media_cursor_id(
         .ok()
         .flatten();
     raw.as_deref()
-        .and_then(|s| s.trim().parse::<i64>().ok())
+        .and_then(|stored| stored.trim().parse::<i64>().ok())
         .unwrap_or(0)
 }
 
+/// Persists the media scan cursor.
 async fn set_media_cursor(pool: &SqlitePool, key: &str, id: i64) {
     drop(
         sqlx::query(
@@ -246,6 +259,7 @@ async fn set_media_cursor(pool: &SqlitePool, key: &str, id: i64) {
     );
 }
 
+/// Row decoded from the media index join.
 type MediaIndexRow = (
     i64,
     i64,
@@ -259,6 +273,11 @@ type MediaIndexRow = (
     String,
 );
 
+/// Embeds unsynced media rows and upserts them; returns the count.
+///
+/// # Errors
+///
+/// Returns a database, embedding, or Qdrant error.
 pub(crate) async fn sync_media_points(
     chat: &ChatConfig,
     pool: &SqlitePool,
@@ -317,20 +336,22 @@ pub(crate) async fn sync_media_points(
         .fetch_all(pool)
         .await
         .map_err(|error| format!("database: {error}"))?;
-        let Some(last_id) = rows.last().map(|r| r.0) else {
+        let Some(last_id) = rows.last().map(|row| row.0) else {
             break;
         };
         let scanned = rows.len();
         if !rows.is_empty() {
-            synced += embed_and_upsert_media_rows(
-                chat,
-                client,
-                &model,
-                max_chars,
-                rows,
-                &mut inferred_checked,
-            )
-            .await?;
+            synced = synced.saturating_add(
+                embed_and_upsert_media_rows(
+                    chat,
+                    client,
+                    &model,
+                    max_chars,
+                    rows,
+                    &mut inferred_checked,
+                )
+                .await?,
+            );
         }
         cursor_id = last_id;
         set_media_cursor(pool, &cursor_key, cursor_id).await;
@@ -341,6 +362,11 @@ pub(crate) async fn sync_media_points(
     Ok(synced)
 }
 
+/// Re-syncs every row that references one stored blob.
+///
+/// # Errors
+///
+/// Returns a database, embedding, or Qdrant error.
 pub(crate) async fn sync_media_points_for_blob(
     chat: &ChatConfig,
     pool: &SqlitePool,
@@ -376,6 +402,11 @@ pub(crate) async fn sync_media_points_for_blob(
     embed_and_upsert_media_rows(chat, client, &model, max_chars, rows, &mut inferred_checked).await
 }
 
+/// Embeds prepared rows and upserts media points, ensuring the vector size once.
+///
+/// # Errors
+///
+/// Returns an embedding or Qdrant error.
 async fn embed_and_upsert_media_rows(
     chat: &ChatConfig,
     client: &QdrantClient,
@@ -434,7 +465,7 @@ async fn embed_and_upsert_media_rows(
     }
     if !points.is_empty() {
         if !*inferred_checked {
-            let inferred = points.first().map(|p| p.vector.len()).unwrap_or(0);
+            let inferred = points.first().map_or(0, |point| point.vector.len());
             let _: bool = client.ensure(inferred).await?;
             *inferred_checked = true;
         }
@@ -443,6 +474,7 @@ async fn embed_and_upsert_media_rows(
     Ok(points.len())
 }
 
+/// Builds the text embedded for one media row.
 pub(crate) fn compose_media_search_text(
     media_kind: &str,
     message_text: &str,

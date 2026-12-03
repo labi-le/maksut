@@ -2,6 +2,7 @@ use crate::prelude::*;
 use teloxide::types::ChatAction;
 use tokio::task::JoinHandle;
 
+/// Aborts the wrapped task when dropped, so a keepalive never outlives its turn.
 pub(crate) struct AbortOnDrop(JoinHandle<()>);
 
 impl Drop for AbortOnDrop {

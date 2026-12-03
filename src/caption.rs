@@ -2,6 +2,7 @@ use teloxide::types::User;
 
 use crate::*;
 
+/// Escapes text for a double-quoted HTML attribute.
 pub(crate) fn escape_html_attribute(value: &str) -> String {
     let mut escaped = String::with_capacity(value.len());
     for ch in value.chars() {
@@ -17,6 +18,7 @@ pub(crate) fn escape_html_attribute(value: &str) -> String {
     escaped
 }
 
+/// Reports whether the title is an extractor placeholder rather than a real one.
 pub(crate) fn placeholder_title(title: &str) -> bool {
     if title.starts_with("Video by ") || title.starts_with("Photo by ") {
         return true;
@@ -32,6 +34,7 @@ pub(crate) fn placeholder_title(title: &str) -> bool {
         && id.bytes().all(|byte| byte.is_ascii_digit())
 }
 
+/// Reports whether the title only repeats or truncates the description.
 fn title_is_description_prefix(title: &str, description: &str) -> bool {
     if title == description || description.starts_with(title) {
         return true;
@@ -45,6 +48,8 @@ fn title_is_description_prefix(title: &str, description: &str) -> bool {
     })
 }
 
+/// Combines title and description into a caption, dropping duplicates and
+/// placeholders.
 pub(crate) fn caption_text(title: Option<&str>, description: Option<&str>) -> Option<String> {
     let trimmed_title = title.map(str::trim).filter(|text| !text.is_empty());
     let trimmed_description = description.map(str::trim).filter(|text| !text.is_empty());
@@ -63,16 +68,16 @@ pub(crate) fn caption_text(title: Option<&str>, description: Option<&str>) -> Op
     }
 }
 
-// The sender's own words: message text left after removing the chosen link.
+/// Returns the sender's message text with the chosen link removed.
 pub(crate) fn source_comment(text: &str, url: &Url) -> Option<String> {
     let mut removed = None;
-    let mut offset = 0;
+    let mut offset = 0_usize;
     for word in text.split_whitespace() {
-        let start = offset
-            + text
-                .get(offset..)
-                .map_or(0, |rest| rest.find(word).unwrap_or(0));
-        let end = start + word.len();
+        let start = offset.saturating_add(
+            text.get(offset..)
+                .map_or(0, |rest| rest.find(word).unwrap_or(0)),
+        );
+        let end = start.saturating_add(word.len());
         offset = end;
         let trimmed = word
             .trim_start_matches(['(', '[', '<', '"', '\''])
@@ -94,10 +99,17 @@ pub(crate) fn source_comment(text: &str, url: &Url) -> Option<String> {
         .map(|line| line.split_whitespace().collect::<Vec<_>>().join(" "))
         .collect::<Vec<_>>()
         .join("\n");
-    comment = comment.trim().to_owned();
+    let trimmed_comment = comment.trim().to_owned();
+    comment = trimmed_comment;
     (!comment.is_empty()).then_some(comment)
 }
 
+/// Builds the outgoing caption: body text plus the sender and link footer.
+///
+/// # Errors
+///
+/// Returns an error message when the footer alone exceeds Telegram's caption
+/// limit.
 pub(crate) fn media_caption(
     sender: &User,
     url: &Url,
@@ -116,10 +128,10 @@ pub(crate) fn media_caption(
     let mut truncated = false;
     // The caption carries only the publication's own text; the sender's message
     // stays untouched in the chat.
-    for text in [body].into_iter().flatten().filter(|text| !text.is_empty()) {
+    for text in body.into_iter().filter(|text| !text.is_empty()) {
         let separator = usize::from(!caption.is_empty());
         let mut chunk = String::new();
-        let mut used = 0;
+        let mut used = 0_usize;
         for ch in text.chars() {
             let entity = match ch {
                 '&' => Some("&amp;"),
@@ -129,12 +141,12 @@ pub(crate) fn media_caption(
                 '\'' => Some("&#39;"),
                 _ => None,
             };
-            let size = entity.map_or(ch.len_utf16(), |entity_text| entity_text.len());
-            if size > budget.saturating_sub(used + separator) {
+            let size = entity.map_or_else(|| ch.len_utf16(), str::len);
+            if size > budget.saturating_sub(used.saturating_add(separator)) {
                 truncated = true;
                 break;
             }
-            used += size;
+            used = used.saturating_add(size);
             if let Some(entity_text) = entity {
                 chunk.push_str(entity_text);
             } else {
@@ -148,7 +160,7 @@ pub(crate) fn media_caption(
             caption.push('\n');
         }
         caption.push_str(&chunk);
-        budget -= used + separator;
+        budget = budget.saturating_sub(used.saturating_add(separator));
     }
     if !caption.is_empty() {
         caption.push('\n');

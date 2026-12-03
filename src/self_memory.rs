@@ -1,7 +1,8 @@
-//! Owner memory: `bot_self_memory` is canonical, Qdrant is a write-through
-//! index for code facts only. Owner directives (`source_url` empty) stay fully
-//! injected on every turn; ranking them could drop a directive that does not
-//! match the current query, which the owner prompt forbids.
+//! Owner memory: `bot_self_memory` is canonical, Qdrant indexes code facts only.
+//!
+//! Owner directives (`source_url` empty) stay fully injected on every turn;
+//! ranking them could drop a directive that does not match the current query,
+//! which the owner prompt forbids.
 //!
 //! A Qdrant or embedding failure never loses a write: the row is committed
 //! first, the mirror is logged, and the indexer's idempotent backfill repairs
@@ -15,16 +16,24 @@ use core::iter::repeat_n;
 /// 500, and every other error is a rejected value. Hoisted so a reword is a
 /// build error rather than a silent status regression.
 pub(crate) const STORE_FACT_FAILURE: &str = "не удалось сохранить факт";
+/// Failure message for a memory update.
 pub(crate) const MEMORY_UPDATE_FAILURE: &str = "не удалось обновить память";
 
-/// The Qdrant mirror runs after the row is committed, so it is best effort:
-/// a slow embedding service (`memory.embedding_*` budgets up to
+/// The best-effort Qdrant mirror runs after the row is committed.
+///
+/// A slow embedding service (`memory.embedding_*` budgets up to
 /// `llm.request_timeout_secs * retry.llm.attempts`) or a wedged Qdrant
 /// (`memory.qdrant_timeout_secs`, up to 60 s) must not hold the caller past
 /// `web::REQUEST_TIMEOUT`, which would answer 504 for a write that already
 /// succeeded. The indexer's idempotent backfill repairs a dropped point.
 const SELF_INDEX_BUDGET: Duration = Duration::from_secs(5);
 
+/// Stores one owner fact and mirrors it into the Qdrant index.
+///
+/// # Errors
+///
+/// Returns the operator-facing message when the input fails validation or the
+/// row cannot be written.
 pub(crate) async fn record_self_fact(
     chat: &ChatConfig,
     pool: &SqlitePool,
@@ -33,6 +42,23 @@ pub(crate) async fn record_self_fact(
     fact_in: &str,
     source_url_in: &str,
 ) -> Result<(), String> {
+    let (topic, fact, source_url) = normalize_fact(topic_in, fact_in, source_url_in);
+    if topic.is_empty() {
+        return Err("укажи topic".into());
+    }
+    if fact.is_empty() {
+        return if source_url.is_empty() {
+            remove_fact(pool, &topic).await
+        } else {
+            Err("укажи fact".into())
+        };
+    }
+    validate_fact(&topic, &fact, &source_url, base)?;
+    store_fact(chat, pool, &topic, &fact, &source_url).await
+}
+
+/// Trims and bounds the incoming topic, fact, and source URL.
+fn normalize_fact(topic_in: &str, fact_in: &str, source_url_in: &str) -> (String, String, String) {
     let topic: String = topic_in
         .trim()
         .replace("[owner]", "[ owner ]")
@@ -57,43 +83,28 @@ pub(crate) async fn record_self_fact(
         .chars()
         .take(config().code.fact_max_chars)
         .collect();
-    let normalized_source_url;
-    let source_url = match source_url_in
-        .trim()
+    let trimmed_source_url = source_url_in.trim();
+    let source_url = trimmed_source_url
         .strip_prefix("https://github.com/labi-le/maxwell/blob/main/")
-    {
-        Some(rest) => {
-            normalized_source_url = format!("{}/{rest}", code_inspect::GITHUB_BLOB_BASE);
-            normalized_source_url.as_str()
-        }
-        None => source_url_in.trim(),
-    };
-    if topic.is_empty() {
-        return Err("укажи topic".into());
-    }
-    if fact.is_empty() {
-        if !source_url.is_empty() {
-            return Err("укажи fact".into());
-        }
-        let deleted = delete_self_fact(pool, &topic).await?;
-        if let Some(client) = QdrantClient::from_config() {
-            let mirror = async {
-                if let Err(reason) = qdrant_index::delete_self_points(&client, &deleted).await {
-                    tracing::warn!("self memory qdrant delete failed: {reason}");
-                }
-            };
-            if time::timeout(SELF_INDEX_BUDGET, mirror).await.is_err() {
-                tracing::warn!(stage = "self-memory-index", "self memory delete timed out");
-            }
-        }
-        return Ok(());
-    }
+        .map_or_else(
+            || trimmed_source_url.to_owned(),
+            |rest| format!("{}/{rest}", code_inspect::GITHUB_BLOB_BASE),
+        );
+    (topic, fact, source_url)
+}
+
+/// Rejects facts that carry secrets or a non-owner source URL.
+///
+/// # Errors
+///
+/// Returns the rejection message when the security filter refuses the fact.
+fn validate_fact(topic: &str, fact: &str, source_url: &str, base: &Path) -> Result<(), String> {
     let mask = FLAG_INJECTION | FLAG_SECRET;
     if source_url.is_empty() {
         let lowered_topic = topic.to_lowercase();
         let lowered_fact = fact.to_lowercase();
-        if (memory_guard::detect_flags(&topic) & FLAG_SECRET) != 0
-            || (memory_guard::detect_flags(&fact) & FLAG_SECRET) != 0
+        if (memory_guard::detect_flags(topic) & FLAG_SECRET) != 0
+            || (memory_guard::detect_flags(fact) & FLAG_SECRET) != 0
             || lowered_topic.contains("http://")
             || lowered_topic.contains("https://")
             || lowered_fact.contains("http://")
@@ -101,27 +112,62 @@ pub(crate) async fn record_self_fact(
         {
             return Err("заметка отклонена фильтром безопасности".into());
         }
-    } else {
-        if !code_inspect::valid_self_source_url(base, source_url) {
-            return Err(
-                "source_url должен быть ссылкой https://github.com/labi-le/maksut/blob/main/<path>[#L<n>]"
-                    .into(),
-            );
-        }
-        if (memory_guard::detect_flags(&topic) & mask) != 0
-            || (memory_guard::detect_flags(&fact) & mask) != 0
-            || validate_summary(&topic).is_err()
-            || validate_summary(&fact).is_err()
-        {
-            return Err("факт отклонён фильтром безопасности".into());
+        return Ok(());
+    }
+    if !code_inspect::valid_self_source_url(base, source_url) {
+        return Err(
+            "source_url должен быть ссылкой https://github.com/labi-le/maksut/blob/main/<path>[#L<n>]"
+                .into(),
+        );
+    }
+    if (memory_guard::detect_flags(topic) & mask) != 0
+        || (memory_guard::detect_flags(fact) & mask) != 0
+        || validate_summary(topic).is_err()
+        || validate_summary(fact).is_err()
+    {
+        return Err("факт отклонён фильтром безопасности".into());
+    }
+    Ok(())
+}
+
+/// Deletes the fact and drops its indexed points.
+///
+/// # Errors
+///
+/// Returns the storage failure message when the delete fails.
+async fn remove_fact(pool: &SqlitePool, topic: &str) -> Result<(), String> {
+    let deleted = delete_self_fact(pool, topic).await?;
+    if let Some(client) = QdrantClient::from_config() {
+        let mirror = async {
+            if let Err(reason) = qdrant_index::delete_self_points(&client, &deleted).await {
+                tracing::warn!("self memory qdrant delete failed: {reason}");
+            }
+        };
+        if time::timeout(SELF_INDEX_BUDGET, mirror).await.is_err() {
+            tracing::warn!(stage = "self-memory-index", "self memory delete timed out");
         }
     }
+    Ok(())
+}
+
+/// Writes the row, evicts old rows, and mirrors both changes to Qdrant.
+///
+/// # Errors
+///
+/// Returns the storage failure message when the upsert fails.
+async fn store_fact(
+    chat: &ChatConfig,
+    pool: &SqlitePool,
+    topic: &str,
+    fact: &str,
+    source_url: &str,
+) -> Result<(), String> {
     let now = unix_now();
-    sqlx::query(
+    let _written = sqlx::query(
         "INSERT INTO bot_self_memory (topic, fact, source_url, updated_at) VALUES (?, ?, ?, ?) ON CONFLICT(topic) DO UPDATE SET fact = excluded.fact, source_url = excluded.source_url, updated_at = excluded.updated_at",
     )
-    .bind(&topic)
-    .bind(&fact)
+    .bind(topic)
+    .bind(fact)
     .bind(source_url)
     .bind(now)
     .execute(pool)
@@ -147,8 +193,7 @@ pub(crate) async fn record_self_fact(
                 tracing::warn!("self memory qdrant eviction failed: {reason}");
             }
             if !source_url.is_empty() {
-                match qdrant_index::index_self_fact(chat, &client, &topic, &fact, source_url).await
-                {
+                match qdrant_index::index_self_fact(chat, &client, topic, fact, source_url).await {
                     Ok(()) => {}
                     Err(reason) => tracing::warn!("self memory qdrant write failed: {reason}"),
                 }
@@ -161,12 +206,18 @@ pub(crate) async fn record_self_fact(
     Ok(())
 }
 
-/// Deletes a topic from `bot_self_memory`. When the exact topic key is absent,
-/// falls back to a case-insensitive or stem match over existing topic keys (and,
-/// if no topic matches, over owner-directive `fact` text where `source_url` is
-/// empty) so `remember_self(topic="денис", fact="")` removes `"обращение к денису"`
-/// and `remember_self(topic="питерский жаргон", fact="")` removes a directive
+/// Deletes a topic from `bot_self_memory`.
+///
+/// When the exact topic key is absent, falls back to a case-insensitive or stem
+/// match over existing topic keys (and, if no topic matches, over owner-directive
+/// `fact` text where `source_url` is empty) so `remember_self(topic="денис",
+/// fact="")` removes `"обращение к денису"` and
+/// `remember_self(topic="питерский жаргон", fact="")` removes a directive
 /// stored under another key whose body mentions those words.
+///
+/// # Errors
+///
+/// Returns the storage failure message when the delete or row load fails.
 async fn delete_self_fact(pool: &SqlitePool, topic: &str) -> Result<Vec<String>, String> {
     let exact = sqlx::query("DELETE FROM bot_self_memory WHERE topic = ?")
         .bind(topic)
@@ -189,17 +240,17 @@ async fn delete_self_fact(pool: &SqlitePool, topic: &str) -> Result<Vec<String>,
             })?;
     let lower_target = topic.to_lowercase();
     let target_stems: Vec<String> = lower_target
-        .split(|c: char| !c.is_alphanumeric())
-        .filter(|w| w.chars().count() >= 4)
-        .map(|w| w.chars().take(4).collect())
+        .split(|separator: char| !separator.is_alphanumeric())
+        .filter(|word| word.chars().count() >= 4)
+        .map(|word| word.chars().take(4).collect())
         .collect();
     let matches_text = |text: &str| {
         let lower = text.to_lowercase();
         let stem_hit = !target_stems.is_empty()
             && lower
-                .split(|c: char| !c.is_alphanumeric())
-                .filter(|w| w.chars().count() >= 4)
-                .any(|w| target_stems.iter().any(|stem| w.starts_with(stem)));
+                .split(|separator: char| !separator.is_alphanumeric())
+                .filter(|word| word.chars().count() >= 4)
+                .any(|word| target_stems.iter().any(|stem| word.starts_with(stem)));
         lower == lower_target || lower.contains(&lower_target) || stem_hit
     };
     let mut doomed: Vec<String> = rows
@@ -218,10 +269,10 @@ async fn delete_self_fact(pool: &SqlitePool, topic: &str) -> Result<Vec<String>,
         let placeholders = repeat_n("?", chunk.len()).collect::<Vec<_>>().join(",");
         let query = format!("DELETE FROM bot_self_memory WHERE topic IN ({placeholders})");
         let mut request = sqlx::query(sqlx::AssertSqlSafe(query));
-        for t in chunk {
-            request = request.bind(t.as_str());
+        for pending_topic in chunk {
+            request = request.bind(pending_topic.as_str());
         }
-        request.execute(pool).await.map_err(|error| {
+        let _deleted_in_chunk = request.execute(pool).await.map_err(|error| {
             tracing::warn!(error = %error, "self memory chunk delete failed");
             MEMORY_UPDATE_FAILURE.to_owned()
         })?;
@@ -232,12 +283,21 @@ async fn delete_self_fact(pool: &SqlitePool, topic: &str) -> Result<Vec<String>,
 /// One `bot_self_memory` row as the Mini App renders it.
 #[derive(Clone, Debug)]
 pub(crate) struct SelfFact {
-    pub(crate) topic: String,
-    pub(crate) fact: String,
-    pub(crate) source_url: String,
-    pub(crate) updated_at: i64,
+    /// Topic key of the fact.
+    pub topic: String,
+    /// Stored fact text.
+    pub fact: String,
+    /// Source URL; empty for owner directives.
+    pub source_url: String,
+    /// Unix timestamp of the last write.
+    pub updated_at: i64,
 }
 
+/// Lists the most recently updated facts.
+///
+/// # Errors
+///
+/// Returns the database error when the query fails.
 pub(crate) async fn list_self_facts(
     pool: &SqlitePool,
     limit: i64,
@@ -260,6 +320,11 @@ pub(crate) async fn list_self_facts(
         .collect())
 }
 
+/// Reads one fact by its exact topic key.
+///
+/// # Errors
+///
+/// Returns the database error when the query fails.
 pub(crate) async fn get_self_fact(
     pool: &SqlitePool,
     topic: &str,
@@ -280,10 +345,15 @@ pub(crate) async fn get_self_fact(
     ))
 }
 
-/// Deletes one code fact by exact topic and drops its Qdrant point. The web
-/// editor must not call `delete_self_fact`: that path exists for
+/// Deletes one code fact by exact topic and drops its Qdrant point.
+///
+/// The web editor must not call `delete_self_fact`: that path exists for
 /// `remember_self` and its fuzzy fallback could remove a row the UI never
 /// showed. Owner directives (`source_url` empty) are not deletable here.
+///
+/// # Errors
+///
+/// Returns the storage failure message when the delete fails.
 pub(crate) async fn delete_self_topic(pool: &SqlitePool, topic: &str) -> Result<bool, String> {
     let deleted =
         sqlx::query("DELETE FROM bot_self_memory WHERE topic = ? AND trim(source_url) <> ''")
@@ -311,6 +381,7 @@ pub(crate) async fn delete_self_topic(pool: &SqlitePool, topic: &str) -> Result<
     Ok(deleted)
 }
 
+/// Renders owner directives and code facts within the prompt budget.
 fn render_self_memory(rows: impl Iterator<Item = (String, String, String)>) -> Option<String> {
     let mut out = String::new();
     for (topic, fact, source_url) in rows {
@@ -321,7 +392,7 @@ fn render_self_memory(rows: impl Iterator<Item = (String, String, String)>) -> O
         } else {
             format!("- {escaped_topic}: {escaped_fact} ({source_url})\n")
         };
-        if out.chars().count() + line.chars().count() > config().code.memory_max_chars
+        if out.chars().count().saturating_add(line.chars().count()) > config().code.memory_max_chars
             && !out.is_empty()
         {
             break;
@@ -331,6 +402,11 @@ fn render_self_memory(rows: impl Iterator<Item = (String, String, String)>) -> O
     (!out.trim().is_empty()).then_some(out.trim_end().to_owned())
 }
 
+/// Loads every stored fact for the prompt.
+///
+/// # Errors
+///
+/// Returns the database error when the query fails.
 pub(crate) async fn load_self_memory(pool: &SqlitePool) -> Result<Option<String>, sqlx::Error> {
     let rows: Vec<(String, String, String)> = sqlx::query_as(
         "SELECT topic, fact, source_url FROM bot_self_memory ORDER BY updated_at DESC, topic ASC LIMIT ?",
@@ -341,9 +417,15 @@ pub(crate) async fn load_self_memory(pool: &SqlitePool) -> Result<Option<String>
     Ok(render_self_memory(rows.into_iter()))
 }
 
-/// Memory for one chat turn. Owner directives (`source_url` empty) are always
-/// injected in full; only code facts are ranked through Qdrant, and the
-/// fallback is the complete SQLite set, so a failed index never drops a fact.
+/// Memory for one chat turn.
+///
+/// Owner directives (`source_url` empty) are always injected in full; only code
+/// facts are ranked through Qdrant, and the fallback is the complete SQLite
+/// set, so a failed index never drops a fact.
+///
+/// # Errors
+///
+/// Returns the database error when the fallback queries fail.
 pub(crate) async fn load_self_memory_for(
     chat: &ChatConfig,
     pool: &SqlitePool,
@@ -355,6 +437,10 @@ pub(crate) async fn load_self_memory_for(
 
 /// Same selection with an explicit index client, so a test can exercise the
 /// ranked path without installing the process-wide configuration.
+///
+/// # Errors
+///
+/// Returns the database error when the fallback queries fail.
 pub(crate) async fn load_self_memory_with(
     chat: &ChatConfig,
     pool: &SqlitePool,
@@ -392,6 +478,11 @@ pub(crate) async fn load_self_memory_with(
     Ok(render_self_memory(directives.into_iter().chain(facts)))
 }
 
+/// Loads all code facts without ranking.
+///
+/// # Errors
+///
+/// Returns the database error when the query fails.
 async fn load_self_facts(pool: &SqlitePool) -> Result<Vec<(String, String, String)>, sqlx::Error> {
     sqlx::query_as(
         "SELECT topic, fact, source_url FROM bot_self_memory \
@@ -402,6 +493,7 @@ async fn load_self_facts(pool: &SqlitePool) -> Result<Vec<(String, String, Strin
     .await
 }
 
+/// Ranks code facts through Qdrant, returning `None` when ranking yields nothing.
 async fn ranked_self_facts(
     chat: &ChatConfig,
     client: &QdrantClient,
@@ -424,10 +516,15 @@ async fn ranked_self_facts(
     }
 }
 
+/// Collects lowercase `@handles` from free text.
 fn extract_at_handles(text: &str) -> Vec<String> {
     text.split_whitespace()
-        .filter(|w| !w.contains("://") && !w.contains('/'))
-        .flat_map(|w| w.split(|c: char| !(c.is_alphanumeric() || c == '@' || c == '_')))
+        .filter(|word| !word.contains("://") && !word.contains('/'))
+        .flat_map(|word| {
+            word.split(|character: char| {
+                !(character.is_alphanumeric() || character == '@' || character == '_')
+            })
+        })
         .filter(|tok| {
             tok.strip_prefix('@')
                 .is_some_and(|rest| !rest.is_empty() && !rest.contains('@'))
@@ -436,102 +533,119 @@ fn extract_at_handles(text: &str) -> Vec<String> {
         .collect()
 }
 
+/// Builds the handle set for one speaker, including the username.
 fn speaker_handles(sender_name: &str, username: Option<&str>) -> Vec<String> {
     let mut handles = extract_at_handles(sender_name);
-    if let Some(u) = username
-        .map(|u| u.trim_start_matches('@').trim())
-        .filter(|u| !u.is_empty())
+    if let Some(clean_name) = username
+        .map(|name| name.trim_start_matches('@').trim())
+        .filter(|name| !name.is_empty())
     {
-        let h = format!("@{}", u.to_lowercase());
-        if !handles.contains(&h) {
-            handles.push(h);
+        let handle = format!("@{}", clean_name.to_lowercase());
+        if !handles.contains(&handle) {
+            handles.push(handle);
         }
     }
     handles
 }
 
+/// Builds four-letter name stems for speaker matching.
 fn speaker_name_stems(sender_name: &str, owner: bool) -> Vec<String> {
     let head = sender_name.split('(').next().unwrap_or(sender_name);
     let mut stems: Vec<String> = head
-        .split(|c: char| !c.is_alphanumeric())
-        .filter_map(|w| {
-            let lower = w.to_lowercase();
+        .split(|separator: char| !separator.is_alphanumeric())
+        .filter_map(|word| {
+            let lower = word.to_lowercase();
             (lower.chars().count() >= 4).then(|| lower.chars().take(4).collect())
         })
         .collect();
     if owner {
-        let d = "дени".to_owned();
-        if !stems.contains(&d) {
-            stems.push(d);
+        let owner_stem = "дени".to_owned();
+        if !stems.contains(&owner_stem) {
+            stems.push(owner_stem);
         }
     }
     stems
 }
 
+/// Known participant name stems used to spot third-party directives.
 const KNOWN_PARTICIPANT_STEMS: &[&str] = &[
     "дени", "вади", "даня", "дани", "ваня", "вани", "влад", "кири", "андр", "олег", "венд", "игор",
 ];
 
+/// Reads the topic from an `- [owner] topic: fact` line.
 fn directive_topic(line: &str) -> Option<&str> {
     line.strip_prefix("- [owner] ")?
         .split_once(':')
-        .map(|(t, _)| t.trim())
+        .map(|(topic, _)| topic.trim())
 }
 
+/// Reports whether a directive names a participant other than the speaker.
 fn topic_names_other_participant(line: &str, speaker_stems: &[String]) -> bool {
     let Some(topic) = directive_topic(line) else {
         return false;
     };
     let topic_hit = topic
-        .split(|c: char| !c.is_alphanumeric())
-        .filter(|w| w.chars().count() >= 4)
-        .any(|w| {
-            let lower = w.to_lowercase();
-            KNOWN_PARTICIPANT_STEMS.iter().any(|p| lower.starts_with(p))
-                && !speaker_stems.iter().any(|s| lower.starts_with(s))
+        .split(|separator: char| !separator.is_alphanumeric())
+        .filter(|word| word.chars().count() >= 4)
+        .any(|word| {
+            let lower = word.to_lowercase();
+            KNOWN_PARTICIPANT_STEMS
+                .iter()
+                .any(|known| lower.starts_with(known))
+                && !speaker_stems
+                    .iter()
+                    .any(|speaker_stem| lower.starts_with(speaker_stem))
         });
     if topic_hit {
         return true;
     }
-    line.split(|c: char| !c.is_alphanumeric())
-        .filter(|w| w.chars().count() >= 4)
-        .any(|w| {
-            let lower = w.to_lowercase();
+    line.split(|separator: char| !separator.is_alphanumeric())
+        .filter(|word| word.chars().count() >= 4)
+        .any(|word| {
+            let lower = word.to_lowercase();
             KNOWN_PARTICIPANT_STEMS
                 .iter()
-                .any(|p| *p != "дени" && lower.starts_with(p))
-                && !speaker_stems.iter().any(|s| lower.starts_with(s))
+                .any(|known| *known != "дени" && lower.starts_with(known))
+                && !speaker_stems
+                    .iter()
+                    .any(|speaker_stem| lower.starts_with(speaker_stem))
         })
 }
 
+/// Reports whether a directive topic matches the speaker's stems.
 fn topic_matches_speaker(line: &str, stems: &[String]) -> bool {
     let Some(topic) = directive_topic(line) else {
         return false;
     };
     topic
-        .split(|c: char| !c.is_alphanumeric())
-        .filter(|w| w.chars().count() >= 4)
-        .any(|w| {
-            let lower = w.to_lowercase();
-            stems.iter().any(|s| lower.starts_with(s))
+        .split(|separator: char| !separator.is_alphanumeric())
+        .filter(|word| word.chars().count() >= 4)
+        .any(|word| {
+            let lower = word.to_lowercase();
+            stems
+                .iter()
+                .any(|speaker_stem| lower.starts_with(speaker_stem))
         })
 }
 
+/// Reports whether a directive line addresses the speaker.
 fn line_matches_speaker(line: &str, speaker_handles: &[String], speaker_stems: &[String]) -> bool {
     let line_handles = extract_at_handles(line);
     if !line_handles.is_empty() {
         return line_handles
             .iter()
-            .any(|lh| speaker_handles.iter().any(|sh| sh == lh))
+            .any(|line_handle| speaker_handles.iter().any(|handle| handle == line_handle))
             || topic_matches_speaker(line, speaker_stems);
     }
     topic_matches_speaker(line, speaker_stems)
         || !topic_names_other_participant(line, speaker_stems)
 }
 
-/// Keeps code-verified facts and, for non-owners, only per-user `- [owner]`
-/// directives whose `@handle` or topic name explicitly matches the current
-/// speaker (all rows stay visible on owner turns so the owner sees every rule).
+/// Keeps code-verified facts and only speaker-matching per-user directives.
+///
+/// For non-owners, only per-user `- [owner]` directives whose `@handle` or
+/// topic name explicitly matches the current speaker survive; all rows stay
+/// visible on owner turns so the owner sees every rule.
 pub(crate) fn filter_self_memory(
     self_memory: &str,
     sender_name: &str,
@@ -545,30 +659,36 @@ pub(crate) fn filter_self_memory(
     let stems = speaker_name_stems(sender_name, owner);
     self_memory
         .lines()
-        .filter(|l| {
-            !l.starts_with("- [owner]")
-                || extract_at_handles(l)
+        .filter(|line| {
+            !line.starts_with("- [owner]")
+                || extract_at_handles(line)
                     .iter()
-                    .any(|lh| handles.iter().any(|sh| sh == lh))
-                || topic_matches_speaker(l, &stems)
+                    .any(|line_handle| handles.iter().any(|handle| handle == line_handle))
+                || topic_matches_speaker(line, &stems)
         })
         .collect::<Vec<_>>()
         .join("\n")
 }
 
+/// Reports whether the prompt is asking about memory or directives.
 fn prompt_inspects_directives(prompt: &str) -> bool {
     const STEMS: &str = "памят директив запомн забуд удал список помниш обща общени обраща обращени называе отвечае разговарива";
     const WORDS: &str = "правило правила правил правилам правилах правилами кого кому";
     prompt
         .to_lowercase()
-        .split(|c: char| !c.is_alphanumeric())
-        .filter(|w| !w.is_empty())
-        .any(|w| {
-            WORDS.split_ascii_whitespace().any(|k| k == w)
-                || STEMS.split_ascii_whitespace().any(|s| w.starts_with(s))
+        .split(|separator: char| !separator.is_alphanumeric())
+        .filter(|word| !word.is_empty())
+        .any(|word| {
+            WORDS
+                .split_ascii_whitespace()
+                .any(|candidate| candidate == word)
+                || STEMS
+                    .split_ascii_whitespace()
+                    .any(|stem| word.starts_with(stem))
         })
 }
 
+/// Filters memory for a prompt, keeping relevant owner directives.
 pub(crate) fn filter_self_memory_for_prompt(
     self_memory: &str,
     sender_name: &str,
@@ -581,12 +701,12 @@ pub(crate) fn filter_self_memory_for_prompt(
         let stems = speaker_name_stems(sender_name, owner);
         return self_memory
             .lines()
-            .filter(|l| {
-                !l.starts_with("- [owner]")
-                    || line_matches_speaker(l, &handles, &stems)
-                    || directive_topic(l).is_some_and(|t| {
-                        let tl = t.to_lowercase();
-                        !tl.is_empty() && prompt.to_lowercase().contains(&tl)
+            .filter(|line| {
+                !line.starts_with("- [owner]")
+                    || line_matches_speaker(line, &handles, &stems)
+                    || directive_topic(line).is_some_and(|topic| {
+                        let lowered_topic = topic.to_lowercase();
+                        !lowered_topic.is_empty() && prompt.to_lowercase().contains(&lowered_topic)
                     })
             })
             .collect::<Vec<_>>()
@@ -594,8 +714,8 @@ pub(crate) fn filter_self_memory_for_prompt(
     }
     filter_self_memory(self_memory, sender_name, username, owner)
 }
-/// Retains `- [owner]` directives that are general or whose `@handle` or topic
-/// name matches the current speaker.
+
+/// Retains `- [owner]` directives that are general or match the current speaker.
 pub(crate) fn speaker_owner_directives(
     self_memory: &str,
     sender_name: &str,
@@ -607,7 +727,9 @@ pub(crate) fn speaker_owner_directives(
     let stems = speaker_name_stems(sender_name, owner);
     self_memory
         .lines()
-        .filter(|l| l.starts_with("- [owner]") && line_matches_speaker(l, &handles, &stems))
+        .filter(|line| {
+            line.starts_with("- [owner]") && line_matches_speaker(line, &handles, &stems)
+        })
         .collect::<Vec<_>>()
         .join("\n")
 }

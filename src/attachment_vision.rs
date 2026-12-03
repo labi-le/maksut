@@ -6,9 +6,10 @@ use crate::usage::{KIND_MEDIA_DESCRIBE, UsageSite};
 use crate::{image_downscale, media_describe, memory, memory_guard};
 use tokio::fs as tokio_fs;
 
-/// One bounded VLM pass over a prepared image. Every failure is optional: a
-/// missing key, a broken gateway, an unreadable temp file, or a flagged
-/// description must never turn a queued attachment into a failed delivery.
+/// One bounded VLM pass over a prepared image.
+///
+/// A missing key, a broken gateway, or a flagged description must never turn a
+/// queued attachment into a failed delivery.
 pub(crate) async fn describe(
     ctx: &ToolContext<'_>,
     prepared: &PreparedAttachment,
@@ -99,6 +100,7 @@ fn unavailable(prepared: &PreparedAttachment, stage: &'static str) {
     );
 }
 
+/// MIME type inferred from the filename extension.
 fn image_mime(filename: &str) -> Option<&'static str> {
     match filename.rsplit('.').next()?.to_ascii_lowercase().as_str() {
         "jpg" | "jpeg" => Some("image/jpeg"),

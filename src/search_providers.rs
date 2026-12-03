@@ -1,21 +1,39 @@
 use crate::browser::{HTML_ACCEPT, USER_AGENT, navigation_headers, referer_site};
 use crate::prelude::*;
 use crate::search::{SearchClient, SearchFailure, SearchHit, SearchProvider};
-use crate::search_parse::*;
+use crate::search_parse::{
+    extract_ecosia_results, extract_mojeek_results, extract_search_results,
+    extract_startpage_results, parse_exa_mcp_hits, parse_mcp_jsonrpc_result,
+    parse_parallel_mcp_hits,
+};
 use crate::search_provider_common::{recency_ddg, recency_tavily, recency_tbs, search_once};
 use crate::{search_request, search_response};
 use serde_json::json;
+use url::UrlQuery;
+use url::form_urlencoded::Serializer;
 
+#[expect(
+    clippy::multiple_inherent_impl,
+    reason = "the impl is split at this module boundary: provider-specific methods live here while the core client lives in search.rs"
+)]
 impl SearchClient {
-    fn retry_deadline(&self) -> time::Instant {
+    /// End of the retry window shared by one search request.
+    fn retry_deadline() -> time::Instant {
         let policy = &config().retry.search;
         let budget = config()
             .search
             .http_timeout_secs
             .saturating_mul(u64::from(policy.attempts));
-        time::Instant::now() + Duration::from_secs(budget)
+        time::Instant::now()
+            .checked_add(Duration::from_secs(budget))
+            .unwrap_or_else(time::Instant::now)
     }
 
+    /// Retries the request until the deadline or a terminal outcome.
+    ///
+    /// # Errors
+    ///
+    /// Returns the failure that stopped the retry plan.
     async fn send_with_retry<F>(
         &self,
         build: F,
@@ -29,7 +47,8 @@ impl SearchClient {
             .map_err(|failure| failure.error)
     }
 
-    pub(crate) fn map_error(error: reqwest::Error) -> SearchFailure {
+    /// Maps a transport error onto the search failure taxonomy.
+    pub(crate) fn map_error(error: &reqwest::Error) -> SearchFailure {
         if error.is_timeout() {
             SearchFailure::Timeout
         } else {
@@ -37,6 +56,11 @@ impl SearchClient {
         }
     }
 
+    /// Reads the body, refusing payloads above `search.max_bytes`.
+    ///
+    /// # Errors
+    ///
+    /// Returns `TooLarge` above the cap, or the mapped body-read failure.
     async fn response_bytes(response: reqwest::Response) -> Result<Vec<u8>, SearchFailure> {
         let max_bytes = config().search.max_bytes;
         if response
@@ -45,13 +69,22 @@ impl SearchClient {
         {
             return Err(SearchFailure::TooLarge);
         }
-        let bytes = response.bytes().await.map_err(Self::map_error)?;
+        let bytes = response
+            .bytes()
+            .await
+            .map_err(|error| Self::map_error(&error))?;
         if bytes.len() > max_bytes {
             return Err(SearchFailure::TooLarge);
         }
         Ok(bytes.to_vec())
     }
 
+    /// Fetches an HTML results page and rejects blocked responses.
+    ///
+    /// # Errors
+    ///
+    /// Returns `Unavailable` for a non-success status or a blocked marker, and
+    /// `TooLarge` above the body cap.
     async fn get_html(
         &self,
         engine: SearchProvider,
@@ -63,7 +96,7 @@ impl SearchClient {
             .scheme()
             .eq("https")
             .then(|| referer_site(&url, referer));
-        let deadline = self.retry_deadline();
+        let deadline = Self::retry_deadline();
         let response = self
             .send_with_retry(
                 || {
@@ -92,6 +125,12 @@ impl SearchClient {
         Ok(html)
     }
 
+    /// Queries the Tavily JSON API.
+    ///
+    /// # Errors
+    ///
+    /// Returns `Unavailable` for a rejected status or error payload,
+    /// `Malformed` for invalid JSON, and `TooLarge` above the body cap.
     pub(crate) async fn tavily_search(
         &self,
         url: &Url,
@@ -109,11 +148,11 @@ impl SearchClient {
         if let Some(range) = recency.and_then(recency_tavily)
             && let Some(obj) = body.as_object_mut()
         {
-            obj.insert("time_range".into(), json!(range));
+            let _previous: Option<Value> = obj.insert("time_range".into(), json!(range));
         }
         let body_json = body.to_string();
         search_request("tavily", url, query);
-        let deadline = self.retry_deadline();
+        let deadline = Self::retry_deadline();
         let response = self
             .send_with_retry(
                 || {
@@ -151,8 +190,7 @@ impl SearchClient {
         Ok(value
             .get("results")
             .and_then(Value::as_array)
-            .map(Vec::as_slice)
-            .unwrap_or(&[])
+            .map_or(&[][..], Vec::as_slice)
             .iter()
             .take(limit)
             .map(|item| SearchHit {
@@ -175,6 +213,12 @@ impl SearchClient {
             .collect())
     }
 
+    /// Queries the Firecrawl JSON API.
+    ///
+    /// # Errors
+    ///
+    /// Returns `Unavailable` for a rejected status or unsuccessful payload,
+    /// `Malformed` for invalid JSON, and `TooLarge` above the body cap.
     pub(crate) async fn firecrawl_search(
         &self,
         url: &Url,
@@ -191,11 +235,11 @@ impl SearchClient {
         if let Some(tbs) = recency.and_then(recency_tbs)
             && let Some(obj) = body.as_object_mut()
         {
-            obj.insert("tbs".into(), json!(tbs));
+            let _previous: Option<Value> = obj.insert("tbs".into(), json!(tbs));
         }
         let body_json = body.to_string();
         search_request("firecrawl", url, query);
-        let deadline = self.retry_deadline();
+        let deadline = Self::retry_deadline();
         let response = self
             .send_with_retry(
                 || {
@@ -233,8 +277,7 @@ impl SearchClient {
                     .or_else(|| data.get("web").and_then(Value::as_array))
             })
             .or_else(|| value.get("results").and_then(Value::as_array))
-            .map(Vec::as_slice)
-            .unwrap_or(&[]);
+            .map_or(&[][..], Vec::as_slice);
         Ok(items
             .iter()
             .take(limit)
@@ -262,6 +305,12 @@ impl SearchClient {
             .collect())
     }
 
+    /// Calls the Parallel MCP search tool.
+    ///
+    /// # Errors
+    ///
+    /// Returns `Unavailable` for a rejected status, `Malformed` when the
+    /// JSON-RPC envelope is missing, and `TooLarge` above the body cap.
     pub(crate) async fn parallel_mcp_search(
         &self,
         url: &Url,
@@ -290,7 +339,7 @@ impl SearchClient {
         });
         let body_json = body.to_string();
         search_request("parallel", url, query);
-        let deadline = self.retry_deadline();
+        let deadline = Self::retry_deadline();
         let response = self
             .send_with_retry(
                 || {
@@ -320,6 +369,12 @@ impl SearchClient {
         Ok(parse_parallel_mcp_hits(&result, limit))
     }
 
+    /// Calls the Exa MCP search tool.
+    ///
+    /// # Errors
+    ///
+    /// Returns `Unavailable` for a rejected status, `Malformed` when the
+    /// JSON-RPC envelope is missing, and `TooLarge` above the body cap.
     pub(crate) async fn exa_mcp_search(
         &self,
         url: &Url,
@@ -340,7 +395,7 @@ impl SearchClient {
         });
         let body_json = body.to_string();
         search_request("exa", url, query);
-        let deadline = self.retry_deadline();
+        let deadline = Self::retry_deadline();
         let response = self
             .send_with_retry(
                 || {
@@ -370,6 +425,11 @@ impl SearchClient {
         Ok(parse_exa_mcp_hits(&result, limit))
     }
 
+    /// Scrapes the `DuckDuckGo` HTML results page.
+    ///
+    /// # Errors
+    ///
+    /// Returns the failure reported by `get_html`.
     pub(crate) async fn ddg_search(
         &self,
         base_url: &Url,
@@ -380,9 +440,11 @@ impl SearchClient {
         let mut url = base_url.clone();
         {
             let mut pairs = url.query_pairs_mut();
-            pairs.append_pair("q", query);
+            {
+                let _query: &mut Serializer<'_, UrlQuery<'_>> = pairs.append_pair("q", query);
+            }
             if let Some(df) = recency.and_then(recency_ddg) {
-                pairs.append_pair("df", df);
+                let _date: &mut Serializer<'_, UrlQuery<'_>> = pairs.append_pair("df", df);
             }
         }
         search_request("duckduckgo", &url, query);
@@ -404,6 +466,11 @@ impl SearchClient {
             .collect())
     }
 
+    /// Scrapes Startpage HTML results.
+    ///
+    /// # Errors
+    ///
+    /// Returns the failure reported by `get_html`.
     pub(crate) async fn startpage_search(
         &self,
         base_url: &Url,
@@ -414,9 +481,11 @@ impl SearchClient {
         let mut url = base_url.clone();
         {
             let mut pairs = url.query_pairs_mut();
-            pairs.append_pair("query", query);
+            {
+                let _query: &mut Serializer<'_, UrlQuery<'_>> = pairs.append_pair("query", query);
+            }
             if let Some(df) = recency.and_then(recency_ddg) {
-                pairs.append_pair("with_date", df);
+                let _date: &mut Serializer<'_, UrlQuery<'_>> = pairs.append_pair("with_date", df);
             }
         }
         search_request("startpage", &url, query);
@@ -431,6 +500,11 @@ impl SearchClient {
         Ok(extract_startpage_results(&html, limit))
     }
 
+    /// Scrapes Mojeek HTML results.
+    ///
+    /// # Errors
+    ///
+    /// Returns the failure reported by `get_html`.
     pub(crate) async fn mojeek_search(
         &self,
         base_url: &Url,
@@ -441,11 +515,18 @@ impl SearchClient {
         let mut url = base_url.clone();
         {
             let mut pairs = url.query_pairs_mut();
-            pairs.append_pair("q", query);
-            pairs.append_pair("t", &limit.to_string());
-            pairs.append_pair("arc", "none");
+            {
+                let _query: &mut Serializer<'_, UrlQuery<'_>> = pairs.append_pair("q", query);
+            }
+            {
+                let _limit: &mut Serializer<'_, UrlQuery<'_>> =
+                    pairs.append_pair("t", &limit.to_string());
+            }
+            {
+                let _arc: &mut Serializer<'_, UrlQuery<'_>> = pairs.append_pair("arc", "none");
+            }
             if let Some(since) = recency.and_then(recency_tavily) {
-                pairs.append_pair("since", since);
+                let _since: &mut Serializer<'_, UrlQuery<'_>> = pairs.append_pair("since", since);
             }
         }
         search_request("mojeek", &url, query);
@@ -460,6 +541,11 @@ impl SearchClient {
         Ok(extract_mojeek_results(&html, limit))
     }
 
+    /// Scrapes Ecosia HTML results.
+    ///
+    /// # Errors
+    ///
+    /// Returns the failure reported by `get_html`.
     pub(crate) async fn ecosia_search(
         &self,
         base_url: &Url,
@@ -467,7 +553,10 @@ impl SearchClient {
         limit: usize,
     ) -> Result<Vec<SearchHit>, SearchFailure> {
         let mut url = base_url.clone();
-        url.query_pairs_mut().append_pair("q", query);
+        {
+            let _query: &mut Serializer<'_, UrlQuery<'_>> =
+                url.query_pairs_mut().append_pair("q", query);
+        }
         search_request("ecosia", &url, query);
         let html = self
             .get_html(

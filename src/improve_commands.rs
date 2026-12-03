@@ -8,17 +8,23 @@ use serde_json::json;
 use std::collections::HashSet;
 use teloxide::types::{InlineKeyboardButton, InlineKeyboardMarkup};
 
-/// A gate that still needs the owner's explicit button press. The model can
-/// read these values, but only `handle_callback` may turn one into a marker.
+/// A gate that still needs the owner's explicit button press.
+///
+/// The model can read these values, but only `handle_callback` may turn one
+/// into a marker.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum DecisionGate {
+    /// Creating the GitHub issue needs the owner's press.
     Issue,
 }
 
+/// Decision the owner has not answered yet.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct PendingDecision {
-    pub(crate) id: String,
-    pub(crate) gate: DecisionGate,
+    /// Task id that must still be valid when the button is pressed.
+    pub id: String,
+    /// Gate the button resolves.
+    pub gate: DecisionGate,
 }
 
 /// Pure button builder. Callback data is validated here as well as in the
@@ -41,7 +47,8 @@ pub(crate) fn decision_markup(decision: &PendingDecision) -> Option<InlineKeyboa
     ]]))
 }
 
-pub(crate) fn command_goal<'a>(text: &'a str, username: &str) -> Option<&'a str> {
+/// Goal text after an `/improve` mention addressed to `username`.
+pub(crate) fn command_goal<'text>(text: &'text str, username: &str) -> Option<&'text str> {
     let mut parts = text.splitn(2, char::is_whitespace);
     let name = parts.next()?;
     let addressed = name == "/improve"
@@ -51,22 +58,33 @@ pub(crate) fn command_goal<'a>(text: &'a str, username: &str) -> Option<&'a str>
     addressed.then(|| parts.next().unwrap_or("").trim())
 }
 
+/// Owner command parsed from a chat message.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum OwnerAction {
+    /// Approve the targeted proposal.
     Approve,
+    /// Reject the targeted proposal.
     Reject,
+    /// Remove queued tasks or reject proposed ones.
     Cancel,
+    /// Move the task above every other priority.
     PriorityTop,
+    /// Move the task below every other priority.
     PriorityBottom,
+    /// Set an explicit priority value.
     PrioritySet(i64),
 }
 
+/// Action and targets parsed from one owner message.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct OwnerCommand {
-    pub(crate) action: OwnerAction,
-    pub(crate) targets: Vec<String>,
+    /// Parsed action.
+    pub action: OwnerAction,
+    /// Task tokens as typed, without a leading `#`.
+    pub targets: Vec<String>,
 }
 
+/// Maps one command word to its action.
 pub(crate) fn action_word(word: &str) -> Option<OwnerAction> {
     match word {
         "одобри" | "одобряю" | "апрув" | "approve" => Some(OwnerAction::Approve),
@@ -83,6 +101,7 @@ pub(crate) fn action_word(word: &str) -> Option<OwnerAction> {
     }
 }
 
+/// Trims whitespace and surrounding punctuation off one command word.
 fn trim_owner_word(word: &str) -> &str {
     word.trim_matches(|ch: char| {
         ch.is_whitespace()
@@ -93,6 +112,7 @@ fn trim_owner_word(word: &str) -> &str {
     })
 }
 
+/// Lowercases a command word after stripping surrounding punctuation.
 pub(crate) fn clean_word(word: &str) -> String {
     trim_owner_word(word).to_lowercase()
 }
@@ -103,6 +123,7 @@ fn clean_target(word: &str) -> String {
     trim_owner_word(word).trim_start_matches('#').to_owned()
 }
 
+/// Parses an owner command from message text, ignoring an optional bot name.
 pub(crate) fn parse_owner_command(text: &str) -> Option<OwnerCommand> {
     let normalized = text.replacen(':', " ", 1);
     let mut words = normalized.split_whitespace();
@@ -121,16 +142,14 @@ pub(crate) fn parse_owner_command(text: &str) -> Option<OwnerCommand> {
     }
     let action = match parsed_action {
         OwnerAction::PrioritySet(_) => {
-            let value = (targets.len() > 1)
-                .then(|| targets.last().and_then(|last| last.parse::<i64>().ok()))
-                .flatten();
-            match value {
-                Some(priority) => {
-                    targets.pop();
-                    OwnerAction::PrioritySet(priority.clamp(-1000, 1000))
-                }
-                None => OwnerAction::PrioritySet(0),
-            }
+            let value = targets
+                .last()
+                .filter(|_| targets.len() > 1)
+                .and_then(|last| last.parse::<i64>().ok());
+            value.map_or(OwnerAction::PrioritySet(0), |priority| {
+                let _popped: Option<String> = targets.pop();
+                OwnerAction::PrioritySet(priority.clamp(-1000, 1000))
+            })
         }
         OwnerAction::Approve
         | OwnerAction::Reject
@@ -148,25 +167,33 @@ pub(crate) fn parse_owner_command(text: &str) -> Option<OwnerCommand> {
     Some(command)
 }
 
+/// Short `#N` form shown in replies and buttons.
 pub(crate) fn display_id(id: &str) -> String {
     format!("#{}", short_task_id(id))
 }
 
+/// Result of resolving one id token against the queue.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum TaskIdMatch {
+    /// Exact task id.
     Found(String),
+    /// Several ids share the token.
     Ambiguous(Vec<String>),
+    /// No task matches.
     Missing,
 }
 
+/// Strips whitespace, a leading `#` and trailing punctuation from an id token.
 pub(crate) fn id_token(token: &str) -> &str {
     let trimmed = token.trim().trim_start_matches('#');
     trimmed.trim_end_matches(['.', ',', ';', ':', '!', '?', '…', '»', '"', '\''])
 }
 
-/// An exact full id wins. A numeric prefix or suffix of the displayed id is
-/// accepted only when it selects one task; several matches stay ambiguous so
-/// the reply can ask which one instead of claiming the task is absent.
+/// An exact full id wins.
+///
+/// A numeric prefix or suffix of the displayed id is accepted only when it
+/// selects one task; several matches stay ambiguous so the reply can ask which
+/// one instead of claiming the task is absent.
 pub(crate) fn lookup_in_tasks(
     tasks: &[(i64, String, Value, bool)],
     token: &str,
@@ -191,6 +218,7 @@ pub(crate) fn lookup_in_tasks(
     outcome
 }
 
+/// Matches `token` against full ids, display ids and issue numbers.
 fn resolve_in_tasks(
     tasks: &[(i64, String, Value, bool)],
     token: &str,
@@ -240,7 +268,7 @@ fn resolve_in_tasks(
                         && value
                             .get("issue_url")
                             .and_then(Value::as_str)
-                            .is_some_and(|u| u.ends_with(&issue_suffix)))
+                            .is_some_and(|url| url.ends_with(&issue_suffix)))
             })
             .map(|(_, id, _, _)| id.clone())
             .collect();
@@ -254,6 +282,7 @@ fn resolve_in_tasks(
     }
 }
 
+/// Reads the queue under `dir` and resolves `token` in it.
 pub(crate) fn lookup_task_id(
     dir: &Path,
     token: &str,
@@ -262,6 +291,7 @@ pub(crate) fn lookup_task_id(
     lookup_in_tasks(&read_queue_tasks(dir), token, allowed)
 }
 
+/// Reply that lists the first candidates for an ambiguous token.
 pub(crate) fn ambiguous_reply(token: &str, ids: &[String]) -> String {
     let shown: Vec<String> = ids.iter().take(4).map(|id| display_id(id)).collect();
     format!(
@@ -270,13 +300,15 @@ pub(crate) fn ambiguous_reply(token: &str, ids: &[String]) -> String {
     )
 }
 
+/// Reads the `priority` field of a queue task.
 fn priority_of(task: &(i64, String, Value, bool)) -> Option<i64> {
     task.2.get("priority").and_then(Value::as_i64)
 }
 
-/// The goal an approve command resolves to, unless a decision was already
-/// recorded. The bot summarizes it into the issue title before the marker is
-/// written, so the host orchestrator stays free of model calls.
+/// The goal an approve command resolves to, unless a decision was recorded.
+///
+/// The bot summarizes it into the issue title before the marker is written, so
+/// the host orchestrator stays free of model calls.
 pub(crate) fn approval_goal(dir: &Path, target: &str) -> Option<String> {
     let tasks = read_queue_tasks(dir);
     let TaskIdMatch::Found(id) = lookup_in_tasks(&tasks, target, &|_| true) else {
@@ -294,16 +326,18 @@ pub(crate) fn approval_goal(dir: &Path, target: &str) -> Option<String> {
         .filter(|goal| !goal.is_empty())
 }
 
+/// Applies a parsed owner command to the queue and returns the reply text.
 pub(crate) fn apply_owner_command(
     dir: &Path,
     owner: UserId,
     command: OwnerCommand,
     title: &str,
 ) -> String {
-    if command.action == OwnerAction::Cancel {
-        return cancel_tasks(dir, owner, &command.targets);
+    let OwnerCommand { action, targets } = command;
+    if action == OwnerAction::Cancel {
+        return cancel_tasks(dir, owner, &targets);
     }
-    let Some(target) = command.targets.first() else {
+    let Some(target) = targets.first() else {
         return "Укажи действие и id.".to_owned();
     };
     let tasks = read_queue_tasks(dir);
@@ -323,42 +357,50 @@ pub(crate) fn apply_owner_command(
             .and_then(Value::as_str)
             .unwrap_or("unknown")
     };
-    match command.action {
+    match action {
         OwnerAction::Approve => match record_decision(dir, &id, status, "approve", owner, title) {
-            Ok(reply) => format!("{}: #{}", reply, id),
-            Err(reason) => format!("#{}: {}.", id, reason),
+            Ok(reply) => format!("{reply}: #{id}"),
+            Err(reason) => format!("#{id}: {reason}."),
         },
         OwnerAction::Reject => match record_decision(dir, &id, status, "reject", owner, "") {
-            Ok(reply) => format!("{}: #{}", reply, id),
-            Err(reason) => format!("#{}: {}.", id, reason),
+            Ok(reply) => format!("{reply}: #{id}"),
+            Err(reason) => format!("#{id}: {reason}."),
         },
         OwnerAction::Cancel => cancel_tasks(dir, owner, from_ref(&id)),
         OwnerAction::PriorityTop | OwnerAction::PriorityBottom | OwnerAction::PrioritySet(_) => {
-            let priority = match command.action {
+            let priority = match action {
                 OwnerAction::PrioritySet(set_priority) => set_priority,
-                OwnerAction::PriorityTop => {
-                    tasks.iter().filter_map(priority_of).max().unwrap_or(0) + 1
-                }
-                OwnerAction::PriorityBottom => {
-                    tasks.iter().filter_map(priority_of).min().unwrap_or(0) - 1
-                }
+                OwnerAction::PriorityTop => tasks
+                    .iter()
+                    .filter_map(priority_of)
+                    .max()
+                    .unwrap_or(0)
+                    .saturating_add(1),
+                OwnerAction::PriorityBottom => tasks
+                    .iter()
+                    .filter_map(priority_of)
+                    .min()
+                    .unwrap_or(0)
+                    .saturating_sub(1),
                 OwnerAction::Approve | OwnerAction::Reject | OwnerAction::Cancel => 0,
             };
             let mut updated = value;
             match updated.as_object_mut() {
                 Some(object) => {
-                    object.insert("priority".to_owned(), json!(priority));
+                    let _previous: Option<Value> =
+                        object.insert("priority".to_owned(), json!(priority));
                 }
                 None => updated = json!({ "priority": priority }),
             }
             match atomic_write(&task_path(dir, &id, queued), updated.to_string().as_bytes()) {
-                Ok(()) => format!("Приоритет #{}: {}.", id, priority),
-                Err(_) => format!("Не смог изменить приоритет #{}", id),
+                Ok(()) => format!("Приоритет #{id}: {priority}."),
+                Err(_) => format!("Не смог изменить приоритет #{id}"),
             }
         }
     }
 }
 
+/// Cancels or rejects every resolvable target and reports each outcome.
 pub(crate) fn cancel_tasks(dir: &Path, owner: UserId, targets: &[String]) -> String {
     let tasks = read_queue_tasks(dir);
     let mut cancelled: Vec<String> = Vec::new();
@@ -388,7 +430,7 @@ pub(crate) fn cancel_tasks(dir: &Path, owner: UserId, targets: &[String]) -> Str
         if queued {
             match fs::remove_file(task_path(dir, &id, true)) {
                 Ok(()) => {
-                    cancelled_ids.insert(id.clone());
+                    let _inserted: bool = cancelled_ids.insert(id.clone());
                     cancelled.push(id);
                 }
                 Err(_) => blocked.push(format!("{} — не смог убрать из очереди", display_id(&id))),
@@ -408,7 +450,7 @@ pub(crate) fn cancel_tasks(dir: &Path, owner: UserId, targets: &[String]) -> Str
         }
         match record_decision(dir, &id, status, "reject", owner, "") {
             Ok(_) => {
-                cancelled_ids.insert(id.clone());
+                let _inserted: bool = cancelled_ids.insert(id.clone());
                 cancelled.push(id);
             }
             Err(reason) => blocked.push(format!("{} — {reason}", display_id(&id))),

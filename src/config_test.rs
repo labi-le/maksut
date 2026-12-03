@@ -1,10 +1,16 @@
 use crate::*;
 
+/// # Panics
+///
+/// Panics when an assertion fails.
 #[test]
 fn defaults_validate() {
     Config::default().validate().unwrap();
 }
 
+/// # Panics
+///
+/// Panics when an assertion fails.
 #[test]
 fn log_ring_bounds_are_enforced() {
     let mut cfg = Config::default();
@@ -15,6 +21,9 @@ fn log_ring_bounds_are_enforced() {
     assert!(cfg.validate().unwrap_err().contains("log.ring_max_bytes"));
 }
 
+/// # Panics
+///
+/// Panics when an assertion fails.
 #[test]
 fn example_config_matches_defaults_and_validates() {
     let parsed = Config::parse(include_str!("../example.config.toml")).unwrap();
@@ -50,6 +59,9 @@ fn example_config_matches_defaults_and_validates() {
     }
 }
 
+/// # Panics
+///
+/// Panics when an assertion fails.
 #[test]
 fn partial_file_keeps_other_defaults() {
     let parsed = Config::parse("[chat]\ntool_rounds = 3\n").unwrap();
@@ -57,12 +69,18 @@ fn partial_file_keeps_other_defaults() {
     assert_eq!(parsed.chat.max_tokens, Config::default().chat.max_tokens);
 }
 
+/// # Panics
+///
+/// Panics when an assertion fails.
 #[test]
 fn unknown_key_is_rejected() {
     let error = Config::parse("[chat]\nunknown_key = 1\n").unwrap_err();
     assert!(error.contains("unknown_key"), "{error}");
 }
 
+/// # Panics
+///
+/// Panics when an assertion fails.
 #[test]
 fn zero_retry_attempts_are_rejected() {
     let mut cfg = Config::default();
@@ -71,6 +89,9 @@ fn zero_retry_attempts_are_rejected() {
     assert!(error.contains("retry.llm.attempts"), "{error}");
 }
 
+/// # Panics
+///
+/// Panics when an assertion fails.
 #[test]
 fn router_bounds_are_validated() {
     let mut cfg = Config::default();
@@ -93,6 +114,9 @@ fn router_bounds_are_validated() {
     );
 }
 
+/// # Panics
+///
+/// Panics when an assertion fails.
 #[test]
 fn media_size_limit_resolves_sentinels_and_clamps_to_the_bot_api() {
     let mut cfg = Config::default();
@@ -115,6 +139,9 @@ fn media_size_limit_resolves_sentinels_and_clamps_to_the_bot_api() {
     assert!(error.contains("media.max_bytes"), "{error}");
 }
 
+/// # Panics
+///
+/// Panics when an assertion fails.
 #[test]
 fn media_duration_limit_resolves_sentinels() {
     let mut cfg = Config::default();
@@ -133,6 +160,9 @@ fn media_duration_limit_resolves_sentinels() {
     assert!(error.contains("media.max_video_duration_secs"), "{error}");
 }
 
+/// # Panics
+///
+/// Panics when an assertion fails.
 #[test]
 fn html_bounds_cannot_be_disabled() {
     let mut cfg = Config::default();
@@ -143,6 +173,9 @@ fn html_bounds_cannot_be_disabled() {
     assert!(cfg.validate().is_err());
 }
 
+/// # Panics
+///
+/// Panics when an assertion fails.
 #[tokio::test]
 async fn explicit_missing_config_path_is_an_error() {
     let error = Config::load_explicit(Some(Path::new("/nonexistent/maksut-config.toml")))
@@ -151,12 +184,18 @@ async fn explicit_missing_config_path_is_an_error() {
     assert!(error.contains("maksut-config.toml"), "{error}");
 }
 
+/// # Panics
+///
+/// Panics when an assertion fails.
 #[test]
 fn partial_retry_table_is_rejected() {
     let error = Config::parse("[retry.search]\nattempts = 3\n").unwrap_err();
     assert!(error.contains("base_backoff_ms"), "{error}");
 }
 
+/// # Panics
+///
+/// Panics when an assertion fails.
 #[test]
 fn redirect_cap_cannot_widen_the_documented_bound() {
     let mut cfg = Config::default();
@@ -164,6 +203,9 @@ fn redirect_cap_cannot_widen_the_documented_bound() {
     assert!(cfg.validate().is_err());
 }
 
+/// # Panics
+///
+/// Panics when an assertion fails.
 #[test]
 fn search_deadlines_stay_ordered() {
     let mut cfg = Config::default();
@@ -171,6 +213,9 @@ fn search_deadlines_stay_ordered() {
     assert!(cfg.validate().is_err());
 }
 
+/// # Panics
+///
+/// Panics when an assertion fails.
 #[test]
 fn provider_aliases_parse() {
     assert_eq!(
@@ -184,9 +229,12 @@ fn provider_aliases_parse() {
     assert_eq!(SearchProvider::from_name("nope"), None);
     let parsed = Config::parse("[search]\nprovider = \"exa\"\n").unwrap();
     assert_eq!(parsed.search.provider, SearchProvider::Exa);
-    assert!(Config::parse("[search]\nprovider = \"nope\"\n").is_err());
+    drop(Config::parse("[search]\nprovider = \"nope\"\n").unwrap_err());
 }
 
+/// # Panics
+///
+/// Panics when an assertion fails.
 #[test]
 fn retry_backoff_grows_then_caps() {
     let policy = RetryPolicy {
@@ -202,6 +250,9 @@ fn retry_backoff_grows_then_caps() {
     assert_eq!(policy.delay(2), Duration::from_millis(250));
 }
 
+/// # Panics
+///
+/// Panics when an assertion fails.
 #[test]
 fn backoff_must_not_start_above_its_cap() {
     let mut cfg = Config::default();
@@ -211,6 +262,9 @@ fn backoff_must_not_start_above_its_cap() {
     assert!(error.contains("retry.read_url.max_backoff_ms"), "{error}");
 }
 
+/// # Panics
+///
+/// Panics when an assertion fails.
 #[test]
 fn per_attempt_timeout_must_fit_the_total() {
     let mut cfg = Config::default();
@@ -218,6 +272,9 @@ fn per_attempt_timeout_must_fit_the_total() {
     assert!(cfg.validate().is_err());
 }
 
+/// # Panics
+///
+/// Panics when an assertion fails.
 #[test]
 fn garage_bounds_are_validated() {
     let mut cfg = Config::default();
@@ -233,6 +290,9 @@ fn garage_bounds_are_validated() {
     cfg.validate().unwrap();
 }
 
+/// # Panics
+///
+/// Panics when an assertion fails.
 #[test]
 fn new_retry_plans_have_bounded_defaults() {
     let retry = Config::default().retry;
@@ -251,6 +311,9 @@ fn new_retry_plans_have_bounded_defaults() {
     );
 }
 
+/// # Panics
+///
+/// Panics when an assertion fails.
 #[test]
 fn subprocess_retry_plans_reject_http_statuses() {
     let mut cfg = Config::default();
@@ -266,6 +329,9 @@ fn subprocess_retry_plans_reject_http_statuses() {
     );
 }
 
+/// # Panics
+///
+/// Panics when an assertion fails.
 #[test]
 fn delivery_statuses_only_accept_429() {
     let mut cfg = Config::default();
@@ -276,6 +342,9 @@ fn delivery_statuses_only_accept_429() {
     cfg.validate().unwrap();
 }
 
+/// # Panics
+///
+/// Panics when an assertion fails.
 #[test]
 fn retry_attempt_window_is_validated() {
     let mut cfg = Config::default();
@@ -287,6 +356,9 @@ fn retry_attempt_window_is_validated() {
     );
 }
 
+/// # Panics
+///
+/// Panics when an assertion fails.
 #[test]
 fn every_new_retry_plan_is_validated() {
     let mut cfg = Config::default();

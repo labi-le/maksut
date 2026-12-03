@@ -5,16 +5,27 @@ use crate::*;
 #[derive(Clone, Debug, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct RetryPolicy {
-    pub(crate) attempts: u32,
-    pub(crate) base_backoff_ms: u64,
-    pub(crate) max_backoff_ms: u64,
-    pub(crate) retry_statuses: Vec<u16>,
-    pub(crate) retry_transport: bool,
+    /// Total number of attempts, counting the first try.
+    pub attempts: u32,
+    /// Base backoff in milliseconds before the second attempt.
+    pub base_backoff_ms: u64,
+    /// Upper bound for a single backoff delay in milliseconds.
+    pub max_backoff_ms: u64,
+    /// HTTP status codes that make an attempt retryable.
+    pub retry_statuses: Vec<u16>,
+    /// Whether transport errors are retried.
+    pub retry_transport: bool,
+    /// Per-attempt window in milliseconds; `None` leaves the attempt uncapped.
     #[serde(default)]
-    pub(crate) attempt_window_ms: Option<u64>,
+    pub attempt_window_ms: Option<u64>,
 }
 
+#[expect(
+    clippy::multiple_inherent_impl,
+    reason = "the impl is split at this module boundary: construction lives here while validation lives in config_validate_extras"
+)]
 impl RetryPolicy {
+    /// Backoff delay before the attempt that follows index `attempt`.
     pub(crate) fn delay(&self, attempt: u32) -> Duration {
         let factor = 1_u64 << attempt.min(16);
         let millis = self
@@ -23,9 +34,8 @@ impl RetryPolicy {
             .min(self.max_backoff_ms);
         Duration::from_millis(millis)
     }
-}
 
-impl RetryPolicy {
+    /// Policy for LLM provider calls.
     pub(crate) fn llm() -> Self {
         Self {
             attempts: 3,
@@ -37,6 +47,7 @@ impl RetryPolicy {
         }
     }
 
+    /// Policy for page fetches performed by the URL reader.
     pub(crate) fn read_url() -> Self {
         Self {
             attempts: 2,
@@ -48,6 +59,7 @@ impl RetryPolicy {
         }
     }
 
+    /// Policy for search engine queries.
     pub(crate) fn search() -> Self {
         Self {
             attempts: 2,
@@ -59,28 +71,31 @@ impl RetryPolicy {
         }
     }
 
-    pub(crate) fn download() -> Self {
+    /// Policy for media downloads with a per-attempt window.
+    pub(crate) const fn download() -> Self {
         Self {
             attempts: 2,
             base_backoff_ms: 1,
             max_backoff_ms: 1,
-            retry_statuses: vec![],
+            retry_statuses: Vec::new(),
             retry_transport: true,
             attempt_window_ms: Some(45_000),
         }
     }
 
-    pub(crate) fn download_fallback() -> Self {
+    /// Single-shot generic download used once the primary chain gives up.
+    pub(crate) const fn download_fallback() -> Self {
         Self {
             attempts: 1,
             base_backoff_ms: 1,
             max_backoff_ms: 1,
-            retry_statuses: vec![],
+            retry_statuses: Vec::new(),
             retry_transport: false,
             attempt_window_ms: None,
         }
     }
 
+    /// Policy for outbound message delivery.
     pub(crate) fn delivery() -> Self {
         Self {
             attempts: 2,
@@ -92,6 +107,7 @@ impl RetryPolicy {
         }
     }
 
+    /// Policy for Telegram file API calls.
     pub(crate) fn telegram_file() -> Self {
         Self {
             attempts: 2,
@@ -108,28 +124,41 @@ impl RetryPolicy {
 /// possibly-delivered request.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Category {
+    /// Idempotent operation; replaying an attempt is safe.
     AtLeastOnce,
+    /// Operation must not replay a possibly-delivered request.
     AtMostOnce,
 }
 
+/// What the driver should do after a failed attempt.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum RetryDecision {
+    /// Give up and surface the failure.
     Stop,
+    /// Retry the operation and rebuild its state.
     Retry,
+    /// Retry while keeping the state built so far.
     KeepState,
 }
 
+/// A failed attempt together with the driver's reaction to it.
 #[derive(Clone, Debug)]
 pub(crate) struct AttemptFailure<E> {
-    pub(crate) error: E,
-    pub(crate) detail: &'static str,
-    pub(crate) decision: RetryDecision,
-    pub(crate) ambiguous: bool,
-    pub(crate) retry_after: Option<Duration>,
+    /// The error surfaced if the plan gives up.
+    pub error: E,
+    /// Short static label describing where the attempt failed.
+    pub detail: &'static str,
+    /// Action the driver should take.
+    pub decision: RetryDecision,
+    /// Whether the failed request may have reached the remote side.
+    pub ambiguous: bool,
+    /// Server-provided wait before the next attempt.
+    pub retry_after: Option<Duration>,
 }
 
 impl<E> AttemptFailure<E> {
-    pub(crate) fn stop(error: E, detail: &'static str) -> Self {
+    /// Build a failure that ends the plan immediately.
+    pub(crate) const fn stop(error: E, detail: &'static str) -> Self {
         Self {
             error,
             detail,
@@ -139,7 +168,8 @@ impl<E> AttemptFailure<E> {
         }
     }
 
-    pub(crate) fn retry(error: E, detail: &'static str) -> Self {
+    /// Build a failure that retries with fresh state.
+    pub(crate) const fn retry(error: E, detail: &'static str) -> Self {
         Self {
             error,
             detail,
@@ -149,7 +179,8 @@ impl<E> AttemptFailure<E> {
         }
     }
 
-    pub(crate) fn keep_state(error: E, detail: &'static str) -> Self {
+    /// Build a failure that retries while keeping the current state.
+    pub(crate) const fn keep_state(error: E, detail: &'static str) -> Self {
         Self {
             error,
             detail,
@@ -159,12 +190,14 @@ impl<E> AttemptFailure<E> {
         }
     }
 
-    pub(crate) fn ambiguous(mut self) -> Self {
+    /// Mark the failed request as possibly delivered.
+    pub(crate) const fn ambiguous(mut self) -> Self {
         self.ambiguous = true;
         self
     }
 
-    pub(crate) fn after(mut self, wait: Duration) -> Self {
+    /// Honour a server-provided wait before the next attempt.
+    pub(crate) const fn after(mut self, wait: Duration) -> Self {
         self.retry_after = Some(wait);
         self
     }
@@ -173,39 +206,56 @@ impl<E> AttemptFailure<E> {
 /// What the driver hands to one attempt; `deadline` is capped by the plan window.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct AttemptCtx {
-    pub(crate) attempt: u32,
-    pub(crate) deadline: time::Instant,
+    /// Zero-based index of the attempt that is starting.
+    pub attempt: u32,
+    /// Hard deadline for this attempt, already capped by the plan window.
+    pub deadline: time::Instant,
 }
 
 /// The closed set of plans; the attribute name maps to exactly one policy.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Plan {
+    /// LLM provider calls.
     Llm,
+    /// Page fetches performed by the URL reader.
     ReadUrl,
+    /// Search engine queries.
     Search,
+    /// Media downloads bounded by a per-attempt window.
     Download,
+    /// Single-shot generic download after the primary chain gives up.
     DownloadFallback,
+    /// Outbound message delivery.
     Delivery,
+    /// Telegram file API calls.
     TelegramFile,
 }
 
 impl Plan {
-    pub(crate) fn settings(self, retry: &RetrySettings) -> &RetryPolicy {
+    /// The configured policy for this plan.
+    pub(crate) const fn settings(self, retry: &RetrySettings) -> &RetryPolicy {
         match self {
-            Plan::Llm => &retry.llm,
-            Plan::ReadUrl => &retry.read_url,
-            Plan::Search => &retry.search,
-            Plan::Download => &retry.download,
-            Plan::DownloadFallback => &retry.download_fallback,
-            Plan::Delivery => &retry.delivery,
-            Plan::TelegramFile => &retry.telegram_file,
+            Self::Llm => &retry.llm,
+            Self::ReadUrl => &retry.read_url,
+            Self::Search => &retry.search,
+            Self::Download => &retry.download,
+            Self::DownloadFallback => &retry.download_fallback,
+            Self::Delivery => &retry.delivery,
+            Self::TelegramFile => &retry.telegram_file,
         }
     }
 }
 
-/// Owns the attempt counter, backoff, shared deadline and category rule. The
-/// attempt is never interrupted by the driver: only the operation knows how
-/// to kill its own processes, stop its own body reader, or close its socket.
+/// Owns the attempt counter, backoff, shared deadline and category rule.
+///
+/// The attempt is never interrupted by the driver: only the operation knows
+/// how to kill its own processes, stop its own body reader, or close its
+/// socket.
+///
+/// # Errors
+///
+/// Returns the last [`AttemptFailure`] when the operation stops, the retry
+/// budget is exhausted, or an `AtMostOnce` attempt is ambiguous.
 pub(crate) async fn run<T, E, F, Fut>(
     plan: &RetryPolicy,
     category: Category,
@@ -230,9 +280,11 @@ where
             }
         }
         let window = plan.attempt_window_ms.map(Duration::from_millis);
-        let attempt_deadline = window
-            .map(|w| deadline.min(time::Instant::now() + w))
-            .unwrap_or(deadline);
+        let attempt_deadline = window.map_or(deadline, |window_length| {
+            time::Instant::now()
+                .checked_add(window_length)
+                .map_or(deadline, |window_end| deadline.min(window_end))
+        });
         let ctx = AttemptCtx {
             attempt: attempt_index,
             deadline: attempt_deadline,
@@ -242,7 +294,7 @@ where
             Err(failure) => failure,
         };
         tracing::debug!(
-            attempt = attempt_index + 1,
+            attempt = attempt_index.saturating_add(1),
             detail = failure.detail,
             decision = ?failure.decision,
             remaining_ms = u64::try_from(
@@ -256,7 +308,7 @@ where
             return Err(failure);
         }
         let left = deadline.saturating_duration_since(time::Instant::now());
-        if attempt_index + 1 >= plan.attempts || left.is_zero() {
+        if attempt_index.saturating_add(1) >= plan.attempts || left.is_zero() {
             return Err(failure);
         }
         let wait = failure
@@ -265,6 +317,6 @@ where
             .min(left);
         last_failure = Some(failure);
         time::sleep(wait).await;
-        attempt_index += 1;
+        attempt_index = attempt_index.saturating_add(1);
     }
 }

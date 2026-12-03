@@ -12,6 +12,11 @@ fn settings(api_base: &str) -> GithubSettings {
     }
 }
 
+/// Renders issue state, comments, and PR details, then serves the cache.
+///
+/// # Panics
+///
+/// Panics when an assertion fails.
 #[tokio::test]
 async fn issue_renders_state_comments_and_pr_details_then_serves_cache() {
     let llm = mock_server(vec![
@@ -86,6 +91,11 @@ async fn issue_renders_state_comments_and_pr_details_then_serves_cache() {
     llm.task.abort();
 }
 
+/// Truncates long issue bodies to the output cap.
+///
+/// # Panics
+///
+/// Panics when an assertion fails.
 #[tokio::test]
 async fn issue_truncates_long_bodies_to_the_output_cap() {
     let llm = mock_server(vec![
@@ -115,6 +125,11 @@ async fn issue_truncates_long_bodies_to_the_output_cap() {
     llm.task.abort();
 }
 
+/// Scopes searches to the configured repository.
+///
+/// # Panics
+///
+/// Panics when an assertion fails.
 #[tokio::test]
 async fn search_scopes_the_query_to_the_fixed_repo() {
     let response = json!({
@@ -181,9 +196,15 @@ async fn search_scopes_the_query_to_the_fixed_repo() {
         "{}",
         requests[1]
     );
+    drop(requests);
     llm.task.abort();
 }
 
+/// Rejects bad comment input and posts a valid body.
+///
+/// # Panics
+///
+/// Panics when an assertion fails.
 #[tokio::test]
 async fn comment_refuses_bad_input_and_posts_a_valid_body() {
     let llm = mock_server(vec![
@@ -232,9 +253,15 @@ async fn comment_refuses_bad_input_and_posts_a_valid_body() {
         "{}",
         requests[0]
     );
+    drop(requests);
     llm.task.abort();
 }
 
+/// Requests the last comment page for a long thread.
+///
+/// # Panics
+///
+/// Panics when an assertion fails.
 #[tokio::test]
 async fn issue_requests_the_last_comment_page_for_long_threads() {
     let llm = mock_server(vec![
@@ -268,9 +295,15 @@ async fn issue_requests_the_last_comment_page_for_long_threads() {
         "{}",
         requests[1]
     );
+    drop(requests);
     llm.task.abort();
 }
 
+/// Keeps the newest comments within the output cap.
+///
+/// # Panics
+///
+/// Panics when an assertion fails.
 #[tokio::test]
 async fn issue_keeps_the_newest_comments_within_the_output_cap() {
     let comments: Vec<Value> = (0_i32..20_i32)
@@ -305,6 +338,11 @@ async fn issue_keeps_the_newest_comments_within_the_output_cap() {
     llm.task.abort();
 }
 
+/// Refuses repository qualifiers inside a search query.
+///
+/// # Panics
+///
+/// Panics when an assertion fails.
 #[tokio::test]
 async fn search_refuses_repo_qualifiers_in_the_query() {
     let llm = mock_server(vec![]).await;
@@ -328,6 +366,11 @@ async fn search_refuses_repo_qualifiers_in_the_query() {
     llm.task.abort();
 }
 
+/// Matches comment pre-validation to the dispatcher contract.
+///
+/// # Panics
+///
+/// Panics when an assertion fails.
 #[test]
 fn comment_pre_validation_matches_the_dispatcher_contract() {
     assert!(
@@ -351,6 +394,11 @@ fn comment_pre_validation_matches_the_dispatcher_contract() {
     );
 }
 
+/// Keeps invalid arguments from reaching the network.
+///
+/// # Panics
+///
+/// Panics when an assertion fails.
 #[tokio::test]
 async fn invalid_arguments_never_reach_the_network() {
     let llm = mock_server(vec![]).await;
@@ -382,6 +430,11 @@ async fn invalid_arguments_never_reach_the_network() {
     llm.task.abort();
 }
 
+/// Matches tool visibility and research filtering to the contract.
+///
+/// # Panics
+///
+/// Panics when an assertion fails.
 #[test]
 fn github_visibility_and_research_filtering_match_the_contract() {
     let registry = ToolRegistry::builtin();
@@ -417,6 +470,11 @@ fn github_visibility_and_research_filtering_match_the_contract() {
     assert!(!names.contains(&"github_comment"), "{names:?}");
 }
 
+/// Keeps rejected comments from spending the per-reply budget.
+///
+/// # Panics
+///
+/// Panics when an assertion fails.
 #[tokio::test]
 async fn rejected_comment_does_not_spend_the_per_reply_budget() {
     let dir = tempfile::tempdir().unwrap();
@@ -468,6 +526,11 @@ async fn rejected_comment_does_not_spend_the_per_reply_budget() {
     }
 }
 
+/// Lists and filters recent commits.
+///
+/// # Panics
+///
+/// Panics when an assertion fails.
 #[tokio::test]
 async fn search_commits_lists_and_filters_recent_commits() {
     let response = json!([
@@ -538,5 +601,6 @@ async fn search_commits_lists_and_filters_recent_commits() {
         "{}",
         requests[1]
     );
+    drop(requests);
     llm.task.abort();
 }

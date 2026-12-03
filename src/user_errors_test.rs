@@ -1,5 +1,10 @@
 use crate::*;
 
+/// User-facing error text explains safe categories without leaking secrets.
+///
+/// # Panics
+///
+/// Panics when a diagnostic message lacks the expected category text.
 #[test]
 fn user_error_messages_explain_safe_categories() {
     let format = user_errors::diagnostic_message(

@@ -4,18 +4,22 @@ use crate::*;
 /// `{err}`; the tool answer has a fixed character budget shared with the header.
 pub(crate) const LINE_MAX_CHARS: usize = 500;
 
-/// Raw sanitizer input ceiling. A single fmt event may carry a whole stderr
-/// dump, and scanning it several times per call is avoidable work; the tail is
-/// dropped before any pattern runs, so a secret past this point never survives.
+/// Raw sanitizer input ceiling.
+///
+/// A single fmt event may carry a whole stderr dump; the tail is dropped before
+/// any pattern runs, so a secret past this point never survives.
 const RAW_LINE_MAX_CHARS: usize = 4096;
 
 /// Environment values masked in every returned line. Values shorter than
 /// [`MIN_SECRET_CHARS`] are skipped so a test fixture or a one-letter secret
 /// cannot redact ordinary words.
 const SECRET_ENV: [&str; 3] = ["BOT_TOKEN", "LLM_API_KEY", "SEARCH_API_KEY"];
+/// Shortest value treated as a secret.
 const MIN_SECRET_CHARS: usize = 6;
+/// Replacement text for redacted values.
 const MASK: &str = "[redacted]";
 
+/// Reads secret values from the environment.
 pub(crate) fn secret_values() -> Vec<String> {
     SECRET_ENV
         .iter()
@@ -37,6 +41,7 @@ pub(crate) fn sanitize_line(line: &str, secrets: &[String]) -> String {
     truncate_chars(&masked, LINE_MAX_CHARS)
 }
 
+/// Truncates text to `max` chars, appending an ellipsis when cut.
 pub(crate) fn truncate_chars(text: &str, max: usize) -> String {
     match text.char_indices().nth(max) {
         Some((end, _)) => {
@@ -48,6 +53,7 @@ pub(crate) fn truncate_chars(text: &str, max: usize) -> String {
     }
 }
 
+/// Returns at most `max` chars of text.
 fn head(text: &str, max: usize) -> &str {
     match text.char_indices().nth(max) {
         Some((end, _)) => text.split_at(end).0,
@@ -61,7 +67,7 @@ fn strip_url_queries(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
     while let Some((index, marker_len)) = find_url(rest) {
-        let (url_start, after_marker) = rest.split_at(index + marker_len);
+        let (url_start, after_marker) = rest.split_at(index.saturating_add(marker_len));
         out.push_str(url_start);
         let end = after_marker
             .find(char::is_whitespace)
@@ -81,14 +87,15 @@ fn strip_url_queries(text: &str) -> String {
     out
 }
 
+/// Finds the earliest HTTP URL, returning its offset and scheme length.
 fn find_url(text: &str) -> Option<(usize, usize)> {
-    let https = text.find("https://").map(|index| (index, "https://".len()));
-    let http = text.find("http://").map(|index| (index, "http://".len()));
-    match (https, http) {
-        (Some(https_at), Some(http_at)) => Some(if https_at.0 <= http_at.0 {
-            https_at
+    let secure_url = text.find("https://").map(|index| (index, "https://".len()));
+    let plain_url = text.find("http://").map(|index| (index, "http://".len()));
+    match (secure_url, plain_url) {
+        (Some(secure_found), Some(plain_found)) => Some(if secure_found.0 <= plain_found.0 {
+            secure_found
         } else {
-            http_at
+            plain_found
         }),
         (found, None) | (None, found) => found,
     }

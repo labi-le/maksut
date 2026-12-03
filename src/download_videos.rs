@@ -1,5 +1,19 @@
 use crate::*;
 
+/// Returns the deadline `duration` from now, logging when the clock cannot hold it.
+fn deadline_after(duration: Duration) -> time::Instant {
+    let now = time::Instant::now();
+    now.checked_add(duration).unwrap_or_else(|| {
+        tracing::error!(?duration, "download deadline overflows the instant range");
+        now
+    })
+}
+
+/// Downloads a video with format probing and fallback chains.
+///
+/// # Errors
+///
+/// Returns the failure of the last attempt when no chain produced a result.
 #[tracing::instrument(skip_all)]
 pub(crate) async fn download_videos(
     url: &Url,
@@ -15,28 +29,10 @@ pub(crate) async fn download_videos(
             files,
             elapsed_ms = elapsed_ms(started),
             "video download finished"
-        )
+        );
     };
-    let deadline = time::Instant::now() + duration;
-    let selected_format = if youtube_single_video(url) {
-        match probe_youtube_mp4(url, cfg, dir, deadline).await {
-            Ok(format) => format,
-            Err(detail) => {
-                tracing::warn!(
-                    host = url.host_str(),
-                    detail,
-                    "youtube probe rejected video"
-                );
-                return Err(DownloadFailure::new(
-                    "Видео слишком длинное или это стрим; такие ролики не скачиваются.".into(),
-                    "metadata",
-                    detail,
-                ));
-            }
-        }
-    } else {
-        None
-    };
+    let deadline = deadline_after(duration);
+    let selected_format = probe_format(url, cfg, dir, deadline).await?;
     let mut first = match attempt_result(
         download_selected(deadline, url, cfg, dir, selected_format.as_deref()).await,
     ) {
@@ -67,9 +63,6 @@ pub(crate) async fn download_videos(
         finish(retried.selection.files.len());
         return Ok(retried);
     }
-    // `--max-filesize` rejects a video+audio pair whose total exceeds the cap
-    // mid-download; yt-dlp then keeps only the audio component and reports
-    // success. A size-bounded chain picks a smaller video that fits instead.
     if first.selection.files.is_empty()
         && first.process_ok
         && !first.limited
@@ -78,51 +71,9 @@ pub(crate) async fn download_videos(
         && disk_usage_async(dir).await.is_ok_and(|usage| usage > 0)
         && retryable_output(dir, cfg.max_media_bytes).await
     {
-        match attempt_result(download_bounded(deadline, url, cfg, dir).await) {
-            Ok(mut result) => {
-                if let Some(diagnostic) = result.diagnostic {
-                    trace_event(&mut first.events, diagnostic);
-                }
-                // The first attempt's journal must ride on the bounded result so
-                // a cookie refresh preserves its retry steps.
-                result.events = first.events;
-                if is_auth_retry_candidate(&result, timed_out(&result)) {
-                    result =
-                        retry_after_cookie_refresh(url, cfg, dir, deadline, Rung::Bounded, result)
-                            .await;
-                }
-                // The size-bounded chain is a preference, not a dead end: if it
-                // produced nothing usable, the default chain still runs.
-                if !result.selection.files.is_empty()
-                    || result.limited
-                    || (timed_out(&result)
-                        && deadline.saturating_duration_since(time::Instant::now())
-                            < Duration::from_secs(15))
-                {
-                    finish(result.selection.files.len());
-                    return Ok(result);
-                }
-                // The bounded chain failed; hand its journal back so the default
-                // chain keeps every diagnostic.
-                first.events = result.events;
-                trace_event(
-                    &mut first.events,
-                    FailureDiagnostic::new("format", "Size fallback failed"),
-                );
-                let fallback = default_fallback(url, cfg, dir, deadline, first).await?;
-                finish(fallback.selection.files.len());
-                return Ok(fallback);
-            }
-            Err(_) => {
-                trace_event(
-                    &mut first.events,
-                    FailureDiagnostic::new("format", "Size fallback failed"),
-                );
-                let fallback = default_fallback(url, cfg, dir, deadline, first).await?;
-                finish(fallback.selection.files.len());
-                return Ok(fallback);
-            }
-        }
+        let result = bounded_attempt(url, cfg, dir, deadline, first).await?;
+        finish(result.selection.files.len());
+        return Ok(result);
     }
     let can_fallback_after_timeout = interrupted
         && deadline.saturating_duration_since(time::Instant::now()) >= Duration::from_secs(15);
@@ -142,8 +93,83 @@ pub(crate) async fn download_videos(
     Ok(fallback)
 }
 
+/// Probes the selected format for a single `YouTube` video.
+///
+/// # Errors
+///
+/// Returns a metadata failure when the video is too long or is a stream.
+async fn probe_format(
+    url: &Url,
+    cfg: &Settings,
+    dir: &Path,
+    deadline: time::Instant,
+) -> Result<Option<String>, DownloadFailure> {
+    if !youtube_single_video(url) {
+        return Ok(None);
+    }
+    match probe_youtube_mp4(url, cfg, dir, deadline).await {
+        Ok(format) => Ok(format),
+        Err(detail) => {
+            tracing::warn!(
+                host = url.host_str(),
+                detail,
+                "youtube probe rejected video"
+            );
+            Err(DownloadFailure::new(
+                "Видео слишком длинное или это стрим; такие ролики не скачиваются.".into(),
+                "metadata",
+                detail,
+            ))
+        }
+    }
+}
+
+/// Runs the size-bounded chain and falls back to the default chain.
+///
+/// # Errors
+///
+/// Returns the failure of the default chain when the bounded chain failed and
+/// the fallback could not produce a result.
+async fn bounded_attempt(
+    url: &Url,
+    cfg: &Settings,
+    dir: &Path,
+    deadline: time::Instant,
+    mut first: DownloadResult,
+) -> Result<DownloadResult, DownloadFailure> {
+    if let Ok(mut result) = attempt_result(download_bounded(deadline, url, cfg, dir).await) {
+        if let Some(diagnostic) = result.diagnostic {
+            trace_event(&mut first.events, diagnostic);
+        }
+        result.events = first.events;
+        if is_auth_retry_candidate(&result, timed_out(&result)) {
+            result =
+                retry_after_cookie_refresh(url, cfg, dir, deadline, Rung::Bounded, result).await;
+        }
+        if !result.selection.files.is_empty()
+            || result.limited
+            || (timed_out(&result)
+                && deadline.saturating_duration_since(time::Instant::now())
+                    < Duration::from_secs(15))
+        {
+            return Ok(result);
+        }
+        first.events = result.events;
+    }
+    trace_event(
+        &mut first.events,
+        FailureDiagnostic::new("format", "Size fallback failed"),
+    );
+    default_fallback(url, cfg, dir, deadline, first).await
+}
+
 /// The default chain is the last rung: it runs after a failed selected format
 /// and after a failed size-bounded chain, with the caller's whole budget.
+///
+/// # Errors
+///
+/// Returns the failure of the default chain, carrying the earlier attempt's
+/// journal.
 async fn default_fallback(
     url: &Url,
     cfg: &Settings,
@@ -179,6 +205,7 @@ async fn default_fallback(
     Ok(fallback)
 }
 
+/// Whether the attempt failed in a way a cookie refresh can fix.
 fn is_auth_retry_candidate(result: &DownloadResult, interrupted: bool) -> bool {
     !result.process_ok
         && !result.limited
@@ -190,11 +217,15 @@ fn is_auth_retry_candidate(result: &DownloadResult, interrupted: bool) -> bool {
 }
 
 #[derive(Clone, Copy)]
-enum Rung<'a> {
-    Selected(Option<&'a str>),
+/// The download chain a cookie retry must repeat.
+enum Rung<'source> {
+    /// Retry the selected yt-dlp format.
+    Selected(Option<&'source str>),
+    /// Retry the size-bounded chain.
     Bounded,
 }
 
+/// Retries a failed attempt after refreshing cookies.
 async fn retry_after_cookie_refresh(
     url: &Url,
     cfg: &Settings,

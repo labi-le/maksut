@@ -2,14 +2,21 @@ use crate::*;
 use std::io::{self, ErrorKind};
 use tokio::task::spawn_blocking;
 
+/// Media category derived from the file extension.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum MediaKind {
+    /// Still image.
     Photo,
+    /// Playable video.
     Video,
+    /// Playable audio.
     Audio,
+    /// Anything sent as a document, including formats Telegram will not preview.
     Document,
 }
 
+/// Classifies `path` by its extension alone; unknown extensions return `None`
+/// so the caller can count them as skipped instead of guessing a kind.
 pub(crate) fn media_kind(path: &Path) -> Option<MediaKind> {
     let ext = path.extension()?.to_str()?;
     let kind = if ["jpg", "jpeg", "png"]
@@ -43,20 +50,34 @@ pub(crate) fn media_kind(path: &Path) -> Option<MediaKind> {
     kind
 }
 
+/// One finished file selected for upload.
 pub(crate) struct MediaFile {
-    pub(crate) path: PathBuf,
-    pub(crate) kind: MediaKind,
+    /// Absolute path inside the download work directory.
+    pub path: PathBuf,
+    /// Kind used to choose the Telegram media type.
+    pub kind: MediaKind,
 }
 
+/// Result of one selection pass over a download manifest.
 pub(crate) struct Selection {
-    pub(crate) files: Vec<MediaFile>,
-    pub(crate) skipped: usize,
-    pub(crate) size_skipped: usize,
+    /// Files that passed every filter, in manifest order.
+    pub files: Vec<MediaFile>,
+    /// Files rejected for any reason, summed across the counters below.
+    pub skipped: usize,
+    /// Files rejected because they exceed `max_bytes`.
+    pub size_skipped: usize,
     /// Files dropped only because a configured count cap (`media.max_files` or
     /// the photo caps) was already full.
-    pub(crate) limit_skipped: usize,
+    pub limit_skipped: usize,
 }
 
+/// Reads the `yt-dlp` manifest and keeps only finished regular files that still
+/// live directly inside `dir`; a missing manifest means nothing was downloaded.
+///
+/// # Errors
+///
+/// Propagates I/O errors from opening the manifest, reading its lines, and
+/// canonicalising the directory or candidate paths.
 pub(crate) fn select_media(dir: &Path, manifest: &Path, max_bytes: u64) -> io::Result<Selection> {
     let mut selected = Selection {
         files: Vec::new(),
@@ -89,7 +110,7 @@ pub(crate) fn select_media(dir: &Path, manifest: &Path, max_bytes: u64) -> io::R
             Err(error) if error.kind() == ErrorKind::NotFound => continue,
             Err(error) => return Err(error),
         };
-        if metadata.file_type().is_symlink() || !metadata.file_type().is_file() {
+        if metadata.is_symlink() || !metadata.is_file() {
             continue;
         }
         if canonical_dir.is_none() {
@@ -99,21 +120,21 @@ pub(crate) fn select_media(dir: &Path, manifest: &Path, max_bytes: u64) -> io::R
             continue;
         }
         let Some(file_kind) = kind else {
-            selected.skipped += 1;
+            selected.skipped = selected.skipped.saturating_add(1);
             continue;
         };
         if metadata.len() == 0 {
-            selected.skipped += 1;
+            selected.skipped = selected.skipped.saturating_add(1);
             continue;
         }
         if metadata.len() > max_bytes {
-            selected.skipped += 1;
-            selected.size_skipped += 1;
+            selected.skipped = selected.skipped.saturating_add(1);
+            selected.size_skipped = selected.size_skipped.saturating_add(1);
             continue;
         }
         if selected.files.len() == config().media.max_files {
-            selected.skipped += 1;
-            selected.limit_skipped += 1;
+            selected.skipped = selected.skipped.saturating_add(1);
+            selected.limit_skipped = selected.limit_skipped.saturating_add(1);
             continue;
         }
         selected.files.push(MediaFile {
@@ -124,26 +145,47 @@ pub(crate) fn select_media(dir: &Path, manifest: &Path, max_bytes: u64) -> io::R
     Ok(selected)
 }
 
+/// Sums the sizes of regular files directly inside `dir`, ignoring symlinks so
+/// repeated scans cannot double-count.
+///
+/// # Errors
+///
+/// Propagates I/O errors from reading the directory and statting its entries.
 pub(crate) fn disk_usage(dir: &Path) -> io::Result<u64> {
     let mut size = 0_u64;
     for entry in fs::read_dir(dir)? {
         let dir_entry = entry?;
         let metadata = fs::symlink_metadata(dir_entry.path())?;
-        if metadata.file_type().is_file() {
+        if metadata.is_file() {
             size = size.saturating_add(metadata.len());
         }
     }
     Ok(size)
 }
 
-async fn spawn_blocking_scan<T: Send + 'static>(
+/// Runs one directory scan on the blocking pool and maps a task panic to an
+/// I/O error instead of unwinding the caller.
+///
+/// # Errors
+///
+/// Returns the scan's own I/O error, or a generic error when the blocking task
+/// panics or is cancelled.
+async fn spawn_blocking_scan<T>(
     task: impl FnOnce() -> io::Result<T> + Send + 'static,
-) -> io::Result<T> {
+) -> io::Result<T>
+where
+    T: Send + 'static,
+{
     spawn_blocking(task)
         .await
         .unwrap_or_else(|_| Err(io::Error::other("media scan task failed")))
 }
 
+/// Blocking-pool wrapper around [`select_media`].
+///
+/// # Errors
+///
+/// Returns the same I/O errors as [`select_media`].
 pub(crate) async fn select_media_async(
     dir: &Path,
     manifest: &Path,
@@ -154,6 +196,11 @@ pub(crate) async fn select_media_async(
     spawn_blocking_scan(move || select_media(&dir_path, &manifest_path, max_bytes)).await
 }
 
+/// Blocking-pool wrapper around [`disk_usage`].
+///
+/// # Errors
+///
+/// Returns the same I/O errors as [`disk_usage`].
 pub(crate) async fn disk_usage_async(dir: &Path) -> io::Result<u64> {
     let dir_path = dir.to_path_buf();
     spawn_blocking_scan(move || disk_usage(&dir_path)).await

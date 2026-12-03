@@ -1,3 +1,4 @@
+use crate::attachment_image::AttachmentFetcher;
 use crate::bounded_fetch::{FetchCategory, FetchError, Fetched};
 use crate::read_url_attachment::queue;
 use crate::research_attachments::ResearchAttachment;
@@ -37,12 +38,12 @@ impl Drop for FileGuard {
     }
 }
 
-async fn context<'a>(
-    chat: &'a ChatConfig,
-    pool: &'a SqlitePool,
-    stickers: &'a StickerReplies,
-    catalog: &'a StickerCatalog,
-) -> ToolContext<'a> {
+fn context<'test>(
+    chat: &'test ChatConfig,
+    pool: &'test SqlitePool,
+    stickers: &'test StickerReplies,
+    catalog: &'test StickerCatalog,
+) -> ToolContext<'test> {
     ToolContext {
         chat,
         pool,
@@ -61,6 +62,9 @@ async fn context<'a>(
     }
 }
 
+/// # Panics
+///
+/// Panics when the lazy promise differs from the expectation.
 #[tokio::test]
 async fn non_photo_keeps_the_lazy_promise() {
     let (_dir, pool) = test_pool().await;
@@ -74,10 +78,11 @@ async fn non_photo_keeps_the_lazy_promise() {
         None,
     );
     let fetcher = Arc::new(MockAttachmentFetcher::new());
-    chat.attachment_fetcher = fetcher.clone();
+    let shared_fetcher: Arc<dyn AttachmentFetcher> = Arc::<MockAttachmentFetcher>::clone(&fetcher);
+    chat.attachment_fetcher = shared_fetcher;
     let stickers = StickerReplies::for_tests();
     let catalog = StickerCatalog::for_tests(&[]);
-    let ctx = context(&chat, &pool, &stickers, &catalog).await;
+    let ctx = context(&chat, &pool, &stickers, &catalog);
     let mut state = ToolState::new(false, false);
 
     let output = queue(
@@ -98,6 +103,9 @@ async fn non_photo_keeps_the_lazy_promise() {
     assert_eq!(fetcher.calls(), 0);
 }
 
+/// # Panics
+///
+/// Panics when a duplicate URL is downloaded twice.
 #[tokio::test]
 async fn duplicate_url_is_not_downloaded_twice() {
     let (_dir, pool) = test_pool().await;
@@ -112,10 +120,11 @@ async fn duplicate_url_is_not_downloaded_twice() {
     );
     let fetcher = Arc::new(MockAttachmentFetcher::new());
     fetcher.push(Ok(image("/cat.png")));
-    chat.attachment_fetcher = fetcher.clone();
+    let shared_fetcher: Arc<dyn AttachmentFetcher> = Arc::<MockAttachmentFetcher>::clone(&fetcher);
+    chat.attachment_fetcher = shared_fetcher;
     let stickers = StickerReplies::for_tests();
     let catalog = StickerCatalog::for_tests(&[]);
-    let ctx = context(&chat, &pool, &stickers, &catalog).await;
+    let ctx = context(&chat, &pool, &stickers, &catalog);
     let mut state = ToolState::new(false, false);
     let first = attachment("https://files.example.com/cat.png", "cat.png");
 
@@ -134,6 +143,9 @@ async fn duplicate_url_is_not_downloaded_twice() {
     assert_eq!(state.research.attachments.len(), 1);
 }
 
+/// # Panics
+///
+/// Panics when the rejected prepared file is not removed.
 #[tokio::test]
 async fn a_full_attachment_budget_removes_the_prepared_file() {
     let (_dir, pool) = test_pool().await;
@@ -153,10 +165,11 @@ async fn a_full_attachment_budget_removes_the_prepared_file() {
         host: Some("files.example.com".to_owned()),
         path: Some("/cat.jpg".to_owned()),
     }));
-    chat.attachment_fetcher = fetcher.clone();
+    let shared_fetcher: Arc<dyn AttachmentFetcher> = Arc::<MockAttachmentFetcher>::clone(&fetcher);
+    chat.attachment_fetcher = shared_fetcher;
     let stickers = StickerReplies::for_tests();
     let catalog = StickerCatalog::for_tests(&[]);
-    let ctx = context(&chat, &pool, &stickers, &catalog).await;
+    let ctx = context(&chat, &pool, &stickers, &catalog);
     let mut state = ToolState::new(false, false);
 
     let output = queue(
@@ -168,7 +181,7 @@ async fn a_full_attachment_budget_removes_the_prepared_file() {
     .await;
 
     assert_eq!(output, "лимит вложений на ответ");
-    assert!(state.research.attachments.is_empty());
+    assert_eq!(state.research.attachments, Vec::<ResearchAttachment>::new());
     let dir = PathBuf::from(&config().paths.download_dir);
     if let Ok(entries) = fs::read_dir(dir) {
         for entry in entries.flatten() {
@@ -183,6 +196,9 @@ async fn a_full_attachment_budget_removes_the_prepared_file() {
     }
 }
 
+/// # Panics
+///
+/// Panics when the 429 answer is queued or reported differently.
 #[tokio::test]
 async fn a_429_is_reported_without_queueing() {
     let (_dir, pool) = test_pool().await;
@@ -203,10 +219,11 @@ async fn a_429_is_reported_without_queueing() {
         path: Some("/cat.png".to_owned()),
         message: "хост ответил HTTP 429".to_owned(),
     }));
-    chat.attachment_fetcher = fetcher.clone();
+    let shared_fetcher: Arc<dyn AttachmentFetcher> = Arc::<MockAttachmentFetcher>::clone(&fetcher);
+    chat.attachment_fetcher = shared_fetcher;
     let stickers = StickerReplies::for_tests();
     let catalog = StickerCatalog::for_tests(&[]);
-    let ctx = context(&chat, &pool, &stickers, &catalog).await;
+    let ctx = context(&chat, &pool, &stickers, &catalog);
     let mut state = ToolState::new(false, false);
 
     let output = queue(
@@ -221,10 +238,13 @@ async fn a_429_is_reported_without_queueing() {
         output.contains("не отправлено: сайт ограничил запросы"),
         "{output}"
     );
-    assert!(state.research.attachments.is_empty());
+    assert_eq!(state.research.attachments, Vec::<ResearchAttachment>::new());
     assert_eq!(fetcher.calls(), 1);
 }
 
+/// # Panics
+///
+/// Panics when the photo kind is misclassified.
 #[test]
 fn photo_attachment_is_recognised_by_kind() {
     assert_eq!(
@@ -233,6 +253,9 @@ fn photo_attachment_is_recognised_by_kind() {
     );
 }
 
+/// # Panics
+///
+/// Panics when the page preview is labelled or described differently.
 #[tokio::test]
 async fn a_page_preview_is_labelled_and_described() {
     let server = test_support::mock_server(vec![
@@ -266,10 +289,11 @@ async fn a_page_preview_is_labelled_and_described() {
         host: Some("github.com".to_owned()),
         path: Some("/preview.png".to_owned()),
     }));
-    chat.attachment_fetcher = fetcher.clone();
+    let shared_fetcher: Arc<dyn AttachmentFetcher> = Arc::<MockAttachmentFetcher>::clone(&fetcher);
+    chat.attachment_fetcher = shared_fetcher;
     let stickers = StickerReplies::for_tests();
     let catalog = StickerCatalog::for_tests(&[]);
-    let ctx = context(&chat, &pool, &stickers, &catalog).await;
+    let ctx = context(&chat, &pool, &stickers, &catalog);
     let mut state = ToolState::new(false, false);
 
     let output = queue(
@@ -316,6 +340,9 @@ async fn a_page_preview_is_labelled_and_described() {
     server.task.abort();
 }
 
+/// # Panics
+///
+/// Panics when an exhausted budget still touches the network.
 #[tokio::test]
 async fn an_exhausted_turn_budget_does_not_touch_the_network() {
     let (_dir, pool) = test_pool().await;
@@ -330,10 +357,11 @@ async fn an_exhausted_turn_budget_does_not_touch_the_network() {
     );
     let fetcher = Arc::new(MockAttachmentFetcher::new());
     fetcher.push(Ok(image("/cat.png")));
-    chat.attachment_fetcher = fetcher.clone();
+    let shared_fetcher: Arc<dyn AttachmentFetcher> = Arc::<MockAttachmentFetcher>::clone(&fetcher);
+    chat.attachment_fetcher = shared_fetcher;
     let stickers = StickerReplies::for_tests();
     let catalog = StickerCatalog::for_tests(&[]);
-    let ctx = context(&chat, &pool, &stickers, &catalog).await;
+    let ctx = context(&chat, &pool, &stickers, &catalog);
     let mut state = ToolState::new(false, false);
     state.attachment_budget = Some(Duration::ZERO);
 
@@ -347,9 +375,12 @@ async fn an_exhausted_turn_budget_does_not_touch_the_network() {
 
     assert!(output.contains("лимит времени на вложения"), "{output}");
     assert_eq!(fetcher.calls(), 0);
-    assert!(state.research.attachments.is_empty());
+    assert_eq!(state.research.attachments, Vec::<ResearchAttachment>::new());
 }
 
+/// # Panics
+///
+/// Panics when cleanup leaves the prepared file behind.
 #[tokio::test]
 async fn cleanup_prepared_removes_a_file_left_by_a_failed_turn() {
     let dir = tempfile::tempdir().unwrap();
@@ -373,5 +404,5 @@ async fn cleanup_prepared_removes_a_file_left_by_a_failed_turn() {
     state.cleanup_prepared().await;
 
     assert!(!path.exists(), "the prepared file must be removed");
-    assert!(state.research.attachments.is_empty());
+    assert_eq!(state.research.attachments, Vec::<ResearchAttachment>::new());
 }

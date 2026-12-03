@@ -4,6 +4,7 @@ use crate::qdrant::{QdrantClient, point_id};
 use crate::test_support::*;
 use crate::*;
 use serde_json::json;
+use sqlx::sqlite::SqliteQueryResult;
 
 const DIM: usize = 384;
 
@@ -49,6 +50,11 @@ fn ready_responses() -> Vec<String> {
     vec!["{}".to_owned(); 8]
 }
 
+/// Records one user message into the test database.
+///
+/// # Panics
+///
+/// Panics when the insert fails.
 async fn recorded(pool: &SqlitePool, chat: i64, author: i64, name: &str, text: &str) {
     record_message(
         pool,
@@ -58,6 +64,9 @@ async fn recorded(pool: &SqlitePool, chat: i64, author: i64, name: &str, text: &
     .unwrap();
 }
 
+/// # Panics
+///
+/// Panics when a generated id disagrees with the expected value.
 #[test]
 fn point_ids_are_stable_and_bounded() {
     let first = point_id("chat:intfloat/multilingual-e5-small:1:2");
@@ -68,6 +77,9 @@ fn point_ids_are_stable_and_bounded() {
     assert!(first < 1_u64 << 63_i32);
 }
 
+/// # Panics
+///
+/// Panics when the mock servers return unexpected data or an assertion fails.
 #[tokio::test]
 async fn chat_sync_embeds_messages_directly_to_qdrant_and_advances_cursor() {
     let (_dir, pool) = test_pool().await;
@@ -99,8 +111,9 @@ async fn chat_sync_embeds_messages_directly_to_qdrant_and_advances_cursor() {
         let requests = qdrant.requests.lock().unwrap();
         assert_eq!(requests.len(), 9);
         let create = body_of(&requests[0]);
-        assert_eq!(create["vectors"]["size"], json!(DIM));
         let upsert = body_of(&requests[8]);
+        drop(requests);
+        assert_eq!(create["vectors"]["size"], json!(DIM));
         let points = upsert["points"].as_array().unwrap();
         assert_eq!(points.len(), 2);
         assert_eq!(points[0]["payload"]["kind"], "chat");
@@ -122,6 +135,7 @@ async fn chat_sync_embeds_messages_directly_to_qdrant_and_advances_cursor() {
         let requests = qdrant.requests.lock().unwrap();
         assert_eq!(requests.len(), 11);
         let upsert = body_of(&requests[10]);
+        drop(requests);
         let points = upsert["points"].as_array().unwrap();
         assert_eq!(points.len(), 1);
         assert_eq!(points[0]["payload"]["message_id"], 3_i32);
@@ -130,6 +144,9 @@ async fn chat_sync_embeds_messages_directly_to_qdrant_and_advances_cursor() {
     qdrant.task.abort();
 }
 
+/// # Panics
+///
+/// Panics when the mock servers return unexpected data or an assertion fails.
 #[tokio::test]
 async fn chat_search_answers_from_qdrant_when_indexed() {
     let (_dir, pool) = test_pool().await;
@@ -174,6 +191,7 @@ async fn chat_search_answers_from_qdrant_when_indexed() {
 
     let requests = qdrant.requests.lock().unwrap();
     let query = body_of(&requests[8]);
+    drop(requests);
     let must = query["filter"]["must"].as_array().unwrap();
     assert!(must.iter().any(
         |clause| clause["key"] == "kind" && clause["match"]["any"] == json!(["chat", "media"])
@@ -187,6 +205,9 @@ async fn chat_search_answers_from_qdrant_when_indexed() {
     qdrant.task.abort();
 }
 
+/// # Panics
+///
+/// Panics when the mock servers return unexpected data or an assertion fails.
 #[tokio::test]
 async fn chat_search_degrades_explicitly_when_qdrant_is_down() {
     let (_dir, pool) = test_pool().await;
@@ -210,6 +231,9 @@ async fn chat_search_degrades_explicitly_when_qdrant_is_down() {
     embed.task.abort();
 }
 
+/// # Panics
+///
+/// Panics when the mock servers return unexpected data or an assertion fails.
 #[tokio::test]
 async fn self_fact_upsert_and_delete_hit_the_same_point() {
     let embed = mock_server(vec![embeddings_body(&[axis(0)])]).await;
@@ -242,11 +266,15 @@ async fn self_fact_upsert_and_delete_hit_the_same_point() {
         config().memory.embedding_model.trim()
     );
     let delete = body_of(&requests[9]);
+    drop(requests);
     assert_eq!(delete["points"][0], json!(point_id("self:память")));
     embed.task.abort();
     qdrant.task.abort();
 }
 
+/// # Panics
+///
+/// Panics when the mock servers return unexpected data or an assertion fails.
 #[tokio::test]
 async fn self_sync_embeds_only_missing_facts_and_drops_stale_points() {
     let (_dir, pool) = test_pool().await;
@@ -308,18 +336,23 @@ async fn self_sync_embeds_only_missing_facts_and_drops_stale_points() {
         .as_str()
         .unwrap()
         .to_owned();
+    drop(embed_requests);
     assert!(input.contains("поиск"), "{input}");
 
     let requests = qdrant.requests.lock().unwrap();
     assert_eq!(requests.len(), 11);
     let upsert = body_of(&requests[9]);
-    assert_eq!(upsert["points"][0]["payload"]["topic"], "поиск");
     let delete = body_of(&requests[10]);
+    drop(requests);
+    assert_eq!(upsert["points"][0]["payload"]["topic"], "поиск");
     assert_eq!(delete["points"][0], json!(stale_id));
     embed.task.abort();
     qdrant.task.abort();
 }
 
+/// # Panics
+///
+/// Panics when the mock servers return unexpected data or an assertion fails.
 #[tokio::test]
 async fn self_memory_keeps_owner_directives_while_ranking_facts() {
     let (_dir, pool) = test_pool().await;
@@ -393,6 +426,9 @@ async fn self_memory_keeps_owner_directives_while_ranking_facts() {
     qdrant.task.abort();
 }
 
+/// # Panics
+///
+/// Panics when the database fixture fails or an assertion fails.
 #[tokio::test]
 async fn self_memory_eviction_keeps_memory_max_rows() {
     let (_dir, pool) = test_pool().await;
@@ -417,6 +453,9 @@ async fn self_memory_eviction_keeps_memory_max_rows() {
     assert_eq!(rows, config().code.memory_max_rows);
 }
 
+/// # Panics
+///
+/// Panics when the mock servers return unexpected data or an assertion fails.
 #[tokio::test]
 async fn self_sync_refreshes_changed_fact_payload() {
     let (_dir, pool) = test_pool().await;
@@ -465,11 +504,15 @@ async fn self_sync_refreshes_changed_fact_payload() {
     let requests = qdrant.requests.lock().unwrap();
     assert_eq!(requests.len(), 10);
     let upsert = body_of(&requests[9]);
+    drop(requests);
     assert_eq!(upsert["points"][0]["payload"]["fact"], "хранит summary");
     embed.task.abort();
     qdrant.task.abort();
 }
 
+/// # Panics
+///
+/// Panics when the mock servers return unexpected data or an assertion fails.
 #[tokio::test]
 async fn chat_search_rejects_stale_author_payload() {
     let (_dir, pool) = test_pool().await;
@@ -539,6 +582,9 @@ async fn chat_search_rejects_stale_author_payload() {
     qdrant.task.abort();
 }
 
+/// # Panics
+///
+/// Panics when the mock servers return unexpected data or an assertion fails.
 #[tokio::test]
 async fn chat_search_empty_result_is_not_degraded() {
     let (_dir, pool) = test_pool().await;
@@ -564,6 +610,9 @@ async fn chat_search_empty_result_is_not_degraded() {
     qdrant.task.abort();
 }
 
+/// # Panics
+///
+/// Panics when the mock servers return unexpected data or an assertion fails.
 #[tokio::test]
 async fn ensure_recreates_collection_when_existing_dimension_differs() {
     let (_dir, pool) = test_pool().await;
@@ -586,7 +635,7 @@ async fn ensure_recreates_collection_when_existing_dimension_differs() {
     )
     .await;
     let client = client(&qdrant);
-    sqlx::query("INSERT INTO memory_meta (key, value) VALUES (?, '99')")
+    let _: SqliteQueryResult = sqlx::query("INSERT INTO memory_meta (key, value) VALUES (?, '99')")
         .bind(format!(
             "qdrant_chat_cursor:{}|{}",
             client.identity(),
@@ -602,6 +651,9 @@ async fn ensure_recreates_collection_when_existing_dimension_differs() {
     qdrant.task.abort();
 }
 
+/// # Panics
+///
+/// Panics when the mock servers return unexpected data or an assertion fails.
 #[tokio::test]
 async fn sync_resets_cursor_when_qdrant_collection_is_empty() {
     let (_dir, pool) = test_pool().await;
@@ -620,7 +672,7 @@ async fn sync_resets_cursor_when_qdrant_collection_is_empty() {
     )
     .await;
     let client = client(&qdrant);
-    sqlx::query("INSERT INTO memory_meta (key, value) VALUES (?, '50')")
+    let _: SqliteQueryResult = sqlx::query("INSERT INTO memory_meta (key, value) VALUES (?, '50')")
         .bind(format!(
             "qdrant_chat_cursor:{}|{}",
             client.identity(),
@@ -636,6 +688,9 @@ async fn sync_resets_cursor_when_qdrant_collection_is_empty() {
     qdrant.task.abort();
 }
 
+/// # Panics
+///
+/// Panics when the mock servers return unexpected data or an assertion fails.
 #[tokio::test]
 async fn chat_search_qdrant_expands_user_hit_with_adjacent_assistant_reply() {
     let (_dir, pool) = test_pool().await;
@@ -709,11 +764,14 @@ async fn chat_search_qdrant_expands_user_hit_with_adjacent_assistant_reply() {
     qdrant.task.abort();
 }
 
-#[tokio::test]
-async fn media_points_sync_to_qdrant_and_surface_in_chat_search() {
-    let (_dir, pool) = test_pool().await;
+/// Seeds one described photo binding and returns its message id and key.
+///
+/// # Panics
+///
+/// Panics when the database fixtures fail.
+async fn seed_described_media(pool: &SqlitePool) -> (i64, String) {
     record_message(
-        &pool,
+        pool,
         RecordMessage::new(ChatId(1), 10, "аня", "user", "[вложение]")
             .with_message_id(Some(501_i32))
             .with_flags(FLAG_JUNK),
@@ -721,12 +779,12 @@ async fn media_points_sync_to_qdrant_and_surface_in_chat_search() {
     .await
     .unwrap();
     let internal_id: i64 = sqlx::query_scalar("SELECT id FROM chat_messages LIMIT 1")
-        .fetch_one(&pool)
+        .fetch_one(pool)
         .await
         .unwrap();
     let key = "ab".repeat(32);
     media_store::insert_blob(
-        &pool,
+        pool,
         &media_store::BlobRecord {
             sha256: &key,
             kind: "photo",
@@ -737,7 +795,7 @@ async fn media_points_sync_to_qdrant_and_surface_in_chat_search() {
     .await
     .unwrap();
     media_store::set_blob_description(
-        &pool,
+        pool,
         &key,
         "мем с котом в шапке и надписью про прод",
         1_700_000_001,
@@ -745,7 +803,7 @@ async fn media_points_sync_to_qdrant_and_surface_in_chat_search() {
     .await
     .unwrap();
     media_store::insert_binding(
-        &pool,
+        pool,
         &media_store::MediaBinding {
             chat_id: 1,
             message_id: 501,
@@ -758,6 +816,16 @@ async fn media_points_sync_to_qdrant_and_surface_in_chat_search() {
     )
     .await
     .unwrap();
+    (internal_id, key)
+}
+
+/// # Panics
+///
+/// Panics when the mock servers return unexpected data or an assertion fails.
+#[tokio::test]
+async fn media_points_sync_to_qdrant_and_surface_in_chat_search() {
+    let (_dir, pool) = test_pool().await;
+    let (internal_id, key) = seed_described_media(&pool).await;
 
     let embed = mock_server(vec![
         embeddings_body(&[axis(0)]),

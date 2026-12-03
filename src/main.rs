@@ -1,4 +1,5 @@
 //! Telegram bot for media download, LLM chat, and the self-improvement pipeline.
+#![recursion_limit = "256"]
 #![cfg_attr(
     test,
     allow(
@@ -14,185 +15,437 @@
     )
 )]
 
+/// Re-exports shared types used across the crate.
 mod prelude;
 pub(crate) use prelude::*;
 
+/// Process-wide configuration loading and access.
 mod config;
+/// Typed sections of the configuration file.
 mod config_sections;
+/// Configuration validation entry points.
 mod config_validate;
+/// Validation for auxiliary configuration sections.
 mod config_validate_extras;
+/// Validation for media and download settings.
 mod config_validate_media;
+/// Structured tracing fields and text sanitization.
 mod log_fields;
+/// Secret redaction for logged values.
 mod log_redact;
+/// Tracing subscriber setup and log rotation.
 mod logging;
+/// Retry policy, backoff categories, and attempt helpers.
 mod retry;
+/// Retry of Telegram file operations.
 mod telegram_file_retry;
-pub(crate) use config::*;
-pub(crate) use config_sections::*;
-pub(crate) use log_fields::*;
+#[cfg(test)]
+pub(crate) use config::config;
+pub(crate) use config::{Config, config_path, explicit_config_path, install, parse_http_endpoint};
+pub(crate) use config_sections::{
+    ChatSettings, CleanupSettings, CodeSettings, CookieSettings, GarageSettings, GithubSettings,
+    ImageFetchSettings, ImproveSettings, LlmSettings, LogSettings, MediaCacheSettings,
+    MediaSettings, MemorySettings, PathSettings, ReadUrlSettings, ReasoningSettings,
+    ResearchSettings, RetrySettings, RouterMode, RouterSettings, SearchSettings, TelegramSettings,
+    UsageSettings, VoiceSettings, WebSettings,
+};
+pub(crate) use log_fields::{
+    chat_context, chat_reply_delivered, code_inspect_finished, content_kind, delivery_batch,
+    download_failed, elapsed_ms, llm_request_built, llm_response, llm_round, media_finished,
+    media_not_selected, queue_write_failed, read_url_extracted, read_url_response_type,
+    sanitize_json_text, sanitize_text, search_failed, search_finished, search_request,
+    search_response, telegraph_fallback, telegraph_finished, telegraph_start, tool_call_args,
+    tool_finished, tool_outcome,
+};
 pub(crate) use maksut_macros::retryable;
-pub(crate) use retry::*;
+use reqwest::Error;
+#[cfg(test)]
+pub(crate) use retry::Plan;
+pub(crate) use retry::{AttemptCtx, AttemptFailure, Category, RetryDecision, RetryPolicy};
+use std::io::stderr;
 use std::process::exit;
+use tokio::task::JoinHandle;
 
+/// Persistent cache of downloaded media.
 mod media_cache;
+/// User-facing diagnostics for HTTP and Telegram failures.
 mod user_errors;
 
 pub(crate) use media_cache::{
     CachedMedia, cache_key, init_cache, invalidate_cache, lookup_cache, store_cache,
 };
 
+/// Message addressing and mention parsing.
 mod addressing;
+/// Compile-time embedded prompt catalog.
 mod prompts;
-pub(crate) use prompts::*;
+#[cfg(test)]
+pub(crate) use prompts::{COMMUNICATION_GUIDE, FEATURE_TITLE_PROMPT, SYSTEM_PROMPT, trim_prompt};
+pub(crate) use prompts::{
+    EXPLICIT_STICKER_PROMPT, FOLLOWUP_PROMPT, INSPECT_REMINDER_PROMPT, JEV_INSTRUCTIONS_PROMPT,
+    JEV_REPLY_PROMPT, JEV_SILENT_PROMPT, JEV_STICKER_PROMPT, JEV_WAIT_PROMPT,
+    MEDIA_DESCRIBE_PROMPT, MEDIA_DIRECT_PROMPT, MEDIA_FOLLOWUP_PROMPT, MEMORY_FOOTER_PROMPT,
+    OWNER_CODE_PROMPT, OWNER_FEATURE_PROMPT, RESEARCH_MODE_PROMPT, SPEAKER_DIRECTIVE_HEADER,
+    STICKER_MODE_PROMPT,
+};
+/// LLM chat turn orchestration.
 mod chat;
-pub(crate) use chat::*;
+#[cfg(test)]
+pub(crate) use chat::chat_reply_with_proposal;
+pub(crate) use chat::reply_with_chat;
+/// Chat turn and reply types.
 mod chat_turn;
-pub(crate) use chat_turn::*;
+pub(crate) use chat_turn::{ChatReply, ChatTurn};
+/// Delivery of chat replies.
 mod chat_delivery;
-pub(crate) use chat_delivery::*;
+pub(crate) use chat_delivery::{deliver_chat_reply, send_turn_error_reply, sticker_once};
+/// OpenAI-compatible completion client.
 mod completion;
-pub(crate) use completion::*;
+pub(crate) use completion::{CompleteError, Completion, CompletionRequest, TitleResult};
+/// Reasoning-effort classification.
 mod reasoning;
-pub(crate) use reasoning::*;
+pub(crate) use reasoning::{Effort, ReasoningJudge, ReasoningMode, judge_state};
+#[cfg(test)]
+pub(crate) use reasoning::{ReasoningPolicy, classify};
+/// Chat client configuration and proposal state.
 mod chat_client;
-pub(crate) use chat_client::*;
+pub(crate) use chat_client::{ChatConfig, FeatureProposal};
+/// Chat attachment resolution and downloads.
 mod chat_media;
-pub(crate) use chat_media::*;
+#[cfg(test)]
+pub(crate) use chat_media::ChatImage;
+pub(crate) use chat_media::{
+    ResolvedChatInput, base64_encode, download_pending_image, download_raw_file, message_image,
+    resolve_chat_input,
+};
+/// Document attachments in chat.
 mod chat_doc;
+/// Conversation profile tracking.
 mod chat_profile;
+/// Status answers for chat requests.
 mod chat_status;
-pub(crate) use chat_status::*;
+pub(crate) use chat_status::{resolve_status_reply, status_answer};
+/// Reply styling and addressing rules.
 mod chat_style;
-pub(crate) use chat_style::*;
+#[cfg(test)]
+pub(crate) use chat_style::{chat_prompt, format_reply_context, style_reply};
+pub(crate) use chat_style::{
+    display_author_name, explicit_feature_request, explicit_sticker_request, is_pass_reply,
+    is_repeated_user_spam, is_sticker_placeholder, is_stop_followup, is_stop_turn,
+    non_owner_system_notice, reply_is_empty, sticker_request_query, style_chat_reply,
+    style_research_reply,
+};
+/// Telegram HTML rendering and text splitting.
 mod chat_text;
-pub(crate) use chat_text::*;
+pub(crate) use chat_text::{
+    escape_html, format_moscow_time, render_telegram_html, split_message, truncate_text,
+};
+/// Tool-call execution for chat turns.
 mod chat_tools;
-pub(crate) use chat_tools::*;
+pub(crate) use chat_tools::{ToolContext, ToolState, ack_lookup, run_tool_call};
+/// Per-chat router settings.
 mod chat_settings;
-pub(crate) use chat_settings::*;
+pub(crate) use chat_settings::{
+    ChatRouterSettings, RouterSettingsUpdate, SettingsError, list, reset, router_settings,
+    run_tool, set,
+};
+/// Sanitization of chat input and output.
 mod chat_sanitize;
+/// URL handling in chat messages.
 mod chat_urls;
+/// Jev router prompt handling.
 mod jev;
+/// Reaction lookups.
 mod reaction;
+/// Rich message rendering.
 mod rich_message;
+/// Chat routing decisions.
 mod router;
+/// Voice message transcription.
 mod voice;
-pub(crate) use router::*;
+pub(crate) use router::{Decision, Router, clamp_state, jev_available};
+/// Typing indicator keepalive.
 mod typing;
-pub(crate) use typing::*;
+pub(crate) use typing::spawn_typing_keepalive;
+/// Conversation compaction.
 mod snapcompact;
+/// Telegraph page publishing.
 mod telegraph;
-pub(crate) use reaction::*;
+pub(crate) use reaction::mark_lookup;
+/// Research collection and normalization.
 mod research;
-pub(crate) use research::*;
+pub(crate) use research::{ResearchSource, ResearchState};
+#[cfg(test)]
+pub(crate) use research::{collect_research, normalize_url, sanitize_research_text};
+/// Attachment handling for research.
 mod research_attachments;
+/// Research dossier rendering.
 mod research_dossier;
+/// Registry of running research jobs.
 mod research_registry;
-pub(crate) use research_registry::*;
+pub(crate) use research_registry::ResearchRegistry;
+#[cfg(test)]
+pub(crate) use research_registry::{CancelRequest, ResearchStatus, SnapshotFilter};
+/// Tool definitions for research.
 mod research_tools;
+/// Web search providers and result parsing.
 mod search;
+/// Search result parsing helpers.
 mod search_parse;
+/// Shared search provider plumbing.
 mod search_provider_common;
+/// Concrete search provider implementations.
 mod search_providers;
+/// Torrent handling.
 mod torrent;
+/// Torrent search result parsing.
 mod torrent_parse;
+/// Torrent provider implementations.
 mod torrent_providers;
-pub(crate) use search::*;
+pub(crate) use search::{
+    DEFAULT_ECOSIA_URL, DEFAULT_EXA_MCP_URL, DEFAULT_FIRECRAWL_URL, DEFAULT_MOJEEK_URL,
+    DEFAULT_PARALLEL_MCP_URL, DEFAULT_SEARCH_URL, DEFAULT_STARTPAGE_URL, SearchFailure,
+    SearchProvider,
+};
+#[cfg(test)]
+pub(crate) use search::{
+    SearchClient, SearchHit, extract_search_results, extract_startpage_results, merge_public_hits,
+    parse_exa_mcp_hits, parse_mcp_jsonrpc_result, parse_parallel_mcp_hits,
+};
+/// Tool definitions and dispatch metadata.
 mod tool_registry;
-pub(crate) use tool_registry::*;
+pub(crate) use tool_registry::{ToolKind, ToolMode, ToolRegistry};
+#[cfg(test)]
+pub(crate) use tool_registry::{ToolSpec, ToolVisibility};
+/// GitHub feature dispatch.
 mod github_dispatch;
+/// GitHub issue rendering.
 mod github_render;
+/// GitHub owner tools.
 mod github_tools;
+/// Chat memory storage and injection.
 mod memory;
-pub(crate) use memory::*;
+pub(crate) use memory::{
+    ChatMessage, FLAG_IGNORED, FLAG_INJECTION, FLAG_JUNK, FLAG_SECRET, RecordMessage,
+    burst_already_answered, format_line_with_owner, ignore_active, ignore_user, load_memory,
+    memory_compactor, record_message, reply_ignored, sender_ignored, unix_now, user_record,
+    validate_summary,
+};
+#[cfg(test)]
+pub(crate) use memory::{IGNORE_REASON, compact_chat, format_line, prune_expired_ignores};
+/// Chat embedding indexer.
 mod chat_embeddings;
+/// Semantic chat search.
 mod chat_search;
+/// Chat search query parsing.
 mod chat_search_query;
+/// Qdrant client.
 mod qdrant;
+/// Qdrant indexing helpers.
 mod qdrant_index;
+/// LLM usage accounting.
 mod usage;
-pub(crate) use usage::*;
+#[cfg(test)]
+pub(crate) use usage::format_cost;
+pub(crate) use usage::{
+    KIND_CHAT, KIND_CHAT_RETRY, KIND_FEATURE_TITLE, KIND_MEDIA_DESCRIBE, KIND_STATUS_REPAIR,
+    KIND_VOICE_STT, Usage, UsageQuery, UsageSite, prune, report,
+};
+/// Repository inspection tool.
 mod code_inspect;
+/// Self-improvement commands.
 mod improve_commands;
+/// Self-improvement persistence.
 mod improve_store;
+/// Self-improvement views.
 mod improve_views;
+/// Memory injection guard.
 mod memory_guard;
+/// Self-improvement pipeline.
 mod self_improve;
+/// Bot self-memory.
 mod self_memory;
+/// Runtime settings facade.
 mod settings;
-pub(crate) use settings::*;
+pub(crate) use settings::Settings;
+/// Cookie jar preparation.
 mod cookies;
-pub(crate) use cookies::*;
+#[cfg(test)]
+pub(crate) use cookies::tiktok_page_cookies;
+pub(crate) use cookies::{
+    process_cookies_async, tiktok_page_cookies_async, validate_cookie_jar_async,
+};
+/// SQLite access helpers.
 mod database;
-pub(crate) use database::*;
+pub(crate) use database::{
+    chat_router_row, delete_chat_router_row, group_enabled, list_chat_router_rows, open_database,
+    set_chat_router_row, set_group_enabled,
+};
+/// Failure diagnostics and trace events.
 mod diagnostics;
-pub(crate) use diagnostics::*;
+pub(crate) use diagnostics::{
+    DownloadFailure, FailureDiagnostic, format_failure_context, is_limit_skip,
+    limit_selection_detail, log_limit_skip, only_limit_skips, record_failure,
+    record_failure_with_events, report_incomplete_delivery, source_user_diagnostic, trace_event,
+};
+/// Link detection and resolution.
 mod links;
-pub(crate) use links::*;
+pub(crate) use links::{
+    allowed_url, first_link, resolve_short_link, short_link_family, short_link_host_allowed,
+};
+#[cfg(test)]
+pub(crate) use links::{canonical_short_target, short_link_contact_allowed};
+/// Browser header emulation.
 mod browser;
+/// Garage object storage.
 mod garage;
+/// Media discovery and selection.
 mod media;
+/// Media description calls.
 mod media_describe;
+/// Media ingestion.
 mod media_ingest;
+/// Media sending.
 mod media_send;
+/// Media storage.
 mod media_store;
+/// URL reading pipeline.
 mod read_url;
+/// URL attachment handling.
 mod read_url_attachment;
+/// URL cache.
 mod read_url_cache;
+/// HTML extraction.
 mod read_url_html;
+/// Site-specific readers.
 mod read_url_sites;
+/// Telegram page readers.
 mod read_url_telegram;
+/// Text extraction.
 mod read_url_text;
-pub(crate) use media::*;
+pub(crate) use media::{MediaFile, MediaKind, Selection, disk_usage_async, select_media_async};
+#[cfg(test)]
+pub(crate) use media::{disk_usage, media_kind, select_media};
+/// External process execution helpers.
 mod process;
-pub(crate) use process::*;
+pub(crate) use process::DownloadProcess;
+#[cfg(test)]
+pub(crate) use process::stderr_detail;
+/// Image extraction and metadata.
 mod images;
-pub(crate) use images::*;
+#[cfg(test)]
+pub(crate) use images::collect_images;
+pub(crate) use images::{
+    ImageMetadata, extract_images, extract_tiktok_images, image_cdn_url, image_extension,
+    image_source, permitted_ipv4,
+};
+/// Twitter image extraction.
 mod twitter_images;
-pub(crate) use twitter_images::*;
+pub(crate) use twitter_images::{
+    TwitterImagesError, extract_twitter_images, twitter_image_extension, twitter_status_id,
+};
+/// Image fetching and caching.
 mod image_fetch;
-pub(crate) use image_fetch::*;
+pub(crate) use image_fetch::{add_images, pinned_client, pinned_client_rotated};
+#[cfg(test)]
+pub(crate) use image_fetch::{rotate_addresses, save_image_response};
+/// `YouTube` probing and filtering.
 mod youtube;
-pub(crate) use youtube::*;
+#[cfg(test)]
+pub(crate) use youtube::{
+    choose_youtube_mp4, duration_filter, reject_reason, youtube_reject_reason,
+};
+pub(crate) use youtube::{probe_youtube_mp4, youtube_duration_filter, youtube_single_video};
+/// Download orchestration.
 mod download;
-pub(crate) use download::*;
+pub(crate) use download::{
+    DownloadResult, clear_failed_attempt, download_with_timeout, retryable_output,
+};
+/// Cookie refresh on authentication failure.
 mod cookie_refresh;
-pub(crate) use cookie_refresh::*;
+pub(crate) use cookie_refresh::{
+    cookie_source, is_cookie_auth_detail, refresh_after_auth_failure, request_cookie_refresh,
+};
+/// Sticker catalog and replies.
 mod stickers;
-pub(crate) use stickers::*;
+#[cfg(test)]
+pub(crate) use stickers::{
+    BARANKI_GNU, GRUSTNO_VEZDE, MOLODCY, PIDORA_OTVET, PIZDA, RULES, StickerEntry, TRACTORIST,
+};
+pub(crate) use stickers::{
+    StickerCatalog, StickerReplies, load_sticker_catalog, load_sticker_replies, sticker_by_name,
+    sticker_rule,
+};
+/// Video download pipeline.
 mod download_videos;
-pub(crate) use download_videos::*;
+pub(crate) use download_videos::download_videos;
+/// Download attempt helpers.
 mod download_attempt;
-pub(crate) use download_attempt::*;
+#[cfg(test)]
+pub(crate) use download_attempt::{attempt_deadline, attempt_outcome, download_selected_attempt};
+pub(crate) use download_attempt::{
+    attempt_result, download_bounded, download_default, download_selected, timed_out,
+};
+/// Media caption composition.
 mod caption;
-pub(crate) use caption::*;
+#[cfg(test)]
+pub(crate) use caption::escape_html_attribute;
+pub(crate) use caption::{caption_text, media_caption, source_comment};
+/// Video probing and conversion via ffmpeg.
 mod video_convert;
-pub(crate) use video_convert::*;
+pub(crate) use video_convert::{
+    convert_video, convertible_video, require_video_audio, video_dimensions,
+};
+/// Attachment image preparation.
 mod attachment_image;
+/// Attachment sending.
 mod attachment_send;
+/// Vision description of attachments.
 mod attachment_vision;
+/// Size-bounded HTTP fetches.
 mod bounded_fetch;
+/// Media delivery batching.
 mod delivery;
+/// Image downscaling for vision.
 mod image_downscale;
-pub(crate) use delivery::*;
+pub(crate) use delivery::{
+    DeliveryItem, DeliveryReport, deliver_fresh, deliver_items, record_media_delivery,
+};
+#[cfg(test)]
+pub(crate) use delivery::{SendPolicy, send_media, send_single_media};
+/// Source message deletion.
 mod source_message;
-pub(crate) use source_message::*;
+pub(crate) use source_message::delete_source;
+/// Update handlers.
 mod handler;
-pub(crate) use handler::*;
+pub(crate) use handler::{handle_callback_query, handle_message};
+/// Group settings commands.
 mod group_settings;
-pub(crate) use group_settings::*;
+pub(crate) use group_settings::{handle_command, maksut_command};
+/// Download directory cleanup.
 mod cleanup;
-pub(crate) use cleanup::*;
+pub(crate) use cleanup::cleanup_old_downloads;
+/// Web server startup.
 mod web;
+/// Web API endpoints.
 mod web_api;
+/// Web authentication.
 mod web_auth;
+/// Web configuration editor.
 mod web_config;
+/// Web static assets.
 mod web_static;
 
+/// User agent for `TikTok` requests.
 const TIKTOK_USER_AGENT: &str =
     "Mozilla/5.0 (X11; Linux x86_64; rv:147.0) Gecko/20100101 Firefox/147.0";
 
-pub(crate) fn telegram_bot(token: String) -> Result<Bot, reqwest::Error> {
+/// Builds the Telegram bot client.
+///
+/// # Errors
+///
+/// Returns an error when the HTTP client cannot be built.
+pub(crate) fn telegram_bot(token: String) -> Result<Bot, Error> {
     // Proxy tunnels close idle sockets before reqwest's 90s pool default.
     // Don't use teloxide's default_reqwest_settings because it hardcodes a 17s timeout.
     let telegram = &config().telegram;
@@ -206,12 +459,19 @@ pub(crate) fn telegram_bot(token: String) -> Result<Bot, reqwest::Error> {
     Ok(Bot::with_client(token, client))
 }
 
+/// Runs the bot until shutdown.
+///
+/// # Panics
+///
+/// Panics when the Tokio runtime cannot be built.
 #[tokio::main]
 async fn main() {
     let mut cfg = match Settings::load().await {
         Ok(cfg) => cfg,
         Err(reason) => {
-            eprintln!("{reason}");
+            writeln!(stderr(), "{reason}").unwrap_or_else(|error| {
+                tracing::error!(%error, "unable to report configuration error");
+            });
             exit(1);
         }
     };
@@ -223,12 +483,9 @@ async fn main() {
         }
     };
     cleanup_old_downloads(&cfg.download_dir);
-    let bot = match telegram_bot(token.clone()) {
-        Ok(bot) => bot,
-        Err(_) => {
-            tracing::error!("Unable to initialize Telegram HTTP client");
-            exit(1);
-        }
+    let Ok(bot) = telegram_bot(token.clone()) else {
+        tracing::error!("Unable to initialize Telegram HTTP client");
+        exit(1);
     };
     cfg.bot_username = loop {
         match bot.get_me().await {
@@ -261,13 +518,13 @@ async fn main() {
     let settings = Arc::new(cfg);
     let catalog_cfg = Arc::clone(&settings);
     let catalog_bot = bot.clone();
-    tokio::spawn(async move {
+    let _catalog_task: JoinHandle<()> = tokio::spawn(async move {
         let catalog = load_sticker_catalog(&catalog_bot).await;
         *catalog_cfg.sticker_catalog.write().await = catalog;
     });
-    tokio::spawn(memory_compactor(Arc::clone(&settings)));
-    tokio::spawn(chat_embeddings::chat_indexer(Arc::clone(&settings)));
-    tokio::spawn(self_improve::improvement_notifier(
+    let _compactor_task: JoinHandle<()> = tokio::spawn(memory_compactor(Arc::clone(&settings)));
+    let _indexer_task = tokio::spawn(chat_embeddings::chat_indexer(Arc::clone(&settings)));
+    let _notifier_task: JoinHandle<()> = tokio::spawn(self_improve::improvement_notifier(
         bot.clone(),
         Arc::clone(&settings),
     ));
@@ -287,10 +544,20 @@ async fn main() {
         .await;
 }
 
+/// Handles one incoming message update.
+///
+/// # Errors
+///
+/// Returns the handler's error when replying through Telegram fails.
 async fn message_endpoint(bot: Bot, message: Message, cfg: Arc<Settings>) -> ResponseResult<()> {
-    handle_message(bot, message, cfg).await
+    Box::pin(handle_message(bot, message, cfg)).await
 }
 
+/// Handles one incoming callback query.
+///
+/// # Errors
+///
+/// Returns the handler's error when answering through Telegram fails.
 async fn callback_endpoint(
     bot: Bot,
     query: CallbackQuery,

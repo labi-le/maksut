@@ -1,7 +1,6 @@
 use crate::*;
 
-// A message that carries anything besides the link (the sender's own words or
-// attached media) is the user's content, not a disposable link container.
+/// Whether the message carries the sender's own content besides the link.
 pub(crate) fn has_content_beyond_link(message: &Message) -> bool {
     if message.photo().is_some()
         || message.video().is_some()
@@ -23,6 +22,7 @@ pub(crate) fn has_content_beyond_link(message: &Message) -> bool {
     source_comment(text, &url).is_some()
 }
 
+/// Deletes a bare-link source message; failures only need a trace log.
 pub(crate) async fn delete_source(bot: &Bot, message: &Message) {
     if has_content_beyond_link(message) {
         return;

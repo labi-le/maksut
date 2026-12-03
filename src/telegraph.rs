@@ -11,13 +11,19 @@ use serde_json::json;
 use std::sync::LazyLock;
 use tokio::sync::Mutex;
 
+/// Telegraph API host.
 const TELEGRAPH_HOST: &str = "api.telegra.ph";
+/// Cap on the serialized article body.
 const TELEGRAPH_MAX_NODES_BYTES: usize = 60 * 1024;
+/// Cap on one API response body.
 const TELEGRAPH_MAX_RESPONSE_BYTES: usize = 16 * 1024;
+/// Characters of the article shown in the chat preview.
 const TELEGRAPH_PREVIEW_CHARS: usize = 500;
 
+/// Cached Telegraph account token, created on first publish.
 static TELEGRAPH_TOKEN: LazyLock<Mutex<Option<String>>> = LazyLock::new(|| Mutex::new(None));
 
+/// Removes Backslash escapes from markdown punctuation.
 fn unescape_markdown(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut chars = text.chars().peekable();
@@ -27,7 +33,7 @@ fn unescape_markdown(text: &str) -> String {
             && next.is_ascii_punctuation()
         {
             out.push(next);
-            chars.next();
+            let _: Option<char> = chars.next();
             continue;
         }
         out.push(ch);
@@ -35,10 +41,12 @@ fn unescape_markdown(text: &str) -> String {
     out
 }
 
+/// Drops emphasis markers from a line.
 fn strip_marks(text: &str) -> String {
     unescape_markdown(text).replace("**", "").replace("__", "")
 }
 
+/// Splits a markdown heading line into its level and plain text.
 fn heading_line(line: &str) -> Option<(usize, String)> {
     let trimmed = line.trim();
     let hashes = trimmed.chars().take_while(|ch| *ch == '#').count();
@@ -46,11 +54,13 @@ fn heading_line(line: &str) -> Option<(usize, String)> {
     ((1..=6).contains(&hashes) && !rest.is_empty()).then(|| (hashes, strip_marks(rest)))
 }
 
+/// Returns the text of a whole-line `**bold**` heading.
 fn bold_heading(line: &str) -> Option<String> {
     let inner = line.trim().strip_prefix("**")?.strip_suffix("**")?;
     (!inner.contains("**") && !inner.trim().is_empty()).then(|| unescape_markdown(inner.trim()))
 }
 
+/// Strips heading syntax and emphasis from a line.
 fn plain_line(line: &str) -> String {
     bold_heading(line).unwrap_or_else(|| strip_marks(line.trim_start_matches('#').trim_start()))
 }
@@ -75,9 +85,10 @@ fn prose_lines(text: &str) -> Vec<&str> {
     out
 }
 
+/// Returns the text of an explicit heading line, capped at 80 characters.
 fn explicit_title_line(line: &str) -> Option<String> {
     let raw = heading_line(line)
-        .map(|(_, t)| t)
+        .map(|(_, text)| text)
         .or_else(|| bold_heading(line))?;
     let title: String = raw.chars().take(80).collect();
     let trimmed_title = title.trim().to_owned();
@@ -87,16 +98,6 @@ fn explicit_title_line(line: &str) -> Option<String> {
 /// Clean title from the user's prompt when the reply itself opens with prose
 /// banter instead of an explicit `#` or `**bold**` heading.
 pub(crate) fn prompt_title(prompt: &str) -> Option<String> {
-    let mut cleaned = prompt.trim().to_owned();
-    if cleaned.is_empty() {
-        return None;
-    }
-    for name in BOT_NAME_FORMS {
-        if let (rest, true) = strip_name(&cleaned, name) {
-            cleaned = rest;
-        }
-    }
-    let mut s = trim_name_edges(&cleaned);
     const PREFIXES: &[&str] = &[
         "напиши подробную статью про ",
         "напиши статью про ",
@@ -113,18 +114,28 @@ pub(crate) fn prompt_title(prompt: &str) -> Option<String> {
         "разбери подробно ",
         "разбери ",
     ];
-    for p in PREFIXES {
-        if let Some(rest) = s
-            .get(..p.len())
-            .filter(|h| h.eq_ignore_ascii_case(p))
-            .and_then(|_| s.get(p.len()..))
+    let mut cleaned = prompt.trim().to_owned();
+    if cleaned.is_empty() {
+        return None;
+    }
+    for name in BOT_NAME_FORMS {
+        if let (rest, true) = strip_name(&cleaned, name) {
+            cleaned = rest;
+        }
+    }
+    let mut remaining = trim_name_edges(&cleaned);
+    for prefix in PREFIXES {
+        if let Some(rest) = remaining
+            .get(..prefix.len())
+            .filter(|head| head.eq_ignore_ascii_case(prefix))
+            .and_then(|_| remaining.get(prefix.len()..))
         {
-            s = rest.trim();
+            remaining = rest.trim();
             break;
         }
     }
-    let c: String = plain_line(s).chars().take(80).collect();
-    let trimmed_title = c.trim().to_owned();
+    let plain: String = plain_line(remaining).chars().take(80).collect();
+    let trimmed_title = plain.trim().to_owned();
     (trimmed_title.chars().count() >= 4 && !trimmed_title.contains("://")).then_some(trimmed_title)
 }
 
@@ -133,23 +144,27 @@ pub(crate) fn prompt_title(prompt: &str) -> Option<String> {
 pub(crate) fn article_title(text: &str) -> String {
     let line = prose_lines(text)
         .into_iter()
-        .find(|l| !l.trim().is_empty())
+        .find(|candidate| !candidate.trim().is_empty())
         .unwrap_or_default()
         .trim();
     if let Some(explicit) = explicit_title_line(line) {
         return explicit;
     }
     let plain = plain_line(line);
-    let t = plain.trim();
-    if !t.is_empty() && t.chars().count() <= 72 && !t.contains("://") && !is_banter_opening(t) {
-        return t.to_owned();
+    let title = plain.trim();
+    if !title.is_empty()
+        && title.chars().count() <= 72
+        && !title.contains("://")
+        && !is_banter_opening(title)
+    {
+        return title.to_owned();
     }
     "Maksut".to_owned()
 }
 
+/// True when a line opens like chat banter instead of a title.
 fn is_banter_opening(line: &str) -> bool {
-    let l = line.to_lowercase();
-    const P: &[&str] = &[
+    const OPENINGS: &[&str] = &[
         "сладкий,",
         "повелитель,",
         "император,",
@@ -162,13 +177,15 @@ fn is_banter_opening(line: &str) -> bool {
         "по факту,",
         "согласен,",
     ];
-    P.iter().any(|p| l.starts_with(p))
-        || l.contains(", сладкий")
-        || l.contains(", повелитель")
-        || l.ends_with('.')
+    let lowered = line.to_lowercase();
+    OPENINGS.iter().any(|opening| lowered.starts_with(opening))
+        || lowered.contains(", сладкий")
+        || lowered.contains(", повелитель")
+        || lowered.ends_with('.')
 }
 
 /// Drops the title line so the published page does not repeat it above the body.
+///
 /// Only a prose line can be the title, so a reply that opens with fenced code
 /// still loses the first text line rather than a code line.
 pub(crate) fn body_after_title(text: &str, title: &str) -> String {
@@ -182,8 +199,8 @@ pub(crate) fn body_after_title(text: &str, title: &str) -> String {
             if is_fence_close(line, fence_ticks) {
                 fence_ticks = 0;
             }
-        } else if let Some(ticks) = fence_open_ticks(line) {
-            fence_ticks = ticks;
+        } else {
+            fence_ticks = fence_open_ticks(line).unwrap_or(0);
         }
         if first && prose {
             if line.trim().is_empty() {
@@ -202,13 +219,15 @@ pub(crate) fn body_after_title(text: &str, title: &str) -> String {
 }
 
 /// Paragraph children: paired inline `code` spans become `code` nodes,
-/// everything else is prose with emphasis markers and Backslash escapes
+/// everything else is prose.
+///
+/// Emphasis markers and Backslash escapes are
 /// removed. An odd backtick opens nothing, so it stays literal text.
 fn inline_nodes(text: &str) -> Vec<Value> {
     let mut nodes = Vec::new();
     let mut buf = String::new();
     let parts: Vec<&str> = text.split('`').collect();
-    let paired = parts.len() % 2 == 1;
+    let paired = parts.len().checked_rem(2) == Some(1);
     let last = parts.len().saturating_sub(1);
     for (index, part) in parts.iter().enumerate() {
         if !paired && index == last {
@@ -216,7 +235,7 @@ fn inline_nodes(text: &str) -> Vec<Value> {
             buf.push_str(&strip_marks(part));
             continue;
         }
-        if index % 2 == 1 {
+        if index.checked_rem(2) == Some(1) {
             if !buf.is_empty() {
                 nodes.push(Value::String(take(&mut buf)));
             }
@@ -250,7 +269,7 @@ pub(crate) fn markdown_to_telegraph_nodes(text: &str) -> Vec<Value> {
     let flush_para = |out: &mut Vec<Value>, para: &mut String, used: &mut usize| {
         let trimmed = para.trim();
         if !trimmed.is_empty() && *used < TELEGRAPH_MAX_NODES_BYTES {
-            *used += trimmed.len() + 32;
+            *used = used.saturating_add(trimmed.len().saturating_add(32));
             out.push(json!({"tag": "p", "children": inline_nodes(trimmed)}));
         }
         para.clear();
@@ -258,14 +277,14 @@ pub(crate) fn markdown_to_telegraph_nodes(text: &str) -> Vec<Value> {
     let flush_code = |out: &mut Vec<Value>, code: &mut String, used: &mut usize| {
         let trimmed = code.trim_end_matches('\n');
         if !trimmed.is_empty() && *used < TELEGRAPH_MAX_NODES_BYTES {
-            *used += trimmed.len() + 48;
+            *used = used.saturating_add(trimmed.len().saturating_add(48));
             out.push(json!({"tag": "pre", "children": [trimmed]}));
         }
         code.clear();
     };
     let push_heading = |out: &mut Vec<Value>, tag: &str, heading: String, used: &mut usize| {
         if *used < TELEGRAPH_MAX_NODES_BYTES {
-            *used += heading.len() + 32;
+            *used = used.saturating_add(heading.len().saturating_add(32));
             out.push(json!({"tag": tag, "children": [heading]}));
         }
     };
@@ -341,17 +360,18 @@ pub(crate) fn format_telegraph_chat_message(text: &str, page_url: &str) -> Strin
 
 /// Validates that a URL returned by the Telegraph API is a safe `https://telegra.ph/<slug>` link.
 pub(crate) fn valid_telegraph_url(raw: &str) -> Option<String> {
-    let u = Url::parse(raw.trim()).ok()?;
-    let ok = u.scheme() == "https"
-        && u.host_str() == Some("telegra.ph")
-        && u.username().is_empty()
-        && u.password().is_none()
-        && u.port().is_none()
-        && u.query().is_none()
-        && u.path().len() > 1;
-    ok.then(|| u.into())
+    let parsed = Url::parse(raw.trim()).ok()?;
+    let ok = parsed.scheme() == "https"
+        && parsed.host_str() == Some("telegra.ph")
+        && parsed.username().is_empty()
+        && parsed.password().is_none()
+        && parsed.port().is_none()
+        && parsed.query().is_none()
+        && parsed.path().len() > 1;
+    ok.then(|| parsed.into())
 }
 
+/// Builds a client pinned to the permitted addresses of the Telegraph host.
 async fn telegraph_client(base: &Url) -> Option<reqwest::Client> {
     let host = base.host_str()?;
     let port = base.port_or_known_default().unwrap_or(443);
@@ -375,6 +395,7 @@ async fn telegraph_client(base: &Url) -> Option<reqwest::Client> {
         .ok()
 }
 
+/// Posts JSON and returns the parsed body only when it reports `ok: true`.
 async fn post_telegraph_json(client: &reqwest::Client, url: Url, body: &Value) -> Option<Value> {
     let mut response = client.post(url).json(body).send().await.ok()?;
     if !response.status().is_success() {
@@ -382,7 +403,7 @@ async fn post_telegraph_json(client: &reqwest::Client, url: Url, body: &Value) -
     }
     let mut bytes = Vec::new();
     while let Some(chunk) = response.chunk().await.ok()? {
-        if bytes.len() + chunk.len() > TELEGRAPH_MAX_RESPONSE_BYTES {
+        if bytes.len().saturating_add(chunk.len()) > TELEGRAPH_MAX_RESPONSE_BYTES {
             return None;
         }
         bytes.extend_from_slice(&chunk);
@@ -391,8 +412,10 @@ async fn post_telegraph_json(client: &reqwest::Client, url: Url, body: &Value) -
     (parsed.get("ok").and_then(Value::as_bool) == Some(true)).then_some(parsed)
 }
 
+/// Returns the cached account token, creating a Telegraph account once.
 async fn ensure_telegraph_token(client: &reqwest::Client, base: &Url) -> Option<String> {
-    if let Some(token) = TELEGRAPH_TOKEN.lock().await.clone() {
+    let cached = TELEGRAPH_TOKEN.lock().await.clone();
+    if let Some(token) = cached {
         return Some(token);
     }
     let body = json!({"short_name": "maksut", "author_name": "Maksut"});
@@ -402,7 +425,9 @@ async fn ensure_telegraph_token(client: &reqwest::Client, base: &Url) -> Option<
         .and_then(Value::as_str)?
         .trim()
         .to_owned();
-    (!token.is_empty()).then(|| token.clone())?;
+    if token.is_empty() {
+        return None;
+    }
     *TELEGRAPH_TOKEN.lock().await = Some(token.clone());
     Some(token)
 }
@@ -421,6 +446,7 @@ pub(crate) fn telegraph_document(text: &str) -> (String, Vec<Value>) {
     (title, markdown_to_telegraph_nodes(&body))
 }
 
+/// Publishes one reply and returns the page URL when Telegraph accepts it.
 pub(crate) async fn publish_telegraph_with_prompt(
     base: &Url,
     prompt: &str,
@@ -434,14 +460,14 @@ pub(crate) async fn publish_telegraph_with_prompt(
     }
     let client = telegraph_client(base).await?;
     let token = ensure_telegraph_token(&client, base).await?;
-    let (mut t, nodes) = telegraph_document(text);
+    let (mut draft_title, nodes) = telegraph_document(text);
     telegraph_start(host, text.chars().count(), nodes.len());
-    if t == "Maksut"
-        && let Some(p) = prompt_title(prompt)
+    if draft_title == "Maksut"
+        && let Some(candidate) = prompt_title(prompt)
     {
-        t = p;
+        draft_title = candidate;
     }
-    let title = t.lines().next().unwrap_or("Maksut").trim();
+    let title = draft_title.lines().next().unwrap_or("Maksut").trim();
     let final_title = if title.is_empty() { "Maksut" } else { title };
     let payload = json!({
         "access_token": token,
@@ -456,10 +482,12 @@ pub(crate) async fn publish_telegraph_with_prompt(
     Some(url)
 }
 
-/// Publishes `text` to `https://api.telegra.ph` when `text` exceeds
-/// `config().chat.reply_max_chars` (or `>= 200` chars on an explicit `telegra.ph`
-/// request, or `>= 500` chars when `prompt` explicitly asks for an article or
-/// longread), returning the formatted short chat message with the link.
+/// Publishes `text` to `https://api.telegra.ph` when it is long enough.
+///
+/// That is `text` over `config().chat.reply_max_chars`, or `>= 200` chars on an
+/// explicit `telegra.ph` request, or `>= 500` chars when `prompt` explicitly
+/// asks for an article or longread. Returns the formatted chat message with
+/// the link.
 pub(crate) async fn maybe_publish_reply(prompt: &str, text: &str) -> Option<String> {
     if !should_publish_telegraph(prompt, text) {
         return None;
@@ -472,6 +500,7 @@ pub(crate) async fn maybe_publish_reply(prompt: &str, text: &str) -> Option<Stri
     Some(format_telegraph_chat_message(text, &page_url))
 }
 
+/// True when the reply should be published as an article.
 pub(crate) fn should_publish_telegraph(prompt: &str, text: &str) -> bool {
     let count = text.chars().count();
     let over_limit = count > config().chat.reply_max_chars;
@@ -480,17 +509,20 @@ pub(crate) fn should_publish_telegraph(prompt: &str, text: &str) -> bool {
     over_limit || direct_telegraph || long_form
 }
 
+/// True when the prompt explicitly asks for Telegraph.
 pub(crate) fn explicit_telegraph_request(prompt: &str) -> bool {
-    let l = prompt.to_lowercase();
+    let lowered = prompt.to_lowercase();
     ["телеграф", "telegra.ph", "telegraph"]
         .iter()
-        .any(|k| l.contains(k))
+        .any(|keyword| lowered.contains(keyword))
 }
 
+/// True when the prompt asks for an article rather than a proposal or issue.
 pub(crate) fn explicit_article_request(prompt: &str) -> bool {
-    let l = prompt.to_lowercase();
     const PROP: &[&str] = &["пропоз", "хотелк", "бэклог", "ишью", "issue", "задач"];
     const ART: &[&str] = &["стать", "лонгрид", "longread"];
+    let lowered = prompt.to_lowercase();
     explicit_telegraph_request(prompt)
-        || (!PROP.iter().any(|k| l.contains(k)) && ART.iter().any(|k| l.contains(k)))
+        || (!PROP.iter().any(|keyword| lowered.contains(keyword))
+            && ART.iter().any(|keyword| lowered.contains(keyword)))
 }

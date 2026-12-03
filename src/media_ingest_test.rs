@@ -1,11 +1,10 @@
 use crate::garage::GarageClient;
 use crate::media_ingest::{IngestError, MediaCandidate, candidate, ingest_allowed, persist};
-use crate::test_support::{AsyncWriteExt, read_bot_api_request};
+use crate::test_support::{AsyncWriteExt as _, read_bot_api_request};
 use crate::*;
 use std::io;
 use std::sync::Mutex;
 use tokio::net::TcpListener;
-use tokio::task::JoinHandle;
 
 type RecordedRequest = (String, Vec<u8>);
 
@@ -21,6 +20,11 @@ impl Drop for FakeS3 {
     }
 }
 
+/// Local listener that records every S3 request.
+///
+/// # Panics
+///
+/// Panics when the listener cannot bind.
 async fn fake_s3(status: u16) -> FakeS3 {
     let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
     let endpoint = format!("http://{}/", listener.local_addr().unwrap());
@@ -36,7 +40,7 @@ async fn fake_s3(status: u16) -> FakeS3 {
             let response = format!(
                 "HTTP/1.1 {status} Status\r\nContent-Length: 0\r\nETag: \"etag\"\r\nConnection: close\r\n\r\n"
             );
-            let _: io::Result<()> = stream.write_all(response.as_bytes()).await;
+            let _write: io::Result<()> = stream.write_all(response.as_bytes()).await;
         }
     });
     FakeS3 {
@@ -60,26 +64,32 @@ fn client(endpoint: &str, max_bytes: u64) -> GarageClient {
     GarageClient::with_settings(&settings, "test-key", "test-secret")
 }
 
+/// Merges the `extra` object into `base`, leaving `base` untouched otherwise.
 fn merge(mut base: Value, extra: Value) -> Value {
-    let (Some(object), Some(extra_map)) = (base.as_object_mut(), extra.as_object()) else {
-        return base;
-    };
-    for (key, value) in extra_map {
-        object.insert(key.clone(), value.clone());
+    if let (Some(object), Value::Object(extra_map)) = (base.as_object_mut(), extra) {
+        for (key, value) in extra_map {
+            drop(object.insert(key, value));
+        }
     }
     base
 }
 
+/// # Panics
+///
+/// Panics when the merged fixture is not a valid message.
 fn group_message(extra: Value) -> Message {
     let base = serde_json::json!({
         "message_id": 42_i64,
         "date": 1_700_000_000_i64,
-        "chat": {"id": -100123_i64, "type": "supergroup", "title": "Chat"},
+        "chat": {"id": -100_123_i64, "type": "supergroup", "title": "Chat"},
         "from": {"id": 7_i64, "is_bot": false, "first_name": "A"}
     });
     serde_json::from_value(merge(base, extra)).unwrap()
 }
 
+/// # Panics
+///
+/// Panics when the merged fixture is not a valid private message.
 fn private_message(extra: Value) -> Message {
     let base = serde_json::json!({
         "message_id": 43_i64,
@@ -91,15 +101,20 @@ fn private_message(extra: Value) -> Message {
 }
 
 fn sha256(bytes: &[u8]) -> String {
-    use sha2::{Digest, Sha256};
+    use core::fmt::Write as _;
+
+    use sha2::{Digest as _, Sha256};
     let digest = Sha256::digest(bytes);
-    let mut out = String::with_capacity(64);
-    for byte in digest {
-        out.push_str(&format!("{byte:02x}"));
+    let mut hex = String::with_capacity(digest.len().saturating_mul(2));
+    for &byte in &digest {
+        write!(hex, "{byte:02x}").unwrap();
     }
-    out
+    hex
 }
 
+/// # Panics
+///
+/// Panics when the message fixture does not parse.
 #[test]
 fn photo_candidate_takes_the_largest_size() {
     let message = group_message(serde_json::json!({
@@ -114,10 +129,13 @@ fn photo_candidate_takes_the_largest_size() {
     assert_eq!(picked.kind, "photo");
     assert_eq!(picked.content_type, "image/jpeg");
     assert_eq!(picked.message_id, 42);
-    assert_eq!(picked.chat_id, -100123);
+    assert_eq!(picked.chat_id, -100_123);
     assert!(picked.is_group);
 }
 
+/// # Panics
+///
+/// Panics when the message fixture does not parse.
 #[test]
 fn video_outside_the_duration_bound_is_skipped() {
     let long = group_message(serde_json::json!({
@@ -135,6 +153,9 @@ fn video_outside_the_duration_bound_is_skipped() {
     assert_eq!(picked.content_type, "video/quicktime");
 }
 
+/// # Panics
+///
+/// Panics when the message fixture does not parse.
 #[test]
 fn oversized_and_unknown_attachments_are_skipped() {
     let big = group_message(serde_json::json!({
@@ -146,6 +167,9 @@ fn oversized_and_unknown_attachments_are_skipped() {
     assert!(candidate(&text, &garage_settings(1024 * 1024)).is_none());
 }
 
+/// # Panics
+///
+/// Panics when the message fixture does not parse.
 #[test]
 fn private_chat_candidate_is_not_a_group() {
     let message = private_message(serde_json::json!({
@@ -156,6 +180,9 @@ fn private_chat_candidate_is_not_a_group() {
     assert!(!picked.is_group);
 }
 
+/// # Panics
+///
+/// Panics when the message fixture does not parse.
 #[test]
 fn ingest_requires_an_enabled_store_and_unflagged_message() {
     assert!(ingest_allowed(true, 0));
@@ -165,6 +192,9 @@ fn ingest_requires_an_enabled_store_and_unflagged_message() {
     assert!(ingest_allowed(true, FLAG_JUNK));
 }
 
+/// # Panics
+///
+/// Panics when the fixture storage or database is unavailable.
 #[tokio::test]
 async fn persist_uploads_once_per_content_address() {
     let dir = tempfile::tempdir().unwrap();
@@ -188,7 +218,7 @@ async fn persist_uploads_once_per_content_address() {
         thumb_file_id: None,
         is_group: false,
     };
-    persist(&pool, &client, &first, bytes.clone())
+    let _first_stored = persist(&pool, &client, &first, bytes.clone())
         .await
         .unwrap();
     let second = MediaCandidate {
@@ -197,7 +227,7 @@ async fn persist_uploads_once_per_content_address() {
         file_unique_id: "u2".into(),
         ..first
     };
-    persist(&pool, &client, &second, bytes.clone())
+    let _second_stored = persist(&pool, &client, &second, bytes.clone())
         .await
         .unwrap();
 
@@ -233,8 +263,12 @@ async fn persist_uploads_once_per_content_address() {
     assert!(lower.contains(&format!("x-amz-content-sha256: {key}")));
     assert!(lower.contains("content-type: image/jpeg"));
     assert_eq!(body, &bytes);
+    drop(requests);
 }
 
+/// # Panics
+///
+/// Panics when the fixture storage or database is unavailable.
 #[tokio::test]
 async fn failed_upload_writes_no_binding() {
     let dir = tempfile::tempdir().unwrap();
@@ -278,6 +312,11 @@ async fn failed_upload_writes_no_binding() {
     }
 }
 
+/// Local listener that serves a fixed body on every request.
+///
+/// # Panics
+///
+/// Panics when the listener cannot bind.
 async fn fake_s3_get(status: u16, body: Vec<u8>) -> FakeS3 {
     let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
     let endpoint = format!("http://{}/", listener.local_addr().unwrap());
@@ -294,8 +333,8 @@ async fn fake_s3_get(status: u16, body: Vec<u8>) -> FakeS3 {
                 "HTTP/1.1 {status} Status\r\nContent-Length: {}\r\nContent-Type: image/jpeg\r\nConnection: close\r\n\r\n",
                 body.len()
             );
-            let _: io::Result<()> = stream.write_all(header.as_bytes()).await;
-            let _: io::Result<()> = stream.write_all(&body).await;
+            let _write: io::Result<()> = stream.write_all(header.as_bytes()).await;
+            let _body_write: io::Result<()> = stream.write_all(&body).await;
         }
     });
     FakeS3 {
@@ -305,6 +344,9 @@ async fn fake_s3_get(status: u16, body: Vec<u8>) -> FakeS3 {
     }
 }
 
+/// # Panics
+///
+/// Panics when the mock model server or database is unavailable.
 #[tokio::test]
 async fn vlm_description_stores_once_per_blob_and_withholds_secret_text() {
     let (_dir, pool) = test_support::test_pool().await;
@@ -384,6 +426,9 @@ async fn vlm_description_stores_once_per_blob_and_withholds_secret_text() {
     llm.task.abort();
 }
 
+/// # Panics
+///
+/// Panics when the feature API or database is unavailable.
 #[cfg(unix)]
 #[tokio::test]
 async fn send_chat_media_uses_cached_file_id_and_falls_back_to_garage() {
@@ -457,6 +502,9 @@ async fn send_chat_media_uses_cached_file_id_and_falls_back_to_garage() {
     assert_eq!(snapshots[1].upload(&media[0]), Some(b"s3bytes".as_slice()));
 }
 
+/// # Panics
+///
+/// Panics when the mock model server or database is unavailable.
 #[tokio::test]
 async fn backfill_describes_stored_photo_blobs_from_garage() {
     let (_dir, pool) = test_support::test_pool().await;

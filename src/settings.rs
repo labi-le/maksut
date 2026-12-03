@@ -3,32 +3,57 @@ use tokio::fs;
 use tokio::sync::Mutex;
 use tokio::task::{JoinError, spawn_blocking};
 
+/// Runtime configuration shared by every handler.
 #[derive(Clone)]
 pub(crate) struct Settings {
-    pub(crate) owner_id: UserId,
-    pub(crate) bot_username: String,
-    pub(crate) database: SqlitePool,
-    pub(crate) download_dir: PathBuf,
-    pub(crate) ytdlp_bin: PathBuf,
-    pub(crate) python_bin: PathBuf,
-    pub(crate) twitter_helper: PathBuf,
-    pub(crate) cookies_file: Option<PathBuf>,
-    pub(crate) cookie_refresh_url: Option<Url>,
-    pub(crate) chat: Option<ChatConfig>,
-    pub(crate) voice_base_url: Url,
-    pub(crate) garage: Option<Arc<garage::GarageClient>>,
-    pub(crate) router: Router,
-    pub(crate) chat_locks: Arc<Mutex<HashMap<i64, Arc<RwLock<()>>>>>,
-    pub(crate) self_improve_dir: PathBuf,
-    pub(crate) sticker_replies: StickerReplies,
-    pub(crate) sticker_catalog: Arc<RwLock<StickerCatalog>>,
-    pub(crate) max_media_bytes: u64,
-    pub(crate) downloads: Arc<Semaphore>,
-    pub(crate) user_rate_limits: Arc<RwLock<HashMap<UserId, Arc<Semaphore>>>>,
+    /// Telegram id allowed to use owner-only commands.
+    pub owner_id: UserId,
+    /// Bot username used for addressing detection.
+    pub bot_username: String,
+    /// Shared SQLite pool.
+    pub database: SqlitePool,
+    /// Directory for downloaded media.
+    pub download_dir: PathBuf,
+    /// `yt-dlp` executable.
+    pub ytdlp_bin: PathBuf,
+    /// Python interpreter for helper scripts.
+    pub python_bin: PathBuf,
+    /// Twitter download helper executable.
+    pub twitter_helper: PathBuf,
+    /// Netscape cookie jar for media downloads.
+    pub cookies_file: Option<PathBuf>,
+    /// Endpoint that refreshes the cookie jar.
+    pub cookie_refresh_url: Option<Url>,
+    /// Chat model client, absent when no API key is configured.
+    pub chat: Option<ChatConfig>,
+    /// Base URL for voice transcription.
+    pub voice_base_url: Url,
+    /// S3-compatible object store, absent when unconfigured.
+    pub garage: Option<Arc<garage::GarageClient>>,
+    /// Per-chat reply router.
+    pub router: Router,
+    /// Per-chat write locks.
+    pub chat_locks: Arc<Mutex<HashMap<i64, Arc<RwLock<()>>>>>,
+    /// Self-improvement queue root.
+    pub self_improve_dir: PathBuf,
+    /// Sticker reply catalog.
+    pub sticker_replies: StickerReplies,
+    /// Sticker metadata cache.
+    pub sticker_catalog: Arc<RwLock<StickerCatalog>>,
+    /// Largest media file the bot will accept.
+    pub max_media_bytes: u64,
+    /// Global download concurrency limiter.
+    pub downloads: Arc<Semaphore>,
+    /// Per-user download rate limits.
+    pub user_rate_limits: Arc<RwLock<HashMap<UserId, Arc<Semaphore>>>>,
 }
 
 impl Settings {
     /// Loads and installs the configuration before anything else reads it.
+    ///
+    /// # Errors
+    ///
+    /// Returns a message when the configuration, logging, or required environment is invalid.
     pub(crate) async fn load() -> Result<Self, String> {
         let loaded = Config::load().await?;
         install(loaded)?;
@@ -36,6 +61,11 @@ impl Settings {
         Self::from_config().await
     }
 
+    /// Builds the runtime settings from the installed configuration.
+    ///
+    /// # Errors
+    ///
+    /// Returns a message when a required environment variable, endpoint, or filesystem check fails.
     async fn from_config() -> Result<Self, String> {
         let cfg = config();
         let owner_id = env::var("OWNER_ID")
@@ -53,7 +83,7 @@ impl Settings {
         if let Some(path) = &cookies_file {
             check_cookies(path).await?;
         }
-        let _: Result<(), JoinError> = spawn_blocking(chat_urls::warm_repo_files).await;
+        let _warm_result: Result<(), JoinError> = spawn_blocking(chat_urls::warm_repo_files).await;
         let chat = match env::var("LLM_API_KEY") {
             Ok(key) if !key.trim().is_empty() => {
                 let base = parse_http_endpoint(&cfg.llm.base_url, "llm.base_url")?;
@@ -129,24 +159,8 @@ impl Settings {
         );
         Ok(settings)
     }
-}
 
-fn search_default(provider: SearchProvider) -> &'static str {
-    match provider {
-        SearchProvider::Auto | SearchProvider::Public | SearchProvider::Firecrawl => {
-            DEFAULT_FIRECRAWL_URL
-        }
-        SearchProvider::Parallel => DEFAULT_PARALLEL_MCP_URL,
-        SearchProvider::Exa => DEFAULT_EXA_MCP_URL,
-        SearchProvider::Tavily => "https://api.tavily.com/search",
-        SearchProvider::DuckDuckGo => DEFAULT_SEARCH_URL,
-        SearchProvider::Startpage => DEFAULT_STARTPAGE_URL,
-        SearchProvider::Mojeek => DEFAULT_MOJEEK_URL,
-        SearchProvider::Ecosia => DEFAULT_ECOSIA_URL,
-    }
-}
-
-impl Settings {
+    /// Returns the write lock for `key`, evicting idle entries under pressure.
     pub(crate) async fn chat_lock(&self, key: i64) -> Arc<RwLock<()>> {
         let limit = config().chat.max_chat_locks;
         let mut locks = self.chat_locks.lock().await;
@@ -158,18 +172,20 @@ impl Settings {
                     .find(|(_, lock)| Arc::strong_count(lock) == 1)
                     .map(|(idle_key, _)| *idle_key);
                 if let Some(idle_id) = idle {
-                    locks.remove(&idle_id);
+                    let _evicted_lock: Option<Arc<RwLock<()>>> = locks.remove(&idle_id);
                 }
             }
         }
         Arc::clone(locks.entry(key).or_default())
     }
 
+    /// Returns the write lock that serializes one user's turn in a chat.
     pub(crate) async fn user_turn_lock(&self, chat_id: ChatId, user_id: UserId) -> Arc<RwLock<()>> {
         let key = chat_id.0 ^ ((i64::from_le_bytes(user_id.0.to_le_bytes())).rotate_left(32) | 1);
         self.chat_lock(key).await
     }
 
+    /// Returns the download semaphore that rate-limits one user.
     pub(crate) async fn user_rate_limit(&self, user_id: UserId) -> Arc<Semaphore> {
         let limit = config().chat.max_user_rate_limits;
         let permits = config().media.user_download_limit;
@@ -184,7 +200,7 @@ impl Settings {
                     .find(|(_, semaphore)| Arc::strong_count(semaphore) == 1)
                     .map(|(idle_user, _)| *idle_user);
                 if let Some(idle_user_id) = idle {
-                    limits.remove(&idle_user_id);
+                    let _evicted_limit: Option<Arc<Semaphore>> = limits.remove(&idle_user_id);
                 }
             }
         }
@@ -196,6 +212,27 @@ impl Settings {
     }
 }
 
+/// Chooses the built-in search endpoint for `provider`.
+const fn search_default(provider: SearchProvider) -> &'static str {
+    match provider {
+        SearchProvider::Auto | SearchProvider::Public | SearchProvider::Firecrawl => {
+            DEFAULT_FIRECRAWL_URL
+        }
+        SearchProvider::Parallel => DEFAULT_PARALLEL_MCP_URL,
+        SearchProvider::Exa => DEFAULT_EXA_MCP_URL,
+        SearchProvider::Tavily => "https://api.tavily.com/search",
+        SearchProvider::DuckDuckGo => DEFAULT_SEARCH_URL,
+        SearchProvider::Startpage => DEFAULT_STARTPAGE_URL,
+        SearchProvider::Mojeek => DEFAULT_MOJEEK_URL,
+        SearchProvider::Ecosia => DEFAULT_ECOSIA_URL,
+    }
+}
+
+/// Verifies that the cookie jar exists and is readable.
+///
+/// # Errors
+///
+/// Returns a message when `path` is missing, not a regular file, or unreadable.
 async fn check_cookies(path: &Path) -> Result<(), String> {
     let readable = match fs::metadata(path).await {
         Ok(metadata) if metadata.is_file() => fs::File::open(path).await.is_ok(),

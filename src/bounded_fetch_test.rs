@@ -16,6 +16,9 @@ fn error(category: FetchCategory, status: Option<u16>) -> FetchError {
     }
 }
 
+/// # Panics
+///
+/// Panics when the conversion does not keep exactly the user text.
 #[test]
 fn display_and_string_conversion_carry_only_the_user_text() {
     let failure = FetchError {
@@ -27,10 +30,13 @@ fn display_and_string_conversion_carry_only_the_user_text() {
     };
     assert_eq!(failure.to_string(), "хост ответил HTTP 503");
     assert_eq!(failure.user_reason(), failure.to_string());
-    let text: String = failure.clone().into();
+    let text: String = failure.into();
     assert_eq!(text, "хост ответил HTTP 503");
 }
 
+/// # Panics
+///
+/// Panics when the stored host or path is wrong or the query leaks.
 #[test]
 fn locating_an_error_keeps_host_and_path_but_drops_the_query() {
     let url = Url::parse("https://example.com/search?q=term&token=bar").unwrap();
@@ -41,6 +47,9 @@ fn locating_an_error_keeps_host_and_path_but_drops_the_query() {
     assert!(!failure.path.unwrap_or_default().contains('?'));
 }
 
+/// # Panics
+///
+/// Panics when a status or category retries against the policy.
 #[test]
 fn retry_matches_policy_statuses_and_the_transport_flag() {
     let policy = RetryPolicy {
@@ -86,6 +95,9 @@ fn retry_matches_policy_statuses_and_the_transport_flag() {
     }
 }
 
+/// # Panics
+///
+/// Panics when the expired deadline does not fail as a timeout.
 #[tokio::test]
 async fn an_exhausted_deadline_fails_before_touching_the_network() {
     let url = Url::parse("https://example.com/search?q=term").unwrap();
@@ -111,6 +123,9 @@ fn retry_policy() -> RetryPolicy {
     }
 }
 
+/// # Panics
+///
+/// Panics when the retried request does not return the second status.
 #[tokio::test]
 async fn fetch_until_retries_a_429_then_succeeds() {
     let server = mock_server_with_statuses(vec![(429, "{}".into()), (200, "ok".into())]).await;
@@ -135,6 +150,9 @@ async fn fetch_until_retries_a_429_then_succeeds() {
     server.task.abort();
 }
 
+/// # Panics
+///
+/// Panics when the policy allows fewer or more than two attempts.
 #[tokio::test]
 async fn fetch_stops_after_the_policy_budget() {
     let calls = Cell::new(0_u32);
@@ -153,6 +171,9 @@ async fn fetch_stops_after_the_policy_budget() {
     assert_eq!(calls.get(), 2);
 }
 
+/// # Panics
+///
+/// Panics when a 404 is retried or surfaces another status.
 #[tokio::test]
 async fn fetch_does_not_retry_a_404() {
     let calls = Cell::new(0_u32);

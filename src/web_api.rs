@@ -1,7 +1,9 @@
-//! JSON endpoints behind `Authorization: tma <initData>`. Authorization is the
-//! first statement in every handler; nothing in this module writes SQL against
-//! `bot_self_memory` directly, because the chat tool and the UI must share one
-//! write path (safety filters, eviction, Qdrant write-through).
+//! JSON endpoints behind `Authorization: tma <initData>`.
+//!
+//! Authorization is the first statement in every handler; nothing in this
+//! module writes SQL against `bot_self_memory` directly, because the chat tool
+//! and the UI must share one write path (safety filters, eviction, Qdrant
+//! write-through).
 
 use crate::web::WebState;
 use crate::web_config::{EditKind, EditValue};
@@ -11,12 +13,14 @@ use axum::Router;
 use axum::extract::{Path, Request, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::middleware::{self, Next};
-use axum::response::{IntoResponse, Response};
+use axum::response::{IntoResponse as _, Response};
 use axum::routing::{get, put};
 
-/// The `/api/*` surface, closed by one authorization layer. The layer runs
-/// before any body extractor, so an unauthenticated peer is rejected from the
-/// headers alone instead of streaming up to `web.max_body_bytes` first.
+/// The `/api/*` surface, closed by one authorization layer.
+///
+/// The layer runs before any body extractor, so an unauthenticated peer is
+/// rejected from the headers alone instead of streaming up to
+/// `web.max_body_bytes` first.
 pub(crate) fn router(state: WebState) -> Router<WebState> {
     Router::new()
         .route("/memory", get(list_memory))
@@ -27,6 +31,7 @@ pub(crate) fn router(state: WebState) -> Router<WebState> {
         .route_layer(middleware::from_fn_with_state(state, require_owner))
 }
 
+/// Rejects requests that fail owner authentication and forwards the rest.
 async fn require_owner(State(state): State<WebState>, request: Request, next: Next) -> Response {
     match authenticate(&state, request.headers()) {
         Some(response) => response,
@@ -35,10 +40,13 @@ async fn require_owner(State(state): State<WebState>, request: Request, next: Ne
 }
 
 #[derive(serde::Serialize)]
+/// JSON body carrying one human-readable error message.
 struct ErrorBody {
+    /// Message shown to the Mini App.
     error: String,
 }
 
+/// Builds a JSON error response with the given status.
 fn error(status: StatusCode, message: impl Into<String>) -> Response {
     (
         status,
@@ -49,6 +57,7 @@ fn error(status: StatusCode, message: impl Into<String>) -> Response {
         .into_response()
 }
 
+/// Returns the rejection response when the headers carry no valid owner auth.
 fn authenticate(state: &WebState, headers: &HeaderMap) -> Option<Response> {
     let header = headers
         .get(header::AUTHORIZATION)
@@ -87,15 +96,22 @@ fn authenticate(state: &WebState, headers: &HeaderMap) -> Option<Response> {
 }
 
 #[derive(serde::Serialize)]
+/// One global memory row as rendered by the Mini App.
 struct MemoryItem {
+    /// Memory topic used as the row key.
     topic: String,
+    /// Stored fact text.
     fact: String,
+    /// Source URL the fact was derived from.
     source_url: String,
+    /// Unix timestamp of the last update.
     updated_at: i64,
+    /// Maximum fact length the editor accepts.
     fact_max_chars: usize,
 }
 
 impl MemoryItem {
+    /// Converts a stored fact into its wire representation.
     fn from_fact(fact: self_memory::SelfFact) -> Self {
         Self {
             topic: fact.topic,
@@ -107,29 +123,33 @@ impl MemoryItem {
     }
 }
 
+/// Lists stored global memory rows.
 pub(crate) async fn list_memory(State(state): State<WebState>) -> Response {
-    match self_memory::list_self_facts(&state.settings.database, config().code.memory_max_rows)
+    self_memory::list_self_facts(&state.settings.database, config().code.memory_max_rows)
         .await
-    {
-        Ok(rows) => {
-            let items: Vec<MemoryItem> = rows.into_iter().map(MemoryItem::from_fact).collect();
-            Json(items).into_response()
-        }
-        Err(_) => {
-            tracing::warn!(stage = "web-memory-list", "memory read failed");
-            error(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "не удалось прочитать память",
-            )
-        }
-    }
+        .map_or_else(
+            |_| {
+                tracing::warn!(stage = "web-memory-list", "memory read failed");
+                error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "не удалось прочитать память",
+                )
+            },
+            |rows| {
+                let items: Vec<MemoryItem> = rows.into_iter().map(MemoryItem::from_fact).collect();
+                Json(items).into_response()
+            },
+        )
 }
 
 #[derive(serde::Deserialize)]
+/// Replacement fact submitted for one memory topic.
 pub(crate) struct MemoryEdit {
-    pub(crate) fact: String,
+    /// New fact text.
+    pub fact: String,
 }
 
+/// Rewrites the fact of one owner-sourced memory row.
 pub(crate) async fn update_memory(
     State(state): State<WebState>,
     Path(topic): Path<String>,
@@ -196,6 +216,7 @@ pub(crate) async fn update_memory(
     }
 }
 
+/// Deletes one owner-sourced memory row.
 pub(crate) async fn delete_memory(
     State(state): State<WebState>,
     Path(topic): Path<String>,
@@ -226,16 +247,21 @@ pub(crate) async fn delete_memory(
     }
 }
 
+/// Returns every editable config key with its current value.
 pub(crate) async fn get_config() -> Response {
     Json(web_config::ConfigEditor::resolve().describe(config())).into_response()
 }
 
 #[derive(serde::Deserialize)]
+/// One config key update submitted by the Mini App.
 pub(crate) struct ConfigEdit {
-    pub(crate) key: String,
-    pub(crate) value: Value,
+    /// Editable key name.
+    pub key: String,
+    /// New value, validated against the key's kind.
+    pub value: Value,
 }
 
+/// Validates and writes one config key update.
 pub(crate) async fn put_config(
     State(state): State<WebState>,
     Json(edit): Json<ConfigEdit>,
@@ -298,25 +324,36 @@ pub(crate) async fn put_config(
 }
 
 #[derive(serde::Serialize)]
+/// Effective router settings of one chat.
 struct ChatSettingsItem {
+    /// Chat identifier.
     chat_id: i64,
+    /// Effective router mode name.
     router_mode: &'static str,
+    /// Effective minimum confidence.
     router_min_confidence: f64,
 }
 
 #[derive(serde::Serialize)]
+/// Global router defaults used when a chat has no row.
 struct ChatDefaults {
+    /// Global router mode name.
     router_mode: &'static str,
+    /// Global minimum confidence.
     router_min_confidence: f64,
 }
 
 #[derive(serde::Serialize)]
+/// Listing returned by the chat settings endpoint.
 struct ChatSettingsList {
+    /// Values applied to chats without stored overrides.
     defaults: ChatDefaults,
+    /// Per-chat effective values.
     chats: Vec<ChatSettingsItem>,
 }
 
-fn chat_item(chat_id: i64, settings: ChatRouterSettings) -> ChatSettingsItem {
+/// Projects effective router settings into the wire shape.
+const fn chat_item(chat_id: i64, settings: ChatRouterSettings) -> ChatSettingsItem {
     ChatSettingsItem {
         chat_id,
         router_mode: settings.mode.as_str(),
@@ -324,6 +361,7 @@ fn chat_item(chat_id: i64, settings: ChatRouterSettings) -> ChatSettingsItem {
     }
 }
 
+/// Lists effective router settings for every stored chat row.
 pub(crate) async fn list_chats(State(state): State<WebState>) -> Response {
     match list(&state.settings.database).await {
         Ok(rows) => {
@@ -348,14 +386,22 @@ pub(crate) async fn list_chats(State(state): State<WebState>) -> Response {
 }
 
 #[derive(serde::Deserialize)]
+/// Partial router settings update for one chat.
 pub(crate) struct ChatEdit {
+    /// New router mode name; absent leaves the value unchanged.
     #[serde(default)]
-    pub(crate) router_mode: Option<String>,
+    pub router_mode: Option<String>,
+    /// New minimum confidence; absent leaves the value unchanged.
     #[serde(default)]
-    pub(crate) router_min_confidence: Option<f64>,
+    pub router_min_confidence: Option<f64>,
 }
 
-fn chat_update(edit: ChatEdit) -> Result<RouterSettingsUpdate, String> {
+/// Validates a submitted chat update into the storage shape.
+///
+/// # Errors
+///
+/// Returns the rejection message when `router_mode` names no supported mode.
+fn chat_update(edit: &ChatEdit) -> Result<RouterSettingsUpdate, String> {
     let mode = match edit.router_mode.as_deref().map(str::trim) {
         None | Some("") => None,
         Some(name) => Some(RouterMode::from_name(name).ok_or_else(|| {
@@ -371,12 +417,13 @@ fn chat_update(edit: ChatEdit) -> Result<RouterSettingsUpdate, String> {
     })
 }
 
+/// Applies a partial router settings update to one chat.
 pub(crate) async fn update_chat(
     State(state): State<WebState>,
     Path(chat_id): Path<i64>,
     Json(edit): Json<ChatEdit>,
 ) -> Response {
-    let update = match chat_update(edit) {
+    let update = match chat_update(&edit) {
         Ok(update) => update,
         Err(reason) => return error(StatusCode::BAD_REQUEST, reason),
     };
@@ -387,6 +434,7 @@ pub(crate) async fn update_chat(
     }
 }
 
+/// Resets one chat to the global router defaults.
 pub(crate) async fn delete_chat(
     State(state): State<WebState>,
     Path(chat_id): Path<i64>,

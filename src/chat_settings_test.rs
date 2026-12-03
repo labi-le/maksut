@@ -5,9 +5,13 @@ use serde_json::json;
 /// Per-chat ids are unique per test: the resolution cache is process-wide and
 /// keyed by chat id, exactly like production.
 #[tokio::test]
+///
+/// # Panics
+///
+/// Panics when an assertion or fixture unwrap in the test body fails.
 async fn set_resolve_and_reset_roundtrip_through_the_cache() {
     let (_dir, pool) = test_pool().await;
-    let chat = ChatId(-910001);
+    let chat = ChatId(-910_001);
     let stored = set(
         &pool,
         chat,
@@ -24,11 +28,12 @@ async fn set_resolve_and_reset_roundtrip_through_the_cache() {
 
     // The write path refreshed the cache, so a row edited behind the bot's back
     // is invisible until the TTL expires or the entry is invalidated.
-    sqlx::query("UPDATE chat_settings SET router_min_confidence = 0.75 WHERE chat_id = ?")
-        .bind(chat.0)
-        .execute(&pool)
-        .await
-        .unwrap();
+    let _updated =
+        sqlx::query("UPDATE chat_settings SET router_min_confidence = 0.75 WHERE chat_id = ?")
+            .bind(chat.0)
+            .execute(&pool)
+            .await
+            .unwrap();
     assert_eq!(
         router_settings(&pool, chat).await.min_confidence,
         0.25_f64,
@@ -48,10 +53,13 @@ async fn set_resolve_and_reset_roundtrip_through_the_cache() {
 }
 
 #[tokio::test]
+/// # Panics
+///
+/// Panics when an assertion or fixture unwrap in the test body fails.
 async fn a_garbage_row_falls_back_to_the_global_section() {
     let (_dir, pool) = test_pool().await;
-    let chat = ChatId(-910002);
-    sqlx::query(
+    let chat = ChatId(-910_002);
+    let _inserted = sqlx::query(
         "INSERT INTO chat_settings (chat_id, router_mode, router_min_confidence) VALUES (?, ?, ?)",
     )
     .bind(chat.0)
@@ -68,13 +76,16 @@ async fn a_garbage_row_falls_back_to_the_global_section() {
 }
 
 #[test]
+/// # Panics
+///
+/// Panics when an assertion or fixture unwrap in the test body fails.
 fn validation_refuses_jev_without_a_client_and_bad_thresholds() {
     let jev = RouterSettingsUpdate {
         mode: Some(RouterMode::Jev),
         min_confidence: None,
     };
     assert!(jev.validate(false).is_err());
-    assert!(jev.validate(true).is_ok());
+    jev.validate(true).unwrap();
 
     for bad in [1.5_f64, -0.1_f64, f64::NAN, f64::INFINITY] {
         let update = RouterSettingsUpdate {
@@ -83,13 +94,16 @@ fn validation_refuses_jev_without_a_client_and_bad_thresholds() {
         };
         assert!(update.validate(true).is_err(), "{bad}");
     }
-    assert!(RouterSettingsUpdate::default().validate(true).is_ok());
+    RouterSettingsUpdate::default().validate(true).unwrap();
 }
 
 #[tokio::test]
+/// # Panics
+///
+/// Panics when an assertion or fixture unwrap in the test body fails.
 async fn set_refuses_invalid_values_and_an_empty_update() {
     let (_dir, pool) = test_pool().await;
-    let chat = ChatId(-910003);
+    let chat = ChatId(-910_003);
     let out_of_range = set(
         &pool,
         chat,
@@ -110,9 +124,12 @@ async fn set_refuses_invalid_values_and_an_empty_update() {
 }
 
 #[tokio::test]
+/// # Panics
+///
+/// Panics when an assertion or fixture unwrap in the test body fails.
 async fn owner_tool_gets_sets_and_resets_the_current_chat() {
     let (_dir, pool) = test_pool().await;
-    let chat = ChatId(-910004);
+    let chat = ChatId(-910_004);
     let url = Url::parse("http://127.0.0.1:1/v1").unwrap();
     let chat_cfg = ChatConfig::new(
         url.clone(),
@@ -172,10 +189,13 @@ async fn owner_tool_gets_sets_and_resets_the_current_chat() {
 }
 
 #[tokio::test]
+/// # Panics
+///
+/// Panics when an assertion or fixture unwrap in the test body fails.
 async fn list_reports_stored_overrides() {
     let (_dir, pool) = test_pool().await;
-    for (chat, confidence) in [(ChatId(-910005), 0.2_f64), (ChatId(-910006), 0.4_f64)] {
-        set(
+    for (chat, confidence) in [(ChatId(-910_005), 0.2_f64), (ChatId(-910_006), 0.4_f64)] {
+        let _stored = set(
             &pool,
             chat,
             RouterSettingsUpdate {
@@ -191,15 +211,18 @@ async fn list_reports_stored_overrides() {
         .iter()
         .map(|row| (row.chat_id, row.effective.min_confidence))
         .collect();
-    assert!(seen.contains(&(-910005, 0.2_f64)), "{seen:?}");
-    assert!(seen.contains(&(-910006, 0.4_f64)), "{seen:?}");
+    assert!(seen.contains(&(-910_005, 0.2_f64)), "{seen:?}");
+    assert!(seen.contains(&(-910_006, 0.4_f64)), "{seen:?}");
 }
 
 #[tokio::test]
+/// # Panics
+///
+/// Panics when an assertion or fixture unwrap in the test body fails.
 async fn a_stored_row_overrides_the_global_mode_and_threshold() {
     let (_dir, pool) = test_pool().await;
-    let chat = ChatId(-910008);
-    sqlx::query(
+    let chat = ChatId(-910_008);
+    let _inserted = sqlx::query(
         "INSERT INTO chat_settings (chat_id, router_mode, router_min_confidence) VALUES (?, ?, ?)",
     )
     .bind(chat.0)

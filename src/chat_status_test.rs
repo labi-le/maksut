@@ -3,6 +3,9 @@ use crate::test_support::{chat_reply, chat_reply_with_proposal};
 use crate::*;
 use serde_json::json;
 
+/// # Panics
+///
+/// Panics when the mock server setup or an assertion fails.
 #[tokio::test]
 async fn chat_reply_queues_a_feature_through_the_tool() {
     let dir = tempfile::tempdir().unwrap();
@@ -90,6 +93,47 @@ fn queued_children(dir: &Path) -> Vec<PathBuf> {
         .collect()
 }
 
+/// # Panics
+///
+/// Panics when a request body is malformed or the tool scoping assertion fails.
+fn assert_feature_tool_scoping(requests: &[String]) {
+    assert!(requests.len() > 1, "expected owner and non-owner requests");
+    let owner_tools = body_of(&requests[0])["tools"].as_array().unwrap().clone();
+    for name in ["feature_status", "feature_confirmation"] {
+        assert!(
+            owner_tools
+                .iter()
+                .any(|tool| tool["function"]["name"] == name),
+            "{name}"
+        );
+    }
+    let non_owner = body_of(&requests[1]);
+    let non_owner_tools = non_owner["tools"].as_array().unwrap();
+    assert!(
+        non_owner_tools
+            .iter()
+            .any(|tool| tool["function"]["name"] == "feature_status")
+    );
+    assert!(
+        !non_owner_tools
+            .iter()
+            .any(|tool| tool["function"]["name"] == "feature_confirmation")
+    );
+    let non_owner_prompt = non_owner["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|message| message["role"] == "system")
+        .filter_map(|message| message["content"].as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(non_owner_prompt.contains("feature_status"));
+    assert!(!non_owner_prompt.contains("feature_confirmation"));
+}
+
+/// # Panics
+///
+/// Panics when the mock server setup or an assertion fails.
 #[tokio::test]
 async fn propose_feature_tool_passes_refines_to_queue() {
     let (_dir, pool) = test_pool().await;
@@ -140,6 +184,9 @@ async fn propose_feature_tool_passes_refines_to_queue() {
     llm.task.abort();
 }
 
+/// # Panics
+///
+/// Panics when the mock server setup or an assertion fails.
 #[tokio::test]
 async fn propose_feature_tool_rejects_non_owner_refines() {
     let (_dir, pool) = test_pool().await;
@@ -188,10 +235,13 @@ async fn propose_feature_tool_rejects_non_owner_refines() {
         "{result}"
     );
     drop(requests);
-    assert!(queued_children(&proposal.dir).is_empty());
+    assert_eq!(queued_children(&proposal.dir), Vec::<PathBuf>::new());
     llm.task.abort();
 }
 
+/// # Panics
+///
+/// Panics when the mock server setup or an assertion fails.
 #[tokio::test]
 async fn owner_gets_feature_status_and_confirmation_tools_non_owner_gets_scoped_status_only() {
     let dir = tempfile::tempdir().unwrap();
@@ -255,37 +305,7 @@ async fn owner_gets_feature_status_and_confirmation_tools_non_owner_gets_scoped_
     assert_eq!(non_owner_reply.text, "нет доступа");
 
     let requests = llm.requests.lock().unwrap();
-    let owner_tools = body_of(&requests[0])["tools"].as_array().unwrap().clone();
-    for name in ["feature_status", "feature_confirmation"] {
-        assert!(
-            owner_tools
-                .iter()
-                .any(|tool| tool["function"]["name"] == name),
-            "{name}"
-        );
-    }
-    let non_owner = body_of(&requests[1]);
-    let non_owner_tools = non_owner["tools"].as_array().unwrap();
-    assert!(
-        non_owner_tools
-            .iter()
-            .any(|tool| tool["function"]["name"] == "feature_status")
-    );
-    assert!(
-        !non_owner_tools
-            .iter()
-            .any(|tool| tool["function"]["name"] == "feature_confirmation")
-    );
-    let non_owner_prompt = non_owner["messages"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter(|message| message["role"] == "system")
-        .filter_map(|message| message["content"].as_str())
-        .collect::<Vec<_>>()
-        .join("\n");
-    assert!(non_owner_prompt.contains("feature_status"));
-    assert!(!non_owner_prompt.contains("feature_confirmation"));
+    assert_feature_tool_scoping(&requests);
     let tool_result = tool_contents(&requests[2]).join("\n");
     assert!(tool_result.contains("your_requests"), "{tool_result}");
     assert!(
@@ -296,9 +316,13 @@ async fn owner_gets_feature_status_and_confirmation_tools_non_owner_gets_scoped_
         !tool_result.contains("доступно только владельцу"),
         "{tool_result}"
     );
+    drop(requests);
     llm.task.abort();
 }
 
+/// # Panics
+///
+/// Panics when the mock server setup or an assertion fails.
 #[tokio::test]
 async fn feature_tools_require_a_queue_context() {
     let dir = tempfile::tempdir().unwrap();
@@ -346,9 +370,13 @@ async fn feature_tools_require_a_queue_context() {
             "{name}"
         );
     }
+    drop(requests);
     llm.task.abort();
 }
 
+/// # Panics
+///
+/// Panics when the mock server setup or an assertion fails.
 #[tokio::test]
 async fn owner_prompt_contains_live_queue_facts() {
     let dir = tempfile::tempdir().unwrap();
@@ -411,9 +439,13 @@ async fn owner_prompt_contains_live_queue_facts() {
     assert!(system.contains("\"deployed\":1"), "{system}");
     assert!(system.contains("\"failed\":1"), "{system}");
     assert!(system.contains("Не утверждай"), "{system}");
+    drop(requests);
     llm.task.abort();
 }
 
+/// # Panics
+///
+/// Panics when the mock server setup or an assertion fails.
 #[tokio::test]
 async fn feature_status_tool_call_returns_snapshot() {
     let dir = tempfile::tempdir().unwrap();
@@ -492,9 +524,13 @@ async fn feature_status_tool_call_returns_snapshot() {
     for secret in ["SECRET SPEC", "SECRET REVIEW", "/host/path"] {
         assert!(!result.contains(secret), "{secret} leaked: {result}");
     }
+    drop(requests);
     llm.task.abort();
 }
 
+/// # Panics
+///
+/// Panics when the mock server setup or an assertion fails.
 #[tokio::test]
 async fn feature_status_rejects_a_false_status_claim() {
     let dir = tempfile::tempdir().unwrap();
@@ -551,6 +587,9 @@ async fn feature_status_rejects_a_false_status_claim() {
     llm.task.abort();
 }
 
+/// # Panics
+///
+/// Panics when the mock server setup or an assertion fails.
 #[tokio::test]
 async fn feature_status_repairs_a_false_status_claim() {
     let dir = tempfile::tempdir().unwrap();
@@ -608,6 +647,9 @@ async fn feature_status_repairs_a_false_status_claim() {
     llm.task.abort();
 }
 
+/// # Panics
+///
+/// Panics when the mock server setup or an assertion fails.
 #[tokio::test]
 async fn feature_status_keeps_a_grounded_model_answer() {
     let dir = tempfile::tempdir().unwrap();
@@ -663,6 +705,9 @@ async fn feature_status_keeps_a_grounded_model_answer() {
     llm.task.abort();
 }
 
+/// # Panics
+///
+/// Panics when the mock server setup or an assertion fails.
 #[tokio::test]
 async fn feature_status_redacts_a_secret_in_an_accepted_answer() {
     let dir = tempfile::tempdir().unwrap();
@@ -720,6 +765,9 @@ async fn feature_status_redacts_a_secret_in_an_accepted_answer() {
     llm.task.abort();
 }
 
+/// # Panics
+///
+/// Panics when the mock server setup or an assertion fails.
 #[tokio::test]
 async fn feature_status_allows_a_clarifying_question() {
     let dir = tempfile::tempdir().unwrap();
@@ -775,6 +823,9 @@ async fn feature_status_allows_a_clarifying_question() {
     llm.task.abort();
 }
 
+/// # Panics
+///
+/// Panics when the mock server setup or an assertion fails.
 #[tokio::test]
 async fn feature_status_rejects_an_unknown_task_id() {
     let dir = tempfile::tempdir().unwrap();
@@ -831,6 +882,9 @@ async fn feature_status_rejects_an_unknown_task_id() {
     llm.task.abort();
 }
 
+/// # Panics
+///
+/// Panics when the mock server setup or an assertion fails.
 #[tokio::test]
 async fn feature_status_rejects_a_fake_issue_url() {
     let dir = tempfile::tempdir().unwrap();
@@ -888,6 +942,9 @@ async fn feature_status_rejects_a_fake_issue_url() {
     llm.task.abort();
 }
 
+/// # Panics
+///
+/// Panics when the mock server setup or an assertion fails.
 #[tokio::test]
 async fn feature_status_allows_a_status_question_without_an_id() {
     let dir = tempfile::tempdir().unwrap();
@@ -943,6 +1000,9 @@ async fn feature_status_allows_a_status_question_without_an_id() {
     llm.task.abort();
 }
 
+/// # Panics
+///
+/// Panics when the mock server setup or an assertion fails.
 #[tokio::test]
 async fn feature_status_rejects_a_false_empty_claim() {
     let dir = tempfile::tempdir().unwrap();
@@ -999,6 +1059,9 @@ async fn feature_status_rejects_a_false_empty_claim() {
     llm.task.abort();
 }
 
+/// # Panics
+///
+/// Panics when the mock server setup or an assertion fails.
 #[tokio::test]
 async fn feature_status_payload_contains_all_queue_states() {
     let dir = tempfile::tempdir().unwrap();
@@ -1070,9 +1133,13 @@ async fn feature_status_payload_contains_all_queue_states() {
     for state in ["deployed", "failed", "rejected", "proposed"] {
         assert!(result.contains(state), "{state} missing: {result}");
     }
+    drop(requests);
     llm.task.abort();
 }
 
+/// # Panics
+///
+/// Panics when the mock server setup or an assertion fails.
 #[tokio::test]
 async fn non_owner_status_answer_includes_queued_request() {
     let dir = tempfile::tempdir().unwrap();
@@ -1130,9 +1197,13 @@ async fn non_owner_status_answer_includes_queued_request() {
     let result = tool_contents(&requests[1]).join("\n");
     assert!(result.contains("queued"), "{result}");
     assert!(result.contains("my queued request"), "{result}");
+    drop(requests);
     llm.task.abort();
 }
 
+/// # Panics
+///
+/// Panics when the mock server setup or an assertion fails.
 #[tokio::test]
 async fn feature_status_reports_recorded_plan_approval() {
     let dir = tempfile::tempdir().unwrap();
@@ -1190,9 +1261,13 @@ async fn feature_status_reports_recorded_plan_approval() {
     let requests = llm.requests.lock().unwrap();
     let result = tool_contents(&requests[1]).join("\n");
     assert!(result.contains("already_decided"), "{result}");
+    drop(requests);
     llm.task.abort();
 }
 
+/// # Panics
+///
+/// Panics when the mock server setup or an assertion fails.
 #[tokio::test]
 async fn feature_confirmation_reports_recorded_plan_approval() {
     let dir = tempfile::tempdir().unwrap();
@@ -1251,9 +1326,13 @@ async fn feature_confirmation_reports_recorded_plan_approval() {
     let requests = llm.requests.lock().unwrap();
     let result = tool_contents(&requests[1]).join("\n");
     assert!(result.contains("already_decided"), "{result}");
+    drop(requests);
     llm.task.abort();
 }
 
+/// # Panics
+///
+/// Panics when the mock server setup or an assertion fails.
 #[tokio::test]
 async fn feature_status_returns_issue_links_for_ready_plans() {
     let dir = tempfile::tempdir().unwrap();
@@ -1325,9 +1404,13 @@ async fn feature_status_returns_issue_links_for_ready_plans() {
         result.contains("https://github.com/labi-le/maksut/issues/7"),
         "{result}"
     );
+    drop(requests);
     llm.task.abort();
 }
 
+/// # Panics
+///
+/// Panics when the mock server setup or an assertion fails.
 #[tokio::test]
 async fn feature_status_payload_keeps_full_task_ids() {
     let dir = tempfile::tempdir().unwrap();
@@ -1399,9 +1482,13 @@ async fn feature_status_payload_keeps_full_task_ids() {
         result.contains("plan-1793269960-1002045081420-214534"),
         "{result}"
     );
+    drop(requests);
     llm.task.abort();
 }
 
+/// # Panics
+///
+/// Panics when the snapshot setup or an assertion fails.
 #[tokio::test]
 async fn inspect_code_reads_the_mounted_snapshot() {
     let dir = tempfile::tempdir().unwrap();
@@ -1457,6 +1544,9 @@ async fn inspect_code_reads_the_mounted_snapshot() {
     llm.task.abort();
 }
 
+/// # Panics
+///
+/// Panics when the mock server setup or an assertion fails.
 #[tokio::test]
 async fn feature_status_redacts_api_key() {
     let dir = tempfile::tempdir().unwrap();
@@ -1514,9 +1604,13 @@ async fn feature_status_redacts_api_key() {
     let result = tool_contents(&requests[1]).join("\n");
     assert!(!result.contains("super-secret-key"), "{result}");
     assert!(result.contains("[redacted]"), "{result}");
+    drop(requests);
     llm.task.abort();
 }
 
+/// # Panics
+///
+/// Panics when the mock server setup or an assertion fails.
 #[tokio::test]
 async fn feature_confirmation_attaches_validated_buttons() {
     for (status, gate, approve_label) in
@@ -1595,6 +1689,9 @@ async fn feature_confirmation_attaches_validated_buttons() {
     assert!(self_improve::decision_markup(&long).is_none());
 }
 
+/// # Panics
+///
+/// Panics when the mock server setup or an assertion fails.
 #[tokio::test]
 async fn feature_confirmation_multiple_tasks_buttons_newest() {
     let dir = tempfile::tempdir().unwrap();
@@ -1660,9 +1757,13 @@ async fn feature_confirmation_multiple_tasks_buttons_newest() {
     let result = tool_contents(&requests[1]).join("\n");
     assert!(result.contains("\"id\":\"old\""), "{result}");
     assert!(result.contains("\"id\":\"new\""), "{result}");
+    drop(requests);
     llm.task.abort();
 }
 
+/// # Panics
+///
+/// Panics when the mock server setup or an assertion fails.
 #[tokio::test]
 async fn paraphrases_are_forwarded_verbatim() {
     let phrases = [
@@ -1745,9 +1846,13 @@ async fn paraphrases_are_forwarded_verbatim() {
     for name in ["plan-approvals", "approvals", "rejections"] {
         assert!(!marker_exists(&root, name, "plan-1"), "{name}");
     }
+    drop(requests);
     llm.task.abort();
 }
 
+/// # Panics
+///
+/// Panics when the mock server setup or an assertion fails.
 #[tokio::test]
 async fn text_phrases_cannot_approve() {
     let phrases = [
@@ -1822,6 +1927,9 @@ async fn text_phrases_cannot_approve() {
     llm.task.abort();
 }
 
+/// # Panics
+///
+/// Panics when the mock server setup or an assertion fails.
 #[tokio::test]
 async fn unknown_tool_cannot_approve() {
     let dir = tempfile::tempdir().unwrap();
@@ -1859,22 +1967,24 @@ async fn unknown_tool_cannot_approve() {
         owner_id: UserId(1),
     };
     for phrase in ["одобряю", "отменяй"] {
-        chat_reply_with_proposal!(
-            &config,
-            &pool,
-            &StickerReplies::for_tests(),
-            &StickerCatalog::default(),
-            ChatId(10),
-            UserId(1),
-            "tester",
-            5_i32,
-            true,
-            phrase,
-            None,
-            Some(&proposal),
-        )
-        .await
-        .unwrap();
+        drop(
+            chat_reply_with_proposal!(
+                &config,
+                &pool,
+                &StickerReplies::for_tests(),
+                &StickerCatalog::default(),
+                ChatId(10),
+                UserId(1),
+                "tester",
+                5_i32,
+                true,
+                phrase,
+                None,
+                Some(&proposal),
+            )
+            .await
+            .unwrap(),
+        );
     }
     let requests = llm.requests.lock().unwrap();
     for request in [&requests[1], &requests[3]] {
@@ -1886,9 +1996,13 @@ async fn unknown_tool_cannot_approve() {
     for name in ["plan-approvals", "approvals", "rejections"] {
         assert!(!marker_exists(&root, name, "plan-1"), "{name}");
     }
+    drop(requests);
     llm.task.abort();
 }
 
+/// # Panics
+///
+/// Panics when the queue setup or an assertion fails.
 #[tokio::test]
 async fn lookup_in_tasks_matches_github_issue_number_and_strips_duplicate_self_fact_topic() {
     let tasks = vec![(

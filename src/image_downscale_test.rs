@@ -3,6 +3,9 @@ use crate::prelude::*;
 use crate::test_support::ONE_PIXEL_PNG;
 use std::process::Command;
 
+/// # Panics
+///
+/// Panics when any assertion fails or when ffmpeg produces no preview.
 #[tokio::test]
 async fn downscales_into_a_bounded_jpeg_and_keeps_the_source() {
     if Command::new("ffmpeg")
@@ -17,7 +20,9 @@ async fn downscales_into_a_bounded_jpeg_and_keeps_the_source() {
     let dir = tempfile::tempdir().unwrap();
     let source = dir.path().join("wallpaper.png");
     fs::write(&source, ONE_PIXEL_PNG).unwrap();
-    let deadline = time::Instant::now() + Duration::from_secs(10);
+    let deadline = time::Instant::now()
+        .checked_add(Duration::from_secs(10))
+        .unwrap_or_else(time::Instant::now);
 
     let preview = jpeg_preview(&source, 10_000_000, deadline)
         .await
@@ -37,6 +42,9 @@ async fn downscales_into_a_bounded_jpeg_and_keeps_the_source() {
     );
 }
 
+/// # Panics
+///
+/// Panics when any assertion in the test fails.
 #[tokio::test]
 async fn an_expired_deadline_does_not_spawn_ffmpeg() {
     let dir = tempfile::tempdir().unwrap();

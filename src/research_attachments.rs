@@ -11,21 +11,26 @@ const ATTACHMENT_EXTENSIONS: [&str; 10] = [
     "torrent", "pdf", "epub", "zip", "jpg", "jpeg", "png", "webp", "mp4", "mp3",
 ];
 
+/// One file a research reply plans to attach.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct ResearchAttachment {
-    pub(crate) url: String,
-    pub(crate) filename: String,
+    /// Direct link the download pipeline will fetch.
+    pub url: String,
+    /// Display name sent to Telegram.
+    pub filename: String,
     /// Filled in once the download pipeline has resolved the planned file;
     /// selection only ever produces the plan, so everything here is unprepared.
-    pub(crate) prepared: Option<PreparedAttachment>,
+    pub prepared: Option<PreparedAttachment>,
 }
 
 impl ResearchAttachment {
+    /// Telegram media kind inferred from the extension.
     pub(crate) fn kind(&self) -> MediaKind {
         attachment_kind(&self.filename).unwrap_or(MediaKind::Document)
     }
 }
 
+/// Maps a filename extension to the media kind Telegram accepts.
 pub(crate) fn attachment_kind(filename: &str) -> Option<MediaKind> {
     let ext = Path::new(filename).extension()?.to_str()?;
     let kind = if ["jpg", "jpeg", "png", "webp"]
@@ -87,6 +92,7 @@ pub(crate) fn select(
     attachments
 }
 
+/// `.torrent` name built from the hit title.
 fn torrent_filename(hit: &TorrentHit) -> String {
     let stem = sanitize_stem(&hit.title);
     let release_stem = if stem.is_empty() {
@@ -104,18 +110,24 @@ pub(crate) fn push_bounded(
     attachment: ResearchAttachment,
     limit: usize,
 ) -> bool {
-    if attachments.len() >= limit || attachments.iter().any(|e| e.url == attachment.url) {
+    if attachments.len() >= limit
+        || attachments
+            .iter()
+            .any(|existing| existing.url == attachment.url)
+    {
         return false;
     }
     attachments.push(attachment);
     true
 }
 
+/// Parses a raw source URL into an attachment plan when it is a file.
 pub(crate) fn source_attachment(raw: &str) -> Option<ResearchAttachment> {
     let url = Url::parse(raw).ok()?;
     source_attachment_url(&url)
 }
 
+/// Builds an attachment plan when the URL path names a supported file.
 pub(crate) fn source_attachment_url(url: &Url) -> Option<ResearchAttachment> {
     if !matches!(url.scheme(), "http" | "https") {
         return None;
@@ -125,7 +137,7 @@ pub(crate) fn source_attachment_url(url: &Url) -> Option<ResearchAttachment> {
     if !ATTACHMENT_EXTENSIONS.contains(&ext.as_str()) {
         return None;
     }
-    let cut = name.len().checked_sub(ext.len() + 1)?;
+    let cut = name.len().checked_sub(ext.len().checked_add(1)?)?;
     let stem = sanitize_stem(name.get(..cut)?);
     let file_stem = if stem.is_empty() {
         "file".to_owned()
@@ -139,9 +151,10 @@ pub(crate) fn source_attachment_url(url: &Url) -> Option<ResearchAttachment> {
     })
 }
 
-/// Telegram shows the temp file's name, so it must survive as a display name:
-/// no separators, no control or bidi/zero-width characters (a visually reversed
-/// release name is a spoofing vector), and a bounded length.
+/// Telegram shows the temp file's name, so it must survive as a display name.
+///
+/// It may contain no separators, no control or bidi/zero-width characters (a
+/// visually reversed release name is a spoofing vector), and stays bounded.
 fn sanitize_stem(raw: &str) -> String {
     let mut stem = String::new();
     for ch in raw.chars() {

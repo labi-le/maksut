@@ -1,5 +1,10 @@
 use crate::*;
 
+/// Only the documented public hosts and paths are accepted.
+///
+/// # Panics
+///
+/// Panics when a case disagrees with its expected allow/deny decision.
 #[test]
 fn urls_only_from_supported_public_hosts() {
     for url in [
@@ -47,6 +52,11 @@ fn urls_only_from_supported_public_hosts() {
     );
 }
 
+/// Short-link families and their redirect/contact host allowlists are exact.
+///
+/// # Panics
+///
+/// Panics when a case disagrees with its expected family or host decision.
 #[test]
 fn short_links_have_exact_families_and_bounded_redirect_hosts() {
     for (link, family) in [
@@ -116,6 +126,11 @@ fn short_links_have_exact_families_and_bounded_redirect_hosts() {
     }
 }
 
+/// Tracking parameters are dropped and unsafe targets rejected before follow.
+///
+/// # Panics
+///
+/// Panics when a canonicalized target differs from the expected URL.
 #[test]
 fn redirect_targets_canonicalize_before_following_tracking_links() {
     let expected_pin = "https://www.pinterest.com/pin/836684437062624778/";
@@ -156,6 +171,11 @@ fn redirect_targets_canonicalize_before_following_tracking_links() {
     }
 }
 
+/// Pinterest regional hosts and Twitter photo/video paths are exact.
+///
+/// # Panics
+///
+/// Panics when a case disagrees with its expected source or status id.
 #[test]
 fn pinterest_regions_and_twitter_photo_paths_are_exact() {
     for link in [

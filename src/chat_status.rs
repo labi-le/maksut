@@ -2,6 +2,7 @@ use crate::self_improve::{redact_secret, short_task_id};
 use crate::{Completion, KIND_STATUS_REPAIR, UsageSite};
 use serde_json::Value;
 
+/// Russian label for a task status value.
 fn status_label(status: &str) -> &'static str {
     match status {
         "queued" => "в очереди",
@@ -15,6 +16,7 @@ fn status_label(status: &str) -> &'static str {
     }
 }
 
+/// Status label accounting for an approved proposal that already has an issue.
 fn task_status_label(task: &Value) -> String {
     let status = task.get("status").and_then(Value::as_str).unwrap_or("");
     let approved = task.get("already_decided").and_then(Value::as_str) == Some("approve");
@@ -29,6 +31,7 @@ fn task_status_label(task: &Value) -> String {
     }
 }
 
+/// `: goal` suffix appended to a task line, empty when there is no goal.
 fn task_goal_suffix(task: &Value) -> String {
     let goal = task
         .get("goal")
@@ -42,12 +45,14 @@ fn task_goal_suffix(task: &Value) -> String {
     }
 }
 
+/// The GitHub issue URL of a task, when it has one.
 fn task_issue_url(task: &Value) -> Option<&str> {
     task.get("issue_url")
         .and_then(Value::as_str)
         .filter(|url| url.starts_with("https://github.com/"))
 }
 
+/// Detailed per-task answer with issue links and totals.
 fn status_details_answer(tasks: &[Value], overview: Option<&Value>) -> String {
     if tasks.is_empty() {
         return "Очередь пуста".to_owned();
@@ -92,6 +97,7 @@ fn status_details_answer(tasks: &[Value], overview: Option<&Value>) -> String {
     lines.join("\n")
 }
 
+/// Compact answer listing only active queue entries.
 fn status_summary_answer(tasks: &[Value], overview: Option<&Value>) -> String {
     let mut lines = vec!["Очередь".to_owned()];
     let mut active = 0_u32;
@@ -108,7 +114,7 @@ fn status_summary_answer(tasks: &[Value], overview: Option<&Value>) -> String {
             short_task_id(id),
             task_status_label(task)
         ));
-        active += 1_u32;
+        active = active.saturating_add(1_u32);
     }
     if active == 0_u32 {
         lines.push("• активных нет".to_owned());
@@ -117,6 +123,7 @@ fn status_summary_answer(tasks: &[Value], overview: Option<&Value>) -> String {
     lines.join("\n")
 }
 
+/// Answer listing the issue links of relevant tasks.
 fn status_links_answer(tasks: &[Value]) -> String {
     let mut links = Vec::new();
     for task in tasks {
@@ -144,6 +151,7 @@ fn status_links_answer(tasks: &[Value]) -> String {
     }
 }
 
+/// Append the per-status totals block to `lines`.
 fn status_totals(lines: &mut Vec<String>, tasks: &[Value], overview: Option<&Value>) {
     let mut totals = Vec::new();
     for (status, label) in [
@@ -187,6 +195,7 @@ fn status_totals(lines: &mut Vec<String>, tasks: &[Value], overview: Option<&Val
     }
 }
 
+/// Deterministic status answer for the requested view.
 pub(crate) fn status_answer(snapshot: &Value, overview: Option<&Value>, view: &str) -> String {
     let tasks = snapshot
         .get("tasks")
@@ -194,10 +203,10 @@ pub(crate) fn status_answer(snapshot: &Value, overview: Option<&Value>, view: &s
         .cloned()
         .unwrap_or_default();
     if tasks.is_empty() {
-        return match snapshot.get("error").and_then(Value::as_str) {
-            Some(error) => format!("Не вижу: {error}"),
-            None => "Очередь пуста".to_owned(),
-        };
+        return snapshot.get("error").and_then(Value::as_str).map_or_else(
+            || "Очередь пуста".to_owned(),
+            |error| format!("Не вижу: {error}"),
+        );
     }
     let selected = match view {
         "links" => "links",
@@ -212,6 +221,7 @@ pub(crate) fn status_answer(snapshot: &Value, overview: Option<&Value>, view: &s
     }
 }
 
+/// Whether a line mentions a task id.
 fn task_matches_line(task: &Value, line: &str) -> bool {
     let Some(id) = task.get("id").and_then(Value::as_str) else {
         return false;
@@ -223,6 +233,7 @@ fn task_matches_line(task: &Value, line: &str) -> bool {
     short != id && line.contains(&format!("#{short}"))
 }
 
+/// Status values claimed by a line, skipping negated mentions.
 fn status_claims(line: &str) -> Vec<&'static str> {
     let lower = line.to_lowercase();
     let mut claims = Vec::new();
@@ -260,6 +271,7 @@ fn status_claims(line: &str) -> Vec<&'static str> {
     claims
 }
 
+/// Whether a line references an id, plan, or issue not present in `tasks`.
 fn status_line_has_unknown_reference(line: &str, tasks: &[Value]) -> bool {
     for raw in line.split_whitespace() {
         let token = raw.trim_matches(|ch: char| {
@@ -298,6 +310,7 @@ fn status_line_has_unknown_reference(line: &str, tasks: &[Value]) -> bool {
     false
 }
 
+/// Whether a non-question line claims the queue is empty.
 fn status_line_claims_emptiness(line: &str) -> bool {
     if line.contains('?') {
         return false;
@@ -318,8 +331,10 @@ fn status_line_claims_emptiness(line: &str) -> bool {
 }
 
 /// The model may phrase a status answer freely, but a claim attached to a task
-/// must match the snapshot. This rejects the classic "everything is deployed"
-/// hallucination while leaving room for explanations and clarifying questions.
+/// must match the snapshot.
+///
+/// This rejects the classic "everything is deployed" hallucination while
+/// leaving room for explanations and clarifying questions.
 pub(crate) fn status_answer_grounded(text: &str, snapshot: Option<&Value>, view: &str) -> bool {
     let Some(snapshot_json) = snapshot else {
         return false;
@@ -408,11 +423,12 @@ pub(crate) fn style_status_reply(text: &str) -> String {
         lines.push(trimmed_line.trim_end_matches(['.', '…']).to_owned());
     }
     while lines.last().is_some_and(String::is_empty) {
-        lines.pop();
+        drop(lines.pop());
     }
     lines.join("\n")
 }
 
+/// Resolve a status reply, repairing it once against the snapshot if needed.
 pub(crate) async fn resolve_status_reply(
     ctx: &crate::ToolContext<'_>,
     state: &mut crate::ToolState,

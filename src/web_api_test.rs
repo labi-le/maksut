@@ -8,9 +8,11 @@ use crate::*;
 use axum::body::{Body, to_bytes};
 use axum::http::{Request, StatusCode, header};
 use axum::response::Response;
+use core::fmt::{Result as FmtResult, Write as _};
+use sqlx::sqlite::SqliteQueryResult;
 use tokio::net::TcpListener;
 use tokio::sync::Mutex;
-use tower::ServiceExt;
+use tower::ServiceExt as _;
 
 const TOKEN: &str = "123456:test-token";
 
@@ -22,6 +24,9 @@ fn now() -> i64 {
         })
 }
 
+/// # Panics
+///
+/// When the placeholder URLs cannot be parsed.
 fn chat_config(base: &Path) -> ChatConfig {
     let mut chat = ChatConfig::new(
         Url::parse("http://127.0.0.1:9/v1").unwrap(),
@@ -35,6 +40,9 @@ fn chat_config(base: &Path) -> ChatConfig {
     chat
 }
 
+/// # Panics
+///
+/// When the temporary directory or settings fixture cannot be created.
 async fn fixture() -> (tempfile::TempDir, WebState) {
     let dir = tempfile::tempdir().unwrap();
     let mut settings = test_support::fake_settings(dir.path(), "#!/bin/sh\n").await;
@@ -54,6 +62,9 @@ fn auth_value(user_id: u64) -> String {
     )
 }
 
+/// # Panics
+///
+/// When the builder rejects the method, URI, or body.
 fn request(
     method: &str,
     uri: &str,
@@ -75,6 +86,10 @@ fn request(
 
 /// Every endpoint sits behind the router, where the authorization layer sees
 /// the headers before any body extractor runs.
+///
+/// # Panics
+///
+/// When the router fails to produce a response.
 async fn call(state: WebState, request: Request<Body>) -> Response {
     web::router(state).oneshot(request).await.unwrap()
 }
@@ -86,14 +101,17 @@ fn topic_uri(topic: &str) -> String {
         if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~') {
             uri.push(char::from(*byte));
         } else {
-            uri.push_str(&format!("%{byte:02X}"));
+            let _written: FmtResult = write!(uri, "%{byte:02X}");
         }
     }
     uri
 }
 
+/// # Panics
+///
+/// When the database rejects the row.
 async fn insert_row(state: &WebState, topic: &str, fact: &str, source_url: &str) {
-    sqlx::query(
+    let _inserted: SqliteQueryResult = sqlx::query(
         "INSERT INTO bot_self_memory (topic, fact, source_url, updated_at) VALUES (?, ?, ?, ?)",
     )
     .bind(topic)
@@ -105,6 +123,9 @@ async fn insert_row(state: &WebState, topic: &str, fact: &str, source_url: &str)
     .unwrap();
 }
 
+/// # Panics
+///
+/// When the body exceeds the limit or is not valid JSON.
 async fn json(response: Response) -> Value {
     let bytes = to_bytes(response.into_body(), 1 << 20).await.unwrap();
     serde_json::from_slice(&bytes).unwrap()
@@ -114,6 +135,9 @@ const SOURCE: &str = "https://github.com/labi-le/maksut/blob/main/src/main.rs#L1
 /// A row written before the repository rename still carries this prefix.
 const LEGACY_SOURCE: &str = "https://github.com/labi-le/maxwell/blob/main/src/main.rs#L1";
 
+/// # Panics
+///
+/// When an unauthenticated request is not rejected.
 #[tokio::test]
 async fn rejects_requests_without_auth() {
     let (_dir, state) = fixture().await;
@@ -121,6 +145,9 @@ async fn rejects_requests_without_auth() {
     assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
 }
 
+/// # Panics
+///
+/// When the body is read before authorization.
 #[tokio::test]
 async fn rejects_an_unauthenticated_body_before_reading_it() {
     let (_dir, state) = fixture().await;
@@ -135,6 +162,9 @@ async fn rejects_an_unauthenticated_body_before_reading_it() {
     assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
 }
 
+/// # Panics
+///
+/// When another user or an expired payload is accepted.
 #[tokio::test]
 async fn rejects_another_user_and_expired_payloads() {
     let (_dir, state) = fixture().await;
@@ -145,15 +175,23 @@ async fn rejects_another_user_and_expired_payloads() {
     .await;
     assert_eq!(forbidden.status(), StatusCode::FORBIDDEN);
 
-    let stale = test_support::signed_init_data(TOKEN, 1, now() - 3 * 86_400);
+    let stale_token = test_support::signed_init_data(TOKEN, 1, now() - 3 * 86_400);
     let expired = call(
         state,
-        request("GET", "/api/memory", Some(&format!("tma {stale}")), None),
+        request(
+            "GET",
+            "/api/memory",
+            Some(&format!("tma {stale_token}")),
+            None,
+        ),
     )
     .await;
     assert_eq!(expired.status(), StatusCode::UNAUTHORIZED);
 }
 
+/// # Panics
+///
+/// When the owner does not receive the stored rows.
 #[tokio::test]
 async fn lists_memory_for_the_owner() {
     let (_dir, state) = fixture().await;
@@ -171,6 +209,9 @@ async fn lists_memory_for_the_owner() {
     assert!(rows.iter().all(|item| item.get("fact_max_chars").is_some()));
 }
 
+/// # Panics
+///
+/// When the edit does not reach the shared write path.
 #[tokio::test]
 async fn edits_a_code_fact_through_the_shared_write_path() {
     let (dir, state) = fixture().await;
@@ -201,6 +242,9 @@ async fn edits_a_code_fact_through_the_shared_write_path() {
     assert_eq!(stored, "новый факт");
 }
 
+/// # Panics
+///
+/// When a pre-rename row is not normalized.
 #[tokio::test]
 async fn normalizes_a_row_that_predates_the_repository_rename() {
     let (dir, state) = fixture().await;
@@ -232,6 +276,9 @@ async fn normalizes_a_row_that_predates_the_repository_rename() {
     assert_eq!(stored, SOURCE);
 }
 
+/// # Panics
+///
+/// When an owner directive or unknown row is accepted.
 #[tokio::test]
 async fn refuses_owner_directives_and_unknown_rows() {
     let (_dir, state) = fixture().await;
@@ -274,6 +321,9 @@ async fn refuses_owner_directives_and_unknown_rows() {
     assert_eq!(missing.status(), StatusCode::NOT_FOUND);
 }
 
+/// # Panics
+///
+/// When the row is not deleted.
 #[tokio::test]
 async fn deletes_a_code_fact() {
     let (_dir, state) = fixture().await;
@@ -297,6 +347,9 @@ async fn deletes_a_code_fact() {
     assert_eq!(count, 0);
 }
 
+/// # Panics
+///
+/// When an empty fact edit is accepted.
 #[tokio::test]
 async fn rejects_an_empty_fact_edit() {
     let (dir, state) = fixture().await;
@@ -316,6 +369,9 @@ async fn rejects_an_empty_fact_edit() {
     assert_eq!(response.status(), StatusCode::BAD_REQUEST);
 }
 
+/// # Panics
+///
+/// When the config view exposes more than `EDITABLE`.
 #[tokio::test]
 async fn exposes_only_the_config_whitelist() {
     let (_dir, state) = fixture().await;
@@ -341,6 +397,9 @@ async fn exposes_only_the_config_whitelist() {
     assert!(EDITABLE.iter().any(|entry| entry.kind == EditKind::Str));
 }
 
+/// # Panics
+///
+/// When an asset is served without the strict CSP.
 #[tokio::test]
 async fn serves_public_static_assets_with_a_strict_csp() {
     let (_dir, state) = fixture().await;
@@ -384,6 +443,9 @@ async fn serves_public_static_assets_with_a_strict_csp() {
     assert_eq!(script.status(), StatusCode::OK);
 }
 
+/// # Panics
+///
+/// When a body over the configured limit is accepted.
 #[tokio::test]
 async fn rejects_a_body_over_the_configured_limit() {
     let (_dir, state) = fixture().await;
@@ -404,6 +466,9 @@ async fn rejects_a_body_over_the_configured_limit() {
     assert_eq!(response.status(), StatusCode::PAYLOAD_TOO_LARGE);
 }
 
+/// # Panics
+///
+/// When the web app button appears without a configured base URL.
 #[test]
 fn settings_reply_builds_a_web_app_button_only_when_configured() {
     use crate::web::{SettingsReply, settings_reply};
@@ -424,6 +489,9 @@ fn settings_reply_builds_a_web_app_button_only_when_configured() {
     assert!(matches!(settings_reply(&web), SettingsReply::Text(_)));
 }
 
+/// # Panics
+///
+/// When another command form matches.
 #[test]
 fn settings_command_matches_only_its_forms() {
     use crate::web::is_settings_command;
@@ -434,6 +502,9 @@ fn settings_command_matches_only_its_forms() {
     assert!(!is_settings_command("settings", "MyBot"));
 }
 
+/// # Panics
+///
+/// When the HTTP round trip fails or returns the wrong status.
 #[tokio::test]
 async fn serves_the_api_over_real_http() {
     let (_dir, state) = fixture().await;
@@ -469,6 +540,9 @@ async fn serves_the_api_over_real_http() {
     server.abort();
 }
 
+/// # Panics
+///
+/// When the message cannot be built.
 fn settings_message(chat_id: i64, from_id: u64, text: &str) -> Message {
     serde_json::from_value(serde_json::json!({
         "message_id": 1,
@@ -483,6 +557,9 @@ fn settings_message(chat_id: i64, from_id: u64, text: &str) -> Message {
     .unwrap()
 }
 
+/// # Panics
+///
+/// When someone other than the owner receives a settings answer.
 #[tokio::test]
 async fn settings_command_answers_the_owner_and_ignores_everyone_else() {
     let fixture = feature_support::FeatureFixture::new(&[], "").await;
@@ -507,6 +584,9 @@ async fn settings_command_answers_the_owner_and_ignores_everyone_else() {
     assert!(fixture.api.snapshot().await.is_empty());
 }
 
+/// # Panics
+///
+/// When a chats CRUD step returns an unexpected response.
 #[tokio::test]
 async fn chats_crud_roundtrip_and_reset() {
     let (_dir, state) = fixture().await;

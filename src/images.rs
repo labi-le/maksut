@@ -3,6 +3,7 @@ use core::slice;
 use core::str::from_utf8;
 use reqwest::header::{COOKIE, USER_AGENT};
 
+/// Returns the numeric photo id of a `TikTok` photo URL.
 pub(crate) fn tiktok_photo_id(url: &Url) -> Option<&str> {
     if !matches!(
         url.host_str(),
@@ -20,6 +21,7 @@ pub(crate) fn tiktok_photo_id(url: &Url) -> Option<&str> {
         .then_some(id)
 }
 
+/// Classifies a URL into a supported image source.
 pub(crate) fn image_source(url: &Url) -> Option<&'static str> {
     let host = url.host_str()?;
     let source = match host {
@@ -43,6 +45,7 @@ pub(crate) fn image_source(url: &Url) -> Option<&'static str> {
     source
 }
 
+/// Returns the URL only when it points at a trusted image CDN host.
 pub(crate) fn image_cdn_url(raw: &str, source: &str) -> Option<Url> {
     // Url normalizes explicit :443 away; inspect the original authority too.
     let authority = raw
@@ -88,43 +91,61 @@ pub(crate) fn image_cdn_url(raw: &str, source: &str) -> Option<Url> {
     trusted.then_some(url)
 }
 
-// 198.18.0.0/15 is the transparent proxy's fake-IP range, not a local network.
+/// Whether the address is a permitted public IPv4 destination.
+///
+/// The transparent proxy's fake-IP range is not treated as a local network.
 pub(crate) fn permitted_ipv4(ip: IpAddr) -> bool {
     let IpAddr::V4(v4) = ip else { return false };
-    let [a, b, c, _] = v4.octets();
-    !(a == 0
-        || a == 10
-        || a == 127
-        || a >= 224
-        || (a == 100 && (64..=127).contains(&b))
-        || (a == 169 && b == 254)
-        || (a == 172 && (16..=31).contains(&b))
-        || (a == 192 && (b == 0 || b == 168))
-        || (a == 198 && (b == 51 && c == 100))
-        || (a == 203 && b == 0 && c == 113))
+    let [first, second, third, _] = v4.octets();
+    !(first == 0
+        || first == 10
+        || first == 127
+        || first >= 224
+        || (first == 100 && (64..=127).contains(&second))
+        || (first == 169 && second == 254)
+        || (first == 172 && (16..=31).contains(&second))
+        || (first == 192 && (second == 0 || second == 168))
+        || (first == 198 && (second == 51 && third == 100))
+        || (first == 203 && second == 0 && third == 113))
 }
 
+/// Image URLs and caption extracted from a post or page.
+#[derive(Default)]
 pub(crate) struct ImageMetadata {
-    pub(crate) images: Vec<Url>,
-    pub(crate) description: Option<String>,
-    pub(crate) has_video: bool,
-    pub(crate) skipped: usize,
+    /// Candidate image URLs.
+    pub images: Vec<Url>,
+    /// Caption or description, when the source exposes one.
+    pub description: Option<String>,
+    /// The source also contains video.
+    pub has_video: bool,
+    /// Entries dropped for missing or untrusted data.
+    pub skipped: usize,
     /// Entries dropped only because a configured photo cap was reached.
-    pub(crate) limit_skipped: usize,
-    pub(crate) alternates: Vec<Vec<Url>>,
+    pub limit_skipped: usize,
+    /// Alternative CDN URLs for each collected image.
+    pub alternates: Vec<Vec<Url>>,
 }
 
+/// Extracts image URLs and metadata from yt-dlp or `TikTok` JSON.
 pub(crate) fn collect_images(info: &Value, source: &str) -> ImageMetadata {
-    let mut result = ImageMetadata {
-        images: Vec::new(),
-        has_video: false,
-        skipped: 0,
-        limit_skipped: 0,
-        alternates: Vec::new(),
-        description: None,
+    let result = if source == "tiktok" {
+        collect_tiktok_images(info)
+    } else {
+        collect_entry_images(info, source)
     };
-    if source == "tiktok" {
-        result.description = info
+    tracing::debug!(
+        source,
+        images = result.images.len(),
+        skipped = result.skipped,
+        "images collected"
+    );
+    result
+}
+
+/// Collects images from a `TikTok` photo-page payload.
+fn collect_tiktok_images(info: &Value) -> ImageMetadata {
+    let mut result = ImageMetadata {
+        description: info
             .get("__DEFAULT_SCOPE__")
             .and_then(|scope| scope.get("webapp.video-detail"))
             .and_then(|detail| detail.get("itemInfo"))
@@ -132,50 +153,50 @@ pub(crate) fn collect_images(info: &Value, source: &str) -> ImageMetadata {
             .and_then(|item| item.get("desc"))
             .and_then(Value::as_str)
             .filter(|text| !text.is_empty())
-            .map(str::to_owned);
-        let images = info
-            .get("__DEFAULT_SCOPE__")
-            .and_then(|scope| scope.get("webapp.video-detail"))
-            .and_then(|detail| detail.get("itemInfo"))
-            .and_then(|item| item.get("itemStruct"))
-            .and_then(|item| item.get("imagePost"))
-            .and_then(|post| post.get("images"))
-            .and_then(Value::as_array);
-        if let Some(image_entries) = images {
-            for image in image_entries.iter().take(config().media.max_tiktok_photos) {
-                let mut candidates = image
-                    .get("imageURL")
-                    .and_then(|media| media.get("urlList"))
-                    .and_then(Value::as_array)
-                    .into_iter()
-                    .flatten()
-                    .filter_map(Value::as_str)
-                    .filter_map(|raw| image_cdn_url(raw, source));
-                if let Some(url) = candidates.next() {
-                    result.images.push(url);
-                    result.alternates.push(candidates.collect());
-                } else {
-                    result.skipped += 1;
-                }
+            .map(str::to_owned),
+        ..ImageMetadata::default()
+    };
+    let images = info
+        .get("__DEFAULT_SCOPE__")
+        .and_then(|scope| scope.get("webapp.video-detail"))
+        .and_then(|detail| detail.get("itemInfo"))
+        .and_then(|item| item.get("itemStruct"))
+        .and_then(|item| item.get("imagePost"))
+        .and_then(|post| post.get("images"))
+        .and_then(Value::as_array);
+    if let Some(image_entries) = images {
+        for image in image_entries.iter().take(config().media.max_tiktok_photos) {
+            let mut candidates = image
+                .get("imageURL")
+                .and_then(|media| media.get("urlList"))
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .filter_map(|raw| image_cdn_url(raw, "tiktok"));
+            if let Some(url) = candidates.next() {
+                result.images.push(url);
+                result.alternates.push(candidates.collect());
+            } else {
+                result.skipped = result.skipped.saturating_add(1);
             }
-            let overflow = image_entries
-                .len()
-                .saturating_sub(config().media.max_tiktok_photos);
-            result.skipped += overflow;
-            result.limit_skipped += overflow;
         }
-        tracing::debug!(
-            source,
-            images = result.images.len(),
-            skipped = result.skipped,
-            "images collected"
-        );
-        return result;
+        let overflow = image_entries
+            .len()
+            .saturating_sub(config().media.max_tiktok_photos);
+        result.skipped = result.skipped.saturating_add(overflow);
+        result.limit_skipped = result.limit_skipped.saturating_add(overflow);
     }
+    result
+}
+
+/// Collects images from a yt-dlp metadata payload.
+fn collect_entry_images(info: &Value, source: &str) -> ImageMetadata {
+    let mut result = ImageMetadata::default();
     let items: &[Value] = info
         .get("entries")
         .and_then(Value::as_array)
-        .map_or(slice::from_ref(info), Vec::as_slice);
+        .map_or_else(|| slice::from_ref(info), Vec::as_slice);
     result.description = caption_text(
         info.get("title").and_then(Value::as_str),
         info.get("description")
@@ -194,11 +215,11 @@ pub(crate) fn collect_images(info: &Value, source: &str) -> ImageMetadata {
         .skip(config().media.max_files)
         .filter(|item| !item.is_null())
         .count();
-    result.skipped += overflow;
-    result.limit_skipped += overflow;
+    result.skipped = result.skipped.saturating_add(overflow);
+    result.limit_skipped = result.limit_skipped.saturating_add(overflow);
     for item in items.iter().take(config().media.max_files) {
         if item.is_null() {
-            result.skipped += 1;
+            result.skipped = result.skipped.saturating_add(1);
             continue;
         }
         let formats = item
@@ -232,25 +253,20 @@ pub(crate) fn collect_images(info: &Value, source: &str) -> ImageMetadata {
         if let Some((_, url)) = best {
             result.images.push(url);
         } else {
-            result.skipped += 1;
+            result.skipped = result.skipped.saturating_add(1);
         }
     }
-    tracing::debug!(
-        source,
-        images = result.images.len(),
-        skipped = result.skipped,
-        "images collected"
-    );
     result
 }
 
+/// Extracts the rehydration JSON embedded in a `TikTok` page.
 pub(crate) fn tiktok_rehydration(html: &str) -> Option<Value> {
     let mut remaining = html;
     while let Some(start) = remaining.find("<script") {
-        remaining = remaining.get(start + "<script".len()..)?;
+        remaining = remaining.get(start.checked_add("<script".len())?..)?;
         let tag_end = remaining.find('>')?;
         let tag = remaining.get(..tag_end)?;
-        let body = remaining.get(tag_end + 1..)?;
+        let body = remaining.get(tag_end.checked_add(1)?..)?;
         let end = body.find("</script>")?;
         if tag.split_ascii_whitespace().any(|attribute| {
             matches!(
@@ -261,11 +277,17 @@ pub(crate) fn tiktok_rehydration(html: &str) -> Option<Value> {
         }) {
             return serde_json::from_str(body.get(..end)?).ok();
         }
-        remaining = body.get(end + "</script>".len()..)?;
+        remaining = body.get(end.checked_add("</script>".len())?..)?;
     }
     None
 }
 
+/// Extracts image metadata from a `TikTok` photo page.
+///
+/// # Errors
+///
+/// Returns a download failure when the URL is not a photo, cookies or the page
+/// fetch fail, the page exceeds the metadata cap, or the metadata is invalid.
 pub(crate) async fn extract_tiktok_images(
     url: &Url,
     cfg: &Settings,
@@ -294,10 +316,33 @@ pub(crate) async fn extract_tiktok_images(
     let cookies = tiktok_page_cookies_async(cfg.cookies_file.as_deref(), &page)
         .await
         .map_err(|reason| DownloadFailure::new(reason, "photo-page", "Cookies unavailable"))?;
+    let info = fetch_tiktok_page(page, cookies, deadline).await?;
+    validate_tiktok_metadata(&info, id)?;
+    let images = collect_images(&info, "tiktok");
+    if images.images.is_empty() {
+        return Err(DownloadFailure::new(
+            "Не найдены фото TikTok".into(),
+            "photo-page",
+            "Media not found",
+        ));
+    }
+    Ok(images)
+}
+
+/// Fetches and parses the rehydration payload of a `TikTok` page.
+///
+/// # Errors
+///
+/// Returns a download failure on transport, HTTP, size, or metadata errors.
+async fn fetch_tiktok_page(
+    page: Url,
+    cookies: Option<String>,
+    deadline: time::Instant,
+) -> Result<Value, DownloadFailure> {
     let failure = |reason: &str, detail: &'static str| {
         DownloadFailure::new(reason.to_owned(), "photo-page", detail)
     };
-    let info = time::timeout_at(deadline, async {
+    time::timeout_at(deadline, async {
         let client = pinned_client(&page).await.map_err(|reason| {
             DownloadFailure::new(reason, "photo-page", "Photo metadata failed")
         })?;
@@ -370,11 +415,22 @@ pub(crate) async fn extract_tiktok_images(
             &format!("Время извлечения фото TikTok истекло: {error}"),
             "Timeout",
         )
-    })??;
+    })?
+}
+
+/// Checks the `TikTok` item id and status code.
+///
+/// # Errors
+///
+/// Returns a download failure when the payload is missing or mismatched.
+fn validate_tiktok_metadata(info: &Value, id: &str) -> Result<(), DownloadFailure> {
+    let failure = |reason: &str| {
+        DownloadFailure::new(reason.to_owned(), "photo-page", "Photo metadata failed")
+    };
     let detail = info
         .get("__DEFAULT_SCOPE__")
         .and_then(|scope| scope.get("webapp.video-detail"))
-        .ok_or_else(|| failure("Нет информации о фото TikTok", "Photo metadata failed"))?;
+        .ok_or_else(|| failure("Нет информации о фото TikTok"))?;
     if detail.get("statusCode").and_then(Value::as_i64) != Some(0)
         || detail
             .get("itemInfo")
@@ -383,17 +439,42 @@ pub(crate) async fn extract_tiktok_images(
             .and_then(Value::as_str)
             != Some(id)
     {
-        return Err(failure(
-            "Некорректные метаданные фото TikTok",
-            "Photo metadata failed",
-        ));
+        return Err(failure("Некорректные метаданные фото TikTok"));
     }
-    let images = collect_images(&info, "tiktok");
-    if images.images.is_empty() {
-        return Err(failure("Не найдены фото TikTok", "Media not found"));
-    }
-    Ok(images)
+    Ok(())
 }
+
+/// Builds the yt-dlp metadata command for one URL.
+fn metadata_command(cfg: &Settings, url: &Url, cookie_path: Option<&Path>) -> Command {
+    let mut cmd = Command::new(&cfg.ytdlp_bin);
+    let _: &mut Command = cmd
+        .arg("--quiet")
+        .arg("--no-warnings")
+        .arg("--skip-download")
+        .arg("--ignore-no-formats-error")
+        .arg("--dump-single-json")
+        .arg("--playlist-end")
+        .arg(config().media.max_files.to_string())
+        .arg("--max-filesize")
+        .arg(cfg.max_media_bytes.to_string())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+    if let Some(path) = cookie_path {
+        let _: &mut Command = cmd.arg("--cookies").arg(path);
+    }
+    let _: &mut Command = cmd.arg("--").arg(url.as_str());
+    #[cfg(unix)]
+    let _: &mut _ = cmd.as_std_mut().process_group(0);
+    cmd
+}
+
+/// Extracts image metadata from a yt-dlp-supported URL.
+///
+/// # Errors
+///
+/// Returns a download failure when cookies, yt-dlp, its timeout, or its JSON
+/// output fail.
 pub(crate) async fn extract_images(
     url: &Url,
     cfg: &Settings,
@@ -407,26 +488,10 @@ pub(crate) async fn extract_images(
     let cookie = process_cookies_async(cfg.cookies_file.as_deref(), dir)
         .await
         .map_err(|reason| DownloadFailure::new(reason, "metadata", "Cookies unavailable"))?;
-    let deadline = time::Instant::now() + duration;
-    let mut cmd = Command::new(&cfg.ytdlp_bin);
-    cmd.arg("--quiet")
-        .arg("--no-warnings")
-        .arg("--skip-download")
-        .arg("--ignore-no-formats-error")
-        .arg("--dump-single-json")
-        .arg("--playlist-end")
-        .arg(config().media.max_files.to_string())
-        .arg("--max-filesize")
-        .arg(cfg.max_media_bytes.to_string())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true);
-    if let Some((_, path)) = &cookie {
-        cmd.arg("--cookies").arg(path);
-    }
-    cmd.arg("--").arg(url.as_str());
-    #[cfg(unix)]
-    cmd.as_std_mut().process_group(0);
+    let deadline = time::Instant::now()
+        .checked_add(duration)
+        .ok_or_else(|| failure("Недопустимый срок извлечения метаданных", "Timeout"))?;
+    let mut cmd = metadata_command(cfg, url, cookie.as_ref().map(|(_, path)| path.as_path()));
     let child = cmd.spawn().map_err(|error| {
         failure(
             &format!("Не удалось запустить yt-dlp для метаданных: {error}"),
@@ -440,7 +505,7 @@ pub(crate) async fn extract_images(
         )
     })?;
     let mut stdout = process
-        .take_stdout(config().media.max_metadata_bytes + 1)
+        .take_stdout(config().media.max_metadata_bytes.saturating_add(1))
         .map_err(|error| {
             failure(
                 &format!("Не удалось запустить yt-dlp для метаданных: {error}"),
@@ -449,7 +514,7 @@ pub(crate) async fn extract_images(
         })?;
     let (bytes, status) = time::timeout_at(deadline, async {
         let mut bytes = Vec::new();
-        stdout.read_to_end(&mut bytes).await.map_err(|error| {
+        let _: usize = stdout.read_to_end(&mut bytes).await.map_err(|error| {
             failure(
                 &format!("Ошибка чтения метаданных: {error}"),
                 "Metadata failed",
@@ -488,6 +553,7 @@ pub(crate) async fn extract_images(
     Ok(collect_images(&info, source))
 }
 
+/// Maps a MIME type or extension to the stored image extension.
 pub(crate) fn image_extension(raw: &str) -> Option<&'static str> {
     match raw.to_ascii_lowercase().as_str() {
         "jpg" | "jpeg" | "image/jpeg" => Some("jpg"),

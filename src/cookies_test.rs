@@ -1,6 +1,11 @@
 use crate::test_support::*;
 use crate::*;
 
+/// Ignores cookie values that belong to other hosts or contain unicode.
+///
+/// # Panics
+///
+/// Panics when the fixture jar cannot be written or the parsed header differs.
 #[test]
 fn tiktok_cookies_ignore_unrelated_unicode_values() {
     let dir = tempfile::tempdir().unwrap();
@@ -26,6 +31,11 @@ fn tiktok_cookies_ignore_unrelated_unicode_values() {
     assert!(!header.contains("youtube_secret"));
 }
 
+/// Skips auxiliary cookies whose value is JSON.
+///
+/// # Panics
+///
+/// Panics when the fixture jar cannot be written or the parsed header differs.
 #[test]
 fn tiktok_cookies_skip_json_valued_auxiliary_cookies() {
     let dir = tempfile::tempdir().unwrap();
@@ -45,6 +55,11 @@ fn tiktok_cookies_skip_json_valued_auxiliary_cookies() {
     );
 }
 
+/// Accepts only cookies that act as a usable session.
+///
+/// # Panics
+///
+/// Panics when a fixture jar cannot be written or a case result differs.
 #[test]
 fn tiktok_cookies_require_usable_session_auth() {
     let dir = tempfile::tempdir().unwrap();
@@ -65,10 +80,15 @@ fn tiktok_cookies_require_usable_session_auth() {
     }
 }
 
+/// Confirms cookie copies stay writable without altering the mounted source.
+///
+/// # Panics
+///
+/// Panics when a fixture cannot be written or a download result differs.
 #[cfg(unix)]
 #[tokio::test]
 async fn writable_cookie_copies_survive_process_saves_without_touching_source() {
-    use std::os::unix::fs::PermissionsExt;
+    use std::os::unix::fs::PermissionsExt as _;
     let root = tempfile::tempdir().unwrap();
     let original = b"# Netscape HTTP Cookie File\n.youtube.com\tTRUE\t/\tTRUE\t1900000000\tfixture\tsynthetic\n";
     let source = root.path().join("mounted-cookies.txt");

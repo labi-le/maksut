@@ -9,20 +9,25 @@
 
 use crate::*;
 use core::fmt::Display;
+use std::fs::Permissions;
 use std::io::ErrorKind;
 use tokio::fs;
-use tokio::io::AsyncWriteExt;
+use tokio::io::AsyncWriteExt as _;
 use toml_edit::{DocumentMut, Item, Table, Value as TomlValue};
 
+/// Scalar kinds the editor accepts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "lowercase")]
 pub(crate) enum EditKind {
+    /// A signed integer.
     Int,
+    /// A string.
     Str,
 }
 
 impl EditKind {
-    fn describe(self) -> &'static str {
+    /// Returns the Russian noun used in rejection messages.
+    const fn describe(self) -> &'static str {
         match self {
             Self::Int => "целое число",
             Self::Str => "строку",
@@ -30,15 +35,19 @@ impl EditKind {
     }
 }
 
+/// A typed value for one editable key.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
 #[serde(untagged)]
 pub(crate) enum EditValue {
+    /// A signed integer value.
     Int(i64),
+    /// A string value.
     Str(String),
 }
 
 impl EditValue {
-    fn matches(&self, kind: EditKind) -> bool {
+    /// Reports whether this value has the given kind.
+    const fn matches(&self, kind: EditKind) -> bool {
         matches!(
             (kind, self),
             (EditKind::Int, Self::Int(_)) | (EditKind::Str, Self::Str(_))
@@ -46,12 +55,16 @@ impl EditValue {
     }
 }
 
+/// One whitelisted key and how the editor presents it.
 pub(crate) struct EditableKey {
-    pub(crate) key: &'static str,
-    pub(crate) label: &'static str,
-    pub(crate) kind: EditKind,
+    /// Dotted TOML path.
+    pub key: &'static str,
+    /// Russian label shown in the Mini App.
+    pub label: &'static str,
+    /// Accepted value kind.
+    pub kind: EditKind,
     /// The environment variable that shadows this key at startup, if any.
-    pub(crate) env: Option<&'static str>,
+    pub env: Option<&'static str>,
 }
 
 /// The whole editable surface. Every entry is a scalar that only this process
@@ -173,21 +186,31 @@ pub(crate) const EDITABLE: &[EditableKey] = &[
     },
 ];
 
+/// One editable key with its current value and environment status.
 #[derive(Clone, Debug, serde::Serialize)]
 pub(crate) struct KeyView {
-    pub(crate) key: &'static str,
-    pub(crate) label: &'static str,
-    pub(crate) kind: EditKind,
-    pub(crate) value: EditValue,
-    pub(crate) env_shadowed: bool,
-    pub(crate) env_variable: Option<&'static str>,
-    pub(crate) restart_required: bool,
+    /// Dotted TOML path.
+    pub key: &'static str,
+    /// Russian label shown in the Mini App.
+    pub label: &'static str,
+    /// Accepted value kind.
+    pub kind: EditKind,
+    /// Configured value, before runtime resolution.
+    pub value: EditValue,
+    /// Whether the environment overrides the file value.
+    pub env_shadowed: bool,
+    /// The overriding variable, if any.
+    pub env_variable: Option<&'static str>,
+    /// Always true: the running process keeps its installed `Config`.
+    pub restart_required: bool,
 }
 
-/// The configured value of each whitelisted key, used for display and edit
-/// prefill. Runtime resolution is not applied here: `media.max_bytes` is
-/// clamped by `telegram.file_limit_bytes` and `-1`/`0` resolve to that bound,
-/// so returning the clamp would make a save overwrite the configured value.
+/// The configured value of each whitelisted key.
+///
+/// Used for display and edit prefill. Runtime resolution is not applied here:
+/// `media.max_bytes` is clamped by `telegram.file_limit_bytes` and `-1`/`0`
+/// resolve to that bound, so returning the clamp would make a save overwrite
+/// the configured value.
 pub(crate) fn effective(config: &Config, key: &str) -> Option<EditValue> {
     Some(match key {
         "log.level" => EditValue::Str(config.log.level.clone()),
@@ -213,6 +236,7 @@ pub(crate) fn effective(config: &Config, key: &str) -> Option<EditValue> {
     })
 }
 
+/// Converts an integer field to the editor's value type.
 fn edit_int<T>(value: T) -> Option<EditValue>
 where
     i64: TryFrom<T>,
@@ -229,24 +253,30 @@ fn read_env(name: &str) -> Option<String> {
 /// internal failures are the volume or an unreadable file (500).
 #[derive(Debug)]
 pub(crate) enum ConfigWriteError {
+    /// Caller input was invalid; maps to 400.
     Rejected(String),
+    /// A volume or file failure; maps to 500.
     Internal(&'static str),
 }
 
 impl ConfigWriteError {
+    /// Builds a rejection from an operator-facing message.
     fn rejected(message: impl Into<String>) -> Self {
         Self::Rejected(message.into())
     }
 
+    /// Builds an internal failure from a static message.
     const fn internal(message: &'static str) -> Self {
         Self::Internal(message)
     }
 
+    /// Logs the underlying error and builds an internal failure.
     fn with_error(message: &'static str, error: impl Display) -> Self {
         tracing::warn!(%error, "{message}");
         Self::internal(message)
     }
 
+    /// Returns the message to show the caller.
     pub(crate) fn message(&self) -> &str {
         match self {
             Self::Rejected(message) => message,
@@ -254,28 +284,35 @@ impl ConfigWriteError {
         }
     }
 
-    pub(crate) fn is_internal(&self) -> bool {
+    /// Reports whether this failure is internal rather than a rejection.
+    pub(crate) const fn is_internal(&self) -> bool {
         matches!(self, Self::Internal(_))
     }
 }
 
+/// Edits the whitelisted scalar keys of one `config.toml` file.
 pub(crate) struct ConfigEditor {
+    /// File the editor rewrites.
     path: PathBuf,
     /// Injected so a test can decide what the environment contains without
     /// mutating the process-wide variables its siblings read.
     env: fn(&str) -> Option<String>,
-    /// True for the implicit default `config.toml`, which `Config::load` reads
-    /// as "run on defaults" when absent, so an edit may create it. An explicit
+    /// True for the implicit default `config.toml`.
+    ///
+    /// `Config::load` reads
+    /// it as "run on defaults" when absent, so an edit may create it. An explicit
     /// `MAKSUT_CONFIG` path is an operator error when missing: rewriting it
     /// from an empty document would silently reset every other key.
     allow_missing: bool,
 }
 
 impl ConfigEditor {
+    /// Builds an editor for the process's configured file.
     pub(crate) fn resolve() -> Self {
         Self::new(config_path(), read_env, explicit_config_path().is_none())
     }
 
+    /// Builds an editor with an injected environment reader.
     pub(crate) fn new(path: PathBuf, env: fn(&str) -> Option<String>, allow_missing: bool) -> Self {
         Self {
             path,
@@ -284,14 +321,17 @@ impl ConfigEditor {
         }
     }
 
+    /// Reports whether an environment variable overrides the key at startup.
     fn shadowed(&self, name: &str) -> bool {
         (self.env)(name).is_some()
     }
 
+    /// Returns the file path.
     pub(crate) fn path(&self) -> &Path {
         &self.path
     }
 
+    /// Describes every editable key with its current value.
     pub(crate) fn describe(&self, config: &Config) -> Vec<KeyView> {
         EDITABLE
             .iter()
@@ -310,6 +350,13 @@ impl ConfigEditor {
             .collect()
     }
 
+    /// Writes one whitelisted key after parsing and validating the candidate.
+    ///
+    /// # Errors
+    ///
+    /// Returns `Rejected` for an unknown key, an environment-shadowed key, a
+    /// value of the wrong kind, or a candidate that fails startup parsing.
+    /// Returns `Internal` when the file cannot be read or replaced.
     pub(crate) async fn write(&self, key: &str, value: &EditValue) -> Result<(), ConfigWriteError> {
         let entry = EDITABLE
             .iter()
@@ -337,10 +384,16 @@ impl ConfigEditor {
         let text = document.to_string();
         // The candidate must load exactly like startup, or the file would make
         // the next start fail instead of applying the edit.
-        Config::preview(&text).map_err(ConfigWriteError::rejected)?;
+        let _preview: Config = Config::preview(&text).map_err(ConfigWriteError::rejected)?;
         self.persist(&text).await
     }
 
+    /// Loads the current document, or an empty one for an allow-missing default.
+    ///
+    /// # Errors
+    ///
+    /// Returns `Internal` when the file cannot be read or parsed, or when an
+    /// explicit `MAKSUT_CONFIG` path is missing.
     async fn document(&self) -> Result<DocumentMut, ConfigWriteError> {
         match fs::read_to_string(&self.path).await {
             Ok(text) => text
@@ -358,16 +411,22 @@ impl ConfigEditor {
         }
     }
 
+    /// Replaces the file with `text` via a synced temp file and backup.
+    ///
+    /// # Errors
+    ///
+    /// Returns `Internal` when the temp file, backup, rename, or permission
+    /// restore fails.
     async fn persist(&self, text: &str) -> Result<(), ConfigWriteError> {
         let path = self.path();
         let directory = path
             .parent()
             .filter(|parent| !parent.as_os_str().is_empty())
             .unwrap_or_else(|| Path::new("."));
-        let filename = path
-            .file_name()
-            .map(|name| name.to_string_lossy().into_owned())
-            .unwrap_or_else(|| "config.toml".to_owned());
+        let filename = path.file_name().map_or_else(
+            || "config.toml".to_owned(),
+            |name| name.to_string_lossy().into_owned(),
+        );
         let temp = directory.join(format!(".{filename}.tmp"));
         let backup = directory.join(format!("{filename}.bak"));
         // A 0600 file must not become world-readable through the rewrite: the
@@ -376,15 +435,12 @@ impl ConfigEditor {
         // rename. An existing wider mode is restored after the content is
         // complete.
         #[cfg(unix)]
-        let permissions = fs::metadata(path)
-            .await
-            .ok()
-            .map(|metadata| metadata.permissions());
+        let permissions = existing_permissions(path).await;
         let mut options = fs::OpenOptions::new();
-        options.write(true).create(true).truncate(true);
+        let _built: &mut fs::OpenOptions = options.write(true).create(true).truncate(true);
         #[cfg(unix)]
         {
-            options.mode(0o600);
+            let _mode: &mut fs::OpenOptions = options.mode(0o600);
         }
         let mut file = options.open(&temp).await.map_err(|error| {
             ConfigWriteError::with_error("не удалось создать временный файл", error)
@@ -397,15 +453,9 @@ impl ConfigEditor {
         })?;
         drop(file);
         #[cfg(unix)]
-        if let Some(restored) = permissions {
-            fs::set_permissions(&temp, restored)
-                .await
-                .map_err(|error| {
-                    ConfigWriteError::with_error("не удалось сохранить права config.toml", error)
-                })?;
-        }
+        restore_permissions(&temp, permissions).await?;
         if fs::metadata(path).await.is_ok() {
-            fs::copy(path, &backup).await.map_err(|error| {
+            let _copied: u64 = fs::copy(path, &backup).await.map_err(|error| {
                 ConfigWriteError::with_error("не удалось сохранить резервную копию", error)
             })?;
         }
@@ -415,28 +465,65 @@ impl ConfigEditor {
         // A rename is durable only after the directory entry is synced; without
         // this a crash can silently restore the previous file after the API
         // reported the edit as written.
-        match fs::File::open(directory).await {
-            Ok(directory_file) => {
-                if directory_file.sync_all().await.is_err() {
-                    tracing::warn!(
-                        stage = "web-config-sync",
-                        "config.toml directory sync failed"
-                    );
-                }
-            }
-            Err(_) => {
+        sync_directory(directory).await;
+        Ok(())
+    }
+}
+
+/// Reads the existing mode so the rewrite can restore it after replacement.
+#[cfg(unix)]
+async fn existing_permissions(path: &Path) -> Option<Permissions> {
+    fs::metadata(path)
+        .await
+        .ok()
+        .map(|metadata| metadata.permissions())
+}
+
+/// Copies the previous mode onto the freshly written temp file.
+///
+/// # Errors
+///
+/// Returns `Internal` when the mode cannot be applied.
+#[cfg(unix)]
+async fn restore_permissions(
+    path: &Path,
+    permissions: Option<Permissions>,
+) -> Result<(), ConfigWriteError> {
+    let Some(restored) = permissions else {
+        return Ok(());
+    };
+    fs::set_permissions(path, restored).await.map_err(|error| {
+        ConfigWriteError::with_error("не удалось сохранить права config.toml", error)
+    })
+}
+
+/// Syncs the directory entry after the rename so a crash cannot revert it.
+async fn sync_directory(directory: &Path) {
+    match fs::File::open(directory).await {
+        Ok(directory_file) => {
+            if directory_file.sync_all().await.is_err() {
                 tracing::warn!(
                     stage = "web-config-sync",
-                    "unable to open the config directory for a sync"
+                    "config.toml directory sync failed"
                 );
             }
         }
-        Ok(())
+        Err(_) => {
+            tracing::warn!(
+                stage = "web-config-sync",
+                "unable to open the config directory for a sync"
+            );
+        }
     }
 }
 
 /// Writes one dotted key, keeping the existing value's decor so an inline
 /// comment on that line survives the edit.
+///
+/// # Errors
+///
+/// Returns `Rejected` for an empty key and `Internal` when a parent section or
+/// the leaf is not a table or scalar.
 fn set_path(document: &mut DocumentMut, key: &str, item: Item) -> Result<(), ConfigWriteError> {
     let parts: Vec<&str> = key.split('.').collect();
     let Some((last, parents)) = parts.split_last() else {
@@ -462,6 +549,6 @@ fn set_path(document: &mut DocumentMut, key: &str, item: Item) -> Result<(), Con
         }
         return Ok(());
     }
-    table.insert(last, item);
+    let _replaced: Option<Item> = table.insert(last, item);
     Ok(())
 }

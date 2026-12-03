@@ -4,6 +4,11 @@ use crate::test_support::{ONE_PIXEL_PNG, mock_server, test_pool};
 use crate::*;
 use std::process::Command as StdCommand;
 
+/// Writes a one-pixel PNG into `root` and describes it as a prepared attachment.
+///
+/// # Panics
+///
+/// Panics when the fixture file cannot be written.
 fn prepared(root: &Path, bytes: u64) -> PreparedAttachment {
     let path = root.join("attach-test.png");
     fs::write(&path, ONE_PIXEL_PNG).unwrap();
@@ -26,7 +31,7 @@ fn response(content: &str) -> String {
 }
 
 struct Fixture {
-    _root: tempfile::TempDir,
+    root: tempfile::TempDir,
     _db: tempfile::TempDir,
     pool: SqlitePool,
     chat: ChatConfig,
@@ -34,6 +39,11 @@ struct Fixture {
     catalog: StickerCatalog,
 }
 
+/// Builds the chat fixtures pointed at `base_url`.
+///
+/// # Panics
+///
+/// Panics when the temporary directories, test pool, or search URL cannot be created.
 async fn fixture(base_url: Url) -> Fixture {
     let root = tempfile::tempdir().unwrap();
     let (db, pool) = test_pool().await;
@@ -47,7 +57,7 @@ async fn fixture(base_url: Url) -> Fixture {
         None,
     );
     Fixture {
-        _root: root,
+        root,
         _db: db,
         pool,
         chat,
@@ -56,7 +66,7 @@ async fn fixture(base_url: Url) -> Fixture {
     }
 }
 
-fn context<'a>(fixture: &'a Fixture) -> ToolContext<'a> {
+fn context(fixture: &Fixture) -> ToolContext<'_> {
     ToolContext {
         chat: &fixture.chat,
         pool: &fixture.pool,
@@ -76,16 +86,23 @@ fn context<'a>(fixture: &'a Fixture) -> ToolContext<'a> {
 }
 
 fn budget() -> time::Instant {
-    time::Instant::now() + Duration::from_secs(20)
+    time::Instant::now()
+        .checked_add(Duration::from_secs(20))
+        .unwrap_or_else(time::Instant::now)
 }
 
+/// Checks that a small image is sent to the vision model as-is.
+///
+/// # Panics
+///
+/// Panics when the description or request count differs from the expectation.
 #[tokio::test]
 async fn a_small_image_is_described() {
     let server = mock_server(vec![response("красная туманность на звёздном фоне")]).await;
     let fixture = fixture(server.url.clone()).await;
     let ctx = context(&fixture);
     let prepared = prepared(
-        fixture._root.path(),
+        fixture.root.path(),
         u64::try_from(ONE_PIXEL_PNG.len()).unwrap_or(u64::MAX),
     );
 
@@ -98,6 +115,11 @@ async fn a_small_image_is_described() {
     assert_eq!(server.requests.lock().unwrap().len(), 1);
 }
 
+/// Checks that an oversized image is downscaled only for the vision call.
+///
+/// # Panics
+///
+/// Panics when the preview, request body, or delivered file differs from the expectation.
 #[tokio::test]
 async fn an_oversized_image_is_downscaled_for_the_vlm_only() {
     if StdCommand::new("ffmpeg")
@@ -113,14 +135,16 @@ async fn an_oversized_image_is_downscaled_for_the_vlm_only() {
     let fixture = fixture(server.url.clone()).await;
     let ctx = context(&fixture);
     let cap = config().chat.image_max_bytes;
-    let prepared = prepared(fixture._root.path(), cap + 1);
+    let prepared = prepared(fixture.root.path(), cap.saturating_add(1));
 
     let description = describe(&ctx, &prepared, budget()).await;
 
     assert_eq!(description.as_deref(), Some("тёмные облака"));
     assert_eq!(server.requests.lock().unwrap().len(), 1);
-    let requests = server.requests.lock().unwrap();
-    let body = test_support::body_of(&requests[0]);
+    let body = {
+        let requests = server.requests.lock().unwrap();
+        test_support::body_of(&requests[0])
+    };
     let data_url = body
         .pointer("/messages/1/content/0/image_url/url")
         .and_then(Value::as_str)
@@ -136,13 +160,18 @@ async fn an_oversized_image_is_downscaled_for_the_vlm_only() {
     );
 }
 
+/// Checks that an expired deadline skips the vision call.
+///
+/// # Panics
+///
+/// Panics when a description is produced or a request reaches the server.
 #[tokio::test]
 async fn an_exhausted_deadline_skips_describing() {
     let server = mock_server(vec![response("не должно уйти")]).await;
     let fixture = fixture(server.url.clone()).await;
     let ctx = context(&fixture);
     let prepared = prepared(
-        fixture._root.path(),
+        fixture.root.path(),
         u64::try_from(ONE_PIXEL_PNG.len()).unwrap_or(u64::MAX),
     );
 
@@ -154,6 +183,11 @@ async fn an_exhausted_deadline_skips_describing() {
     assert_eq!(server.requests.lock().unwrap().len(), 0);
 }
 
+/// Checks that a flagged description is withheld but still billed.
+///
+/// # Panics
+///
+/// Panics when the description is returned, the call is missing, or usage is unrecorded.
 #[tokio::test]
 async fn a_flagged_description_is_withheld_but_billed() {
     let body = serde_json::json!({
@@ -168,7 +202,7 @@ async fn a_flagged_description_is_withheld_but_billed() {
     let fixture = fixture(server.url.clone()).await;
     let ctx = context(&fixture);
     let prepared = prepared(
-        fixture._root.path(),
+        fixture.root.path(),
         u64::try_from(ONE_PIXEL_PNG.len()).unwrap_or(u64::MAX),
     );
 

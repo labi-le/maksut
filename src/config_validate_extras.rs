@@ -1,11 +1,20 @@
 use crate::config_validate::{count, non_empty, signed, usize_count};
-use crate::*;
+use crate::{
+    CleanupSettings, CodeSettings, CookieSettings, GithubSettings, ImageFetchSettings,
+    ImproveSettings, RetryPolicy, RetrySettings, RouterMode, RouterSettings, SocketAddr,
+    UsageSettings, VoiceSettings, WebSettings, parse_http_endpoint,
+};
 
 impl VoiceSettings {
+    /// Checks the voice transcription limits.
+    ///
+    /// # Errors
+    ///
+    /// Returns the first malformed or out-of-range setting.
     pub(crate) fn validate(&self) -> Result<(), String> {
-        parse_http_endpoint(&self.base_url, "voice.base_url")?;
+        drop(parse_http_endpoint(&self.base_url, "voice.base_url")?);
         count("voice.timeout_secs", self.timeout_secs, 5, 120)?;
-        count("voice.max_bytes", self.max_bytes, 65_536, 20_971_520)?;
+        count("voice.max_bytes", self.max_bytes, 0x0001_0000, 20_971_520)?;
         count("voice.max_duration_secs", self.max_duration_secs, 5, 1800)?;
         usize_count(
             "voice.max_transcript_chars",
@@ -18,6 +27,11 @@ impl VoiceSettings {
 }
 
 impl WebSettings {
+    /// Checks the Mini App listener, public URL, and body limits.
+    ///
+    /// # Errors
+    ///
+    /// Returns the first malformed or out-of-range setting.
     pub(crate) fn validate(&self) -> Result<(), String> {
         if self.listen.parse::<SocketAddr>().is_err() {
             return Err("web.listen must be a socket address like 0.0.0.0:8090".into());
@@ -35,11 +49,16 @@ impl WebSettings {
             }
         }
         count("web.auth_max_age_secs", self.auth_max_age_secs, 60, 604_800)?;
-        usize_count("web.max_body_bytes", self.max_body_bytes, 1024, 1_048_576)
+        usize_count("web.max_body_bytes", self.max_body_bytes, 1024, 0x0010_0000)
     }
 }
 
 impl CodeSettings {
+    /// Checks the code inspection tool limits.
+    ///
+    /// # Errors
+    ///
+    /// Returns the first out-of-range setting.
     pub(crate) fn validate(&self) -> Result<(), String> {
         count(
             "code.max_file_bytes",
@@ -59,6 +78,11 @@ impl CodeSettings {
 }
 
 impl ImproveSettings {
+    /// Checks the self-improvement tool limits.
+    ///
+    /// # Errors
+    ///
+    /// Returns the first out-of-range setting.
     pub(crate) fn validate(&self) -> Result<(), String> {
         usize_count("improve.goal_max_chars", self.goal_max_chars, 100, 20_000)?;
         usize_count(
@@ -104,6 +128,11 @@ impl ImproveSettings {
 }
 
 impl CookieSettings {
+    /// Checks the cookie jar size limits.
+    ///
+    /// # Errors
+    ///
+    /// Returns the first out-of-range setting.
     pub(crate) fn validate(&self) -> Result<(), String> {
         count(
             "cookies.max_jar_bytes",
@@ -115,12 +144,17 @@ impl CookieSettings {
             "cookies.max_header_bytes",
             self.max_header_bytes,
             256,
-            65_536,
+            0x0001_0000,
         )
     }
 }
 
 impl ImageFetchSettings {
+    /// Checks the image fetch client and TTL limits.
+    ///
+    /// # Errors
+    ///
+    /// Returns the first out-of-range setting.
     pub(crate) fn validate(&self) -> Result<(), String> {
         usize_count(
             "image_fetch.max_pinned_clients",
@@ -138,12 +172,22 @@ impl ImageFetchSettings {
 }
 
 impl CleanupSettings {
+    /// Checks the cleanup retention window.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when `cleanup.max_age_secs` is out of range.
     pub(crate) fn validate(&self) -> Result<(), String> {
         count("cleanup.max_age_secs", self.max_age_secs, 60, 2_592_000)
     }
 }
 
 impl UsageSettings {
+    /// Checks usage retention and per-token prices.
+    ///
+    /// # Errors
+    ///
+    /// Returns the first out-of-range retention or non-finite price.
     pub(crate) fn validate(&self) -> Result<(), String> {
         count("usage.retention_days", self.retention_days, 1, 3650)?;
         for (key, value) in [
@@ -163,6 +207,11 @@ impl UsageSettings {
 }
 
 impl GithubSettings {
+    /// Checks the GitHub repository and API limits.
+    ///
+    /// # Errors
+    ///
+    /// Returns the first malformed repository, endpoint, or out-of-range limit.
     pub(crate) fn validate(&self) -> Result<(), String> {
         let repo = self.repo.trim();
         let (owner, name) = repo.split_once('/').unwrap_or(("", ""));
@@ -175,7 +224,7 @@ impl GithubSettings {
         if !valid_part(owner) || !valid_part(name) {
             return Err("github.repo must be owner/name".into());
         }
-        parse_http_endpoint(&self.api_base, "github.api_base")?;
+        drop(parse_http_endpoint(&self.api_base, "github.api_base")?);
         count("github.timeout_secs", self.timeout_secs, 1, 60)?;
         usize_count(
             "github.max_response_bytes",
@@ -188,6 +237,11 @@ impl GithubSettings {
 }
 
 impl RetrySettings {
+    /// Checks every retry plan.
+    ///
+    /// # Errors
+    ///
+    /// Returns the first plan with an out-of-range retry budget.
     pub(crate) fn validate(&self) -> Result<(), String> {
         self.llm.validate("retry.llm")?;
         self.read_url.validate("retry.read_url")?;
@@ -200,6 +254,12 @@ impl RetrySettings {
 }
 
 impl RetryPolicy {
+    /// Checks one plan's attempt, backoff, and status budgets.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error naming `prefix` for the first out-of-range field, a
+    /// backoff inversion, or a status set the plan cannot use.
     pub(crate) fn validate(&self, prefix: &str) -> Result<(), String> {
         count(
             &format!("{prefix}.attempts"),
@@ -252,6 +312,11 @@ impl RetryPolicy {
 }
 
 impl RouterSettings {
+    /// Checks the turn router endpoint and confidence bounds.
+    ///
+    /// # Errors
+    ///
+    /// Returns the first malformed endpoint or out-of-range setting.
     pub(crate) fn validate(&self) -> Result<(), String> {
         non_empty("router.jev_model", &self.jev_model)?;
         count("router.jev_timeout_ms", self.jev_timeout_ms, 50, 10_000)?;
@@ -268,7 +333,7 @@ impl RouterSettings {
             return Err("router.jev_min_confidence must be between 0 and 1".into());
         }
         if self.mode == RouterMode::Jev {
-            parse_http_endpoint(&self.jev_url, "router.jev_url")?;
+            drop(parse_http_endpoint(&self.jev_url, "router.jev_url")?);
         }
         Ok(())
     }

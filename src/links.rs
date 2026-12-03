@@ -1,6 +1,10 @@
 use crate::*;
 use reqwest::header::LOCATION;
 
+/// Parses one user-supplied post URL.
+///
+/// Rejects anything outside the allowlisted post shapes so a redirect or a
+/// crafted path cannot turn the downloader into an open proxy.
 pub(crate) fn allowed_url(raw: &str) -> Option<Url> {
     let mut url = Url::parse(raw).ok()?;
     if !matches!(url.scheme(), "http" | "https")
@@ -64,6 +68,7 @@ pub(crate) fn allowed_url(raw: &str) -> Option<Url> {
     Some(url)
 }
 
+/// Names the resolver family for a short-link host; direct posts have none.
 pub(crate) fn short_link_family(url: &Url) -> Option<&'static str> {
     match url.host_str()? {
         "pin.it" => Some("pinterest"),
@@ -72,6 +77,7 @@ pub(crate) fn short_link_family(url: &Url) -> Option<&'static str> {
     }
 }
 
+/// Whether `host` is a Pinterest domain that a short link may redirect through.
 pub(crate) fn pinterest_region_host(host: &str) -> bool {
     // Pinterest short links redirect through regional domains such as www.pinterest.se.
     let valid_label = |label: &str| {
@@ -97,6 +103,7 @@ pub(crate) fn pinterest_region_host(host: &str) -> bool {
         })
 }
 
+/// Whether `host` may appear anywhere in a redirect chain of `family`.
 pub(crate) fn short_link_host_allowed(host: &str, family: &str) -> bool {
     match family {
         "pinterest" => host == "pin.it" || pinterest_region_host(host),
@@ -108,6 +115,7 @@ pub(crate) fn short_link_host_allowed(host: &str, family: &str) -> bool {
 // Only hosts whose owner we trust are contacted while resolving a short link.
 // Regional Pinterest domains may appear in a Location header (the pin id is read
 // from there), but a request is never sent to them.
+/// Whether a request may be sent to `host` while resolving `family`.
 pub(crate) fn short_link_contact_allowed(host: &str, family: &str) -> bool {
     match family {
         "pinterest" => {
@@ -118,6 +126,9 @@ pub(crate) fn short_link_contact_allowed(host: &str, family: &str) -> bool {
     }
 }
 
+/// Turns a short link that already points at a post into its public URL.
+///
+/// Returns `None` until the chain reaches the post itself.
 pub(crate) fn canonical_short_target(url: &Url, family: &str) -> Option<Url> {
     if url.scheme() != "https"
         || !url.username().is_empty()
@@ -154,11 +165,13 @@ pub(crate) fn canonical_short_target(url: &Url, family: &str) -> Option<Url> {
     }
 }
 
+/// Follows a short link through at most five validated redirects.
+///
+/// `pin.it` has no yt-dlp extractor and the generic extractor is disabled by
+/// policy, while `tiktok.com` short links must be resolved here so a photo post
+/// takes the photo path instead of a video-only download.
 pub(crate) async fn resolve_short_link(url: &Url, deadline: time::Instant) -> Option<Url> {
     let family = short_link_family(url)?;
-    // `pin.it` has no yt-dlp extractor, and the generic extractor is disabled
-    // by policy; TikTok short links are resolved here first so a photo post
-    // takes the photo path instead of a video-only download.
     time::timeout_at(deadline, async {
         let mut current = url.clone();
         for redirects in 0_u32..=5_u32 {
@@ -196,17 +209,23 @@ pub(crate) async fn resolve_short_link(url: &Url, deadline: time::Instant) -> Op
     .flatten()
 }
 
+/// Outcome of one manual redirect hop.
 enum Hop {
+    /// The hop answered with a `Location` on an allowed host.
     Redirect(Url),
+    /// The response was not a redirect or carried no usable `Location`.
     NotRedirect,
+    /// The request failed before any response arrived.
     Failed,
+    /// The hop exceeded its request budget.
     TimedOut,
 }
 
-/// One manual redirect hop with a single retry. `pinned_client` resolves the
-/// host on every call, so a retried `Failed` hop asks DNS again inside a fresh
-/// budget and rotates the pinned order; a timed-out hop may already have
-/// connected and is not repeated.
+/// One manual redirect hop with a single retry.
+///
+/// `pinned_client` resolves the host on every call, so a retried `Failed` hop
+/// asks DNS again inside a fresh budget and rotates the pinned order; a
+/// timed-out hop may already have connected and is not repeated.
 async fn next_hop(current: &Url) -> Option<Url> {
     match send_hop(current, false).await {
         Hop::Redirect(next) => Some(next),
@@ -218,6 +237,7 @@ async fn next_hop(current: &Url) -> Option<Url> {
     }
 }
 
+/// Sends one GET and classifies how it relates to a redirect.
 async fn send_hop(current: &Url, rotate: bool) -> Hop {
     let request = async {
         let client = if rotate {
@@ -243,16 +263,14 @@ async fn send_hop(current: &Url, rotate: bool) -> Hop {
     let Some(location) = response.headers().get(LOCATION) else {
         return Hop::NotRedirect;
     };
-    match location
+    location
         .to_str()
         .ok()
         .and_then(|raw_location| current.join(raw_location).ok())
-    {
-        Some(next) => Hop::Redirect(next),
-        None => Hop::NotRedirect,
-    }
+        .map_or(Hop::NotRedirect, Hop::Redirect)
 }
 
+/// Extracts the first allowlisted URL from a message's whitespace-separated words.
 pub(crate) fn first_link(text: &str) -> Option<Url> {
     text.split_whitespace().find_map(|word| {
         let trimmed_start = word.trim_start_matches(['(', '[', '<', '"', '\'']);

@@ -11,16 +11,24 @@ use aws_smithy_http_client::tls::rustls_provider::CryptoMode;
 /// Object uploads to the S3-compatible store. Keys are content addresses, so a
 /// retried upload of the same bytes overwrites an identical object.
 pub(crate) struct GarageClient {
+    /// Configured S3 client.
     client: aws_sdk_s3::Client,
+    /// Bucket holding the objects.
     bucket: String,
+    /// Largest object accepted on either path.
     max_bytes: u64,
+    /// Bound on one upload or download.
     timeout: Duration,
 }
 
+/// Failure class of a Garage operation.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum GarageError {
+    /// The upload failed.
     Put,
+    /// The download failed.
     Get,
+    /// The object exceeds the configured size limit.
     TooLarge,
 }
 
@@ -38,6 +46,7 @@ impl GarageClient {
         Some(Self::with_settings(settings, &access, &secret))
     }
 
+    /// Builds a client from explicit settings and credentials.
     pub(crate) fn with_settings(settings: &GarageSettings, access: &str, secret: &str) -> Self {
         let credentials = Credentials::new(access, secret, None, None, "maksut-env");
         let shared = S3ConfigBuilder::new()
@@ -61,6 +70,11 @@ impl GarageClient {
         }
     }
 
+    /// Uploads `bytes` under `key`.
+    ///
+    /// # Errors
+    ///
+    /// Returns `TooLarge` when the body exceeds the limit and `Put` when the request fails.
     pub(crate) async fn put(
         &self,
         key: &str,
@@ -89,12 +103,17 @@ impl GarageClient {
     }
 
     /// Fetches one content-addressed object under `max_bytes` and `timeout`.
+    ///
+    /// # Errors
+    ///
+    /// Returns `Get` when the request fails and `TooLarge` when the object exceeds the limit.
     pub(crate) async fn get(&self, key: &str) -> Result<Vec<u8>, GarageError> {
         let request = self.client.get_object().bucket(&self.bucket).key(key);
-        let deadline = time::Instant::now() + self.timeout;
-        let response = match time::timeout_at(deadline, request.send()).await {
-            Ok(Ok(response)) => response,
-            Ok(Err(_)) | Err(_) => return Err(GarageError::Get),
+        let Some(deadline) = time::Instant::now().checked_add(self.timeout) else {
+            return Err(GarageError::Get);
+        };
+        let Ok(Ok(response)) = time::timeout_at(deadline, request.send()).await else {
+            return Err(GarageError::Get);
         };
         if response
             .content_length()
@@ -117,7 +136,7 @@ impl GarageClient {
             let Ok(chunk_len) = u64::try_from(next.len()) else {
                 return Err(GarageError::TooLarge);
             };
-            if out_len + chunk_len > self.max_bytes {
+            if out_len.saturating_add(chunk_len) > self.max_bytes {
                 return Err(GarageError::TooLarge);
             }
             out.extend_from_slice(&next);
@@ -129,16 +148,17 @@ impl GarageClient {
     }
 }
 
-/// `aws-sdk-s3` 1.x selects its built-in connector through the `rustls` feature,
-/// which resolves rustls 0.21 -- end of life, with no patched release. Building the
-/// hyper 1.x connector here pins the SDK to the rustls 0.23 `ring` provider the
-/// rest of the process uses.
+/// Builds the HTTP connector shared with the rest of the process.
+///
+/// `aws-sdk-s3` 1.x otherwise pulls in the end-of-life rustls 0.21 through its
+/// built-in connector.
 fn http_client() -> SharedHttpClient {
     HttpClientBuilder::new()
         .tls_provider(Provider::Rustls(CryptoMode::Ring))
         .build_https()
 }
 
+/// Reads an environment variable, treating blank values as absent.
 fn non_empty_env(name: &str) -> Option<String> {
     env::var(name)
         .ok()

@@ -2,12 +2,16 @@ use crate::feature_support::FeatureApi;
 use crate::test_support::*;
 use crate::*;
 use serde_json::json;
-use std::collections::BTreeMap;
+extern crate alloc;
+use alloc::collections::BTreeMap;
 
+/// # Panics
+///
+/// Panics if the update JSON does not match the `Message` type.
 fn message(chat_id: i64, chat_type: &str, from: u64, text: &str) -> Message {
     serde_json::from_value(serde_json::json!({
         "message_id": 77,
-        "date": 1700000000,
+        "date": 1_700_000_000,
         "chat": {"id": chat_id, "type": chat_type},
         "from": {"id": from, "is_bot": false, "first_name": "Owner"},
         "text": text
@@ -16,6 +20,9 @@ fn message(chat_id: i64, chat_type: &str, from: u64, text: &str) -> Message {
 }
 
 fn tree(root: &Path) -> BTreeMap<String, Vec<u8>> {
+    /// # Panics
+    ///
+    /// Panics if an entry path is not under `root`.
     fn walk(root: &Path, current: &Path, out: &mut BTreeMap<String, Vec<u8>>) {
         let Ok(entries) = fs::read_dir(current) else {
             return;
@@ -28,10 +35,13 @@ fn tree(root: &Path) -> BTreeMap<String, Vec<u8>> {
                 .to_string_lossy()
                 .into_owned();
             if path.is_dir() {
-                out.insert(format!("{relative}/"), Vec::new());
+                let _directory: Option<Vec<u8>> = out.insert(format!("{relative}/"), Vec::new());
                 walk(root, &path, out);
-            } else if let Ok(bytes) = fs::read(&path) {
-                out.insert(relative, bytes);
+            } else {
+                let Ok(bytes) = fs::read(&path) else {
+                    continue;
+                };
+                let _file: Option<Vec<u8>> = out.insert(relative, bytes);
             }
         }
     }
@@ -40,6 +50,9 @@ fn tree(root: &Path) -> BTreeMap<String, Vec<u8>> {
     out
 }
 
+/// # Panics
+///
+/// Panics if the callback JSON does not match the `CallbackQuery` type.
 fn callback(owner: u64, data: &str) -> CallbackQuery {
     serde_json::from_value(serde_json::json!({
         "id": format!("callback-{owner}-{data}"),
@@ -67,6 +80,9 @@ async fn callback_answers(api: &FeatureApi) -> Vec<String> {
 
 #[cfg(unix)]
 #[tokio::test]
+/// # Panics
+///
+/// Panics when an assertion or fixture unwrap in the test body fails.
 async fn only_owner_in_private_chat_can_queue_improvement() {
     let dir = tempfile::tempdir().unwrap();
     let cfg = fake_settings(dir.path(), "#!/bin/sh\n").await;
@@ -124,6 +140,9 @@ async fn only_owner_in_private_chat_can_queue_improvement() {
 
 #[cfg(unix)]
 #[tokio::test]
+/// # Panics
+///
+/// Panics when an assertion or fixture unwrap in the test body fails.
 async fn improve_commands_apply_owner_decisions_without_goals() {
     let dir = tempfile::tempdir().unwrap();
     let cfg = fake_settings(dir.path(), "#!/bin/sh\n").await;
@@ -215,6 +234,9 @@ async fn improve_commands_apply_owner_decisions_without_goals() {
 }
 #[cfg(unix)]
 #[tokio::test]
+/// # Panics
+///
+/// Panics when an assertion or fixture unwrap in the test body fails.
 async fn improved_goal_is_bounded() {
     let dir = tempfile::tempdir().unwrap();
     let cfg = fake_settings(dir.path(), "#!/bin/sh\n").await;
@@ -240,6 +262,9 @@ async fn improved_goal_is_bounded() {
 
 #[cfg(unix)]
 #[tokio::test]
+/// # Panics
+///
+/// Panics when an assertion or fixture unwrap in the test body fails.
 async fn queue_feature_creates_a_plan() {
     let dir = tempfile::tempdir().unwrap();
     let cfg = fake_settings(dir.path(), "#!/bin/sh\n").await;
@@ -271,6 +296,9 @@ async fn queue_feature_creates_a_plan() {
 
 #[cfg(unix)]
 #[tokio::test]
+/// # Panics
+///
+/// Panics when an assertion or fixture unwrap in the test body fails.
 async fn repeat_proposals_from_one_author_get_a_numeric_suffix() {
     let dir = tempfile::tempdir().unwrap();
     let cfg = fake_settings(dir.path(), "#!/bin/sh\n").await;
@@ -308,6 +336,9 @@ async fn repeat_proposals_from_one_author_get_a_numeric_suffix() {
 
 #[cfg(unix)]
 #[tokio::test]
+/// # Panics
+///
+/// Panics when an assertion or fixture unwrap in the test body fails.
 async fn proposer_without_a_username_uses_the_numeric_id() {
     let dir = tempfile::tempdir().unwrap();
     let cfg = fake_settings(dir.path(), "#!/bin/sh\n").await;
@@ -339,10 +370,13 @@ async fn proposer_without_a_username_uses_the_numeric_id() {
 
 #[cfg(unix)]
 #[tokio::test]
+/// # Panics
+///
+/// Panics when an assertion or fixture unwrap in the test body fails.
 async fn anyone_can_propose_a_feature_but_only_the_owner_decides() {
     let dir = tempfile::tempdir().unwrap();
     let cfg = fake_settings(dir.path(), "#!/bin/sh\n").await;
-    self_improve::queue_feature_refined(self_improve::RefineProposal {
+    let _queued = self_improve::queue_feature_refined(self_improve::RefineProposal {
         dir: &cfg.self_improve_dir,
         owner: cfg.owner_id,
         source_chat_id: 10,
@@ -398,6 +432,9 @@ async fn anyone_can_propose_a_feature_but_only_the_owner_decides() {
 
 #[cfg(unix)]
 #[tokio::test]
+/// # Panics
+///
+/// Panics when an assertion or fixture unwrap in the test body fails.
 async fn owner_inline_buttons_approve_only_the_matching_task() {
     let dir = tempfile::tempdir().unwrap();
     let cfg = fake_settings(dir.path(), "#!/bin/sh\n").await;
@@ -431,6 +468,9 @@ async fn owner_inline_buttons_approve_only_the_matching_task() {
 
 #[cfg(unix)]
 #[tokio::test]
+/// # Panics
+///
+/// Panics when an assertion or fixture unwrap in the test body fails.
 async fn approve_asks_the_model_for_the_issue_title() {
     let dir = tempfile::tempdir().unwrap();
     let mut cfg = fake_settings(dir.path(), "#!/bin/sh\n").await;
@@ -482,6 +522,9 @@ async fn approve_asks_the_model_for_the_issue_title() {
 
 #[cfg(unix)]
 #[tokio::test]
+/// # Panics
+///
+/// Panics when an assertion or fixture unwrap in the test body fails.
 async fn inline_trash_rejects_the_proposed_task() {
     let dir = tempfile::tempdir().unwrap();
     let cfg = fake_settings(dir.path(), "#!/bin/sh\n").await;
@@ -507,6 +550,9 @@ async fn inline_trash_rejects_the_proposed_task() {
 
 #[cfg(unix)]
 #[tokio::test]
+/// # Panics
+///
+/// Panics when an assertion or fixture unwrap in the test body fails.
 async fn double_callback_writes_one_marker_and_answers_already_decided() {
     let dir = tempfile::tempdir().unwrap();
     let cfg = fake_settings(dir.path(), "#!/bin/sh\n").await;
@@ -545,6 +591,9 @@ async fn double_callback_writes_one_marker_and_answers_already_decided() {
 
 #[cfg(unix)]
 #[tokio::test]
+/// # Panics
+///
+/// Panics when an assertion or fixture unwrap in the test body fails.
 async fn non_owner_callback_and_expired_task_write_nothing() {
     let dir = tempfile::tempdir().unwrap();
     let cfg = fake_settings(dir.path(), "#!/bin/sh\n").await;
@@ -580,6 +629,9 @@ async fn non_owner_callback_and_expired_task_write_nothing() {
 
 #[cfg(unix)]
 #[tokio::test]
+/// # Panics
+///
+/// Panics when an assertion or fixture unwrap in the test body fails.
 async fn status_snapshot_returns_only_whitelisted_fields_and_bounds() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
@@ -631,6 +683,9 @@ async fn status_snapshot_returns_only_whitelisted_fields_and_bounds() {
 
 #[cfg(unix)]
 #[tokio::test]
+/// # Panics
+///
+/// Panics when an assertion or fixture unwrap in the test body fails.
 async fn status_snapshot_filters_owner_and_validates_ids() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
@@ -661,7 +716,7 @@ async fn status_snapshot_filters_owner_and_validates_ids() {
     for id in ["../x", "/etc/passwd", long.as_str()] {
         let value = self_improve::status_snapshot(root, UserId(1), Some(id));
         assert_eq!(value["error"], "не найдено", "{id}");
-        assert!(value["tasks"].as_array().unwrap().is_empty());
+        assert_eq!(value["tasks"], json!([]));
     }
     assert_eq!(
         self_improve::status_snapshot(root, UserId(1), Some("mine"))["tasks"][0]["id"],
@@ -671,6 +726,9 @@ async fn status_snapshot_filters_owner_and_validates_ids() {
 
 #[cfg(unix)]
 #[test]
+/// # Panics
+///
+/// Panics when an assertion or fixture unwrap in the test body fails.
 fn status_overview_active_carries_already_decided() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
@@ -691,6 +749,9 @@ fn status_overview_active_carries_already_decided() {
 
 #[cfg(unix)]
 #[test]
+/// # Panics
+///
+/// Panics when an assertion or fixture unwrap in the test body fails.
 fn priority_orders_queue_tasks() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
@@ -718,6 +779,9 @@ fn priority_orders_queue_tasks() {
 
 #[cfg(unix)]
 #[tokio::test]
+/// # Panics
+///
+/// Panics when an assertion or fixture unwrap in the test body fails.
 async fn status_overview_reports_failed_and_active_tasks() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
@@ -775,6 +839,9 @@ async fn status_overview_reports_failed_and_active_tasks() {
 
 #[cfg(unix)]
 #[tokio::test]
+/// # Panics
+///
+/// Panics when an assertion or fixture unwrap in the test body fails.
 async fn status_snapshot_for_non_owner_shows_only_own_requests() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
@@ -812,6 +879,9 @@ async fn status_snapshot_for_non_owner_shows_only_own_requests() {
 
 #[cfg(unix)]
 #[tokio::test]
+/// # Panics
+///
+/// Panics when an assertion or fixture unwrap in the test body fails.
 async fn status_snapshot_for_non_owner_without_requests_reports_no_owner_access() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
@@ -825,7 +895,7 @@ async fn status_snapshot_for_non_owner_without_requests_reports_no_owner_access(
     );
     let value = self_improve::status_snapshot_for(root, UserId(1), UserId(2), None);
     assert_eq!(value["scope"], "your_requests");
-    assert!(value["tasks"].as_array().unwrap().is_empty());
+    assert_eq!(value["tasks"], json!([]));
     assert!(
         value["error"]
             .as_str()
@@ -837,6 +907,9 @@ async fn status_snapshot_for_non_owner_without_requests_reports_no_owner_access(
 
 #[cfg(unix)]
 #[tokio::test]
+/// # Panics
+///
+/// Panics when an assertion or fixture unwrap in the test body fails.
 async fn status_snapshot_covers_queued_planned_proposed_failed_deployed_rejected() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
@@ -877,6 +950,9 @@ async fn status_snapshot_covers_queued_planned_proposed_failed_deployed_rejected
 
 #[cfg(unix)]
 #[tokio::test]
+/// # Panics
+///
+/// Panics when an assertion or fixture unwrap in the test body fails.
 async fn status_snapshot_and_confirmation_do_not_mutate_queue() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
@@ -909,6 +985,9 @@ async fn status_snapshot_and_confirmation_do_not_mutate_queue() {
 
 #[cfg(unix)]
 #[test]
+/// # Panics
+///
+/// Panics when an assertion or fixture unwrap in the test body fails.
 fn issue_gate_confirmation_clears_after_approval() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
@@ -936,6 +1015,9 @@ fn issue_gate_confirmation_clears_after_approval() {
 
 #[cfg(unix)]
 #[tokio::test]
+/// # Panics
+///
+/// Panics when an assertion or fixture unwrap in the test body fails.
 async fn confirmation_reports_existing_marker_as_already_decided() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
@@ -964,6 +1046,9 @@ async fn confirmation_reports_existing_marker_as_already_decided() {
 
 #[cfg(unix)]
 #[tokio::test]
+/// # Panics
+///
+/// Panics when an assertion or fixture unwrap in the test body fails.
 async fn propose_feature_refines_links_parent_without_rejection() {
     let dir = tempfile::tempdir().unwrap();
     let cfg = fake_settings(dir.path(), "#!/bin/sh\n").await;
@@ -1015,11 +1100,11 @@ async fn propose_feature_refines_links_parent_without_rejection() {
     let overview = self_improve::status_overview(&cfg.self_improve_dir, cfg.owner_id);
     let active = overview["active"].as_array().unwrap();
     assert!(
-        !active.iter().any(|t| t["id"] == "plan-1"),
+        !active.iter().any(|task| task["id"] == "plan-1"),
         "superseded parent plan-1 must not remain active in status_overview: {overview}"
     );
     assert!(
-        active.iter().any(|t| t["id"] == id),
+        active.iter().any(|task| task["id"] == id),
         "refined child must be active in status_overview: {overview}"
     );
     assert!(
@@ -1056,6 +1141,9 @@ async fn propose_feature_refines_links_parent_without_rejection() {
 
 #[cfg(unix)]
 #[tokio::test]
+/// # Panics
+///
+/// Panics when an assertion or fixture unwrap in the test body fails.
 async fn propose_feature_refines_rejects_non_owner_and_invalid_parent() {
     let dir = tempfile::tempdir().unwrap();
     let cfg = fake_settings(dir.path(), "#!/bin/sh\n").await;
@@ -1112,6 +1200,9 @@ const OTHER_PLAN: &str = "plan-1793269900-1002045081420-214341";
 
 #[cfg(unix)]
 #[tokio::test]
+/// # Panics
+///
+/// Panics when an assertion or fixture unwrap in the test body fails.
 async fn displayed_short_ids_resolve_to_the_same_task() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
@@ -1131,6 +1222,9 @@ async fn displayed_short_ids_resolve_to_the_same_task() {
 
 #[cfg(unix)]
 #[tokio::test]
+/// # Panics
+///
+/// Panics when an assertion or fixture unwrap in the test body fails.
 async fn status_command_accepts_the_displayed_short_id() {
     let dir = tempfile::tempdir().unwrap();
     let cfg = fake_settings(dir.path(), "#!/bin/sh\n").await;
@@ -1174,6 +1268,9 @@ async fn status_command_accepts_the_displayed_short_id() {
 
 #[cfg(unix)]
 #[tokio::test]
+/// # Panics
+///
+/// Panics when an assertion or fixture unwrap in the test body fails.
 async fn exact_displayed_id_wins_over_a_longer_partial_match() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
@@ -1198,6 +1295,9 @@ async fn exact_displayed_id_wins_over_a_longer_partial_match() {
 
 #[cfg(unix)]
 #[tokio::test]
+/// # Panics
+///
+/// Panics when an assertion or fixture unwrap in the test body fails.
 async fn ambiguous_partial_id_is_reported_instead_of_missing() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
@@ -1227,6 +1327,9 @@ async fn ambiguous_partial_id_is_reported_instead_of_missing() {
 
 #[cfg(unix)]
 #[tokio::test]
+/// # Panics
+///
+/// Panics when an assertion or fixture unwrap in the test body fails.
 async fn partial_id_lookup_never_leaks_the_owner_queue() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
@@ -1248,6 +1351,9 @@ async fn partial_id_lookup_never_leaks_the_owner_queue() {
 
 #[cfg(unix)]
 #[tokio::test]
+/// # Panics
+///
+/// Panics when an assertion or fixture unwrap in the test body fails.
 async fn every_listed_queue_task_is_found_by_its_displayed_id() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
@@ -1279,6 +1385,9 @@ async fn every_listed_queue_task_is_found_by_its_displayed_id() {
 
 #[cfg(unix)]
 #[tokio::test]
+/// # Panics
+///
+/// Panics when an assertion or fixture unwrap in the test body fails.
 async fn cancel_command_removes_every_listed_task_in_one_reply() {
     let dir = tempfile::tempdir().unwrap();
     let cfg = fake_settings(dir.path(), "#!/bin/sh\n").await;
@@ -1370,6 +1479,9 @@ async fn cancel_command_removes_every_listed_task_in_one_reply() {
 
 #[cfg(unix)]
 #[tokio::test]
+/// # Panics
+///
+/// Panics when an assertion or fixture unwrap in the test body fails.
 async fn cancel_command_reports_unknown_ids_without_stopping() {
     let dir = tempfile::tempdir().unwrap();
     let cfg = fake_settings(dir.path(), "#!/bin/sh\n").await;
@@ -1437,6 +1549,9 @@ async fn cancel_command_reports_unknown_ids_without_stopping() {
 }
 
 #[test]
+/// # Panics
+///
+/// Panics when an assertion or fixture unwrap in the test body fails.
 fn planned_notification_names_the_proposer_and_links_the_issue() {
     let value = json!({
         "id": "plan-1",
@@ -1469,6 +1584,9 @@ fn planned_notification_names_the_proposer_and_links_the_issue() {
 }
 
 #[test]
+/// # Panics
+///
+/// Panics when an assertion or fixture unwrap in the test body fails.
 fn researched_notification_includes_research_text_and_plan_buttons() {
     let value = json!({
         "id": "plan-0",
@@ -1510,6 +1628,9 @@ fn researched_notification_includes_research_text_and_plan_buttons() {
 }
 
 #[test]
+/// # Panics
+///
+/// Panics when an assertion or fixture unwrap in the test body fails.
 fn proposed_notification_has_deploy_buttons() {
     let value = json!({
         "id": "plan-2",
@@ -1526,6 +1647,9 @@ fn proposed_notification_has_deploy_buttons() {
 }
 
 #[test]
+/// # Panics
+///
+/// Panics when an assertion or fixture unwrap in the test body fails.
 fn notification_ignores_non_terminal_states() {
     for status in ["queued", "unknown"] {
         let value = json!({"id": "plan-1", "status": status});
@@ -1535,6 +1659,9 @@ fn notification_ignores_non_terminal_states() {
 }
 
 #[test]
+/// # Panics
+///
+/// Panics when an assertion or fixture unwrap in the test body fails.
 fn owner_command_collects_every_id() {
     let command = self_improve::parse_owner_command("отмени #214937 #214786 214779").unwrap();
     assert_eq!(command.action, self_improve::OwnerAction::Cancel);
@@ -1550,6 +1677,9 @@ fn owner_command_collects_every_id() {
 }
 
 #[test]
+/// # Panics
+///
+/// Panics when an assertion or fixture unwrap in the test body fails.
 fn owner_command_keeps_the_typed_case_but_matches_ignoring_it() {
     use crate::improve_commands::{TaskIdMatch, lookup_in_tasks};
 
@@ -1572,6 +1702,9 @@ fn owner_command_keeps_the_typed_case_but_matches_ignoring_it() {
 }
 
 #[test]
+/// # Panics
+///
+/// Panics when an assertion or fixture unwrap in the test body fails.
 fn decision_markup_rejects_ids_that_cannot_fit() {
     let issue = |id: String| self_improve::PendingDecision {
         id,
@@ -1583,6 +1716,9 @@ fn decision_markup_rejects_ids_that_cannot_fit() {
 }
 
 #[test]
+/// # Panics
+///
+/// Panics when an assertion or fixture unwrap in the test body fails.
 fn short_id_extracts_tail_segment() {
     use crate::self_improve::short_task_id;
 
@@ -1593,9 +1729,15 @@ fn short_id_extracts_tail_segment() {
 }
 
 #[test]
+/// # Panics
+///
+/// Panics when an assertion or fixture unwrap in the test body fails.
 fn parse_owner_command_handles_all_russian_and_slash_variants() {
     use crate::self_improve::OwnerAction;
 
+    /// # Panics
+    ///
+    /// Panics when `parse_owner_command` returns `None`.
     fn command(text: &str) -> self_improve::OwnerCommand {
         self_improve::parse_owner_command(text).unwrap()
     }
@@ -1625,6 +1767,9 @@ fn parse_owner_command_handles_all_russian_and_slash_variants() {
 }
 
 #[test]
+/// # Panics
+///
+/// Panics when an assertion or fixture unwrap in the test body fails.
 fn redact_secret_masks_tokens_and_env_secrets() {
     use crate::self_improve::redact_secret;
 
@@ -1635,8 +1780,11 @@ fn redact_secret_masks_tokens_and_env_secrets() {
 }
 
 #[test]
+/// # Panics
+///
+/// Panics when an assertion or fixture unwrap in the test body fails.
 fn bound_result_truncates_oversized_fields_under_cap() {
-    use crate::self_improve::bound_result;
+    use crate::improve_views::bound_result;
 
     let tasks: Vec<Value> = (0_i64..30_i64)
         .map(|index| {
@@ -1665,6 +1813,9 @@ fn bound_result_truncates_oversized_fields_under_cap() {
 
 #[cfg(unix)]
 #[test]
+/// # Panics
+///
+/// Panics when an assertion or fixture unwrap in the test body fails.
 fn status_snapshot_for_hides_other_users_tasks_from_non_owner() {
     let owner = UserId(1);
     let viewer = UserId(2);

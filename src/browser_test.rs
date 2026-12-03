@@ -2,6 +2,11 @@ use crate::browser::{HTML_ACCEPT, NONE_SITE, navigation_headers, referer_site};
 use crate::prelude::*;
 use reqwest::header::{ACCEPT, ACCEPT_LANGUAGE, HeaderMap, HeaderValue, USER_AGENT};
 
+/// Builds the request headers for `url` with the optional fetch site.
+///
+/// # Panics
+///
+/// Panics when the request cannot be built.
 fn headers(url: &str, site: Option<HeaderValue>) -> HeaderMap {
     navigation_headers(reqwest::Client::new().get(url), HTML_ACCEPT, site)
         .build()
@@ -10,6 +15,11 @@ fn headers(url: &str, site: Option<HeaderValue>) -> HeaderMap {
         .clone()
 }
 
+/// Checks the full Firefox header set for a top-level navigation.
+///
+/// # Panics
+///
+/// Panics when a header is missing or differs from the Firefox profile.
 #[test]
 fn navigation_headers_match_the_firefox_profile() {
     let headers = headers("https://example.com/", Some(NONE_SITE));
@@ -29,6 +39,11 @@ fn navigation_headers_match_the_firefox_profile() {
     assert_eq!(headers["upgrade-insecure-requests"], "1");
 }
 
+/// Checks that a plain-http navigation omits Fetch metadata.
+///
+/// # Panics
+///
+/// Panics when Fetch metadata is present or the upgrade header is missing.
 #[test]
 fn insecure_navigation_skips_fetch_metadata() {
     let headers = headers("http://example.com/", None);
@@ -39,6 +54,11 @@ fn insecure_navigation_skips_fetch_metadata() {
     assert_eq!(headers["upgrade-insecure-requests"], "1");
 }
 
+/// Checks the `Sec-Fetch-Site` derivation from the referer origin.
+///
+/// # Panics
+///
+/// Panics when a parsed URL or a derived site value differs from the expectation.
 #[test]
 fn referer_site_follows_the_initiator_origin() {
     let target = Url::parse("https://html.duckduckgo.com/html/").unwrap();

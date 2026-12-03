@@ -24,9 +24,13 @@ fn payload_names(payload: Option<Value>) -> Vec<String> {
         .collect()
 }
 
+/// # Panics
+///
+/// Panics when a payload or visibility expectation drifts.
 #[test]
 fn builtin_visibility_matches_current_roles() {
     let registry = ToolRegistry::builtin();
+    assert_default_payload_lists(&registry);
     for name in [
         "web_search",
         "research",
@@ -71,7 +75,12 @@ fn builtin_visibility_matches_current_roles() {
     }
     assert!(registry.find("unknown_tool", true).is_none());
     assert!(registry.find("unknown_tool", false).is_none());
+}
 
+/// # Panics
+///
+/// Panics when a payload list drifts.
+fn assert_default_payload_lists(registry: &ToolRegistry) {
     assert_eq!(
         payload_names(registry.payload(false)),
         vec![
@@ -167,6 +176,9 @@ fn builtin_visibility_matches_current_roles() {
     );
 }
 
+/// # Panics
+///
+/// Panics when an assertion fails.
 #[test]
 fn research_mode_hides_side_effect_tools() {
     let registry = ToolRegistry::builtin();
@@ -237,6 +249,9 @@ fn research_mode_hides_side_effect_tools() {
     );
 }
 
+/// # Panics
+///
+/// Panics when an assertion fails.
 #[test]
 fn builtin_names_match_their_kinds_and_visibility() {
     let registry = ToolRegistry::builtin();
@@ -317,6 +332,9 @@ fn builtin_names_match_their_kinds_and_visibility() {
     }
 }
 
+/// # Panics
+///
+/// Panics when an assertion fails.
 #[test]
 fn public_tool_is_visible_to_owner_and_non_owner() {
     let registry = ToolRegistry::builtin().with(probe(ToolVisibility::All));
@@ -330,6 +348,9 @@ fn public_tool_is_visible_to_owner_and_non_owner() {
     }
 }
 
+/// # Panics
+///
+/// Panics when an assertion fails.
 #[test]
 fn owner_only_probe_is_hidden_from_non_owner() {
     let registry = ToolRegistry::builtin().with(probe(ToolVisibility::Owner));
@@ -347,15 +368,21 @@ fn owner_only_probe_is_hidden_from_non_owner() {
     );
 }
 
+/// # Panics
+///
+/// Panics when an assertion fails.
 #[test]
 fn empty_registry_omits_tools_payload() {
     let registry = ToolRegistry::default();
     assert!(registry.payload(false).is_none());
     assert!(registry.payload(true).is_none());
-    assert!(registry.names(false).is_empty());
-    assert!(registry.names(true).is_empty());
+    assert_eq!(registry.names(false), Vec::<&'static str>::new());
+    assert_eq!(registry.names(true), Vec::<&'static str>::new());
 }
 
+/// # Panics
+///
+/// Panics when an assertion fails.
 #[test]
 fn duplicate_tool_name_replaces_previous_spec() {
     let registry = ToolRegistry::builtin()

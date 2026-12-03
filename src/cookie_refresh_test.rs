@@ -3,6 +3,11 @@ use crate::*;
 use core::sync::atomic::Ordering;
 use std::net::TcpListener;
 
+/// Maps supported hosts to their refresh source.
+///
+/// # Panics
+///
+/// Panics when a fixture URL cannot be parsed or an assertion fails.
 #[test]
 fn cookie_source_maps_supported_hosts_to_refresh_sources() {
     for (raw, expected) in [
@@ -21,6 +26,11 @@ fn cookie_source_maps_supported_hosts_to_refresh_sources() {
     }
 }
 
+/// Accepts only explicit cookie-auth details.
+///
+/// # Panics
+///
+/// Panics when a detail is classified incorrectly.
 #[test]
 fn only_explicit_cookie_auth_details_request_refresh() {
     for detail in [
@@ -35,6 +45,9 @@ fn only_explicit_cookie_auth_details_request_refresh() {
     }
 }
 
+/// # Panics
+///
+/// Panics when fixtures or the download fail.
 #[cfg(unix)]
 #[tokio::test]
 async fn cookie_warning_regression_invalid_cookie_warning_and_403_refresh_once_and_complete_video()
@@ -112,6 +125,9 @@ async fn cookie_warning_regression_invalid_cookie_warning_and_403_refresh_once_a
     );
 }
 
+/// # Panics
+///
+/// Panics when fixtures or the download fail.
 #[cfg(unix)]
 #[tokio::test]
 async fn cookie_warning_regression_successful_download_does_not_refresh_or_retry() {
@@ -160,6 +176,9 @@ async fn cookie_warning_regression_successful_download_does_not_refresh_or_retry
     );
 }
 
+/// # Panics
+///
+/// Panics when fixtures or the download fail.
 #[cfg(unix)]
 #[tokio::test]
 async fn cookie_warning_regression_bare_403_does_not_refresh_or_retry() {
@@ -212,6 +231,9 @@ async fn cookie_warning_regression_bare_403_does_not_refresh_or_retry() {
     );
 }
 
+/// # Panics
+///
+/// Panics when fixtures or the download fail.
 #[cfg(unix)]
 #[tokio::test]
 async fn cookie_refresh_service_unavailable_keeps_original_failure() {
@@ -254,6 +276,9 @@ async fn cookie_refresh_service_unavailable_keeps_original_failure() {
     );
 }
 
+/// # Panics
+///
+/// Panics when fixtures or the download fail.
 #[cfg(unix)]
 #[tokio::test]
 async fn cookie_preflight_refreshes_corrupt_jar_before_video() {
@@ -298,10 +323,18 @@ async fn cookie_preflight_refreshes_corrupt_jar_before_video() {
     );
 }
 
+/// # Panics
+///
+/// Panics when fixtures fail or the work directory cannot be made read-only.
+#[expect(
+    unsafe_code,
+    reason = "tests must skip root-only cases and std has no geteuid"
+)]
 #[cfg(unix)]
 #[tokio::test]
 async fn cookie_preflight_storage_failure_does_not_request_refresh() {
-    use std::os::unix::fs::PermissionsExt;
+    use std::os::unix::fs::PermissionsExt as _;
+    // SAFETY: `geteuid` takes no arguments and has no preconditions.
     if unsafe { libc::geteuid() } == 0 {
         return;
     }
@@ -320,9 +353,8 @@ async fn cookie_preflight_storage_failure_does_not_request_refresh() {
     .await;
     fs::set_permissions(work.path(), fs::Permissions::from_mode(0o700)).unwrap();
     server.abort();
-    let failure = match result {
-        Ok(_) => panic!("an unwritable work directory must fail"),
-        Err(failure) => failure,
+    let Err(failure) = result else {
+        panic!("an unwritable work directory must fail");
     };
     assert_eq!(failure.diagnostic.detail, "File I/O error");
     assert_eq!(
@@ -336,6 +368,9 @@ async fn cookie_preflight_storage_failure_does_not_request_refresh() {
     );
 }
 
+/// # Panics
+///
+/// Panics when fixtures or the download fail.
 #[cfg(unix)]
 #[tokio::test]
 async fn cookie_refresh_connection_refused_keeps_original_failure() {
@@ -381,6 +416,9 @@ async fn cookie_refresh_connection_refused_keeps_original_failure() {
     );
 }
 
+/// # Panics
+///
+/// Panics when fixtures or the download fail.
 #[cfg(unix)]
 #[tokio::test]
 async fn cookie_refresh_ack_retries_with_new_cookie_copy_and_completes_video() {
@@ -435,6 +473,9 @@ async fn cookie_refresh_ack_retries_with_new_cookie_copy_and_completes_video() {
     );
 }
 
+/// # Panics
+///
+/// Panics when fixtures or the download fail.
 #[cfg(unix)]
 #[tokio::test]
 async fn cookie_refresh_second_auth_error_keeps_original_failure_without_third_attempt() {
@@ -472,6 +513,9 @@ async fn cookie_refresh_second_auth_error_keeps_original_failure_without_third_a
     assert!(result.selection.files.is_empty());
 }
 
+/// # Panics
+///
+/// Panics when fixtures or the download fail.
 #[cfg(unix)]
 #[tokio::test]
 async fn cookie_refresh_partial_auth_retry_exposes_finished_video_and_keeps_first_diagnostic() {
@@ -549,6 +593,9 @@ async fn cookie_refresh_partial_auth_retry_exposes_finished_video_and_keeps_firs
     assert!(0 < ack && ack < retry && retry < result.events.len() - 1);
 }
 
+/// # Panics
+///
+/// Panics when fixtures or the download fail.
 #[cfg(unix)]
 #[tokio::test]
 async fn cookie_refresh_partial_non_auth_retry_keeps_first_diagnostic_and_traces_http_error() {
@@ -618,6 +665,9 @@ async fn cookie_refresh_partial_non_auth_retry_keeps_first_diagnostic_and_traces
     assert!(0 < ack && ack < retry && retry < result.events.len() - 1);
 }
 
+/// # Panics
+///
+/// Panics when fixtures or the download fail.
 #[cfg(unix)]
 #[tokio::test]
 async fn cookie_refresh_non_auth_failure_does_not_request_or_retry() {

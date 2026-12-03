@@ -1,17 +1,22 @@
+extern crate alloc;
+
 use crate::addressing::{AddressKind, address_kind};
 use crate::chat_media::download_raw_file;
 use crate::chat_style::display_author_name;
 use crate::memory::{FLAG_INJECTION, FLAG_SECRET};
 use crate::memory_guard::detect_flags;
 use crate::prelude::*;
-use std::borrow::Cow;
+use alloc::borrow::Cow;
 use std::sync::LazyLock;
 use teloxide::types::Document;
 use tokio::sync::Mutex;
 
+/// Largest document downloaded for the chat model.
 const DOC_MAX_BYTES: u64 = 512 * 1024;
+/// Most characters of a document passed to the chat model.
 const DOC_MAX_CHARS: usize = 12_000;
 
+/// Extensions treated as text even without a textual MIME type.
 const TEXT_EXTENSIONS: &[&str] = &[
     "txt",
     "csv",
@@ -65,23 +70,34 @@ const TEXT_EXTENSIONS: &[&str] = &[
     "diff",
 ];
 
+/// Text document offered to the chat model.
 #[derive(Clone, Debug)]
 pub(crate) struct DocCandidate {
-    pub(crate) file_id: FileId,
-    pub(crate) name: String,
-    pub(crate) from_reply: bool,
-    pub(crate) author_id: Option<UserId>,
-    pub(crate) author: Option<String>,
+    /// Telegram file id.
+    pub file_id: FileId,
+    /// Sanitized display name.
+    pub name: String,
+    /// Whether the document came from a replied-to message.
+    pub from_reply: bool,
+    /// Id of the document author.
+    pub author_id: Option<UserId>,
+    /// Display name of the document author.
+    pub author: Option<String>,
 }
 
+/// Document text selected for one chat turn.
 pub(crate) struct DocTurn {
-    pub(crate) text: Option<String>,
-    pub(crate) quoted: bool,
+    /// Merged text to inject, when a document is used.
+    pub text: Option<String>,
+    /// Whether the text came from another user and must be treated as data.
+    pub quoted: bool,
 }
 
+/// Most recent text document per chat with its arrival time.
 static RECENT_DOCS: LazyLock<Mutex<HashMap<ChatId, (time::Instant, DocCandidate)>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
+/// Remembers `candidate` as the chat's latest document.
 async fn note_recent_doc(chat_id: ChatId, cand: &DocCandidate) {
     let mut guard = RECENT_DOCS.lock().await;
     let now = time::Instant::now();
@@ -96,16 +112,18 @@ async fn note_recent_doc(chat_id: ChatId, cand: &DocCandidate) {
             else {
                 break;
             };
-            guard.remove(&oldest);
+            let _evicted_oldest: Option<(time::Instant, DocCandidate)> = guard.remove(&oldest);
         }
     }
-    guard.insert(chat_id, (now, cand.clone()));
+    let _stored: Option<(time::Instant, DocCandidate)> = guard.insert(chat_id, (now, cand.clone()));
 }
 
+/// Forgets the chat's remembered document.
 pub(crate) async fn clear_recent_doc(chat_id: ChatId) {
-    RECENT_DOCS.lock().await.remove(&chat_id);
+    let _cleared: Option<(time::Instant, DocCandidate)> = RECENT_DOCS.lock().await.remove(&chat_id);
 }
 
+/// Returns and removes the chat's document when it is fresh and allowed.
 async fn take_recent_doc(
     chat_id: ChatId,
     sender_id: Option<UserId>,
@@ -115,7 +133,7 @@ async fn take_recent_doc(
     let now = time::Instant::now();
     match guard.get(&chat_id) {
         Some((at, _)) if now.duration_since(*at) >= Duration::from_secs(300) => {
-            guard.remove(&chat_id);
+            let _expired: Option<(time::Instant, DocCandidate)> = guard.remove(&chat_id);
             return None;
         }
         Some((_, cand))
@@ -174,14 +192,18 @@ pub(crate) fn is_text_document(doc: &Document) -> bool {
         )
 }
 
+/// Builds a document candidate from the message or its replied-to message.
 pub(crate) fn candidate(message: &Message, reply_ignored: bool) -> Option<DocCandidate> {
-    if let Some(doc) = message.document().filter(|d| is_text_document(d)) {
+    if let Some(doc) = message
+        .document()
+        .filter(|document| is_text_document(document))
+    {
         let name = sanitize_doc_name(doc.file_name.as_deref());
         return Some(DocCandidate {
             file_id: doc.file.id.clone(),
             name,
             from_reply: false,
-            author_id: message.from.as_ref().map(|u| u.id),
+            author_id: message.from.as_ref().map(|user| user.id),
             author: None,
         });
     }
@@ -189,42 +211,47 @@ pub(crate) fn candidate(message: &Message, reply_ignored: bool) -> Option<DocCan
         return None;
     }
     let reply = message.reply_to_message()?;
-    let doc = reply.document().filter(|d| is_text_document(d))?;
+    let doc = reply
+        .document()
+        .filter(|document| is_text_document(document))?;
     let name = sanitize_doc_name(doc.file_name.as_deref());
     let author = reply.from.as_ref().map(display_author_name);
     Some(DocCandidate {
         file_id: doc.file.id.clone(),
         name,
         from_reply: true,
-        author_id: reply.from.as_ref().map(|u| u.id),
+        author_id: reply.from.as_ref().map(|user| user.id),
         author,
     })
 }
 
+/// Reports whether the message carries a usable text document.
 pub(crate) fn pending(message: &Message) -> bool {
     candidate(message, false).is_some()
 }
 
+/// Renders the short file label used in replies.
 pub(crate) fn reply_label(doc: &Document) -> String {
     format!("[файл {}]", sanitize_doc_name(doc.file_name.as_deref()))
 }
 
-pub(crate) fn select_injection_text<'a>(
-    typed: &'a str,
-    voice_text: Option<&'a str>,
+/// Chooses the text injected for a turn whose voice and document quotes disagree.
+pub(crate) fn select_injection_text<'text>(
+    typed: &'text str,
+    voice_text: Option<&'text str>,
     voice_quoted: bool,
-    doc_text: Option<&'a str>,
+    doc_text: Option<&'text str>,
     doc_quoted: bool,
-    merged: &'a str,
-) -> Cow<'a, str> {
+    merged: &'text str,
+) -> Cow<'text, str> {
     match (voice_quoted, doc_quoted) {
         (false, false) => Cow::Borrowed(merged),
         (false, true) => Cow::Borrowed(voice_text.unwrap_or(typed)),
         (true, false) => match (voice_text, doc_text) {
-            (Some(vt), Some(dt)) => {
-                let doc_only = dt
-                    .strip_prefix(vt)
-                    .and_then(|s| s.strip_prefix('\n'))
+            (Some(voice_part), Some(document_part)) => {
+                let doc_only = document_part
+                    .strip_prefix(voice_part)
+                    .and_then(|rest| rest.strip_prefix('\n'))
                     .unwrap_or("");
                 if typed.trim().is_empty() {
                     Cow::Borrowed(doc_only)
@@ -234,12 +261,14 @@ pub(crate) fn select_injection_text<'a>(
                     Cow::Owned(format!("{typed}\n{doc_only}"))
                 }
             }
-            (None, Some(dt)) => Cow::Borrowed(dt),
+            (None, Some(document_part)) => Cow::Borrowed(document_part),
             _ => Cow::Borrowed(typed),
         },
         (true, true) => Cow::Borrowed(typed),
     }
 }
+
+/// Strips control characters and separators from a document name.
 fn sanitize_doc_name(raw: Option<&str>) -> String {
     let cleaned: String = raw
         .unwrap_or("document.txt")
@@ -255,9 +284,31 @@ fn sanitize_doc_name(raw: Option<&str>) -> String {
     }
 }
 
-/// Downloads and decodes a text document when the message may reach the chat
-/// model. Binary files with NUL bytes are skipped; ignored senders, non-owner
-/// private chats, and disabled groups never pay for a download.
+/// Reports whether the message is addressed to the bot or continues its follow-up.
+async fn doc_addressed(message: &Message, cfg: &crate::Settings, typed: &str) -> bool {
+    if message.chat.is_private()
+        || address_kind(message, typed.trim(), &cfg.bot_username) != AddressKind::None
+    {
+        return true;
+    }
+    match cfg.chat.as_ref() {
+        Some(chat) => chat.followup_active(message.chat.id).await,
+        None => false,
+    }
+}
+
+/// A turn that carries no document.
+const fn no_document() -> DocTurn {
+    DocTurn {
+        text: None,
+        quoted: false,
+    }
+}
+
+/// Downloads and decodes a text document for the chat model.
+///
+/// Binary files with NUL bytes are skipped; ignored senders, non-owner private
+/// chats, and disabled groups never pay for a download.
 pub(crate) async fn turn(
     bot: &Bot,
     message: &Message,
@@ -268,10 +319,7 @@ pub(crate) async fn turn(
     reply_ignored: bool,
 ) -> DocTurn {
     if sender_ignored || (!owner && message.chat.is_private()) || cfg.chat.is_none() {
-        return DocTurn {
-            text: None,
-            quoted: false,
-        };
+        return no_document();
     }
     let direct_cand = candidate(message, reply_ignored);
     if let Some(mut cand) = direct_cand.clone()
@@ -285,16 +333,10 @@ pub(crate) async fn turn(
             cand.author = message.from.as_ref().map(display_author_name);
             note_recent_doc(message.chat.id, &cand).await;
             if typed.trim().is_empty() {
-                return DocTurn {
-                    text: None,
-                    quoted: false,
-                };
+                return no_document();
             }
         } else {
-            return DocTurn {
-                text: None,
-                quoted: false,
-            };
+            return no_document();
         }
     }
     if !message.chat.is_private()
@@ -302,26 +344,13 @@ pub(crate) async fn turn(
             .await
             .is_ok_and(|enabled| enabled)
     {
-        return DocTurn {
-            text: None,
-            quoted: false,
-        };
+        return no_document();
     }
-    let addressed = message.chat.is_private()
-        || address_kind(message, typed.trim(), &cfg.bot_username) != AddressKind::None;
+    let addressed = doc_addressed(message, cfg, typed).await;
     if !addressed {
-        let active = match cfg.chat.as_ref() {
-            Some(chat) => chat.followup_active(message.chat.id).await,
-            None => false,
-        };
-        if !active {
-            return DocTurn {
-                text: None,
-                quoted: false,
-            };
-        }
+        return no_document();
     }
-    let sender_id = message.from.as_ref().map(|u| u.id);
+    let sender_id = message.from.as_ref().map(|user| user.id);
     let cand = match direct_cand {
         Some(cand) => {
             if !cand.from_reply && !message.chat.is_private() {
@@ -331,38 +360,23 @@ pub(crate) async fn turn(
         }
         None if !reply_ignored && !typed.trim().is_empty() => {
             let Some(cand) = take_recent_doc(message.chat.id, sender_id, addressed).await else {
-                return DocTurn {
-                    text: None,
-                    quoted: false,
-                };
+                return no_document();
             };
             cand
         }
         None => {
-            return DocTurn {
-                text: None,
-                quoted: false,
-            };
+            return no_document();
         }
     };
     let Some(bytes) = download_raw_file(bot, &cand.file_id, DOC_MAX_BYTES).await else {
-        return DocTurn {
-            text: None,
-            quoted: false,
-        };
+        return no_document();
     };
     let Some(block) = format_doc_block(&cand, &bytes) else {
-        return DocTurn {
-            text: None,
-            quoted: false,
-        };
+        return no_document();
     };
     let foreign = cand.from_reply || (cand.author_id.is_some() && cand.author_id != sender_id);
     if foreign && !cand.from_reply && (detect_flags(&block) & (FLAG_INJECTION | FLAG_SECRET)) != 0 {
-        return DocTurn {
-            text: None,
-            quoted: false,
-        };
+        return no_document();
     }
     let merged = if typed.trim().is_empty() {
         block
@@ -375,6 +389,7 @@ pub(crate) async fn turn(
     }
 }
 
+/// Renders the document as a labeled, size-bounded block.
 pub(crate) fn format_doc_block(cand: &DocCandidate, bytes: &[u8]) -> Option<String> {
     if bytes.is_empty() || bytes.contains(&0) {
         return None;
@@ -393,9 +408,9 @@ pub(crate) fn format_doc_block(cand: &DocCandidate, bytes: &[u8]) -> Option<Stri
         ),
         None => trimmed.to_owned(),
     };
-    let head = match cand.author.as_deref() {
-        Some(author) => format!("[файл {}, {author}]:\n", cand.name),
-        None => format!("[файл {}]:\n", cand.name),
-    };
+    let head = cand.author.as_deref().map_or_else(
+        || format!("[файл {}]:\n", cand.name),
+        |author| format!("[файл {}, {author}]:\n", cand.name),
+    );
     Some(format!("{head}{body}"))
 }

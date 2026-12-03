@@ -2,7 +2,8 @@ use crate::config::config;
 use crate::{FailureDiagnostic, sanitize_text};
 use teloxide::{ApiError, RequestError};
 
-pub(crate) fn http_detail(status: u16) -> &'static str {
+/// Describes an HTTP status for user-facing diagnostics.
+pub(crate) const fn http_detail(status: u16) -> &'static str {
     match status {
         401 => "Authentication required",
         403 => "HTTP 403",
@@ -18,23 +19,35 @@ pub(crate) fn http_detail(status: u16) -> &'static str {
     }
 }
 
+/// Formats a byte count as whole or tenths of a mebibyte.
 pub(crate) fn format_mib(bytes: u64) -> String {
     const MIB: u64 = 1024 * 1024;
-    let whole = bytes / MIB;
-    let remainder = bytes % MIB;
+    let whole = bytes.checked_div(MIB).unwrap_or(0);
+    let remainder = bytes.checked_rem(MIB).unwrap_or(0);
+    let margin = MIB.checked_div(20).unwrap_or(0);
     // Within a twentieth of a mebibyte of a round number keeps the integer form.
-    if remainder <= MIB / 20 || remainder >= MIB - MIB / 20 {
-        let rounded = if remainder >= MIB - MIB / 20 {
-            whole + 1
+    if remainder <= margin || remainder >= MIB.saturating_sub(margin) {
+        let rounded = if remainder >= MIB.saturating_sub(margin) {
+            whole.saturating_add(1)
         } else {
             whole
         };
         return format!("{rounded} МБ");
     }
-    let tenths = (u128::from(bytes) * 10 + u128::from(MIB) / 2) / u128::from(MIB);
-    format!("{}.{} МБ", tenths / 10, tenths % 10)
+    let mib = u128::from(MIB);
+    let tenths = u128::from(bytes)
+        .saturating_mul(10)
+        .saturating_add(mib.checked_div(2).unwrap_or(0))
+        .checked_div(mib)
+        .unwrap_or(0);
+    format!(
+        "{}.{} МБ",
+        tenths.checked_div(10).unwrap_or(0),
+        tenths.checked_rem(10).unwrap_or(0)
+    )
 }
 
+/// Builds the user-facing message for a download or delivery failure.
 pub(crate) fn diagnostic_message(diagnostic: FailureDiagnostic, max_bytes: u64) -> String {
     tracing::trace!(
         stage = diagnostic.stage,
@@ -42,48 +55,53 @@ pub(crate) fn diagnostic_message(diagnostic: FailureDiagnostic, max_bytes: u64) 
         "diagnostic category selected"
     );
     if diagnostic.stage == "delivery" {
-        return match diagnostic.detail {
-            "Rate limit" | "HTTP 429" => {
-                "Telegram временно ограничил отправку медиа (429). Попробуйте позже."
-            }
-            "File too large" | "Size limit" => {
-                return format!(
-                    "Telegram отклонил медиа: размер файла превышает лимит Bot API ({}, {max_bytes} байт).",
-                    format_mib(max_bytes)
-                );
-            }
-            "Insufficient rights" => "У бота недостаточно прав для отправки медиа в этот чат.",
-            "Bot blocked" => "Бот заблокирован пользователем и не может отправить медиа.",
-            "Bot kicked" => "Бот удалён из чата и не может отправить медиа.",
-            "Invalid file ID" => "Telegram отклонил идентификатор сохранённого файла (file_id).",
-            "Media format rejected" => {
-                "Telegram не смог обработать формат или параметры медиафайла (IMAGE_PROCESS_FAILED / повреждённый контейнер)."
-            }
-            "Caption formatting error" => {
-                "Telegram отклонил разметку подписи к медиа (ошибка HTML-тегов или длины подписи)."
-            }
-            "Reply message not found" => {
-                "Telegram отклонил отправку медиа: исходное сообщение или ветка были удалены."
-            }
-            "Voice messages forbidden" => {
-                "Telegram отклонил отправку аудио/голоса: у получателя запрещены голосовые сообщения."
-            }
-            "Timeout" => "Истекло время ожидания ответа Telegram; доставка медиа не подтверждена.",
-            "Network error" => {
-                "Сетевая ошибка при связи с Telegram; доставка медиа не подтверждена."
-            }
-            "Invalid response" => {
-                "Telegram вернул некорректный ответ; доставка медиа не подтверждена."
-            }
-            "File I/O error" => "Не удалось прочитать файл для отправки в Telegram.",
-            "Chat migrated" => "Чат перенесён в супергруппу; отправка в прежний чат невозможна.",
-            "Chat unavailable" => "Чат недоступен для отправки медиа.",
-            "Bot authorization failed" => "Telegram отклонил авторизацию бота.",
-            _ => "Telegram отклонил отправку медиа (неизвестный код ответа Bot API; подробности в логе).",
-        }
-        .to_owned();
+        return delivery_message(&diagnostic, max_bytes);
     }
+    stage_message(&diagnostic, max_bytes)
+}
 
+/// Builds the message for a failed Telegram delivery.
+fn delivery_message(diagnostic: &FailureDiagnostic, max_bytes: u64) -> String {
+    match diagnostic.detail {
+        "Rate limit" | "HTTP 429" => {
+            "Telegram временно ограничил отправку медиа (429). Попробуйте позже."
+        }
+        "File too large" | "Size limit" => {
+            return format!(
+                "Telegram отклонил медиа: размер файла превышает лимит Bot API ({}, {max_bytes} байт).",
+                format_mib(max_bytes)
+            );
+        }
+        "Insufficient rights" => "У бота недостаточно прав для отправки медиа в этот чат.",
+        "Bot blocked" => "Бот заблокирован пользователем и не может отправить медиа.",
+        "Bot kicked" => "Бот удалён из чата и не может отправить медиа.",
+        "Invalid file ID" => "Telegram отклонил идентификатор сохранённого файла (file_id).",
+        "Media format rejected" => {
+            "Telegram не смог обработать формат или параметры медиафайла (IMAGE_PROCESS_FAILED / повреждённый контейнер)."
+        }
+        "Caption formatting error" => {
+            "Telegram отклонил разметку подписи к медиа (ошибка HTML-тегов или длины подписи)."
+        }
+        "Reply message not found" => {
+            "Telegram отклонил отправку медиа: исходное сообщение или ветка были удалены."
+        }
+        "Voice messages forbidden" => {
+            "Telegram отклонил отправку аудио/голоса: у получателя запрещены голосовые сообщения."
+        }
+        "Timeout" => "Истекло время ожидания ответа Telegram; доставка медиа не подтверждена.",
+        "Network error" => "Сетевая ошибка при связи с Telegram; доставка медиа не подтверждена.",
+        "Invalid response" => "Telegram вернул некорректный ответ; доставка медиа не подтверждена.",
+        "File I/O error" => "Не удалось прочитать файл для отправки в Telegram.",
+        "Chat migrated" => "Чат перенесён в супергруппу; отправка в прежний чат невозможна.",
+        "Chat unavailable" => "Чат недоступен для отправки медиа.",
+        "Bot authorization failed" => "Telegram отклонил авторизацию бота.",
+        _ => "Telegram отклонил отправку медиа (неизвестный код ответа Bot API; подробности в логе).",
+    }
+    .to_owned()
+}
+
+/// Builds the message for a failed download stage.
+fn stage_message(diagnostic: &FailureDiagnostic, max_bytes: u64) -> String {
     let stage = diagnostic.stage;
     let message = match diagnostic.detail {
         "HTTP 403" => {
@@ -109,15 +127,7 @@ pub(crate) fn diagnostic_message(diagnostic: FailureDiagnostic, max_bytes: u64) 
         }
         "Region blocked" => "Публикация недоступна в регионе сервера бота (геоблок).",
         "Members only" => "Публикация доступна только платным подписчикам канала (Members only).",
-        "Video filtered" => {
-            return match config().max_video_duration_secs() {
-                Some(seconds) => format!(
-                    "Видео слишком длинное (лимит {} мин) или это активный/предстоящий стрим; такие ролики не скачиваются.",
-                    seconds / 60
-                ),
-                None => "Это активный/предстоящий стрим; такие ролики не скачиваются.".to_owned(),
-            };
-        }
+        "Video filtered" => return video_filtered_message(),
         "Format unavailable" => {
             "Сайт не выдал подходящий видеопоток со звуком (Requested format is not available); попробуйте ещё раз."
         }
@@ -152,12 +162,7 @@ pub(crate) fn diagnostic_message(diagnostic: FailureDiagnostic, max_bytes: u64) 
         "Temporary storage limit" => {
             "Превышен лимит временного хранилища для одной загрузки медиа."
         }
-        "Size limit" | "File too large" => {
-            return format!(
-                "Размер медиа превышает допустимый лимит Telegram Bot API: {} ({max_bytes} байт).",
-                format_mib(max_bytes)
-            );
-        }
+        "Size limit" | "File too large" => return size_limit_message(max_bytes),
         "Unsupported URL" => "Этот формат ссылки или раздел сайта не поддерживается загрузчиком.",
         "Unsupported format" => "Формат медиафайла в публикации не поддерживается для отправки.",
         "Extractor failed" => {
@@ -185,45 +190,72 @@ pub(crate) fn diagnostic_message(diagnostic: FailureDiagnostic, max_bytes: u64) 
         "Attempt failed" => {
             "Процесс загрузчика медиа завершился с ошибкой при повторной попытке; точная причина неизвестна."
         }
-        "Download failed" => {
-            let code = diagnostic
-                .exit_code
-                .map(|code| code.to_string())
-                .unwrap_or_else(|| "неизвестен".into());
-            return format!(
-                "Загрузчик ({stage}) не смог скачать медиа (код выхода {code}); причина не распознана."
-            );
-        }
+        "Download failed" => return download_failed_message(diagnostic),
         "Preparation failed" => {
             "Не удалось подготовить рабочий каталог для повторной загрузки медиа."
         }
         "Resolution failed" => {
             "Не удалось раскрыть короткую ссылку (редирект не привёл на поддерживаемый пост); точная причина неизвестна."
         }
-        "Media skipped" => {
-            return format!(
-                "Некоторые медиафайлы в публикации пропущены (неподдерживаемый формат или превышен лимит в {} файлов).",
-                config().media.max_files
-            );
-        }
+        "Media skipped" => return media_skipped_message(),
         _ => "Не удалось загрузить медиа; причина неизвестна.",
     };
     message.to_owned()
 }
 
+/// Explains a video rejected by the duration filter.
+fn video_filtered_message() -> String {
+    config().max_video_duration_secs().map_or_else(
+        || "Это активный/предстоящий стрим; такие ролики не скачиваются.".to_owned(),
+        |seconds| {
+            format!(
+                "Видео слишком длинное (лимит {} мин) или это активный/предстоящий стрим; такие ролики не скачиваются.",
+                seconds.checked_div(60).unwrap_or(0)
+            )
+        },
+    )
+}
+
+/// Explains a file that exceeds the Telegram size limit.
+fn size_limit_message(max_bytes: u64) -> String {
+    format!(
+        "Размер медиа превышает допустимый лимит Telegram Bot API: {} ({max_bytes} байт).",
+        format_mib(max_bytes)
+    )
+}
+
+/// Explains a downloader failure with its exit code.
+fn download_failed_message(diagnostic: &FailureDiagnostic) -> String {
+    let code = diagnostic
+        .exit_code
+        .map_or_else(|| "неизвестен".to_owned(), |code| code.to_string());
+    let stage = diagnostic.stage;
+    format!("Загрузчик ({stage}) не смог скачать медиа (код выхода {code}); причина не распознана.")
+}
+
+/// Explains why some media files were skipped.
+fn media_skipped_message() -> String {
+    format!(
+        "Некоторые медиафайлы в публикации пропущены (неподдерживаемый формат или превышен лимит в {} файлов).",
+        config().media.max_files
+    )
+}
+
+/// Categorizes a Telegram request failure for user-facing diagnostics.
 pub(crate) fn request_diagnostic(error: &RequestError) -> FailureDiagnostic {
     let detail = match error {
         RequestError::Api(api) => api_detail(api),
         RequestError::RetryAfter(_) => "Rate limit",
         RequestError::Network(network) if network.is_timeout() => "Timeout",
         RequestError::Network(_) => "Network error",
-        RequestError::InvalidJson { .. } => "Invalid response",
+        RequestError::InvalidJson { source: _, raw: _ } => "Invalid response",
         RequestError::Io(_) => "File I/O error",
         RequestError::MigrateToChatId(_) => "Chat migrated",
     };
     FailureDiagnostic::new("delivery", detail)
 }
 
+/// Builds the user-facing message for a Telegram request failure.
 pub(crate) fn request_message(error: &RequestError, max_bytes: u64) -> String {
     if let RequestError::RetryAfter(seconds) = error {
         return format!(
@@ -234,7 +266,8 @@ pub(crate) fn request_message(error: &RequestError, max_bytes: u64) -> String {
     diagnostic_message(request_diagnostic(error), max_bytes)
 }
 
-pub(crate) fn invalid_cached_file(error: &RequestError) -> bool {
+/// Returns whether the error names a stored file ID Telegram can no longer use.
+pub(crate) const fn invalid_cached_file(error: &RequestError) -> bool {
     // Only teloxide's definitive typed ID errors permit a fresh-download restart.
     // An unrecognised API rejection may be ambiguous even if it mentions file IDs.
     matches!(
@@ -252,6 +285,7 @@ pub(crate) fn upload_retry(error: &RequestError) -> bool {
     matches!(error, RequestError::Network(network) if !network.is_timeout())
 }
 
+/// Returns whether Telegram rejected the media format itself.
 pub(crate) fn rejected_media_upload(error: &RequestError) -> bool {
     match error {
         RequestError::Api(ApiError::ImageProcessFailed) => true,
@@ -260,11 +294,12 @@ pub(crate) fn rejected_media_upload(error: &RequestError) -> bool {
         | RequestError::MigrateToChatId(_)
         | RequestError::RetryAfter(_)
         | RequestError::Network(_)
-        | RequestError::InvalidJson { .. }
+        | RequestError::InvalidJson { source: _, raw: _ }
         | RequestError::Io(_) => false,
     }
 }
 
+/// Recognizes Telegram descriptions that reject a media format.
 fn format_rejection(description: &str) -> bool {
     [
         "Bad Request: invalid media content type",
@@ -279,6 +314,7 @@ fn format_rejection(description: &str) -> bool {
     .any(|known| description.eq_ignore_ascii_case(known))
 }
 
+/// Maps a typed Telegram API error to a diagnostic detail.
 fn api_detail(error: &ApiError) -> &'static str {
     if matches!(
         error,
@@ -327,6 +363,7 @@ fn api_detail(error: &ApiError) -> &'static str {
     "Unknown Telegram rejection"
 }
 
+/// Maps an untyped Telegram API description to a diagnostic detail.
 fn unknown_api_detail(description: &str) -> &'static str {
     // Never format, store, or forward the API description: it may contain URLs,
     // tokens, cookies, or raw JSON. Match only canonical leading cause phrases.

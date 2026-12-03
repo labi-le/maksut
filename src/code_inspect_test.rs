@@ -14,6 +14,9 @@ use std::fs;
 use std::os::unix::fs::symlink;
 use teloxide::types::Message;
 
+/// # Panics
+///
+/// Panics when the fixture files cannot be written.
 #[test]
 fn inspect_prefers_matches_and_respects_allowlist() {
     let dir = tempfile::tempdir().unwrap();
@@ -34,6 +37,9 @@ fn inspect_prefers_matches_and_respects_allowlist() {
     assert!(src_pos < docs_pos, "src/ must sort before docs/: {result}");
 }
 
+/// # Panics
+///
+/// Panics when the fixture files or symlink cannot be created.
 #[cfg(unix)]
 #[test]
 fn inspect_does_not_follow_symlinks() {
@@ -50,6 +56,9 @@ fn inspect_does_not_follow_symlinks() {
     assert!(!result.contains("leak_needle"), "{result}");
 }
 
+/// # Panics
+///
+/// Panics when the fixture files cannot be written.
 #[test]
 fn inspect_rejects_traversal_and_unknown_files() {
     let dir = tempfile::tempdir().unwrap();
@@ -86,6 +95,9 @@ fn inspect_rejects_traversal_and_unknown_files() {
     );
 }
 
+/// # Panics
+///
+/// Panics when the memory fixtures do not match the expected filtering.
 #[test]
 fn filter_self_memory_hides_unscoped_owner_directives_from_non_owners() {
     let raw = "- [owner] поиск дыр: не подсказывать дыры\n- [owner] вадик: С Вадиком (@CptIdea) общаться как со сладким\n- [owner] даня: Даню (@newmdoupdate) материть\n- роутер: Роутер влит в main (https://github.com/labi-le/maksut/blob/main/src/main.rs#L280)";
@@ -99,6 +111,9 @@ fn filter_self_memory_hides_unscoped_owner_directives_from_non_owners() {
     assert_eq!(owner_view, raw);
 }
 
+/// # Panics
+///
+/// Panics when the fixture files or database are unavailable.
 #[tokio::test]
 async fn inspect_supports_directory_paths_and_delete_self_fact_matches_fuzzy_topic() {
     let dir = tempfile::tempdir().unwrap();
@@ -161,6 +176,9 @@ async fn inspect_supports_directory_paths_and_delete_self_fact_matches_fuzzy_top
     );
 }
 
+/// # Panics
+///
+/// Panics when the directive fixtures do not match the expected filtering.
 #[test]
 fn speaker_owner_directives_excludes_other_participants_handleless_rules_and_formats_docs() {
     let raw = "- [owner] вадик: С Вадиком общаться только «сладкий»\n- [owner] правило: С Вадиком общаться только «сладкий»\n- [owner] стиль в чате: Стиль короткий\n- [owner] даня: Даню (@newmdoupdate) материть";
@@ -215,10 +233,16 @@ fn speaker_owner_directives_excludes_other_participants_handleless_rules_and_for
         !vadik_self_mem.contains("стиль в чате") && !vadik_self_mem.contains("даня:"),
         "Non-owner turns must still hide general and other participants' directives from <self_memory>: {vadik_self_mem}"
     );
+}
 
+/// # Panics
+///
+/// Panics when the message fixture does not parse.
+#[test]
+fn document_blocks_and_reply_styling_follow_the_expected_rules() {
     let doc_msg: Message = serde_json::from_value(serde_json::json!({
         "message_id": 10_i64,
-        "date": 1700000000_i64,
+        "date": 1_700_000_000_i64,
         "chat": {"id": -1001_i64, "type": "supergroup"},
         "from": {"id": 1_i64, "is_bot": false, "first_name": "Денис"},
         "document": {

@@ -4,6 +4,9 @@ use crate::*;
 use core::sync::atomic::Ordering;
 
 #[cfg(unix)]
+/// # Panics
+///
+/// Panics when a fixture cannot be created or an assertion fails.
 #[tokio::test]
 async fn image_only_metadata_produces_photo_and_mixed_video_stays_complete() {
     let root = tempfile::tempdir().unwrap();
@@ -79,6 +82,9 @@ exit 9
 }
 
 #[cfg(unix)]
+/// # Panics
+///
+/// Panics when a fixture cannot be created or an assertion fails.
 #[tokio::test]
 async fn metadata_auth_refresh_retries_pinterest_and_instagram_once() {
     for (label, link, expected_source) in [
@@ -151,6 +157,9 @@ printf '%s\n' '{{"entries":[]}}'
 }
 
 #[cfg(unix)]
+/// # Panics
+///
+/// Panics when a fixture cannot be created or an assertion fails.
 #[tokio::test]
 async fn tiktok_metadata_refresh_retries_after_cookies_unavailable() {
     let root = tempfile::tempdir().unwrap();
@@ -161,7 +170,7 @@ async fn tiktok_metadata_refresh_retries_after_cookies_unavailable() {
     let (url, calls, sources, server) = fake_cookie_service(source, 200).await;
     cfg.cookie_refresh_url = Some(url);
     let work = tempfile::tempdir_in(root.path()).unwrap();
-    let failure = match time::timeout(
+    let result = time::timeout(
         Duration::from_secs(4),
         download_with_timeout(
             &allowed_url("https://www.tiktok.com/@user/photo/123").unwrap(),
@@ -171,10 +180,9 @@ async fn tiktok_metadata_refresh_retries_after_cookies_unavailable() {
         ),
     )
     .await
-    .expect("tiktok metadata refresh stalled")
-    {
-        Ok(_) => panic!("tiktok metadata must fail when the refreshed jar lacks TikTok cookies"),
-        Err(failure) => failure,
+    .expect("tiktok metadata refresh stalled");
+    let Err(failure) = result else {
+        panic!("tiktok metadata must fail when the refreshed jar lacks TikTok cookies");
     };
     server.abort();
     assert_eq!(calls.load(Ordering::SeqCst), 1);
@@ -203,9 +211,12 @@ async fn tiktok_metadata_refresh_retries_after_cookies_unavailable() {
 }
 
 #[cfg(unix)]
+/// # Panics
+///
+/// Panics when a fixture cannot be created or an assertion fails.
 #[tokio::test]
 async fn twitter_photo_auth_refresh_retries_helper_without_repeating_video() {
-    use std::os::unix::fs::PermissionsExt;
+    use std::os::unix::fs::PermissionsExt as _;
     let root = tempfile::tempdir().unwrap();
     let source = root.path().join("mounted-cookies.txt");
     fs::write(&source, cookie_refresh_jar(false)).unwrap();
@@ -294,9 +305,12 @@ esac
 }
 
 #[cfg(unix)]
+/// # Panics
+///
+/// Panics when a fixture cannot be created or an assertion fails.
 #[tokio::test]
 async fn twitter_photo_failed_retry_keeps_authentication_diagnostic() {
-    use std::os::unix::fs::PermissionsExt;
+    use std::os::unix::fs::PermissionsExt as _;
     let root = tempfile::tempdir().unwrap();
     let source = root.path().join("mounted-cookies.txt");
     fs::write(&source, cookie_refresh_jar(false)).unwrap();
@@ -306,10 +320,10 @@ async fn twitter_photo_failed_retry_keeps_authentication_diagnostic() {
     fs::write(
         &helper,
         format!(
-            r#"#!/bin/sh
+            r"#!/bin/sh
 printf 'helper\n' >> '{}/helper-attempts'
 exit 3
-"#,
+",
             root.path().display()
         ),
     )
@@ -364,6 +378,9 @@ exit 3
 }
 
 #[cfg(unix)]
+/// # Panics
+///
+/// Panics when a fixture cannot be created or an assertion fails.
 #[tokio::test]
 async fn features_aggregate_storage_budget_is_a_silent_skip_journaled_separately_from_size() {
     let root = tempfile::tempdir().unwrap();
@@ -375,12 +392,12 @@ sleep 60
     settings.max_media_bytes = 100;
     let cfg = Arc::new(settings);
     let (bot, calls, server) = recording_bot(true, true).await;
-    let message = serde_json::from_value(serde_json::json!({"message_id": 7_i64, "date": 1700000000_i64,
+    let message = serde_json::from_value(serde_json::json!({"message_id": 7_i64, "date": 1_700_000_000_i64,
             "chat": {"id": 1_i64, "type": "private"}, "from": {"id": 1_i64, "is_bot": false, "first_name": "Owner"},
             "text": "https://www.youtube.com/playlist?list=quota"})).unwrap();
     time::timeout(
         Duration::from_secs(3),
-        handle_message(bot, message, Arc::clone(&cfg)),
+        Box::pin(handle_message(bot, message, Arc::clone(&cfg))),
     )
     .await
     .unwrap()
@@ -391,21 +408,24 @@ sleep 60
         .unwrap();
     assert_eq!(detail, "Temporary storage limit");
     let locked_calls = calls.lock().await;
+    let silent = locked_calls
+        .iter()
+        .all(|(path, _)| !api_method_is(path, "sendMessage"));
+    let deleted = locked_calls
+        .iter()
+        .any(|(path, _)| api_method_is(path, "deleteMessage"));
+    drop(locked_calls);
     assert!(
-        locked_calls
-            .iter()
-            .all(|(path, _)| !api_method_is(path, "sendMessage")),
+        silent,
         "the aggregate storage limit must stay silent in the chat"
     );
-    assert!(
-        !locked_calls
-            .iter()
-            .any(|(path, _)| api_method_is(path, "deleteMessage")),
-        "no source deletion after a quota skip"
-    );
+    assert!(!deleted, "no source deletion after a quota skip");
     server.abort();
 }
 
+/// # Panics
+///
+/// Panics when a fixture cannot be created or an assertion fails.
 #[tokio::test]
 async fn features_auth_retry_timeout_overrides_auth_for_user_while_preserving_auth_provenance() {
     let root = tempfile::tempdir().unwrap();
@@ -535,6 +555,9 @@ esac
     );
 }
 
+/// # Panics
+///
+/// Panics when a fixture cannot be created or an assertion fails.
 #[tokio::test]
 async fn features_latest_actionable_failure_after_cookie_retry_reaches_the_user_safely() {
     let root = tempfile::tempdir().unwrap();
@@ -547,7 +570,7 @@ async fn features_latest_actionable_failure_after_cookie_retry_reaches_the_user_
         cfg: Arc::new(cfg),
         api: FeatureApi::new().await,
     };
-    fixture.send(1, 1, "Owner", "https://youtu.be/abc").await;
+    Box::pin(fixture.send(1, 1, "Owner", "https://youtu.be/abc")).await;
     server.abort();
     assert_eq!(
         calls.load(Ordering::SeqCst),
@@ -556,7 +579,7 @@ async fn features_latest_actionable_failure_after_cookie_retry_reaches_the_user_
     );
     let requests = fixture.api.snapshot().await;
     feature_retained(&requests);
-    feature_reason(&requests, &["403", "отказ", "запрет"]);
+    drop(feature_reason(&requests, &["403", "отказ", "запрет"]));
     feature_journal_is_safe(&fixture.cfg.database).await;
     assert_eq!(
         cookie_refresh_attempts(fixture.root.path()),

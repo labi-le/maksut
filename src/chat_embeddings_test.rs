@@ -4,6 +4,7 @@ use crate::qdrant::QdrantClient;
 use crate::test_support::*;
 use crate::*;
 use serde_json::json;
+use sqlx::sqlite::SqliteQueryResult;
 
 const DIM: usize = 384;
 fn axis(index: usize) -> Vec<f32> {
@@ -23,7 +24,7 @@ fn embeddings_body(vectors: &[Vec<f32>]) -> String {
     json!({"data": data}).to_string()
 }
 
-async fn chat_config(url: &Url) -> ChatConfig {
+fn chat_config(url: &Url) -> ChatConfig {
     ChatConfig::new(
         url.clone(),
         "key".into(),
@@ -47,6 +48,9 @@ fn ready_responses() -> Vec<String> {
     vec!["{}".to_owned(); 8]
 }
 
+/// # Panics
+///
+/// Panics when the message cannot be recorded.
 async fn recorded(pool: &SqlitePool, chat: i64, author: i64, name: &str, text: &str, flags: i64) {
     record_message(
         pool,
@@ -56,37 +60,53 @@ async fn recorded(pool: &SqlitePool, chat: i64, author: i64, name: &str, text: &
     .unwrap();
 }
 
-fn request(args: Value) -> SearchRequest {
-    parse_search_request(&args).unwrap()
+/// # Panics
+///
+/// Panics when the arguments are not a valid search request.
+fn request(args: &Value) -> SearchRequest {
+    parse_search_request(args).unwrap()
 }
 
+/// # Panics
+///
+/// Panics when a fixture cannot be created or an assertion fails.
 #[tokio::test]
 async fn embeddings_retry_a_transient_status() {
     let server =
         mock_server_with_statuses(vec![(503, "{}".into()), (200, embeddings_body(&[axis(0)]))])
             .await;
-    let chat = chat_config(&server.url).await;
+    let chat = chat_config(&server.url);
     let vectors = embed_texts(&chat, &["котики".to_owned()]).await.unwrap();
     assert_eq!(vectors.len(), 1);
     assert_eq!(server.requests.lock().unwrap().len(), 2);
     server.task.abort();
 }
 
+/// # Panics
+///
+/// Panics when a fixture cannot be created or an assertion fails.
 #[tokio::test]
 async fn embeddings_do_not_retry_a_rejected_request() {
     let server = mock_server_with_statuses(vec![(400, "{}".into())]).await;
-    let chat = chat_config(&server.url).await;
-    assert!(embed_texts(&chat, &["котики".to_owned()]).await.is_err());
+    let chat = chat_config(&server.url);
+    drop(
+        embed_texts(&chat, &["котики".to_owned()])
+            .await
+            .unwrap_err(),
+    );
     assert_eq!(server.requests.lock().unwrap().len(), 1);
     server.task.abort();
 }
 
+/// # Panics
+///
+/// Panics when a fixture cannot be created or an assertion fails.
 #[tokio::test]
 async fn index_writes_vectors_for_unflagged_messages_only() {
     let (_dir, pool) = test_pool().await;
     let server = mock_server(vec![embeddings_body(&[axis(0), axis(1)])]).await;
     let qdrant = mock_server([ready_responses(), vec!["{}".to_owned()]].concat()).await;
-    let chat = chat_config(&server.url).await;
+    let chat = chat_config(&server.url);
     recorded(&pool, 1, 10, "аня", "котики любят рыбу", 0).await;
     recorded(&pool, 1, 11, "петя", "секрет token=abcdef", FLAG_SECRET).await;
     recorded(&pool, 1, 12, "вася", "собаки любят мясо", 0).await;
@@ -112,11 +132,14 @@ async fn index_writes_vectors_for_unflagged_messages_only() {
     qdrant.task.abort();
 }
 
+/// # Panics
+///
+/// Panics when a fixture cannot be created or an assertion fails.
 #[tokio::test]
 async fn search_scopes_to_one_chat_and_drops_low_scores() {
     let (_dir, pool) = test_pool().await;
     let server = mock_server(vec![embeddings_body(&[axis(0)])]).await;
-    let chat = chat_config(&server.url).await;
+    let chat = chat_config(&server.url);
     recorded(&pool, 1, 10, "аня", "котики любят рыбу", 0).await;
     recorded(&pool, 1, 11, "петя", "погода в москве", 0).await;
     recorded(&pool, 2, 10, "аня", "котики в чужом чате", 0).await;
@@ -177,7 +200,7 @@ async fn search_scopes_to_one_chat_and_drops_low_scores() {
         &pool,
         ChatId(1),
         0,
-        &request(json!({"query": "котики"})),
+        &request(&json!({"query": "котики"})),
         Some(&client),
     )
     .await
@@ -194,11 +217,14 @@ async fn search_scopes_to_one_chat_and_drops_low_scores() {
     qdrant.task.abort();
 }
 
+/// # Panics
+///
+/// Panics when a fixture cannot be created or an assertion fails.
 #[tokio::test]
 async fn search_merges_recent_messages_and_dedupes() {
     let (_dir, pool) = test_pool().await;
     let server = mock_server(vec![embeddings_body(&[axis(0)])]).await;
-    let chat = chat_config(&server.url).await;
+    let chat = chat_config(&server.url);
     recorded(&pool, 1, 10, "аня", "старая реплика про котиков", 0).await;
     recorded(&pool, 1, 11, "петя", "новая реплика", 0).await;
     let first_id: i64 = sqlx::query_scalar("SELECT id FROM chat_messages ORDER BY id LIMIT 1")
@@ -234,7 +260,7 @@ async fn search_merges_recent_messages_and_dedupes() {
         &pool,
         ChatId(1),
         0,
-        &request(json!({"query": "котики"})),
+        &request(&json!({"query": "котики"})),
         Some(&client),
     )
     .await
@@ -252,11 +278,14 @@ async fn search_merges_recent_messages_and_dedupes() {
     qdrant.task.abort();
 }
 
+/// # Panics
+///
+/// Panics when a fixture cannot be created or an assertion fails.
 #[tokio::test]
 async fn chat_search_tool_scopes_to_the_current_chat() {
     let (_dir, pool) = test_pool().await;
     let server = mock_server(vec![]).await;
-    let chat = chat_config(&server.url).await;
+    let chat = chat_config(&server.url);
     recorded(&pool, 1, 10, "аня", "котики любят рыбу", 0).await;
     recorded(&pool, 2, 10, "аня", "котики в чужом чате", 0).await;
 
@@ -298,11 +327,14 @@ async fn chat_search_tool_scopes_to_the_current_chat() {
     server.task.abort();
 }
 
+/// # Panics
+///
+/// Panics when a fixture cannot be created or an assertion fails.
 #[tokio::test]
 async fn search_never_returns_flagged_rows() {
     let (_dir, pool) = test_pool().await;
     let server = mock_server(vec![embeddings_body(&[axis(0)])]).await;
-    let chat = chat_config(&server.url).await;
+    let chat = chat_config(&server.url);
     recorded(&pool, 1, 10, "аня", "секрет token=abcdef", FLAG_SECRET).await;
     let message_id: i64 = sqlx::query_scalar("SELECT id FROM chat_messages LIMIT 1")
         .fetch_one(&pool)
@@ -338,26 +370,29 @@ async fn search_never_returns_flagged_rows() {
         &pool,
         ChatId(1),
         0,
-        &request(json!({"query": "секрет"})),
+        &request(&json!({"query": "секрет"})),
         Some(&client),
     )
     .await
     .unwrap();
     let value: Value = serde_json::from_str(&output).unwrap();
-    assert!(value["results"].as_array().unwrap().is_empty());
-    assert!(value["recent"].as_array().unwrap().is_empty());
+    assert_eq!(value["results"].as_array().unwrap(), &Vec::<Value>::new());
+    assert_eq!(value["recent"].as_array().unwrap(), &Vec::<Value>::new());
     server.task.abort();
     qdrant.task.abort();
 }
 
+/// # Panics
+///
+/// Panics when a fixture cannot be created or an assertion fails.
 #[tokio::test]
 async fn search_filters_by_author_and_date_window() {
     let (_dir, pool) = test_pool().await;
     let server = mock_server(vec![]).await;
-    let chat = chat_config(&server.url).await;
+    let chat = chat_config(&server.url);
     recorded(&pool, 1, 10, "аня", "реплика номер один", 0).await;
     recorded(&pool, 1, 11, "петя", "реплика номер два", 0).await;
-    sqlx::query("UPDATE chat_messages SET created_at = ?")
+    let _: SqliteQueryResult = sqlx::query("UPDATE chat_messages SET created_at = ?")
         .bind(1_780_000_000_i64)
         .execute(&pool)
         .await
@@ -368,7 +403,7 @@ async fn search_filters_by_author_and_date_window() {
         &pool,
         ChatId(1),
         0,
-        &request(json!({"query": "реплика", "author_id": 11_i64})),
+        &request(&json!({"query": "реплика", "author_id": 11_i64})),
     )
     .await
     .unwrap();
@@ -386,7 +421,7 @@ async fn search_filters_by_author_and_date_window() {
         &pool,
         ChatId(1),
         0,
-        &request(json!({"query": "реплика", "since": "2026-05-01", "until": "2026-07-01"})),
+        &request(&json!({"query": "реплика", "since": "2026-05-01", "until": "2026-07-01"})),
     )
     .await
     .unwrap();
@@ -408,23 +443,29 @@ async fn search_filters_by_author_and_date_window() {
         &pool,
         ChatId(1),
         0,
-        &request(json!({"query": "реплика", "since": "2026-07-01"})),
+        &request(&json!({"query": "реплика", "since": "2026-07-01"})),
     )
     .await
     .unwrap();
     let outside_value: Value = serde_json::from_str(&outside).unwrap();
-    assert!(outside_value["results"].as_array().unwrap().is_empty());
+    assert_eq!(
+        outside_value["results"].as_array().unwrap(),
+        &Vec::<Value>::new()
+    );
     server.task.abort();
 }
 
+/// # Panics
+///
+/// Panics when a fixture cannot be created or an assertion fails.
 #[tokio::test]
 async fn index_reembeds_rows_left_by_another_model() {
     let (_dir, pool) = test_pool().await;
     let server = mock_server(vec![embeddings_body(&[axis(0)])]).await;
     let qdrant = mock_server([ready_responses(), vec!["{}".to_owned()]].concat()).await;
-    let chat = chat_config(&server.url).await;
+    let chat = chat_config(&server.url);
     recorded(&pool, 1, 10, "аня", "котики", 0).await;
-    sqlx::query(
+    let _: SqliteQueryResult = sqlx::query(
         "INSERT INTO memory_meta (key, value) VALUES ('qdrant_chat_cursor:old-model', '1')",
     )
     .execute(&pool)
@@ -449,12 +490,15 @@ async fn index_reembeds_rows_left_by_another_model() {
     qdrant.task.abort();
 }
 
+/// # Panics
+///
+/// Panics when a fixture cannot be created or an assertion fails.
 #[tokio::test]
 async fn reindex_reports_coverage() {
     let (_dir, pool) = test_pool().await;
     let server = mock_server(vec![embeddings_body(&[axis(0)])]).await;
     let qdrant = mock_server([ready_responses(), vec!["{}".to_owned()]].concat()).await;
-    let chat = chat_config(&server.url).await;
+    let chat = chat_config(&server.url);
     recorded(&pool, 1, 10, "аня", "котики", 0).await;
 
     let report: Value =
@@ -466,6 +510,10 @@ async fn reindex_reports_coverage() {
     server.task.abort();
     qdrant.task.abort();
 }
+
+/// # Panics
+///
+/// Panics when an assertion fails.
 #[test]
 fn search_request_rejects_bad_arguments_and_bounds_limit() {
     assert!(parse_search_request(&json!({"query": "  "})).is_err());
@@ -487,11 +535,14 @@ fn search_request_rejects_bad_arguments_and_bounds_limit() {
     );
 }
 
+/// # Panics
+///
+/// Panics when a fixture cannot be created or an assertion fails.
 #[tokio::test]
 async fn search_falls_back_to_lexical_matching_when_embeddings_return_403() {
     let (_dir, pool) = test_pool().await;
     let server = mock_server_with_statuses(vec![(403, "{}".into())]).await;
-    let chat = chat_config(&server.url).await;
+    let chat = chat_config(&server.url);
     recorded(&pool, 1, 10, "Денис", "какой самый лучший пылесос", 0).await;
     record_message(
         &pool,
@@ -512,7 +563,7 @@ async fn search_falls_back_to_lexical_matching_when_embeddings_return_403() {
         &pool,
         ChatId(1),
         0,
-        &request(json!({"query": "пылесос"})),
+        &request(&json!({"query": "пылесос"})),
     )
     .await
     .unwrap();

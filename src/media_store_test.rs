@@ -5,6 +5,9 @@ use crate::media_store::{
 use crate::*;
 
 #[tokio::test]
+/// # Panics
+///
+/// Panics when an assertion or fixture unwrap in the test body fails.
 async fn blob_and_binding_round_trip_is_idempotent() {
     let dir = tempfile::tempdir().unwrap();
     let url = format!("sqlite://{}", dir.path().join("state.db").display());
@@ -57,6 +60,9 @@ async fn blob_and_binding_round_trip_is_idempotent() {
 }
 
 #[tokio::test]
+/// # Panics
+///
+/// Panics when an assertion or fixture unwrap in the test body fails.
 async fn blob_description_and_binding_lookup_support_telegram_and_internal_ids() {
     let dir = tempfile::tempdir().unwrap();
     let url = format!("sqlite://{}", dir.path().join("state.db").display());

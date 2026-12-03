@@ -1,45 +1,55 @@
 use crate::*;
 
+/// # Panics
+///
+/// Panics when any trigger does not map to its sticker.
 #[test]
 fn sticker_rule_matches_each_trigger_in_any_case() {
-    assert_eq!(sticker_rule("да"), Some(PIZDA));
-    assert_eq!(sticker_rule("дА!"), Some(PIZDA));
-    assert_eq!(sticker_rule("да, конечно"), Some(PIZDA));
-    assert_eq!(sticker_rule("да это точно"), Some(PIZDA));
-    assert_eq!(sticker_rule("НЕТ"), Some(PIDORA_OTVET));
-    assert_eq!(sticker_rule("нет, спасибо"), Some(PIDORA_OTVET));
-    assert_eq!(sticker_rule("ну"), Some(BARANKI_GNU));
-    assert_eq!(sticker_rule("Ну!"), Some(BARANKI_GNU));
-    assert_eq!(sticker_rule("ну да"), Some(PIZDA));
-    assert_eq!(sticker_rule("ну, 300 рублей"), Some(TRACTORIST));
-    assert_eq!(sticker_rule("300"), Some(TRACTORIST));
-    assert_eq!(sticker_rule("300$"), Some(TRACTORIST));
-    assert_eq!(sticker_rule("300 баксов"), Some(TRACTORIST));
-    assert_eq!(sticker_rule("триста рублей"), Some(TRACTORIST));
-    assert_eq!(sticker_rule("Молодец"), Some(MOLODCY));
-    assert_eq!(sticker_rule("его назвали молодцом"), Some(MOLODCY));
-    assert_eq!(sticker_rule("грусть-тоска"), Some(GRUSTNO_VEZDE));
-    assert_eq!(sticker_rule("мне грустно"), Some(GRUSTNO_VEZDE));
-    assert_eq!(sticker_rule("я грустный"), Some(GRUSTNO_VEZDE));
-    assert_eq!(sticker_rule("загрустил"), Some(GRUSTNO_VEZDE));
-    assert_eq!(sticker_rule("у меня депрессия"), Some(GRUSTNO_VEZDE));
-    assert_eq!(sticker_rule("депрешн"), Some(GRUSTNO_VEZDE));
-    assert_eq!(sticker_rule("депресняк"), Some(GRUSTNO_VEZDE));
-    assert_eq!(sticker_rule("печально"), Some(GRUSTNO_VEZDE));
-    assert_eq!(sticker_rule("тоскливо на душе"), Some(GRUSTNO_VEZDE));
-    assert_eq!(sticker_rule("хандра"), Some(GRUSTNO_VEZDE));
-    assert_eq!(sticker_rule("расстроился"), Some(GRUSTNO_VEZDE));
-    assert_eq!(sticker_rule("подавленное настроение"), Some(GRUSTNO_VEZDE));
-    assert_eq!(sticker_rule("на душе кошки скребут"), Some(GRUSTNO_VEZDE));
-    assert_eq!(sticker_rule("нет сил вообще"), Some(GRUSTNO_VEZDE));
-    assert_eq!(sticker_rule("настроение на нуле"), Some(GRUSTNO_VEZDE));
-    assert_eq!(sticker_rule("всё валится из рук"), Some(GRUSTNO_VEZDE));
-    assert_eq!(sticker_rule("хочется плакать"), Some(GRUSTNO_VEZDE));
-    assert_eq!(sticker_rule("всё тлен"), Some(GRUSTNO_VEZDE));
-    assert_eq!(sticker_rule("паршиво"), Some(GRUSTNO_VEZDE));
-    assert_eq!(sticker_rule("мне одиноко"), Some(GRUSTNO_VEZDE));
+    for (text, expected) in [
+        ("да", Some(PIZDA)),
+        ("дА!", Some(PIZDA)),
+        ("да, конечно", Some(PIZDA)),
+        ("да это точно", Some(PIZDA)),
+        ("НЕТ", Some(PIDORA_OTVET)),
+        ("нет, спасибо", Some(PIDORA_OTVET)),
+        ("ну", Some(BARANKI_GNU)),
+        ("Ну!", Some(BARANKI_GNU)),
+        ("ну да", Some(PIZDA)),
+        ("ну, 300 рублей", Some(TRACTORIST)),
+        ("300", Some(TRACTORIST)),
+        ("300$", Some(TRACTORIST)),
+        ("300 баксов", Some(TRACTORIST)),
+        ("триста рублей", Some(TRACTORIST)),
+        ("Молодец", Some(MOLODCY)),
+        ("его назвали молодцом", Some(MOLODCY)),
+        ("грусть-тоска", Some(GRUSTNO_VEZDE)),
+        ("мне грустно", Some(GRUSTNO_VEZDE)),
+        ("я грустный", Some(GRUSTNO_VEZDE)),
+        ("загрустил", Some(GRUSTNO_VEZDE)),
+        ("у меня депрессия", Some(GRUSTNO_VEZDE)),
+        ("депрешн", Some(GRUSTNO_VEZDE)),
+        ("депресняк", Some(GRUSTNO_VEZDE)),
+        ("печально", Some(GRUSTNO_VEZDE)),
+        ("тоскливо на душе", Some(GRUSTNO_VEZDE)),
+        ("хандра", Some(GRUSTNO_VEZDE)),
+        ("расстроился", Some(GRUSTNO_VEZDE)),
+        ("подавленное настроение", Some(GRUSTNO_VEZDE)),
+        ("на душе кошки скребут", Some(GRUSTNO_VEZDE)),
+        ("нет сил вообще", Some(GRUSTNO_VEZDE)),
+        ("настроение на нуле", Some(GRUSTNO_VEZDE)),
+        ("всё валится из рук", Some(GRUSTNO_VEZDE)),
+        ("хочется плакать", Some(GRUSTNO_VEZDE)),
+        ("всё тлен", Some(GRUSTNO_VEZDE)),
+        ("паршиво", Some(GRUSTNO_VEZDE)),
+        ("мне одиноко", Some(GRUSTNO_VEZDE)),
+    ] {
+        assert_eq!(sticker_rule(text), expected, "{text}");
+    }
 }
 
+/// # Panics
+///
+/// Panics when a substring or unrelated number triggers a sticker.
 #[test]
 fn sticker_rule_ignores_substrings_and_other_numbers() {
     for text in [
@@ -82,6 +92,9 @@ fn sticker_rule_ignores_substrings_and_other_numbers() {
     }
 }
 
+/// # Panics
+///
+/// Panics when the first trigger in the message is not the one selected.
 #[test]
 fn sticker_rule_takes_the_first_trigger_in_the_message() {
     assert_eq!(sticker_rule("да нет"), None);
@@ -96,6 +109,9 @@ fn sticker_rule_takes_the_first_trigger_in_the_message() {
     assert_eq!(sticker_rule("нет, не хочу"), Some(PIDORA_OTVET));
 }
 
+/// # Panics
+///
+/// Panics when catalog search misses a description or emoji match.
 #[test]
 fn catalog_searches_descriptions_and_emoji() {
     let catalog = StickerCatalog::for_tests(&[

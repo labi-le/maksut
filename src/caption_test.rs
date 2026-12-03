@@ -1,6 +1,9 @@
 use crate::*;
 use teloxide::types::User;
 
+/// # Panics
+///
+/// Panics when the escaped output differs from the expected text.
 #[test]
 fn caption_escapes_every_html_attribute_character_without_changing_link_target() {
     assert_eq!(
@@ -9,6 +12,9 @@ fn caption_escapes_every_html_attribute_character_without_changing_link_target()
     );
 }
 
+/// # Panics
+///
+/// Panics when the user fixture does not parse.
 #[test]
 fn media_caption_uses_escaped_first_name_even_with_username_and_last_name() {
     let sender = serde_json::from_value::<User>(serde_json::json!({
@@ -23,6 +29,9 @@ fn media_caption_uses_escaped_first_name_even_with_username_and_last_name() {
     );
 }
 
+/// # Panics
+///
+/// Panics when a caption differs from the expected text.
 #[test]
 fn caption_text_keeps_title_and_deduplicates_matching_description() {
     assert_eq!(
@@ -68,6 +77,9 @@ fn caption_text_keeps_title_and_deduplicates_matching_description() {
     assert_eq!(caption_text(None, None), None);
 }
 
+/// # Panics
+///
+/// Panics when the URL fixture does not parse.
 #[test]
 fn source_comment_strips_only_the_selected_link_and_keeps_line_breaks() {
     let url = allowed_url("https://youtu.be/abc").unwrap();

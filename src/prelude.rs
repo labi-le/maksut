@@ -1,3 +1,6 @@
+extern crate alloc;
+
+pub(crate) use alloc::sync::Arc;
 pub(crate) use core::net::{IpAddr, SocketAddr};
 pub(crate) use core::str::FromStr;
 pub(crate) use core::time::Duration;
@@ -9,7 +12,6 @@ pub(crate) use std::{
     io::{BufRead, BufReader, Read, Write},
     path::{Path, PathBuf},
     process::Stdio,
-    sync::Arc,
     time::{SystemTime, UNIX_EPOCH},
 };
 

@@ -4,39 +4,66 @@ use crate::jev::JevClient;
 use crate::prelude::*;
 use crate::{ChatRouterSettings, RouterMode, RouterSettings, parse_http_endpoint};
 
+/// What the router does with one candidate message.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Decision {
+    /// Say nothing.
     Silent,
+    /// Hold the message until the addressed participant replies.
     Wait,
+    /// Answer the message.
     Reply,
+    /// Answer with a sticker.
     Sticker,
 }
 
-/// Everything the decision may look at. No database reads: the router runs on
-/// every candidate message and must stay O(1) plus one bounded HTTP call.
-pub(crate) struct RouterInput<'a> {
-    pub(crate) text: &'a str,
-    pub(crate) address: AddressKind,
-    pub(crate) followup: bool,
-    pub(crate) stop: bool,
-    pub(crate) private: bool,
-    pub(crate) forwarded: bool,
-    pub(crate) reply_context: Option<&'a str>,
+/// Everything the decision may look at.
+///
+/// No database reads: the router runs on every candidate message and must stay
+/// O(1) plus one bounded HTTP call.
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "independent routing facts read as named flags at the decision boundary"
+)]
+pub(crate) struct RouterInput<'text> {
+    /// The candidate message text.
+    pub text: &'text str,
+    /// How the message addresses the bot.
+    pub address: AddressKind,
+    /// The message continues the bot's previous reply.
+    pub followup: bool,
+    /// The message is a stop phrase.
+    pub stop: bool,
+    /// The chat is private.
+    pub private: bool,
+    /// The message is forwarded.
+    pub forwarded: bool,
+    /// Text of the message being replied to, if any.
+    pub reply_context: Option<&'text str>,
 }
 /// The jev client is built whenever its credentials exist, not only when the
 /// global mode is `jev`: a single chat can turn the router on while every other
 /// chat keeps the historical path.
 #[derive(Clone, Default)]
 pub(crate) struct Router {
+    /// Jev classifier client, when credentials are configured.
     jev: Option<JevClient>,
+    /// Concurrency limit shared by jev calls.
     jev_slots: Option<Arc<Semaphore>>,
 }
 
 impl Router {
-    pub(crate) fn new(jev: Option<JevClient>, jev_slots: Option<Arc<Semaphore>>) -> Self {
+    /// Builds a router from an optional classifier and its semaphore.
+    pub(crate) const fn new(jev: Option<JevClient>, jev_slots: Option<Arc<Semaphore>>) -> Self {
         Self { jev, jev_slots }
     }
 
+    /// Builds the router from global settings.
+    ///
+    /// # Errors
+    ///
+    /// Returns the reason when the global mode is `jev` but credentials or the
+    /// endpoint are invalid.
     pub(crate) fn from_config(settings: &RouterSettings) -> Result<Self, String> {
         match Self::client(settings) {
             Ok(router) => Ok(router),
@@ -52,6 +79,12 @@ impl Router {
         }
     }
 
+    /// Builds a client from configured credentials.
+    ///
+    /// # Errors
+    ///
+    /// Returns the reason when the API key, endpoint, or client setup is
+    /// invalid.
     fn client(settings: &RouterSettings) -> Result<Self, String> {
         let (key, url) = jev_endpoint(settings)?;
         let client = JevClient::new(
@@ -67,6 +100,7 @@ impl Router {
         ))
     }
 
+    /// Decides one candidate message for this chat.
     pub(crate) async fn gate(
         &self,
         settings: ChatRouterSettings,
@@ -76,7 +110,7 @@ impl Router {
     ) -> Decision {
         let stop = is_stop_followup(&input.prompt)
             && (input.followup || input.prompt.split_whitespace().count() <= 7);
-        let sender_id = message.from.as_ref().map(|u| u.id);
+        let sender_id = message.from.as_ref().map(|user| user.id);
         let active_speaker = if settings.mode != RouterMode::Off && input.followup {
             chat.followup_speaker(message.chat.id).await
         } else {
@@ -137,6 +171,7 @@ impl Router {
         decision
     }
 
+    /// Applies stop, address, followup, and classifier rules in order.
     pub(crate) async fn decide(
         &self,
         settings: ChatRouterSettings,
@@ -173,27 +208,17 @@ impl Router {
         if !addressed && !input.followup && !can_wake_ambient(input, text) {
             return Decision::Silent;
         }
-        let slot = self.jev_slots.as_ref().map(|slots| slots.try_acquire());
-        let decision = if matches!(&slot, Some(Err(_))) {
-            rules
-        } else {
-            match &self.jev {
-                Some(client) => match client
-                    .decide(&jev_state(input), settings.min_confidence)
+        let decision = match &self.jev_slots {
+            Some(slots) => match slots.try_acquire() {
+                Ok(_permit) => {
+                    self.classify_jev(input, settings, rules, addressed, text)
+                        .await
+                }
+                Err(_) => rules,
+            },
+            None => {
+                self.classify_jev(input, settings, rules, addressed, text)
                     .await
-                {
-                    Some(Decision::Sticker) if !input.followup || !lower_has_action_verb(text) => {
-                        Decision::Sticker
-                    }
-                    Some(Decision::Sticker) => Decision::Reply,
-                    Some(_) if addressed => Decision::Reply,
-                    Some(Decision::Silent) if input.followup && rules == Decision::Wait => {
-                        Decision::Wait
-                    }
-                    Some(decision) => decision,
-                    None => rules,
-                },
-                None => rules,
             }
         };
         tracing::debug!(
@@ -206,10 +231,43 @@ impl Router {
         );
         decision
     }
+
+    /// Classifies the message with jev, folding its answer into `rules`.
+    async fn classify_jev(
+        &self,
+        input: &RouterInput<'_>,
+        settings: ChatRouterSettings,
+        rules: Decision,
+        addressed: bool,
+        text: &str,
+    ) -> Decision {
+        match &self.jev {
+            Some(client) => match client
+                .decide(&jev_state(input), settings.min_confidence)
+                .await
+            {
+                Some(Decision::Sticker) if !input.followup || !lower_has_action_verb(text) => {
+                    Decision::Sticker
+                }
+                Some(Decision::Sticker) => Decision::Reply,
+                Some(_) if addressed => Decision::Reply,
+                Some(Decision::Silent) if input.followup && rules == Decision::Wait => {
+                    Decision::Wait
+                }
+                Some(decision) => decision,
+                None => rules,
+            },
+            None => rules,
+        }
+    }
 }
 
 /// Credentials the jev client needs, or the reason per-chat `jev` cannot be
 /// enabled on this deployment.
+///
+/// # Errors
+///
+/// Returns the reason when `JEV_API_KEY` is missing or the endpoint is invalid.
 fn jev_endpoint(settings: &RouterSettings) -> Result<(String, Url), String> {
     let key = env::var("JEV_API_KEY")
         .ok()
@@ -255,31 +313,35 @@ pub(crate) fn decide_rules(input: &RouterInput<'_>) -> Decision {
     }
 }
 
+/// Russian question words that mark a request for an answer.
 const QUESTION_WORDS: &str = "что че чё чо кто как где когда почему зачем хули нахуя \
     какой какая какие каков сколько скок куда откуда чей чья разве неужели еще ещё \
     алло ало але алё ау што";
 
+/// Imperative verb stems used to detect requests.
 const REQUEST_STEMS: &str = "скаж расскаж найд покаж объясн провер сдела напиш перевед \
     посчита помог пришл скин поищ обнов запус постав удал исправ добав сравн cравн подскаж \
     дай напомн нарису состав придум предлож попробу кинь глян оформ созда запиш сохран запомн \
     забуд извин выбер прочит откро разбер поясн изуч посмотри чекн оцен проанализир \
     проресерч заресерч ресерч ресерчн загугл погугл нагугл";
 
+/// Whether the word is an imperative request verb rather than a past-tense form.
 fn is_request_verb(w: &str) -> bool {
+    const NON_REQUEST_SUFFIXES: &str = "ал ала ало али ял яла яло яли ил ила ило или ул ула уло \
+        ули ел ела ело ели аюсь яюсь уюсь юсь тся ться лся лась лось лись";
     let Some(tail) = REQUEST_STEMS
         .split_ascii_whitespace()
         .find_map(|stem| w.strip_prefix(stem))
     else {
         return false;
     };
-    const NON_REQUEST_SUFFIXES: &str = "ал ала ало али ял яла яло яли ил ила ило или ул ула уло \
-        ули ел ела ело ели аюсь яюсь уюсь юсь тся ться лся лась лось лись";
     !(tail.starts_with('л')
         || NON_REQUEST_SUFFIXES
             .split_ascii_whitespace()
-            .any(|s| tail.ends_with(s)))
+            .any(|suffix| tail.ends_with(suffix)))
 }
 
+/// Whether any word of the text is an imperative request verb.
 fn lower_has_action_verb(text: &str) -> bool {
     text.to_lowercase()
         .split(|ch: char| !ch.is_alphanumeric())
@@ -287,23 +349,29 @@ fn lower_has_action_verb(text: &str) -> bool {
         .any(is_request_verb)
 }
 
+/// Whether the text is addressed to another participant.
 fn addresses_other(text: &str) -> bool {
     addresses_other_participant(text, expects_answer(text))
 }
 
+/// Whether the text asks for or continues a question.
 fn expects_answer(text: &str) -> bool {
-    if text.contains('?') {
-        return true;
-    }
-    let lower = text.to_lowercase();
     const FOLLOWUP_PREFIXES: &str = "а если \nа про \nа по \nа насчет \nа насчёт \nа без \nа с \n\
         а не \nа давай\nа может\nа щас\nа сейчас\nа теперь\nа тут\nа там\nа ты\nа эту\nа этот\n\
         а это\nа вот \nа другой\nа другая\nа другое\nа другие\nа еще \nа ещё \nи эту\nи этот\n\
         и это\nи вот \nвот эту\nвот этот\nне хочешь\nможет \nдавай ";
     const FOLLOWUP_PHRASES: &str = "твои мысли\nче думаешь\nчё думаешь\nчто думаешь\nкак думаешь\n\
         а не лучше\nа не проще\nа не хочешь\nне лучше ли";
-    if FOLLOWUP_PREFIXES.lines().any(|p| lower.starts_with(p))
-        || FOLLOWUP_PHRASES.lines().any(|p| lower.contains(p))
+    if text.contains('?') {
+        return true;
+    }
+    let lower = text.to_lowercase();
+    if FOLLOWUP_PREFIXES
+        .lines()
+        .any(|prefix| lower.starts_with(prefix))
+        || FOLLOWUP_PHRASES
+            .lines()
+            .any(|phrase| lower.contains(phrase))
         || is_conjunction_followup(&lower)
     {
         return true;
@@ -311,6 +379,7 @@ fn expects_answer(text: &str) -> bool {
     has_question_or_request(&lower)
 }
 
+/// Whether the text is a short conjunction continuation of the previous turn.
 fn is_conjunction_followup(lower: &str) -> bool {
     let Some(rest) = lower
         .strip_prefix("а ")
@@ -319,7 +388,7 @@ fn is_conjunction_followup(lower: &str) -> bool {
         return false;
     };
     let mut words = rest
-        .split(|c: char| !c.is_alphanumeric())
+        .split(|ch: char| !ch.is_alphanumeric())
         .filter(|w| !w.is_empty());
     let Some(first) = words.next() else {
         return false;
@@ -330,28 +399,37 @@ fn is_conjunction_followup(lower: &str) -> bool {
     ) && words.count() < 5
 }
 
+/// Whether the text contains a question word or a request verb.
 fn has_question_or_request(lower: &str) -> bool {
     lower.contains('?')
         || lower
             .split(|ch: char| !ch.is_alphanumeric())
             .filter(|word| !word.is_empty())
             .any(|word| {
-                QUESTION_WORDS.split_ascii_whitespace().any(|q| q == word) || is_request_verb(word)
+                QUESTION_WORDS
+                    .split_ascii_whitespace()
+                    .any(|question_word| question_word == word)
+                    || is_request_verb(word)
             })
 }
 
+/// Whether an unaddressed message may wake the bot.
 fn can_wake_ambient(input: &RouterInput<'_>, text: &str) -> bool {
-    let l = text.to_lowercase();
+    let lower = text.to_lowercase();
     input.reply_context.is_none()
         && !input.forwarded
         && !addresses_other(text)
         && !is_short_reaction(text)
-        && !l.starts_with("[переслано]")
-        && (has_question_or_request(&l)
-            || l.split(|c: char| !c.is_alphanumeric())
-                .any(|w| ["бот", "нейронк", "иишк"].iter().any(|s| w.starts_with(s))))
+        && !lower.starts_with("[переслано]")
+        && (has_question_or_request(&lower)
+            || lower.split(|ch: char| !ch.is_alphanumeric()).any(|word| {
+                ["бот", "нейронк", "иишк"]
+                    .iter()
+                    .any(|stem| word.starts_with(stem))
+            }))
 }
 
+/// Acknowledgements that need no reply.
 const REACTIONS: &str = "спасибо\nспс\nсяп\nблагодарю\nот души\nне в бровь а в глаз\nахах\nахаха\n\
     хаха\nхахаха\nхех\nлол\nржу\nсмешно\nкруто\nкласс\nтоп\nок\nокей\nоки\nхорошо\nпонял\n\
     понял тебя\nпоняла\nпонятно\nясненько\nпринял\nуслышал\nясно\nладно\nлан\nугу\nага\nну да\n\
@@ -359,6 +437,7 @@ const REACTIONS: &str = "спасибо\nспс\nсяп\nблагодарю\nо�
     жиза\nбывает\nвсе верно\nвсё верно\nлогично\nсогласен\nсогласна\nименно\nточно\nбля\nблять\n\
     блядь\nпизда\nпиздец\nпиздос\nсука\nебать\nахуеть\nохуеть\nнихуя\nнихера\nжесть\nкапец\n\
     треш\nтрэш\nкринж";
+/// Whether the text is a short acknowledgement rather than a request.
 fn is_short_reaction(text: &str) -> bool {
     if text.chars().count() > 48 {
         return false;
@@ -366,7 +445,7 @@ fn is_short_reaction(text: &str) -> bool {
     let lower = text.to_lowercase();
     let (mut normalized, mut first, mut count) = (String::with_capacity(lower.len()), "", 0_usize);
     for word in lower
-        .split(|c: char| !c.is_alphanumeric())
+        .split(|ch: char| !ch.is_alphanumeric())
         .filter(|w| !w.is_empty())
     {
         if count > 0 {
@@ -375,16 +454,17 @@ fn is_short_reaction(text: &str) -> bool {
             first = word;
         }
         normalized.push_str(word);
-        count += 1;
+        count = count.saturating_add(1);
     }
     if count == 0 {
         return text.chars().all(|ch| !ch.is_alphanumeric());
     }
-    REACTIONS.lines().any(|r| r == normalized)
+    REACTIONS.lines().any(|reaction| reaction == normalized)
         || normalized.starts_with("ахах")
         || normalized.starts_with("хаха")
         || (count <= 5 && matches!(first, "спасибо" | "благодарю" | "спс") && !expects_answer(text))
 }
+/// Maximum characters of chat state shown to the classifier.
 const MAX_STATE_CHARS: usize = 2000;
 
 /// Bounds what the tiny classifier sees; the router and the reasoning judge
@@ -392,6 +472,7 @@ const MAX_STATE_CHARS: usize = 2000;
 pub(crate) fn clamp_state(value: &str) -> String {
     value.chars().take(MAX_STATE_CHARS).collect()
 }
+/// Renders the classifier prompt for one candidate message.
 fn jev_state(input: &RouterInput<'_>) -> String {
     let chat = if input.private {
         "личный"
@@ -404,12 +485,13 @@ fn jev_state(input: &RouterInput<'_>) -> String {
         AddressKind::None => "нет",
     };
     let followup = if input.followup { "да" } else { "нет" };
-    let msg = clamp_state(input.text.trim());
-    let mut s = format!(
-        "чат: {chat}\nобращение: {address}\nокно продолжения: {followup}\nсообщение: {msg}"
+    let message = clamp_state(input.text.trim());
+    let mut state = format!(
+        "чат: {chat}\nобращение: {address}\nокно продолжения: {followup}\nсообщение: {message}"
     );
-    if let Some(ctx) = input.reply_context {
-        s.push_str(&format!("\nконтекст ответа: {}", clamp_state(ctx)));
+    if let Some(context) = input.reply_context {
+        state.push_str("\nконтекст ответа: ");
+        state.push_str(&clamp_state(context));
     }
-    s
+    state
 }

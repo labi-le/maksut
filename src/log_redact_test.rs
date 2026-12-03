@@ -4,6 +4,11 @@ fn sanitize(line: &str) -> String {
     sanitize_line(line, &[])
 }
 
+/// Masks query strings in every URL on a log line.
+///
+/// # Panics
+///
+/// Panics when the sanitized line differs from the expected mask.
 #[test]
 fn url_query_strings_become_a_mask() {
     assert_eq!(
@@ -12,6 +17,11 @@ fn url_query_strings_become_a_mask() {
     );
 }
 
+/// Masks the query of every URL on a line with several URLs.
+///
+/// # Panics
+///
+/// Panics when the sanitized line differs from the expected masks.
 #[test]
 fn every_url_in_a_line_loses_its_query() {
     assert_eq!(
@@ -20,6 +30,11 @@ fn every_url_in_a_line_loses_its_query() {
     );
 }
 
+/// Leaves URLs without a query string untouched.
+///
+/// # Panics
+///
+/// Panics when the line is altered.
 #[test]
 fn urls_without_query_stay_intact() {
     assert_eq!(
@@ -28,6 +43,11 @@ fn urls_without_query_stay_intact() {
     );
 }
 
+/// Masks the configured secret values wherever they appear.
+///
+/// # Panics
+///
+/// Panics when the secret survives or the line differs from the expected mask.
 #[test]
 fn configured_secret_values_are_masked() {
     let secrets = vec!["s3cr3t-token-value".to_owned()];
@@ -37,6 +57,11 @@ fn configured_secret_values_are_masked() {
     );
 }
 
+/// Masks tokens that look like credentials even without configuration.
+///
+/// # Panics
+///
+/// Panics when a token survives or the line differs from the expected mask.
 #[test]
 fn credential_like_tokens_are_masked() {
     assert_eq!(sanitize("db token=abc123 done"), "db [redacted] done");
@@ -44,6 +69,11 @@ fn credential_like_tokens_are_masked() {
     assert_eq!(masked, "llm error [redacted] body");
 }
 
+/// Truncates an over-long line to the line cap plus the ellipsis.
+///
+/// # Panics
+///
+/// Panics when the output outgrows the cap or loses its ellipsis.
 #[test]
 fn long_lines_are_truncated_to_the_line_cap() {
     let out = sanitize(&"x".repeat(1000));
@@ -51,6 +81,11 @@ fn long_lines_are_truncated_to_the_line_cap() {
     assert!(out.ends_with('…'), "{out}");
 }
 
+/// Bounds the prefix before the credential matcher runs.
+///
+/// # Panics
+///
+/// Panics when the masked prefix still carries the token or outgrows the cap.
 #[test]
 fn the_sanitized_prefix_is_bounded_before_matching() {
     let line = format!("{} token=abc123", "x".repeat(5000));
@@ -59,6 +94,11 @@ fn the_sanitized_prefix_is_bounded_before_matching() {
     assert!(out.chars().count() <= LINE_MAX_CHARS + 1);
 }
 
+/// Keeps a plain line while dropping its trailing newline.
+///
+/// # Panics
+///
+/// Panics when the line is altered beyond the newline.
 #[test]
 fn plain_lines_survive_unchanged_without_the_trailing_newline() {
     assert_eq!(sanitize("chat reply failed\n"), "chat reply failed");

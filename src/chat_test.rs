@@ -1,7 +1,10 @@
+use crate::attachment_image::AttachmentFetcher;
 use crate::bounded_fetch::{FetchCategory, FetchError, Fetched};
 use crate::test_support::*;
 use crate::test_support::{chat_reply, chat_reply_with_proposal};
 use crate::*;
+use core::fmt::Result as FmtResult;
+use core::fmt::Write as _;
 use std::sync::Mutex;
 use teloxide::types::{InlineKeyboardButton, InlineKeyboardMarkup};
 use tokio::net::TcpListener;
@@ -15,6 +18,9 @@ impl Drop for PreparedFileGuard {
     }
 }
 
+/// # Panics
+///
+/// When a prompt is parsed or addressed differently than expected.
 #[test]
 fn chat_prompt_needs_the_name_in_groups() {
     assert_eq!(
@@ -73,6 +79,9 @@ fn chat_prompt_needs_the_name_in_groups() {
     assert_eq!(chat_prompt("   ", true, "MyBot", false), None);
 }
 
+/// # Panics
+///
+/// When casing, bounds, or punctuation are styled differently than expected.
 #[test]
 fn replies_keep_casing_stay_bounded_and_drop_the_trailing_period() {
     assert_eq!(style_reply("Привет. Как дела."), "Привет. Как дела");
@@ -142,6 +151,9 @@ fn replies_keep_casing_stay_bounded_and_drop_the_trailing_period() {
     assert_eq!(style_reply("это – не тире"), "это - не тире");
 }
 
+/// # Panics
+///
+/// When fenced blocks or inline code are rendered differently than expected.
 #[test]
 fn style_reply_keeps_fenced_code_blocks_on_their_own_lines() {
     let text = "вот пример\n```rust\nfn main() {\n    println!(\"hi\");\n}\n```\nготово.";
@@ -204,6 +216,9 @@ fn style_reply_keeps_fenced_code_blocks_on_their_own_lines() {
     );
 }
 
+/// # Panics
+///
+/// When a chunk exceeds the limit or loses content.
 #[test]
 fn split_message_respects_the_telegram_limit() {
     let short = split_message("первая строка\nвторая");
@@ -250,10 +265,13 @@ fn split_message_respects_the_telegram_limit() {
     assert!(
         split_message(&huge_ticks)
             .iter()
-            .all(|c| c.chars().count() <= 3900)
+            .all(|chunk| chunk.chars().count() <= 3900)
     );
 }
 
+/// # Panics
+///
+/// When results are extracted or decoded wrongly.
 #[test]
 fn search_results_are_extracted_and_decoded() {
     let html = r#"
@@ -267,6 +285,9 @@ fn search_results_are_extracted_and_decoded() {
     assert_eq!(results[0].2, "Snippet bold text");
 }
 
+/// # Panics
+///
+/// When the mock server or header assertions fail.
 #[tokio::test]
 async fn duckduckgo_search_sends_browser_navigation_headers() {
     let server = mock_server(vec![
@@ -297,6 +318,9 @@ async fn duckduckgo_search_sends_browser_navigation_headers() {
     server.task.abort();
 }
 
+/// # Panics
+///
+/// When fixtures or request body assertions fail.
 #[tokio::test]
 async fn chat_reply_includes_previous_chat_messages() {
     let dir = tempfile::tempdir().unwrap();
@@ -352,6 +376,7 @@ async fn chat_reply_includes_previous_chat_messages() {
     assert_eq!(reply.text, "второй ответ");
     let requests = llm.requests.lock().unwrap();
     let body = body_of(&requests[0]);
+    drop(requests);
     assert_eq!(body["model"], "deepseek-v4.1-flash");
     let messages = body["messages"].as_array().unwrap();
     let roles: Vec<&str> = messages
@@ -378,6 +403,9 @@ async fn chat_reply_includes_previous_chat_messages() {
     llm.task.abort();
 }
 
+/// # Panics
+///
+/// When the private URL is fetched or the refusal is missing.
 #[tokio::test]
 async fn read_url_tool_rejects_private_targets_without_fetching() {
     let dir = tempfile::tempdir().unwrap();
@@ -421,10 +449,14 @@ async fn read_url_tool_rejects_private_targets_without_fetching() {
         "
 ",
     );
+    drop(requests);
     assert!(tool.contains("локальные"), "{tool}");
     llm.task.abort();
 }
 
+/// # Panics
+///
+/// When a URL outside the prompt is fetched or the refusal is missing.
 #[tokio::test]
 async fn read_url_rejects_targets_not_in_the_current_prompt() {
     let dir = tempfile::tempdir().unwrap();
@@ -465,6 +497,7 @@ async fn read_url_rejects_targets_not_in_the_current_prompt() {
     assert_eq!(reply.text, "нельзя");
     let requests = llm.requests.lock().unwrap();
     let tool = tool_contents(&requests[1]).join("\n");
+    drop(requests);
     assert!(
         tool.contains("только ссылку из текущего сообщения"),
         "{tool}"
@@ -472,6 +505,9 @@ async fn read_url_rejects_targets_not_in_the_current_prompt() {
     llm.task.abort();
 }
 
+/// # Panics
+///
+/// When the tool call is not dispatched or its result is missing.
 #[tokio::test]
 async fn chat_reply_runs_registered_search_tool() {
     let dir = tempfile::tempdir().unwrap();
@@ -524,12 +560,17 @@ async fn chat_reply_runs_registered_search_tool() {
                 .as_str()
                 .is_some_and(|content| content.contains("https://example.com/page"))
     }));
+    drop(requests);
     let search_requests = search.requests.lock().unwrap();
     assert!(search_requests[0].contains("q=Rust"));
+    drop(search_requests);
     llm.task.abort();
     search.task.abort();
 }
 
+/// # Panics
+///
+/// When an encoded value differs from the expected base64.
 #[test]
 fn base64_encodes_image_bytes() {
     assert_eq!(base64_encode(b""), "");
@@ -539,6 +580,9 @@ fn base64_encodes_image_bytes() {
     assert_eq!(base64_encode(&[0, 0, 0]), "AAAA");
 }
 
+/// # Panics
+///
+/// When the image is not attached or reasoning is requested.
 #[tokio::test]
 async fn chat_reply_attaches_an_image_without_reasoning() {
     let dir = tempfile::tempdir().unwrap();
@@ -582,6 +626,7 @@ async fn chat_reply_attaches_an_image_without_reasoning() {
     assert_eq!(reply.text, "на картинке мем");
     let requests = llm.requests.lock().unwrap();
     let body = body_of(&requests[0]);
+    drop(requests);
     assert_eq!(
         body.get("reasoning_effort").and_then(Value::as_str),
         Some("none"),
@@ -594,6 +639,9 @@ async fn chat_reply_attaches_an_image_without_reasoning() {
     llm.task.abort();
 }
 
+/// # Panics
+///
+/// When a bare image is described instead of passed.
 #[tokio::test]
 async fn bare_media_asks_for_a_reaction_instead_of_a_description() {
     let dir = tempfile::tempdir().unwrap();
@@ -697,6 +745,9 @@ async fn bare_media_asks_for_a_reaction_instead_of_a_description() {
     llm_pass.task.abort();
 }
 
+/// # Panics
+///
+/// When recent group messages are missing from the prompt.
 #[tokio::test]
 async fn recent_group_messages_reach_the_model() {
     let dir = tempfile::tempdir().unwrap();
@@ -743,6 +794,7 @@ async fn recent_group_messages_reach_the_model() {
     assert_eq!(reply.text, "борщ");
     let requests = llm.requests.lock().unwrap();
     let body = body_of(&requests[0]);
+    drop(requests);
     let messages = body["messages"].as_array().unwrap();
     assert!(
         messages.iter().any(|message| message["content"]
@@ -758,6 +810,9 @@ async fn recent_group_messages_reach_the_model() {
     llm.task.abort();
 }
 
+/// # Panics
+///
+/// When Tavily results or the key do not reach the request.
 #[tokio::test]
 async fn tavily_search_uses_the_key_and_parses_results() {
     let dir = tempfile::tempdir().unwrap();
@@ -807,13 +862,18 @@ async fn tavily_search_uses_the_key_and_parses_results() {
         .find(|message| message["role"] == "tool")
         .unwrap();
     assert!(tool["content"].as_str().unwrap().contains("rust-lang.org"));
+    drop(requests);
     let search_requests = search.requests.lock().unwrap();
     assert!(search_requests[0].contains("tavily-key"));
     assert!(search_requests[0].contains("Rust"));
+    drop(search_requests);
     llm.task.abort();
     search.task.abort();
 }
 
+/// # Panics
+///
+/// When Firecrawl results are not parsed into the tool message.
 #[tokio::test]
 async fn firecrawl_search_parses_results() {
     let dir = tempfile::tempdir().unwrap();
@@ -856,6 +916,7 @@ async fn firecrawl_search_parses_results() {
     assert_eq!(reply.text, "есть");
     let requests = llm.requests.lock().unwrap();
     let body = body_of(&requests[1]);
+    drop(requests);
     let tool = body["messages"]
         .as_array()
         .unwrap()
@@ -867,6 +928,9 @@ async fn firecrawl_search_parses_results() {
     search.task.abort();
 }
 
+/// # Panics
+///
+/// When the sticker tool is missing or the sticker is not sent.
 #[tokio::test]
 async fn chat_reply_can_send_a_pack_sticker() {
     let dir = tempfile::tempdir().unwrap();
@@ -910,7 +974,8 @@ async fn chat_reply_can_send_a_pack_sticker() {
     );
     assert_eq!(reply.text, "держи");
     let requests = llm.requests.lock().unwrap();
-    let tools = body_of(&requests[0])["tools"].as_array().unwrap().to_vec();
+    let tools = body_of(&requests[0])["tools"].as_array().unwrap().clone();
+    drop(requests);
     assert!(
         tools
             .iter()
@@ -924,6 +989,9 @@ async fn chat_reply_can_send_a_pack_sticker() {
     llm.task.abort();
 }
 
+/// # Panics
+///
+/// When a non-owner gains an owner tool or loses a public one.
 #[tokio::test]
 async fn non_owner_can_use_stickers_and_inspect_code_but_not_remember_self() {
     let dir = tempfile::tempdir().unwrap();
@@ -1005,19 +1073,25 @@ async fn non_owner_can_use_stickers_and_inspect_code_but_not_remember_self() {
             )));
     let second = body_of(&requests[1]);
     let tool_outputs = tool_contents(&requests[1]);
+    drop(requests);
     assert!(
-        tool_outputs.iter().any(|c| c == "стикер отправлен"),
+        tool_outputs
+            .iter()
+            .any(|content| content == "стикер отправлен"),
         "{second:?}"
     );
     assert!(
         tool_outputs
             .iter()
-            .any(|c| c == "remember_self доступен только владельцу бота"),
+            .any(|content| content == "remember_self доступен только владельцу бота"),
         "{second:?}"
     );
     llm.task.abort();
 }
 
+/// # Panics
+///
+/// When an empty registry still sends a tools field.
 #[tokio::test]
 async fn empty_registry_sends_no_tools_field() {
     let dir = tempfile::tempdir().unwrap();
@@ -1058,11 +1132,15 @@ async fn empty_registry_sends_no_tools_field() {
     assert_eq!(reply.text, "ок");
     let requests = llm.requests.lock().unwrap();
     let body = body_of(&requests[0]);
+    drop(requests);
     assert!(body.get("tools").is_none());
     assert!(body.get("tool_choice").is_none());
     llm.task.abort();
 }
 
+/// # Panics
+///
+/// When the proposal file or the tool message is missing.
 #[tokio::test]
 async fn non_owner_can_propose_a_feature_through_the_tool() {
     let dir = tempfile::tempdir().unwrap();
@@ -1114,6 +1192,7 @@ async fn non_owner_can_propose_a_feature_through_the_tool() {
     assert_eq!(value["proposed_by"], 2_i32);
     let requests = llm.requests.lock().unwrap();
     let second = body_of(&requests[1]);
+    drop(requests);
     let tool = second["messages"]
         .as_array()
         .unwrap()
@@ -1129,6 +1208,9 @@ async fn non_owner_can_propose_a_feature_through_the_tool() {
     llm.task.abort();
 }
 
+/// # Panics
+///
+/// When the probe tool is invisible or exposes owner tools.
 #[tokio::test]
 async fn new_public_tool_is_visible_to_owner_and_non_owner() {
     let dir = tempfile::tempdir().unwrap();
@@ -1197,6 +1279,7 @@ async fn new_public_tool_is_visible_to_owner_and_non_owner() {
     assert_eq!(requests.len(), 2);
     let non_owner = body_of(&requests[0]);
     let owner = body_of(&requests[1]);
+    drop(requests);
     for body in [&non_owner, &owner] {
         assert!(
             body["tools"]
@@ -1206,6 +1289,16 @@ async fn new_public_tool_is_visible_to_owner_and_non_owner() {
                 .any(|tool| tool["function"]["name"] == "visibility_probe")
         );
     }
+    assert_visibility_probe_tools(&non_owner);
+    llm.task.abort();
+}
+
+/// Asserts the probe tool is public while owner tools stay hidden.
+///
+/// # Panics
+///
+/// When the non-owner prompt exposes the wrong tool set.
+fn assert_visibility_probe_tools(non_owner: &Value) {
     let tools = non_owner["tools"].as_array().unwrap();
     assert!(
         tools
@@ -1233,9 +1326,11 @@ async fn new_public_tool_is_visible_to_owner_and_non_owner() {
                     .unwrap()
                     .contains("visibility_probe"))
     );
-    llm.task.abort();
 }
 
+/// # Panics
+///
+/// When the shared system prompt loses part of the guide.
 #[tokio::test]
 async fn every_chat_uses_the_full_communication_guide() {
     let dir = tempfile::tempdir().unwrap();
@@ -1258,36 +1353,40 @@ async fn every_chat_uses_the_full_communication_guide() {
         SearchProvider::DuckDuckGo,
         None,
     );
-    chat_reply!(
-        &config,
-        &pool,
-        &StickerReplies::for_tests(),
-        &StickerCatalog::default(),
-        ChatId(1),
-        UserId(2),
-        "tester",
-        0_i32,
-        true,
-        "привет",
-        None,
-    )
-    .await
-    .unwrap();
-    chat_reply!(
-        &config,
-        &pool,
-        &StickerReplies::for_tests(),
-        &StickerCatalog::default(),
-        ChatId(3),
-        UserId(4),
-        "tester",
-        0_i32,
-        true,
-        "привет",
-        None,
-    )
-    .await
-    .unwrap();
+    drop(
+        chat_reply!(
+            &config,
+            &pool,
+            &StickerReplies::for_tests(),
+            &StickerCatalog::default(),
+            ChatId(1),
+            UserId(2),
+            "tester",
+            0_i32,
+            true,
+            "привет",
+            None,
+        )
+        .await
+        .unwrap(),
+    );
+    drop(
+        chat_reply!(
+            &config,
+            &pool,
+            &StickerReplies::for_tests(),
+            &StickerCatalog::default(),
+            ChatId(3),
+            UserId(4),
+            "tester",
+            0_i32,
+            true,
+            "привет",
+            None,
+        )
+        .await
+        .unwrap(),
+    );
     let requests = llm.requests.lock().unwrap();
     for request in requests.iter() {
         let body = body_of(request);
@@ -1295,9 +1394,13 @@ async fn every_chat_uses_the_full_communication_guide() {
         assert!(system.contains("Assistant Operating Specification"));
         assert!(system.contains("You are Maksut"));
     }
+    drop(requests);
     llm.task.abort();
 }
 
+/// # Panics
+///
+/// When the cooldown blocks a quick follow-up or its delay is wrong.
 #[tokio::test]
 async fn cooldown_delays_but_keeps_a_quick_follow_up() {
     let base = Url::parse("https://example.com/").unwrap();
@@ -1316,6 +1419,9 @@ async fn cooldown_delays_but_keeps_a_quick_follow_up() {
     config.pace(UserId(2)).await;
 }
 
+/// # Panics
+///
+/// When a semantic sticker is not found or not sent.
 #[tokio::test]
 async fn chat_reply_finds_and_sends_a_semantic_sticker() {
     let dir = tempfile::tempdir().unwrap();
@@ -1362,6 +1468,7 @@ async fn chat_reply_finds_and_sends_a_semantic_sticker() {
     assert_eq!(reply.text, "держи");
     let requests = llm.requests.lock().unwrap();
     let second = body_of(&requests[1]);
+    drop(requests);
     assert!(
         second["messages"]
             .as_array()
@@ -1375,6 +1482,9 @@ async fn chat_reply_finds_and_sends_a_semantic_sticker() {
     llm.task.abort();
 }
 
+/// # Panics
+///
+/// When a sticker-only reply is rejected or gains text.
 #[tokio::test]
 async fn chat_reply_allows_a_sticker_only_reply() {
     let dir = tempfile::tempdir().unwrap();
@@ -1416,6 +1526,9 @@ async fn chat_reply_allows_a_sticker_only_reply() {
     llm.task.abort();
 }
 
+/// # Panics
+///
+/// When an add-packs request skips the existing sticker.
 #[tokio::test]
 async fn explicit_add_packs_request_still_sends_an_existing_sticker() {
     let dir = tempfile::tempdir().unwrap();
@@ -1460,6 +1573,9 @@ async fn explicit_add_packs_request_still_sends_an_existing_sticker() {
     llm.task.abort();
 }
 
+/// # Panics
+///
+/// When a time, emotion, or stop helper returns another value.
 #[test]
 fn moscow_time_and_emotion_and_stop_helpers_behave_deterministically() {
     assert_eq!(
@@ -1470,7 +1586,7 @@ fn moscow_time_and_emotion_and_stop_helpers_behave_deterministically() {
     assert!(is_stop_followup("пошёл нахуй тупорылый"));
     let sticker_reply: Message = serde_json::from_value(serde_json::json!({
         "message_id": 500_i64,
-        "date": 1700000500_i64,
+        "date": 1_700_000_500_i64,
         "chat": {"id": -100_i64, "type": "supergroup"},
         "from": {"id": 50_i64, "is_bot": false, "first_name": "Андрей", "username": "fvvqxi"},
         "sticker": {
@@ -1491,7 +1607,7 @@ fn moscow_time_and_emotion_and_stop_helpers_behave_deterministically() {
     );
     let doc_reply: Message = serde_json::from_value(serde_json::json!({
         "message_id": 501_i64,
-        "date": 1700000501_i64,
+        "date": 1_700_000_501_i64,
         "chat": {"id": -100_i64, "type": "supergroup"},
         "from": {"id": 50_i64, "is_bot": false, "first_name": "Андрей", "username": "fvvqxi"},
         "document": {
@@ -1509,7 +1625,7 @@ fn moscow_time_and_emotion_and_stop_helpers_behave_deterministically() {
     );
     let left_reply: Message = serde_json::from_value(serde_json::json!({
         "message_id": 502_i64,
-        "date": 1700000502_i64,
+        "date": 1_700_000_502_i64,
         "chat": {"id": -100_i64, "type": "supergroup"},
         "from": {"id": 742_i64, "is_bot": false, "first_name": "max", "username": "giberbala"},
         "left_chat_member": {"id": 742_i64, "is_bot": false, "first_name": "max", "username": "giberbala"}
@@ -1524,6 +1640,9 @@ fn moscow_time_and_emotion_and_stop_helpers_behave_deterministically() {
     assert!(!is_stop_followup("нормально общайся"));
 }
 
+/// # Panics
+///
+/// When discovered URLs do not persist across turns.
 #[tokio::test]
 async fn discovered_urls_persist_across_turns_in_same_chat() {
     let dir = tempfile::tempdir().unwrap();
@@ -1614,6 +1733,7 @@ async fn discovered_urls_persist_across_turns_in_same_chat() {
     assert!(user_msg.contains(article_url), "{user_msg}");
     assert!(user_msg.contains("сейчас: "), "{user_msg}");
     let tool_out = tool_contents(&requests[3]).join("\n");
+    drop(requests);
     assert!(
         !tool_out.contains("только ссылку из текущего сообщения"),
         "persisted discovered URL must be allowed on the next turn: {tool_out}"
@@ -1622,6 +1742,9 @@ async fn discovered_urls_persist_across_turns_in_same_chat() {
     search.task.abort();
 }
 
+/// # Panics
+///
+/// When an empty reasoning reply is not retried without reasoning.
 #[tokio::test]
 async fn empty_reasoning_reply_retries_without_reasoning() {
     let dir = tempfile::tempdir().unwrap();
@@ -1682,9 +1805,13 @@ async fn empty_reasoning_reply_retries_without_reasoning() {
             != Some("auto")),
         "the literal auto must never reach the provider"
     );
+    drop(requests);
     llm.task.abort();
 }
 
+/// # Panics
+///
+/// When the last attempt status does not reach the caller.
 #[tokio::test]
 async fn last_attempt_status_reaches_the_caller() {
     let llm = mock_server_with_statuses(vec![
@@ -1716,6 +1843,9 @@ async fn last_attempt_status_reaches_the_caller() {
     llm.task.abort();
 }
 
+/// # Panics
+///
+/// When the resolved tier does not reach the request body.
 #[tokio::test]
 async fn auto_mode_sends_the_resolved_tier() {
     let llm = mock_server(vec![
@@ -1744,6 +1874,9 @@ async fn auto_mode_sends_the_resolved_tier() {
     llm.task.abort();
 }
 
+/// # Panics
+///
+/// When the saved directive or its scoping is wrong.
 #[tokio::test]
 async fn owner_can_save_directive_without_inspect_code_and_history_tags_owner() {
     let dir = tempfile::tempdir().unwrap();
@@ -1830,27 +1963,46 @@ async fn owner_can_save_directive_without_inspect_code_and_history_tags_owner() 
         tool_out.contains("запомнил в глобальную память"),
         "{tool_out}"
     );
+    assert_directive_messages(requests.as_slice());
+    assert_directive_scoping();
+    let first_body = body_of(&requests[0]);
+    drop(requests);
+    let owner_user_msg = first_body["messages"].as_array().unwrap().last().unwrap()["content"]
+        .as_str()
+        .unwrap();
+    assert!(
+        owner_user_msg.contains("говорит Денис [1] [owner]: запомни это"),
+        "{owner_user_msg}"
+    );
+    llm.task.abort();
+}
+
+/// Asserts the owner directive reaches the follow-up prompt.
+///
+/// # Panics
+///
+/// When the directive is missing from the history or the final prompt.
+fn assert_directive_messages(requests: &[String]) {
     let third_body = body_of(&requests[2]);
     let messages = third_body["messages"].as_array().unwrap();
     assert!(
-        messages.iter().any(|m| m["role"] == "user"
-            && m["content"]
+        messages.iter().any(|message| message["role"] == "user"
+            && message["content"]
                 .as_str()
-                .is_some_and(|c| c.contains("Денис [1] [owner]: видишь имя даня"))),
+                .is_some_and(|content| content.contains("Денис [1] [owner]: видишь имя даня"))),
         "{messages:?}"
     );
     assert!(
-        messages.iter().any(|m| m["role"] == "user"
-            && m["content"]
+        messages.iter().any(|message| message["role"] == "user"
+            && message["content"]
                 .as_str()
-                .is_some_and(|c| c == "Даня [2]: привет")),
+                .is_some_and(|content| content == "Даня [2]: привет")),
         "{messages:?}"
     );
     assert!(
-        messages.iter().any(|m| m["role"] == "system"
-            && m["content"].as_str().is_some_and(
-                |c| c.contains("- [owner] даня: говорить пошёл нахуй и добавлять от себя")
-            )),
+        messages.iter().any(|message| message["role"] == "system"
+            && message["content"].as_str().is_some_and(|content| content
+                .contains("- [owner] даня: говорить пошёл нахуй и добавлять от себя"))),
         "{messages:?}"
     );
     let last_non_owner_msg = messages.last().unwrap()["content"].as_str().unwrap();
@@ -1860,6 +2012,14 @@ async fn owner_can_save_directive_without_inspect_code_and_history_tags_owner() 
                 .contains("- [owner] даня: говорить пошёл нахуй и добавлять от себя"),
         "owner directives must be reinforced right before the current turn: {last_non_owner_msg}"
     );
+}
+
+/// Asserts owner directives are scoped to the addressed participant.
+///
+/// # Panics
+///
+/// When another participant's directive is pulled in or dropped.
+fn assert_directive_scoping() {
     let sample = "- код: лимит (https://github.com/labi-le/maksut/blob/main/src/a.rs#L1)\n- [owner] даня: Даню (@newmdoupdate) материть\n- [owner] клон: (@newmdoupdate2) не трогать\n- [owner] тезка: (@даня) другой\n- [owner] денис: С Денисом (@crudoshlepa) на суржике\n- [owner] почта: писать на test@example.com, (https://t.me/@channel) и t.me/@other коротко";
     let filtered =
         code_inspect::speaker_owner_directives(sample, "Даня", Some("newmdoupdate"), false, None);
@@ -1937,17 +2097,11 @@ async fn owner_can_save_directive_without_inspect_code_and_history_tags_owner() 
     );
     let scoped_owner = self_memory::filter_self_memory(sample, "Денис", Some("crudoshlepa"), true);
     assert!(scoped_owner.contains("(@newmdoupdate)") && scoped_owner.contains("(@crudoshlepa)"));
-    let first_body = body_of(&requests[0]);
-    let owner_user_msg = first_body["messages"].as_array().unwrap().last().unwrap()["content"]
-        .as_str()
-        .unwrap();
-    assert!(
-        owner_user_msg.contains("говорит Денис [1] [owner]: запомни это"),
-        "{owner_user_msg}"
-    );
-    llm.task.abort();
 }
 
+/// # Panics
+///
+/// When repeated non-owner spam still calls the model.
 #[tokio::test]
 async fn repeated_non_owner_spam_is_suppressed_without_calling_model() {
     let dir = tempfile::tempdir().unwrap();
@@ -2018,6 +2172,9 @@ async fn repeated_non_owner_spam_is_suppressed_without_calling_model() {
 }
 
 #[cfg(unix)]
+/// # Panics
+///
+/// When the research request is not acknowledged with the eyes reaction.
 #[tokio::test]
 async fn research_request_marks_the_message_with_eyes() {
     let dir = tempfile::tempdir().unwrap();
@@ -2096,11 +2253,15 @@ async fn research_request_marks_the_message_with_eyes() {
     assert_eq!(body["message_id"], 7_i32);
     assert_eq!(body["reaction"][0]["type"], "emoji");
     assert_eq!(body["reaction"][0]["emoji"], "👀");
+    drop(locked_calls);
     server.abort();
     llm.task.abort();
 }
 
 #[cfg(unix)]
+/// # Panics
+///
+/// When a plain reply reacts to the message.
 #[tokio::test]
 async fn plain_reply_does_not_react_to_the_message() {
     let dir = tempfile::tempdir().unwrap();
@@ -2161,6 +2322,9 @@ async fn plain_reply_does_not_react_to_the_message() {
 }
 
 #[cfg(unix)]
+/// # Panics
+///
+/// When the search turn marks the message more than once.
 #[tokio::test]
 async fn web_search_marks_the_message_once_per_turn() {
     let dir = tempfile::tempdir().unwrap();
@@ -2248,11 +2412,15 @@ async fn web_search_marks_the_message_once_per_turn() {
         assert_eq!(body["message_id"], 7_i32);
         assert_eq!(body["reaction"][0]["emoji"], "👀");
     }
+    drop(locked_calls);
     server.abort();
     llm.task.abort();
 }
 
 #[cfg(unix)]
+/// # Panics
+///
+/// When the `read_url` turn marks the message more than once.
 #[tokio::test]
 async fn read_url_marks_the_message_once_per_turn() {
     let dir = tempfile::tempdir().unwrap();
@@ -2339,11 +2507,15 @@ async fn read_url_marks_the_message_once_per_turn() {
         assert_eq!(body["message_id"], 7_i32);
         assert_eq!(body["reaction"][0]["emoji"], "👀");
     }
+    drop(locked_calls);
     server.abort();
     llm.task.abort();
 }
 
 #[cfg(unix)]
+/// # Panics
+///
+/// When mixed lookup tools mark the message more than once.
 #[tokio::test]
 async fn mixed_lookup_tools_mark_the_message_once_per_turn() {
     let dir = tempfile::tempdir().unwrap();
@@ -2427,82 +2599,18 @@ async fn mixed_lookup_tools_mark_the_message_once_per_turn() {
     assert_eq!(body["chat_id"], 1_i32);
     assert_eq!(body["message_id"], 7_i32);
     assert_eq!(body["reaction"][0]["emoji"], "👀");
+    drop(locked_calls);
     server.abort();
     llm.task.abort();
 }
 
+/// # Panics
+///
+/// When the image survives the tool round or the retry is wrong.
 #[tokio::test]
 async fn vision_tool_round_drops_base64_image_on_second_round_and_retries_server_error() {
     let (_dir, pool) = test_pool().await;
-    let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
-    let address = listener.local_addr().unwrap();
-    let requests = Arc::new(Mutex::new(Vec::new()));
-    let captured = Arc::clone(&requests);
-    let responses = Arc::new(Mutex::new(vec![
-        (
-            "502 Bad Gateway",
-            r#"{"error":"upstream timeout"}"#.to_owned(),
-        ),
-        (
-            "200 OK",
-            tool_response("web_search", serde_json::json!({"query": "rust"})),
-        ),
-        ("200 OK", reply_response("нашёл ответ")),
-    ]));
-    let server = tokio::spawn(async move {
-        loop {
-            let Ok((mut stream, _)) = listener.accept().await else {
-                break;
-            };
-            let captured_handle = Arc::clone(&captured);
-            let responses_handle = Arc::clone(&responses);
-            tokio::spawn(async move {
-                let mut buffer = Vec::new();
-                let mut chunk = [0_u8; 4096];
-                loop {
-                    let read = stream.read(&mut chunk).await.unwrap_or(0);
-                    if read == 0 {
-                        break;
-                    }
-                    buffer.extend_from_slice(&chunk[..read]);
-                    if let Some(head_end) = test_find(&buffer, b"\r\n\r\n") {
-                        let head =
-                            String::from_utf8_lossy(&buffer[..head_end]).to_ascii_lowercase();
-                        let length = head
-                            .lines()
-                            .find_map(|line| {
-                                line.strip_prefix("content-length:")
-                                    .map(|value| value.trim().parse::<usize>().unwrap_or(0))
-                            })
-                            .unwrap_or(0);
-                        if buffer.len() >= head_end + 4 + length {
-                            break;
-                        }
-                    }
-                }
-                let req_str = String::from_utf8_lossy(&buffer).into_owned();
-                if req_str.starts_with("POST /chat/completions") {
-                    captured_handle.lock().unwrap().push(req_str);
-                    let (status, body) = responses_handle.lock().unwrap().remove(0);
-                    let response = format!(
-                        "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-                        body.len(),
-                        body
-                    );
-                    drop(stream.write_all(response.as_bytes()).await);
-                } else {
-                    let html = r#"<a class="result__a" href="https://example.com">Example</a><a class="result__snippet">Snippet</a>"#;
-                    let response = format!(
-                        "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-                        html.len(),
-                        html
-                    );
-                    drop(stream.write_all(response.as_bytes()).await);
-                }
-            });
-        }
-    });
-    let url = Url::parse(&format!("http://{address}/")).unwrap();
+    let (server, requests, url) = vision_retry_server().await;
     let config = ChatConfig::new(
         url.clone(),
         "key".into(),
@@ -2542,7 +2650,7 @@ async fn vision_tool_round_drops_base64_image_on_second_round_and_retries_server
         .as_array()
         .unwrap()
         .iter()
-        .find(|m| m["role"] == "user")
+        .find(|message| message["role"] == "user")
         .unwrap();
     assert!(
         first_user_msg["content"].is_array(),
@@ -2553,7 +2661,7 @@ async fn vision_tool_round_drops_base64_image_on_second_round_and_retries_server
         .as_array()
         .unwrap()
         .iter()
-        .find(|m| m["role"] == "user")
+        .find(|message| message["role"] == "user")
         .unwrap();
     assert!(
         second_user_msg["content"].is_string(),
@@ -2562,11 +2670,94 @@ async fn vision_tool_round_drops_base64_image_on_second_round_and_retries_server
     server.abort();
 }
 
+/// Serves a 502, then a web-search tool call, then the final reply.
+///
+/// # Panics
+///
+/// When the socket cannot be bound or the request cannot be read.
+async fn vision_retry_server() -> (JoinHandle<()>, Arc<Mutex<Vec<String>>>, Url) {
+    let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let requests = Arc::new(Mutex::new(Vec::new()));
+    let captured = Arc::clone(&requests);
+    let responses = Arc::new(Mutex::new(vec![
+        (
+            "502 Bad Gateway",
+            r#"{"error":"upstream timeout"}"#.to_owned(),
+        ),
+        (
+            "200 OK",
+            tool_response("web_search", serde_json::json!({"query": "rust"})),
+        ),
+        ("200 OK", reply_response("нашёл ответ")),
+    ]));
+    let server = tokio::spawn(async move {
+        loop {
+            let Ok((mut stream, _)) = listener.accept().await else {
+                break;
+            };
+            let captured_handle = Arc::clone(&captured);
+            let responses_handle = Arc::clone(&responses);
+            drop(tokio::spawn(async move {
+                let mut buffer = Vec::new();
+                let mut chunk = [0_u8; 4096];
+                loop {
+                    let read = stream.read(&mut chunk).await.unwrap_or(0);
+                    if read == 0 {
+                        break;
+                    }
+                    buffer.extend_from_slice(&chunk[..read]);
+                    if let Some(head_end) = test_find(&buffer, b"\r\n\r\n") {
+                        let head =
+                            String::from_utf8_lossy(&buffer[..head_end]).to_ascii_lowercase();
+                        let length = head
+                            .lines()
+                            .find_map(|line| {
+                                line.strip_prefix("content-length:")
+                                    .map(|value| value.trim().parse::<usize>().unwrap_or(0))
+                            })
+                            .unwrap_or(0);
+                        if let Some(content_end) = head_end
+                            .checked_add(4)
+                            .and_then(|value| value.checked_add(length))
+                            && buffer.len() >= content_end
+                        {
+                            break;
+                        }
+                    }
+                }
+                let req_str = String::from_utf8_lossy(&buffer).into_owned();
+                if req_str.starts_with("POST /chat/completions") {
+                    captured_handle.lock().unwrap().push(req_str);
+                    let (status, body) = responses_handle.lock().unwrap().remove(0);
+                    let length = body.len();
+                    let response = format!(
+                        "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {length}\r\nConnection: close\r\n\r\n{body}"
+                    );
+                    drop(stream.write_all(response.as_bytes()).await);
+                } else {
+                    let html = r#"<a class="result__a" href="https://example.com">Example</a><a class="result__snippet">Snippet</a>"#;
+                    let length = html.len();
+                    let response = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {length}\r\nConnection: close\r\n\r\n{html}"
+                    );
+                    drop(stream.write_all(response.as_bytes()).await);
+                }
+            }));
+        }
+    });
+    let url = Url::parse(&format!("http://{address}/")).unwrap();
+    (server, requests, url)
+}
+
+/// # Panics
+///
+/// When a split chunk drops a fence or the telegraph body.
 #[test]
 fn split_message_preserves_multiline_code_fences_and_telegraph_extracts_body() {
     let mut long = String::from("Вступление про алгоритм:\n```rust\n");
     for i in 0_usize..180_usize {
-        long.push_str(&format!("let line_{i} = {i} + 1;\n"));
+        let _result: FmtResult = writeln!(long, "let line_{i} = {i} + 1;");
     }
     long.push_str("```\nЗаключение после кода");
     let styled = style_chat_reply(&long);
@@ -2584,11 +2775,11 @@ fn split_message_preserves_multiline_code_fences_and_telegraph_extracts_body() {
         assert!(chunk.chars().count() <= 4096);
         let fences = chunk
             .lines()
-            .filter(|l| l.trim_start().starts_with("```"))
+            .filter(|line| line.trim_start().starts_with("```"))
             .count();
         assert_eq!(
-            fences % 2,
-            0,
+            fences.checked_rem(2),
+            Some(0),
             "every split chunk must close and reopen fenced code blocks: {chunk}"
         );
     }
@@ -2596,10 +2787,13 @@ fn split_message_preserves_multiline_code_fences_and_telegraph_extracts_body() {
     assert!(
         nodes
             .iter()
-            .any(|n| n.get("tag").and_then(|t| t.as_str()) == Some("pre"))
+            .any(|node| node.get("tag").and_then(|tag| tag.as_str()) == Some("pre"))
     );
 }
 
+/// # Panics
+///
+/// When parroted assistant text is not suppressed.
 #[test]
 fn repeated_user_spam_suppresses_parroted_assistant_reply() {
     let recent = vec![ChatMessage {
@@ -2622,6 +2816,9 @@ fn repeated_user_spam_suppresses_parroted_assistant_reply() {
     ));
 }
 
+/// # Panics
+///
+/// When the GitHub reminder or the filename expansion is missing.
 #[tokio::test]
 async fn inspect_code_injects_github_link_reminder_and_expands_bare_filenames() {
     let dir = tempfile::tempdir().unwrap();
@@ -2679,13 +2876,18 @@ async fn inspect_code_injects_github_link_reminder_and_expands_bare_filenames() 
     let requests = llm.requests.lock().unwrap();
     assert_eq!(requests.len(), 2);
     let round2_body = body_of(&requests[1]);
-    let has_reminder = round2_body["messages"].as_array().unwrap().iter().any(|m| {
-        m["role"] == "system"
-            && m["content"]
-                .as_str()
-                .unwrap_or("")
-                .contains("You inspected your code via `inspect_code`")
-    });
+    drop(requests);
+    let has_reminder = round2_body["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|message| {
+            message["role"] == "system"
+                && message["content"]
+                    .as_str()
+                    .unwrap_or("")
+                    .contains("You inspected your code via `inspect_code`")
+        });
     assert!(
         has_reminder,
         "second round after inspect_code must include GitHub link reminder: {round2_body}"
@@ -2693,6 +2895,9 @@ async fn inspect_code_injects_github_link_reminder_and_expands_bare_filenames() 
     llm.task.abort();
 }
 
+/// # Panics
+///
+/// When a clipped reply is not retried without reasoning.
 #[tokio::test]
 async fn length_clipped_reasoning_reply_retries_without_reasoning_and_telegraph_thresholds_match() {
     let dir = tempfile::tempdir().unwrap();
@@ -2764,6 +2969,16 @@ async fn length_clipped_reasoning_reply_retries_without_reasoning_and_telegraph_
         Some("none"),
         "with_reasoning = false must explicitly disable reasoning_effort: {third}"
     );
+    assert_telegraph_thresholds();
+    llm.task.abort();
+}
+
+/// Asserts the article and publish thresholds used by the telegraph path.
+///
+/// # Panics
+///
+/// When a threshold admits or rejects the wrong message.
+fn assert_telegraph_thresholds() {
     assert!(telegraph::explicit_article_request(
         "напиши три статьи про тайлинг"
     ));
@@ -2810,9 +3025,11 @@ async fn length_clipped_reasoning_reply_retries_without_reasoning_and_telegraph_
         "обычный вопрос",
         &"одна строка ".repeat(200)
     ));
-    llm.task.abort();
 }
 
+/// # Panics
+///
+/// When a publishable article is refused or a credential published.
 #[test]
 fn telegraph_publishes_technical_articles_and_withholds_credentials() {
     let article = "**Что нужно на стороне кода.** WiFi.softAP() + DNSServer::start(53, \"*\", ip) \
@@ -2825,27 +3042,27 @@ fn telegraph_publishes_technical_articles_and_withholds_credentials() {
         "вот ключ доступа: access_token=REPLACED"
     ));
     assert!(
-        !telegraph::article_is_publishable(&format!(
-            "держи {} и не пересылай",
-            "k".repeat(39) + "1"
-        )),
+        !telegraph::article_is_publishable(&format!("держи {}1 и не пересылай", "k".repeat(39))),
         "one unbroken key-shaped token with digits blocks publication"
     );
 }
 
+/// # Panics
+///
+/// When a key shape is missed or a harmless mention is blocked.
 #[test]
 fn telegraph_sees_keys_through_punctuation_and_quotes() {
     let publishable = telegraph::article_is_publishable;
     let bot_token = format!("токен бота {}:{}", "5".repeat(9), "Qx7".repeat(12));
     assert!(!publishable(&bot_token), "id:secret Bot API token");
     let jwt = format!(
-        "Authorization: Bearer {}.{}.{}",
-        "h".repeat(40) + "1",
-        "p".repeat(40) + "2",
+        "Authorization: Bearer {}1.{}2.{}",
+        "h".repeat(40),
+        "p".repeat(40),
         "s".repeat(10)
     );
     assert!(!publishable(&jwt), "JWT segments separated by dots");
-    let literal = format!("let key = \"{}\";", "Z".repeat(40) + "1");
+    let literal = format!("let key = \"{}1\";", "Z".repeat(40));
     assert!(!publishable(&literal), "quoted string literal in code");
     assert!(
         publishable("api key authenticates requests; X-API-Key is a header"),
@@ -2857,6 +3074,9 @@ fn telegraph_sees_keys_through_punctuation_and_quotes() {
     );
 }
 
+/// # Panics
+///
+/// When markdown nodes or the teaser differ from the expected form.
 #[test]
 fn telegraph_renders_markdown_and_keeps_the_teaser_plain() {
     let text = "**systemd таймеры: когда**\n\n\
@@ -2901,6 +3121,9 @@ fn telegraph_renders_markdown_and_keeps_the_teaser_plain() {
     assert!(teaser.contains("https://telegra.ph/x"), "{teaser}");
 }
 
+/// # Panics
+///
+/// When a fenced line becomes the title or teaser.
 #[test]
 fn telegraph_skips_fenced_code_when_picking_title_and_teaser() {
     let text = "```sh\nsystemctl list-timers\n```\n\n\
@@ -2926,6 +3149,9 @@ fn telegraph_skips_fenced_code_when_picking_title_and_teaser() {
     );
 }
 
+/// # Panics
+///
+/// When an unmatched backtick or heading budget is mishandled.
 #[test]
 fn telegraph_keeps_unmatched_backtick_and_caps_heading_nodes() {
     let nodes = telegraph::markdown_to_telegraph_nodes("путь ` без закрытия\n");
@@ -2940,7 +3166,7 @@ fn telegraph_keeps_unmatched_backtick_and_caps_heading_nodes() {
     );
     let mut headings = String::new();
     for index in 0_usize..5000_usize {
-        headings.push_str(&format!("## раздел {index}\n\n"));
+        let _result: FmtResult = writeln!(headings, "## раздел {index}\n");
     }
     let capped = telegraph::markdown_to_telegraph_nodes(&headings);
     assert!(
@@ -2950,6 +3176,9 @@ fn telegraph_keeps_unmatched_backtick_and_caps_heading_nodes() {
     );
 }
 
+/// # Panics
+///
+/// When banter becomes the title or a table is not wrapped in `pre`.
 #[test]
 fn telegraph_rejects_banter_as_title_and_renders_markdown_tables_in_pre() {
     let banter = "сладкий, держи по-взрослому, без сказок про «нажми кнопку»: 90% успеха это железо, а не набор команд\n\n\
@@ -2974,6 +3203,9 @@ fn telegraph_rejects_banter_as_title_and_renders_markdown_tables_in_pre() {
     );
 }
 
+/// # Panics
+///
+/// When rich delivery is preferred for the wrong message.
 #[test]
 fn rich_prefers_text_but_defers_explicit_articles() {
     assert!(!rich_message::prefer_rich("привет", "ответ"));
@@ -2987,6 +3219,9 @@ fn rich_prefers_text_but_defers_explicit_articles() {
 }
 
 #[cfg(unix)]
+/// # Panics
+///
+/// When the reply is chunked instead of sent as one rich message.
 #[tokio::test]
 async fn rich_reply_sends_one_send_rich_message_instead_of_chunking() {
     let (bot, calls, server) = recording_bot(true, true).await;
@@ -3020,10 +3255,14 @@ async fn rich_reply_sends_one_send_rich_message_instead_of_chunking() {
     assert_eq!(body["reply_parameters"]["message_id"], 7_i32);
     assert_eq!(body["disable_notification"], true);
     assert!(body["reply_markup"]["inline_keyboard"].is_array());
+    drop(locked_calls);
     server.abort();
 }
 
 #[cfg(unix)]
+/// # Panics
+///
+/// When the rejected rich message is not retried as plain messages.
 #[tokio::test]
 async fn rich_reply_falls_back_to_send_message_when_bot_api_rejects_it() {
     let (bot, calls, server) = recording_bot_with_rich(true, true, false).await;
@@ -3062,10 +3301,14 @@ async fn rich_reply_falls_back_to_send_message_when_bot_api_rejects_it() {
     let body: Value = serde_json::from_str(&locked_calls[1].1).unwrap();
     assert!(body["text"].as_str().unwrap().starts_with("<b>жирный</b> "));
     assert_eq!(body["parse_mode"], "HTML");
+    drop(locked_calls);
     server.abort();
 }
 
 #[cfg(unix)]
+/// # Panics
+///
+/// When a transient disconnect is not retried before falling back.
 #[tokio::test]
 async fn rich_reply_retries_transient_disconnect_before_falling_back() {
     let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
@@ -3114,9 +3357,13 @@ async fn rich_reply_retries_transient_disconnect_before_falling_back() {
     assert_eq!(calls.len(), 2, "{calls:?}");
     assert!(api_method_is(&calls[0].0, "sendRichMessage"));
     assert!(api_method_is(&calls[1].0, "sendRichMessage"));
+    drop(calls);
     server.abort();
 }
 
+/// # Panics
+///
+/// When a trimmed prompt or mandatory rule is missing.
 #[test]
 fn embedded_prompts_are_trimmed_and_enforce_mandatory_rules() {
     assert_eq!(trim_prompt(" \n\tпривет\n\r "), "привет");
@@ -3164,6 +3411,9 @@ fn embedded_prompts_are_trimmed_and_enforce_mandatory_rules() {
     assert!(STICKER_MODE_PROMPT.contains("§ Sticker Reaction Mode"));
 }
 
+/// # Panics
+///
+/// When a sticker-mode turn adds a verbose second round.
 #[tokio::test]
 async fn sticker_mode_turn_finishes_in_one_round_without_verbose_second_round() {
     let dir = tempfile::tempdir().unwrap();
@@ -3238,6 +3488,26 @@ async fn sticker_mode_turn_finishes_in_one_round_without_verbose_second_round() 
     );
     llm.task.abort();
 
+    sticker_mode_pass_fallbacks(&pool, &catalog, &turn).await;
+
+    let followup_sticker_turn = ChatTurn {
+        followup: true,
+        ..turn
+    };
+    sticker_mode_text_rules(&pool, &catalog, &turn, &followup_sticker_turn).await;
+    sticker_mode_followup_pass(&pool, &catalog, &followup_sticker_turn).await;
+}
+
+/// Asserts the `[стикер]`/`PASS` fallback keeps the reply silent.
+///
+/// # Panics
+///
+/// When the fallback leaks text or skips the catalog sticker.
+async fn sticker_mode_pass_fallbacks(
+    pool: &SqlitePool,
+    catalog: &StickerCatalog,
+    turn: &ChatTurn<'_>,
+) {
     let llm_pass = mock_server(vec![reply_response("[стикер]"), reply_response("PASS")]).await;
     let pass_config = ChatConfig::new(
         llm_pass.url.clone(),
@@ -3249,10 +3519,10 @@ async fn sticker_mode_turn_finishes_in_one_round_without_verbose_second_round() 
     );
     let pass_reply = chat_reply_with_proposal(
         &pass_config,
-        &pool,
+        pool,
         &StickerReplies::for_tests(),
-        &catalog,
-        &turn,
+        catalog,
+        turn,
         None,
     )
     .await
@@ -3268,18 +3538,30 @@ async fn sticker_mode_turn_finishes_in_one_round_without_verbose_second_round() 
     );
     let empty_catalog_reply = chat_reply_with_proposal(
         &pass_config,
-        &pool,
+        pool,
         &StickerReplies::for_tests(),
         &StickerCatalog::default(),
-        &turn,
+        turn,
         None,
     )
     .await
     .unwrap();
     assert!(empty_catalog_reply.sticker.is_none());
-    assert!(empty_catalog_reply.text.is_empty());
+    assert_eq!(empty_catalog_reply.text, "");
     llm_pass.task.abort();
+}
 
+/// Asserts sticker-mode turns keep prose rules for text-only replies.
+///
+/// # Panics
+///
+/// When a text-only turn leaks prose or drops a substantive reply.
+async fn sticker_mode_text_rules(
+    pool: &SqlitePool,
+    catalog: &StickerCatalog,
+    turn: &ChatTurn<'_>,
+    followup_turn: &ChatTurn<'_>,
+) {
     let llm_text_only = mock_server(vec![
         reply_response("выебываться? я просто предупреждаю, чтобы ты потом не ныл"),
         reply_response("выебываться? я просто предупреждаю, чтобы ты потом не ныл"),
@@ -3293,16 +3575,12 @@ async fn sticker_mode_turn_finishes_in_one_round_without_verbose_second_round() 
         SearchProvider::DuckDuckGo,
         None,
     );
-    let followup_sticker_turn = ChatTurn {
-        followup: true,
-        ..turn
-    };
     let text_only_reply = chat_reply_with_proposal(
         &text_only_config,
-        &pool,
+        pool,
         &StickerReplies::for_tests(),
-        &catalog,
-        &followup_sticker_turn,
+        catalog,
+        followup_turn,
         None,
     )
     .await
@@ -3314,10 +3592,10 @@ async fn sticker_mode_turn_finishes_in_one_round_without_verbose_second_round() 
     );
     let direct_text_in_sticker_mode = chat_reply_with_proposal(
         &text_only_config,
-        &pool,
+        pool,
         &StickerReplies::for_tests(),
-        &catalog,
-        &turn,
+        catalog,
+        turn,
         None,
     )
     .await
@@ -3339,13 +3617,13 @@ async fn sticker_mode_turn_finishes_in_one_round_without_verbose_second_round() 
     let non_sticker_direct_turn = ChatTurn {
         sticker_mode: false,
         prompt: "короче похуй",
-        ..turn
+        ..*turn
     };
     let direct_pass_reply = chat_reply_with_proposal(
         &direct_pass_config,
-        &pool,
+        pool,
         &StickerReplies::for_tests(),
-        &catalog,
+        catalog,
         &non_sticker_direct_turn,
         None,
     )
@@ -3366,6 +3644,19 @@ async fn sticker_mode_turn_finishes_in_one_round_without_verbose_second_round() 
         sys_prompt.contains("§ Follow-up Mode") && sys_prompt.contains("§ Sticker Reaction Mode"),
         "followup sticker_mode turn must include both FOLLOWUP_PROMPT and STICKER_MODE_PROMPT: {sys_prompt}"
     );
+    llm_text_only.task.abort();
+}
+
+/// Asserts an explicit `PASS` on a follow-up sticker turn stays silent.
+///
+/// # Panics
+///
+/// When the reply leaks text or picks a fallback sticker.
+async fn sticker_mode_followup_pass(
+    pool: &SqlitePool,
+    catalog: &StickerCatalog,
+    followup_turn: &ChatTurn<'_>,
+) {
     let llm_followup_pass = mock_server(vec![reply_response("PASS")]).await;
     let followup_pass_config = ChatConfig::new(
         llm_followup_pass.url.clone(),
@@ -3377,10 +3668,10 @@ async fn sticker_mode_turn_finishes_in_one_round_without_verbose_second_round() 
     );
     let followup_pass_reply = chat_reply_with_proposal(
         &followup_pass_config,
-        &pool,
+        pool,
         &StickerReplies::for_tests(),
-        &catalog,
-        &followup_sticker_turn,
+        catalog,
+        followup_turn,
         None,
     )
     .await
@@ -3390,9 +3681,11 @@ async fn sticker_mode_turn_finishes_in_one_round_without_verbose_second_round() 
         "followup sticker_mode PASS must stay silent without picking a fallback sticker"
     );
     llm_followup_pass.task.abort();
-    llm_text_only.task.abort();
 }
 
+/// # Panics
+///
+/// When the placeholder is not replaced or burst dedup is wrong.
 #[tokio::test]
 async fn normal_turn_sticker_placeholder_picks_sticker_and_burst_dedup_detects_answered_burst() {
     let dir = tempfile::tempdir().unwrap();
@@ -3456,76 +3749,93 @@ async fn normal_turn_sticker_placeholder_picks_sticker_and_burst_dedup_detects_a
     assert_eq!(sticker_request_query("давай гачимучи"), "гачимучи");
     assert_eq!(sticker_request_query("найди стикер пися"), "пися");
 
-    let chat_id = ChatId(-1002045081420);
-    let uid = UserId(395448554);
+    assert_burst_dedup(&pool).await;
+}
+
+/// Asserts answered bursts are detected across interleaved messages.
+///
+/// # Panics
+///
+/// When a burst is reported answered too early or too late.
+async fn assert_burst_dedup(pool: &SqlitePool) {
+    let chat_id = ChatId(-1_002_045_081_420);
+    let uid = UserId(395_448_554);
     let author_id = i64::try_from(uid.0).unwrap_or_default();
     record_message(
-        &pool,
+        pool,
         RecordMessage::new(chat_id, author_id, "Денис", "user", "реши капчу")
-            .with_message_id(Some(219741_i32)),
+            .with_message_id(Some(219_741_i32)),
     )
     .await
     .unwrap();
     record_message(
-        &pool,
+        pool,
         RecordMessage::new(chat_id, author_id, "Денис", "user", "(10 + 10)")
-            .with_message_id(Some(219742_i32)),
+            .with_message_id(Some(219_742_i32)),
     )
     .await
     .unwrap();
     let now = unix_now();
     assert!(
-        !burst_already_answered(&pool, chat_id, uid, 219742, now).await,
+        !burst_already_answered(pool, chat_id, uid, 219_742, now).await,
         "before assistant replies, burst is not yet answered"
     );
     record_message(
-        &pool,
+        pool,
         RecordMessage::new(chat_id, 999, "максут", "assistant", "чужой ответ")
-            .with_message_id(Some(219743_i32)),
+            .with_message_id(Some(219_743_i32)),
     )
     .await
     .unwrap();
     assert!(
-        !burst_already_answered(&pool, chat_id, uid, 219742, now).await,
+        !burst_already_answered(pool, chat_id, uid, 219_742, now).await,
         "assistant reply to another participant must not suppress user's burst"
     );
     record_message(
-        &pool,
+        pool,
         RecordMessage::new(chat_id, author_id, "максут", "assistant", "[стикер]")
-            .with_message_id(Some(219744_i32))
+            .with_message_id(Some(219_744_i32))
             .with_flags(FLAG_JUNK),
     )
     .await
     .unwrap();
     assert!(
-        burst_already_answered(&pool, chat_id, uid, 219742, now).await,
+        burst_already_answered(pool, chat_id, uid, 219_742, now).await,
         "once assistant replies to #219741 (including sticker FLAG_JUNK), forwarded #219742 in the same burst is already answered"
     );
     record_message(
-        &pool,
+        pool,
         RecordMessage::new(chat_id, author_id, "максут", "assistant", "20")
-            .with_message_id(Some(219745_i32)),
+            .with_message_id(Some(219_745_i32)),
     )
     .await
     .unwrap();
     record_message(
-        &pool,
-        RecordMessage::new(chat_id, 999, "Вадик", "user", "норм").with_message_id(Some(219746_i32)),
+        pool,
+        RecordMessage::new(chat_id, 999, "Вадик", "user", "норм")
+            .with_message_id(Some(219_746_i32)),
     )
     .await
     .unwrap();
     assert!(
-        burst_already_answered(&pool, chat_id, uid, 219742, now).await,
+        burst_already_answered(pool, chat_id, uid, 219_742, now).await,
         "interleaved message from another user after the assistant reply must not break burst dedup"
     );
-    let (_, loaded) = load_memory(&pool, chat_id, 0).await.unwrap();
-    let last_assistant = loaded.iter().rev().find(|m| m.role == "assistant").unwrap();
+    let (_, loaded) = load_memory(pool, chat_id, 0).await.unwrap();
+    let last_assistant = loaded
+        .iter()
+        .rev()
+        .find(|message| message.role == "assistant")
+        .unwrap();
     assert_eq!(
         last_assistant.author_id, 0,
         "load_memory must normalize assistant author_id to 0"
     );
 }
 
+/// # Panics
+///
+/// When the duplicate sources block is kept or engines are not cooled.
 #[test]
 fn style_research_reply_strips_duplicate_model_sources_block_and_cools_down_engines() {
     let sources = vec![
@@ -3574,6 +3884,9 @@ fn style_research_reply_strips_duplicate_model_sources_block_and_cools_down_engi
     assert!(!client.is_engine_cooled_down(SearchProvider::DuckDuckGo));
 }
 
+/// # Panics
+///
+/// When a non-path or unmatched backtick is expanded.
 #[test]
 fn expand_repo_blob_links_ignores_nonexistent_paths_inline_code_and_unmatched_backticks() {
     let text = "в omp сабпроцесс `<python> -u tools/runner.py`, в режиме python.kernelMode = \"session\"` и в прозе tools/runner.py не разворачивается, а src/chat.rs#L10 разворачивается.";
@@ -3599,6 +3912,9 @@ fn expand_repo_blob_links_ignores_nonexistent_paths_inline_code_and_unmatched_ba
     );
 }
 
+/// # Panics
+///
+/// When XML tool markup survives or the sticker hint is lost.
 #[test]
 fn strip_raw_tool_call_tags_removes_xml_and_extracts_sticker_hint() {
     let raw = r#"<tool_call>{"name": "send_sticker", "arguments": {"query": "тупой осуждающий взгляд"}}</tool_call>"#;
@@ -3610,6 +3926,9 @@ fn strip_raw_tool_call_tags_removes_xml_and_extracts_sticker_hint() {
     assert!(is_stop_followup("ебало на ноль"));
 }
 
+/// # Panics
+///
+/// When provider DSML markup is left in the reply.
 #[test]
 fn strip_raw_tool_call_tags_removes_provider_dsml_markup() {
     let raw = "<｜｜DSML｜｜ calls>\n<｜｜DSML｜｜ invoke name=\"read_url\">\n<｜｜DSML｜｜ parameter name=\"url\" string=\"true\">http://www.highontechnology.tech/re20.html</｜｜DSML｜｜ parameter>\n</｜｜DSML｜｜ invoke>\n</｜｜DSML｜｜ calls>";
@@ -3626,6 +3945,9 @@ fn strip_raw_tool_call_tags_removes_provider_dsml_markup() {
     assert_eq!(truncated_clean, "");
 }
 
+/// # Panics
+///
+/// When plain text is altered by the markup stripper.
 #[test]
 fn strip_provider_tool_markup_leaves_plain_text_untouched() {
     let text = "частота 6.5 кГц < 8 кГц\n\n\n\nдальше без тегов";
@@ -3633,6 +3955,9 @@ fn strip_provider_tool_markup_leaves_plain_text_untouched() {
     assert_eq!(chat_sanitize::strip_provider_tool_markup("<"), "<");
 }
 
+/// # Panics
+///
+/// When the final round still offers tools or skips synthesis.
 #[tokio::test]
 async fn final_tool_round_forces_tool_free_synthesis_instead_of_tools_error() {
     let dir = tempfile::tempdir().unwrap();
@@ -3693,6 +4018,7 @@ async fn final_tool_round_forces_tool_free_synthesis_instead_of_tools_error() {
     let requests = llm.requests.lock().unwrap();
     assert_eq!(requests.len(), max_rounds);
     let last_body = body_of(requests.last().unwrap());
+    drop(requests);
     assert!(
         last_body.get("tools").is_none(),
         "final round must omit tools to force synthesis: {last_body}"
@@ -3700,6 +4026,9 @@ async fn final_tool_round_forces_tool_free_synthesis_instead_of_tools_error() {
     llm.task.abort();
 }
 
+/// # Panics
+///
+/// When an empty forced synthesis repeats the non-reasoning call.
 #[tokio::test]
 async fn forced_synthesis_sends_none_and_never_retries_the_same_non_reasoning_call() {
     let dir = tempfile::tempdir().unwrap();
@@ -3770,6 +4099,7 @@ async fn forced_synthesis_sends_none_and_never_retries_the_same_non_reasoning_ca
         "ordinary tool rounds keep the auto tier"
     );
     let last_body = body_of(requests.last().unwrap());
+    drop(requests);
     assert_eq!(
         last_body.get("reasoning_effort").and_then(Value::as_str),
         Some("none"),
@@ -3779,6 +4109,9 @@ async fn forced_synthesis_sends_none_and_never_retries_the_same_non_reasoning_ca
     llm.task.abort();
 }
 
+/// # Panics
+///
+/// When the image is not downloaded or queued as an attachment.
 #[tokio::test]
 async fn read_url_queues_direct_image_attachment_for_telegram_upload() {
     let dir = tempfile::tempdir().unwrap();
@@ -3804,7 +4137,8 @@ async fn read_url_queues_direct_image_attachment_for_telegram_upload() {
         SearchProvider::DuckDuckGo,
         None,
     );
-    config.attachment_fetcher = fetcher.clone();
+    let shared_fetcher: Arc<dyn AttachmentFetcher> = Arc::<MockAttachmentFetcher>::clone(&fetcher);
+    config.attachment_fetcher = shared_fetcher;
     let turn = ChatTurn {
         chat_id: ChatId(1),
         user_id: UserId(1),
@@ -3865,11 +4199,12 @@ async fn read_url_queues_direct_image_attachment_for_telegram_upload() {
     let _guard = PreparedFileGuard(prepared.path.clone());
     let requests = llm.requests.lock().unwrap();
     let second = body_of(&requests[2]);
+    drop(requests);
     let tool_msg = second["messages"]
         .as_array()
         .unwrap()
         .iter()
-        .find(|m| m["role"] == "tool")
+        .find(|message| message["role"] == "tool")
         .unwrap();
     assert!(
         tool_msg["content"].as_str().unwrap().contains(&ready),
@@ -3924,6 +4259,9 @@ fn image_turn(prompt: &'static str) -> ChatTurn<'static> {
     }
 }
 
+/// # Panics
+///
+/// When a refused image is queued or reported as ready.
 #[tokio::test]
 async fn read_url_does_not_queue_an_image_the_site_refused() {
     let dir = tempfile::tempdir().unwrap();
@@ -3948,7 +4286,8 @@ async fn read_url_does_not_queue_an_image_the_site_refused() {
         SearchProvider::DuckDuckGo,
         None,
     );
-    config.attachment_fetcher = fetcher.clone();
+    let shared_fetcher: Arc<dyn AttachmentFetcher> = Arc::<MockAttachmentFetcher>::clone(&fetcher);
+    config.attachment_fetcher = shared_fetcher;
     let reply = chat_reply_with_proposal(
         &config,
         &pool,
@@ -3967,6 +4306,7 @@ async fn read_url_does_not_queue_an_image_the_site_refused() {
     assert_eq!(fetcher.calls(), 1, "one bounded fetch, no detector retry");
     let requests = llm.requests.lock().unwrap();
     let tool_msg = tool_contents(&requests[1]).join("\n");
+    drop(requests);
     assert!(
         tool_msg
             .contains("не отправлено: сайт ограничил запросы; попробуй другую ссылку из поиска"),
@@ -3979,6 +4319,9 @@ async fn read_url_does_not_queue_an_image_the_site_refused() {
     llm.task.abort();
 }
 
+/// # Panics
+///
+/// When the second image is not queued after the first is refused.
 #[tokio::test]
 async fn read_url_honours_a_second_image_url_in_the_same_turn() {
     let dir = tempfile::tempdir().unwrap();
@@ -4006,7 +4349,8 @@ async fn read_url_honours_a_second_image_url_in_the_same_turn() {
         SearchProvider::DuckDuckGo,
         None,
     );
-    config.attachment_fetcher = fetcher.clone();
+    let shared_fetcher: Arc<dyn AttachmentFetcher> = Arc::<MockAttachmentFetcher>::clone(&fetcher);
+    config.attachment_fetcher = shared_fetcher;
     let reply = chat_reply_with_proposal(
         &config,
         &pool,
@@ -4043,6 +4387,7 @@ async fn read_url_honours_a_second_image_url_in_the_same_turn() {
     let _guard = PreparedFileGuard(prepared.path.clone());
     let requests = llm.requests.lock().unwrap();
     let tool_msgs = tool_contents(&requests[3]);
+    drop(requests);
     assert_eq!(tool_msgs.len(), 2, "{tool_msgs:?}");
     assert!(
         tool_msgs[0].contains("не отправлено"),

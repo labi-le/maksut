@@ -38,19 +38,19 @@ pub(crate) async fn run(
 /// Models occasionally send a numeric id as a string; both forms address the
 /// same issue, so accept either and reject everything else.
 fn arg_number(args: &Value) -> Option<u64> {
-    args.get("number").and_then(|value| {
-        value.as_u64().or_else(|| {
-            value
-                .as_str()
-                .and_then(|raw| raw.trim().parse::<u64>().ok())
-        })
-    })
+    let value = args.get("number")?;
+    if let Some(number) = value.as_u64() {
+        return Some(number);
+    }
+    value.as_str()?.trim().parse::<u64>().ok()
 }
 
+/// The requested target, accepted only when it is a valid GitHub number.
 fn valid_target(args: &Value) -> Option<u64> {
     arg_number(args).filter(|number| github_tools::valid_number(*number))
 }
 
+/// Fetches one issue or PR without spending more than the per-reply allowance.
 async fn issue(args: &Value, ctx: &ToolContext<'_>, state: &mut ToolState) -> String {
     let Some(number) = valid_target(args) else {
         return "укажи номер issue или PR".to_owned();
@@ -58,7 +58,7 @@ async fn issue(args: &Value, ctx: &ToolContext<'_>, state: &mut ToolState) -> St
     if state.github_calls >= config().chat.github_calls_per_reply {
         return "лимит обращений к GitHub на ответ".to_owned();
     }
-    state.github_calls += 1;
+    state.github_calls = state.github_calls.saturating_add(1);
     ack_lookup(ctx, state);
     let include_comments = args
         .get("include_comments")
@@ -68,6 +68,7 @@ async fn issue(args: &Value, ctx: &ToolContext<'_>, state: &mut ToolState) -> St
     github_tools::issue(&config().github, token.as_deref(), number, include_comments).await
 }
 
+/// Searches GitHub issues and PRs within the per-reply allowance.
 async fn search(args: &Value, ctx: &ToolContext<'_>, state: &mut ToolState) -> String {
     let query = args.get("query").and_then(Value::as_str).unwrap_or("");
     let label = args.get("label").and_then(Value::as_str).unwrap_or("");
@@ -77,7 +78,7 @@ async fn search(args: &Value, ctx: &ToolContext<'_>, state: &mut ToolState) -> S
     if state.github_calls >= config().chat.github_calls_per_reply {
         return "лимит обращений к GitHub на ответ".to_owned();
     }
-    state.github_calls += 1;
+    state.github_calls = state.github_calls.saturating_add(1);
     ack_lookup(ctx, state);
     let limit = args
         .get("limit")
@@ -94,6 +95,7 @@ async fn search(args: &Value, ctx: &ToolContext<'_>, state: &mut ToolState) -> S
     github_tools::search(&config().github, token.as_deref(), query, filters).await
 }
 
+/// Posts an owner-only comment within its own per-reply allowance.
 async fn comment(args: &Value, ctx: &ToolContext<'_>, state: &mut ToolState) -> String {
     if !ctx.owner {
         return "github_comment доступен только владельцу бота".to_owned();
@@ -109,6 +111,6 @@ async fn comment(args: &Value, ctx: &ToolContext<'_>, state: &mut ToolState) -> 
     if state.github_comment_calls >= config().chat.github_comment_calls_per_reply {
         return "лимит комментариев в GitHub на ответ".to_owned();
     }
-    state.github_comment_calls += 1;
+    state.github_comment_calls = state.github_comment_calls.saturating_add(1);
     github_tools::comment(&config().github, token.as_deref(), number, body).await
 }

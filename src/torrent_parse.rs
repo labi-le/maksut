@@ -3,13 +3,20 @@ use crate::prelude::*;
 use crate::read_url_html::html_is_too_complex;
 use crate::torrent::TorrentHit;
 
+/// Public Pirate Bay description page for one apibay id.
 const APIBAY_PAGE: &str = "https://thepiratebay.org/description.php?id=";
+/// Rutracker topic page prefix.
 const RUTRACKER_PAGE: &str = "https://rutracker.org/forum/viewtopic.php?t=";
+/// Rutracker `.torrent` endpoint prefix.
 const RUTRACKER_DOWNLOAD: &str = "https://rutracker.org/forum/dl.php?t=";
 
 /// One apibay JSON page. A missing or malformed array is a provider failure,
 /// not "no results": the difference decides whether the dossier admits the
 /// tracker pass was incomplete.
+///
+/// # Errors
+///
+/// Returns the provider message when the body is not a JSON array.
 pub(crate) fn parse_apibay(body: &str, limit: usize) -> Result<Vec<TorrentHit>, String> {
     let parsed: Value =
         serde_json::from_str(body).map_err(|error| format!("ответ apibay не разобран: {error}"))?;
@@ -67,7 +74,7 @@ pub(crate) fn parse_rutracker(html: &str, limit: usize) -> Vec<TorrentHit> {
     }
     let doc = dom_query::Document::from(html);
     let mut hits = Vec::new();
-    for row in doc.select("tr[data-topic_id], tr[id^='trs-tr-']").iter() {
+    for row in &doc.select("tr[data-topic_id], tr[id^='trs-tr-']") {
         if hits.len() >= limit {
             break;
         }
@@ -102,6 +109,7 @@ pub(crate) fn parse_rutracker(html: &str, limit: usize) -> Vec<TorrentHit> {
     hits
 }
 
+/// Extracts the numeric topic id from a row's data attribute or id.
 fn row_topic_id(topic: Option<&str>, row: Option<&str>) -> Option<String> {
     let id = match topic {
         Some(id) => id,
@@ -112,20 +120,23 @@ fn row_topic_id(topic: Option<&str>, row: Option<&str>) -> Option<String> {
         .then(|| trimmed.to_owned())
 }
 
+/// Reads a JSON number or numeric string, defaulting to zero.
 fn counter(value: Option<&Value>) -> u64 {
     value
         .and_then(|raw| raw.as_u64().or_else(|| raw.as_str()?.parse().ok()))
         .unwrap_or(0)
 }
 
+/// Reads the digits of a rendered cell, defaulting to zero.
 fn counter_text(raw: &str) -> u64 {
     raw.chars()
-        .filter(|ch| ch.is_ascii_digit())
+        .filter(char::is_ascii_digit)
         .collect::<String>()
         .parse()
         .unwrap_or(0)
 }
 
+/// Collapses a rendered title to single spaces and caps its length.
 pub(crate) fn clean_title(raw: &str) -> String {
     let capped = truncate_text(raw.trim(), config().research.title_chars);
     capped.split_whitespace().collect::<Vec<_>>().join(" ")
@@ -139,29 +150,39 @@ pub(crate) fn human_size(bytes: u64) -> String {
     }
     let mut divisor: u64 = 1024;
     let mut unit = 0_usize;
-    while bytes / divisor >= 1024 && unit + 1 < UNITS.len() {
-        divisor *= 1024;
-        unit += 1;
+    while bytes
+        .checked_div(divisor)
+        .is_some_and(|value| value >= 1024)
+        && unit.saturating_add(1) < UNITS.len()
+    {
+        divisor = divisor.saturating_mul(1024);
+        unit = unit.saturating_add(1);
     }
     let label = UNITS.get(unit).copied().unwrap_or("TB");
-    let whole = bytes / divisor;
-    let remainder = bytes % divisor;
+    let Some(whole) = bytes.checked_div(divisor) else {
+        return format!("{bytes} B");
+    };
+    let Some(remainder) = bytes.checked_rem(divisor) else {
+        return format!("{bytes} B");
+    };
     if whole < 10 {
-        let scaled = remainder * 10;
-        let mut tenths = scaled / divisor;
-        let rest = scaled % divisor;
-        if rest * 2 > divisor || (rest * 2 == divisor && tenths % 2 == 1) {
-            tenths += 1;
+        let scaled = remainder.saturating_mul(10);
+        let mut tenths = scaled.checked_div(divisor).unwrap_or(0);
+        let rest = scaled.checked_rem(divisor).unwrap_or(0);
+        let doubled = rest.saturating_mul(2);
+        if doubled > divisor || (doubled == divisor && tenths.checked_rem(2) == Some(1)) {
+            tenths = tenths.saturating_add(1);
         }
         if tenths == 10 {
-            format!("{}.0 {label}", whole + 1)
+            format!("{}.0 {label}", whole.saturating_add(1))
         } else {
             format!("{whole}.{tenths} {label}")
         }
     } else {
         let mut rounded = whole;
-        if remainder * 2 > divisor || (remainder * 2 == divisor && whole % 2 == 1) {
-            rounded += 1;
+        let doubled = remainder.saturating_mul(2);
+        if doubled > divisor || (doubled == divisor && whole.checked_rem(2) == Some(1)) {
+            rounded = rounded.saturating_add(1);
         }
         format!("{rounded} {label}")
     }
