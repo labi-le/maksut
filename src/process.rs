@@ -1,5 +1,7 @@
 use crate::*;
 use core::str;
+#[cfg(unix)]
+use rustix::process::{Pid, Signal, kill_process_group};
 use std::io::{Error, Result};
 use std::process::ExitStatus;
 use tokio::io::Take;
@@ -256,23 +258,18 @@ impl DownloadProcess {
 
     /// Kill the child's process group unless the leader was already reaped.
     #[cfg(unix)]
-    #[expect(
-        unsafe_code,
-        reason = "kills the whole process group so ffmpeg children do not outlive yt-dlp"
-    )]
     pub(crate) fn stop(&self) {
         // A reaped leader no longer pins its PID/PGID; signalling it could hit another group.
         if self.reaped {
             return;
         }
         tracing::debug!("process stopped");
-        let Some(target) = self.group.checked_neg() else {
+        let Some(group) = Pid::from_raw(self.group) else {
             return;
         };
-        // SAFETY: `target` is the negated process group id of the child we
-        // spawned with `process_group(0)`, so the call signals that whole
-        // group; `kill` has no other preconditions.
-        let _status: i32 = unsafe { libc::kill(target, libc::SIGKILL) };
+        if let Err(error) = kill_process_group(group, Signal::KILL) {
+            tracing::debug!(%error, "process group kill failed");
+        }
     }
 
     /// Kill the child unless the leader was already reaped.

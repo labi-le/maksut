@@ -16,10 +16,7 @@ keyword_idents = { level = "deny", priority = -1 }
 refining_impl_trait = { level = "deny", priority = -1 }
 deprecated_safe = { level = "deny", priority = -1 }
 unknown_or_malformed_diagnostic_attributes = { level = "deny", priority = -1 }
-# One reviewed unsafe site remains: the process-group kill in `src/process.rs`
-# (see docs/reference/unsafe-ffi.md). It is a per-item `#[expect]`; the crate
-# lint is `deny`, not `forbid`, only for that overlay.
-unsafe_code = "deny"
+unsafe_code = "forbid"
 absolute_paths_not_starting_with_crate = "deny"
 ambiguous_negative_literals = "deny"
 closure_returning_async_block = "deny"
@@ -239,7 +236,7 @@ tokio = { version = "1", features = ["macros", "rt-multi-thread", "process", "ti
 sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "sqlite"] }
 url = "2"
 tempfile = "3"
-libc = "0.2"
+rustix = { version = "1", default-features = false, features = ["process"] }
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "gzip", "brotli", "deflate", "multipart"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

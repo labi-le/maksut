@@ -150,6 +150,7 @@ pub(crate) use chat_settings::{
     run_tool, set,
 };
 /// Sanitization of chat input and output.
+///
 mod chat_sanitize;
 /// URL handling in chat messages.
 mod chat_urls;

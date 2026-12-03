@@ -1,6 +1,8 @@
 use crate::test_support::*;
 use crate::*;
 use core::sync::atomic::Ordering;
+#[cfg(unix)]
+use rustix::process::geteuid;
 use std::net::TcpListener;
 
 /// Maps supported hosts to their refresh source.
@@ -326,16 +328,11 @@ async fn cookie_preflight_refreshes_corrupt_jar_before_video() {
 /// # Panics
 ///
 /// Panics when fixtures fail or the work directory cannot be made read-only.
-#[expect(
-    unsafe_code,
-    reason = "tests must skip root-only cases and std has no geteuid"
-)]
 #[cfg(unix)]
 #[tokio::test]
 async fn cookie_preflight_storage_failure_does_not_request_refresh() {
     use std::os::unix::fs::PermissionsExt as _;
-    // SAFETY: `geteuid` takes no arguments and has no preconditions.
-    if unsafe { libc::geteuid() } == 0 {
+    if geteuid().is_root() {
         return;
     }
     let root = tempfile::tempdir().unwrap();

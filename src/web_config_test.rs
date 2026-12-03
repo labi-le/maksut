@@ -1,5 +1,7 @@
 use crate::web_config::{ConfigEditor, ConfigWriteError, EDITABLE, EditKind, EditValue, effective};
 use crate::*;
+#[cfg(unix)]
+use rustix::process::geteuid;
 
 fn no_env(_name: &str) -> Option<String> {
     None
@@ -368,13 +370,7 @@ fn every_editable_key_is_unique() {
 async fn classifies_a_write_failure_as_internal() {
     use std::os::unix::fs::PermissionsExt as _;
     // root ignores the directory mode, so the failure cannot be provoked.
-    #[expect(
-        unsafe_code,
-        reason = "tests must skip root-only cases and std has no geteuid"
-    )]
-    // SAFETY: `geteuid` takes no arguments and only reads the process credential.
-    let uid = unsafe { libc::geteuid() };
-    if uid == 0 {
+    if geteuid().is_root() {
         return;
     }
     let dir = tempfile::tempdir().unwrap();
