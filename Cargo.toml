@@ -1,13 +1,8 @@
-[package]
-name = "maksut"
-version = "0.1.0"
-edition = "2021"
-rust-version = "1.94"
+[workspace]
+members = ["maksut-macros"]
+resolver = "2"
 
-[profile.release]
-strip = "debuginfo"
-
-[lints.clippy]
+[workspace.lints.clippy]
 all = { level = "deny", priority = -1 }
 unwrap_used = { level = "deny", priority = 1 }
 expect_used = { level = "deny", priority = 1 }
@@ -21,7 +16,20 @@ fallible_impl_from = { level = "deny", priority = 1 }
 fn_params_excessive_bools = { level = "deny", priority = 1 }
 string_slice = { level = "warn", priority = 1 }
 
+[package]
+name = "maksut"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.94"
+
+[profile.release]
+strip = "debuginfo"
+
+[lints]
+workspace = true
+
 [dependencies]
+maksut-macros = { path = "maksut-macros" }
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio"] }
 teloxide = { version = "0.17", default-features = false, features = ["rustls", "ctrlc_handler"] }
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "process", "time", "fs", "sync", "io-util", "net"] }
@@ -46,3 +54,4 @@ chardetng = "1.0"
 
 [dev-dependencies]
 tower = { version = "0.5", features = ["util"] }
+tokio = { version = "1", features = ["test-util"] }

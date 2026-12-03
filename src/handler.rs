@@ -45,32 +45,18 @@ async fn reply_with_sticker(bot: &Bot, message: &Message, cfg: &Settings, text: 
     {
         return false;
     }
-    for attempt in 0..2u8 {
-        let request = bot
-            .send_sticker(message.chat.id, InputFile::file_id(file_id.clone()))
-            .reply_parameters(ReplyParameters::new(message.id).allow_sending_without_reply())
-            .disable_notification(true);
-        match request.await {
-            Ok(sent) => {
-                let _ = crate::memory::record_message(
-                    &cfg.database,
-                    RecordMessage::new(message.chat.id, 0, "максут", "assistant", "[стикер]")
-                        .with_message_id(Some(sent.id.0))
-                        .with_flags(crate::memory::FLAG_JUNK),
-                )
-                .await;
-                break;
-            }
-            Err(err) => {
-                if attempt == 0 {
-                    if let Some(delay) = crate::rich_message::retryable_telegram_error(&err) {
-                        time::sleep(delay).await;
-                        continue;
-                    }
-                }
-                break;
-            }
-        }
+    let deadline = crate::rich_message::delivery_deadline();
+    if let Ok(sent) =
+        crate::chat_delivery::sticker_once(deadline, bot, message.chat.id, message.id, file_id)
+            .await
+    {
+        let _ = crate::memory::record_message(
+            &cfg.database,
+            RecordMessage::new(message.chat.id, 0, "максут", "assistant", "[стикер]")
+                .with_message_id(Some(sent.id.0))
+                .with_flags(crate::memory::FLAG_JUNK),
+        )
+        .await;
     }
     true
 }

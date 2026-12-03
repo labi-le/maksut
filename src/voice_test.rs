@@ -1,6 +1,10 @@
-use crate::test_support::{body_of, fake_settings, mock_server, mock_server_with_statuses};
+use crate::test_support::{
+    body_of, fake_settings, mock_server, mock_server_with_statuses, read_bot_api_request,
+    AsyncWriteExt,
+};
 use crate::voice::{
-    candidate, format_block, transcribe_bytes, transcript_from_response, VoiceAttachment,
+    candidate, format_block, transcribe, transcribe_bytes, transcript_from_response,
+    VoiceAttachment, VoiceError,
 };
 use crate::*;
 
@@ -788,4 +792,175 @@ fn reply_to_video_with_question_is_a_voice_candidate_while_bare_video_is_not() {
     assert_eq!(found.attachment.label, "видео");
     assert_eq!(found.attachment.format, "m4a");
     assert_eq!(found.attachment.duration_secs, 25);
+}
+
+struct FileDownloadFixture {
+    bot: Bot,
+    get_file_requests: Arc<std::sync::atomic::AtomicUsize>,
+    file_requests: Arc<std::sync::atomic::AtomicUsize>,
+    task: tokio::task::JoinHandle<()>,
+}
+
+async fn file_download_fixture(file_statuses: Vec<u16>) -> FileDownloadFixture {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+        .await
+        .unwrap();
+    let address = listener.local_addr().unwrap();
+    let get_file_requests = Arc::new(AtomicUsize::new(0));
+    let file_requests = Arc::new(AtomicUsize::new(0));
+    let gets = Arc::clone(&get_file_requests);
+    let files = Arc::clone(&file_requests);
+    let task = tokio::spawn(async move {
+        let mut statuses = file_statuses.into_iter();
+        loop {
+            let Ok((mut stream, _)) = listener.accept().await else {
+                return;
+            };
+            let (head, _) = read_bot_api_request(&mut stream).await;
+            let path = head
+                .split_whitespace()
+                .nth(1)
+                .unwrap_or_default()
+                .to_owned();
+            let reply = if path.to_ascii_lowercase().ends_with("getfile") {
+                gets.fetch_add(1, Ordering::SeqCst);
+                let body = r#"{"ok":true,"result":{"file_id":"file-1","file_unique_id":"unique-1","file_size":3,"file_path":"voice/file-1.oga"}}"#;
+                format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                )
+            } else {
+                files.fetch_add(1, Ordering::SeqCst);
+                match statuses.next().unwrap_or(200) {
+                    200 => {
+                        let body = "OGG";
+                        format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: audio/ogg\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                            body.len(),
+                            body
+                        )
+                    }
+                    status => format!(
+                        "HTTP/1.1 {status} Failure\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                    ),
+                }
+            };
+            stream.write_all(reply.as_bytes()).await.unwrap();
+        }
+    });
+    FileDownloadFixture {
+        bot: Bot::new("123:dummy").set_api_url(Url::parse(&format!("http://{address}/")).unwrap()),
+        get_file_requests,
+        file_requests,
+        task,
+    }
+}
+
+#[tokio::test]
+async fn image_download_retries_a_transient_failure_once() {
+    let fixture = file_download_fixture(vec![503, 200]).await;
+    let bytes =
+        crate::chat_media::download_raw_file(&fixture.bot, &FileId("file-1".into()), 1024).await;
+    assert_eq!(bytes.as_deref(), Some(b"OGG".as_slice()));
+    assert_eq!(
+        fixture
+            .get_file_requests
+            .load(std::sync::atomic::Ordering::SeqCst),
+        2,
+        "a transient failure must re-run the whole download once"
+    );
+    assert_eq!(
+        fixture
+            .file_requests
+            .load(std::sync::atomic::Ordering::SeqCst),
+        2
+    );
+    fixture.task.abort();
+}
+
+#[tokio::test]
+async fn image_download_does_not_retry_a_permanent_failure() {
+    let fixture = file_download_fixture(vec![404]).await;
+    let bytes =
+        crate::chat_media::download_raw_file(&fixture.bot, &FileId("file-1".into()), 1024).await;
+    assert!(bytes.is_none(), "the caller still sees None on failure");
+    assert_eq!(
+        fixture
+            .get_file_requests
+            .load(std::sync::atomic::Ordering::SeqCst),
+        1,
+        "a permanent failure must not be retried"
+    );
+    assert_eq!(
+        fixture
+            .file_requests
+            .load(std::sync::atomic::Ordering::SeqCst),
+        1
+    );
+    fixture.task.abort();
+}
+
+fn download_attachment() -> VoiceAttachment {
+    VoiceAttachment {
+        file_id: FileId("file-1".into()),
+        duration_secs: 3,
+        format: "ogg",
+        label: "голосовое",
+        author: None,
+    }
+}
+
+#[tokio::test]
+async fn voice_download_retries_a_transient_failure_once() {
+    let fixture = file_download_fixture(vec![503, 200]).await;
+    let stt = mock_server(vec![r#"{"text":"привет"}"#.into()]).await;
+    let (block, usage) = transcribe(&fixture.bot, &download_attachment(), &stt.url)
+        .await
+        .expect("transient failure then success");
+    assert!(block.contains("привет"), "{block}");
+    assert_eq!(usage, None);
+    assert_eq!(
+        fixture
+            .get_file_requests
+            .load(std::sync::atomic::Ordering::SeqCst),
+        2,
+        "a transient failure must re-run the whole download once"
+    );
+    assert_eq!(
+        fixture
+            .file_requests
+            .load(std::sync::atomic::Ordering::SeqCst),
+        2
+    );
+    assert_eq!(stt.requests.lock().unwrap().len(), 1);
+    fixture.task.abort();
+    stt.task.abort();
+}
+
+#[tokio::test]
+async fn voice_download_does_not_retry_a_permanent_failure() {
+    let fixture = file_download_fixture(vec![404]).await;
+    let stt = mock_server(vec![r#"{"text":"привет"}"#.into()]).await;
+    let error = transcribe(&fixture.bot, &download_attachment(), &stt.url)
+        .await
+        .expect_err("permanent failure");
+    assert!(matches!(error, VoiceError::Download), "{error}");
+    assert_eq!(
+        fixture
+            .get_file_requests
+            .load(std::sync::atomic::Ordering::SeqCst),
+        1,
+        "a permanent failure must not be retried"
+    );
+    assert_eq!(
+        fixture
+            .file_requests
+            .load(std::sync::atomic::Ordering::SeqCst),
+        1
+    );
+    assert_eq!(stt.requests.lock().unwrap().len(), 0);
+    fixture.task.abort();
+    stt.task.abort();
 }

@@ -191,7 +191,11 @@ impl RetrySettings {
     pub(crate) fn validate(&self) -> Result<(), String> {
         self.llm.validate("retry.llm")?;
         self.read_url.validate("retry.read_url")?;
-        self.search.validate("retry.search")
+        self.search.validate("retry.search")?;
+        self.download.validate("retry.download")?;
+        self.download_fallback.validate("retry.download_fallback")?;
+        self.delivery.validate("retry.delivery")?;
+        self.telegram_file.validate("retry.telegram_file")
     }
 }
 
@@ -227,6 +231,21 @@ impl RetryPolicy {
                 100,
                 599,
             )?;
+        }
+        if matches!(prefix, "retry.download" | "retry.download_fallback")
+            && !self.retry_statuses.is_empty()
+        {
+            return Err(format!(
+                "{prefix}.retry_statuses is not used: yt-dlp does not expose HTTP statuses"
+            ));
+        }
+        if prefix == "retry.delivery" && self.retry_statuses.iter().any(|status| *status != 429) {
+            return Err(format!(
+                "{prefix}.retry_statuses only accepts 429: a 5xx reply may already have been delivered"
+            ));
+        }
+        if let Some(window) = self.attempt_window_ms {
+            count(&format!("{prefix}.attempt_window_ms"), window, 1, 120_000)?;
         }
         Ok(())
     }

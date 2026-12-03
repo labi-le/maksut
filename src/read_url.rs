@@ -5,12 +5,14 @@ pub(crate) use crate::read_url_cache::{cache_get, cache_put};
 pub(crate) use crate::read_url_html::*;
 pub(crate) use crate::read_url_sites::*;
 pub(crate) use crate::read_url_text::*;
+use crate::retry::{AttemptCtx, AttemptFailure, Category};
+use crate::retryable;
 use crate::{read_url_extracted, read_url_response_type};
 use reqwest::header::HeaderValue;
 
 // `read_url` negotiates Markdown ahead of HTML: some sites serve a Markdown
 // rendering on request, and every `text/*` body is returned as text.
-const READ_URL_ACCEPT: HeaderValue = HeaderValue::from_static(
+pub(crate) static READ_URL_ACCEPT: HeaderValue = HeaderValue::from_static(
     "text/markdown,text/html,application/xhtml+xml,application/json,text/plain;q=0.9,*/*;q=0.5",
 );
 
@@ -86,16 +88,13 @@ pub(crate) async fn read(raw: &str) -> Result<ReadPage, ReadUrlError> {
     };
     let settings = &config().read_url;
     let deadline = time::Instant::now() + Duration::from_secs(settings.total_timeout_secs);
-    let per_attempt = Duration::from_secs(settings.timeout_secs);
-    let policy = &config().retry.read_url;
     let mut redirects = 0usize;
     let mut http_fallback_tried = false;
-    let mut attempt = 0u32;
     let mut pinned: Option<(String, reqwest::Client)> = None;
-    'fetch: loop {
+    loop {
         validate_url(&url).inspect_err(
-            |error| tracing::warn!(host = url.host_str(), error = ?error, "read_url target rejected"),
-        )?;
+ |error| tracing::warn!(host = url.host_str(), error = ?error, "read_url target rejected"),
+ )?;
         let remaining = deadline.saturating_duration_since(time::Instant::now());
         if remaining.is_zero() {
             return Err(ReadUrlError::Timeout);
@@ -112,137 +111,172 @@ pub(crate) async fn read(raw: &str) -> Result<ReadPage, ReadUrlError> {
                 client
             }
         };
-        let response = loop {
-            let remaining = deadline.saturating_duration_since(time::Instant::now());
-            if remaining.is_zero() {
-                return Err(ReadUrlError::Timeout);
-            }
-            let request = navigation_headers(
-                client.get(url.clone()),
-                READ_URL_ACCEPT,
-                url.scheme().eq("https").then_some(NONE_SITE),
-            );
-            match time::timeout(remaining.min(per_attempt), request.send()).await {
-                Ok(Ok(response)) => {
-                    if !response.status().is_success()
-                        && policy.retry_status(response.status().as_u16())
-                        && policy.should_retry(attempt)
-                    {
-                        if !policy.backoff(attempt, deadline).await {
-                            return Err(ReadUrlError::Timeout);
-                        }
-                        attempt += 1;
-                        continue;
-                    }
-                    break response;
+        let hop = match read_once(deadline, &url, &client, &READ_URL_ACCEPT).await {
+            Ok(hop) => hop,
+            Err(failure) => {
+                let error = failure.error;
+                // HTTP-фолбэк: https → http после исчерпания ретраев на транспорте.
+                if !http_fallback_tried
+                    && matches!(error, ReadUrlError::Network | ReadUrlError::Timeout)
+                    && url.scheme() == "https"
+                    && url.port().is_none()
+                {
+                    http_fallback_tried = true;
+                    let _ = url.set_scheme("http");
+                    continue;
                 }
-                Ok(Err(error)) => {
-                    if policy.retry_transport && policy.should_retry(attempt) {
-                        if !policy.backoff(attempt, deadline).await {
-                            return Err(ReadUrlError::Timeout);
-                        }
-                        attempt += 1;
-                        continue;
-                    }
-                    if !http_fallback_tried && url.scheme() == "https" && url.port().is_none() {
-                        http_fallback_tried = true;
-                        let _ = url.set_scheme("http");
-                        attempt = 0;
-                        continue 'fetch;
-                    }
-                    return Err(if error.is_timeout() {
-                        ReadUrlError::Timeout
-                    } else {
-                        ReadUrlError::Network
-                    });
-                }
-                Err(_) => {
-                    if policy.retry_transport && policy.should_retry(attempt) {
-                        if !policy.backoff(attempt, deadline).await {
-                            return Err(ReadUrlError::Timeout);
-                        }
-                        attempt += 1;
-                        continue;
-                    }
-                    return Err(ReadUrlError::Timeout);
-                }
+                return Err(error);
             }
         };
-        if response.status().is_redirection() {
-            if redirects >= settings.max_redirects {
-                return Err(ReadUrlError::TooManyRedirects);
+        match hop {
+            Hop::Redirect(next) => {
+                if redirects >= settings.max_redirects {
+                    return Err(ReadUrlError::TooManyRedirects);
+                }
+                redirects += 1;
+                url = next;
+                continue;
             }
-            let location = response
-                .headers()
-                .get(reqwest::header::LOCATION)
-                .and_then(|value| value.to_str().ok())
-                .ok_or(ReadUrlError::Redirect)?;
-            let next = url.join(location).map_err(|_| ReadUrlError::Redirect)?;
-            validate_url(&next).inspect_err(
-                |error| tracing::warn!(host = next.host_str(), error = ?error, "read_url redirect rejected"),
-            )?;
-            url = next;
-            redirects += 1;
-            attempt = 0;
-            continue;
+            Hop::Page(content_type, body) => {
+                read_url_response_type(&content_type);
+                let page = match special_method {
+                    Some(method) => {
+                        render_page_with_method(&url, &content_type, &body, Some(method))
+                    }
+                    None => render_page(&url, &content_type, &body),
+                }
+                .inspect_err(|error| {
+                    if matches!(error, ReadUrlError::TooLarge | ReadUrlError::TooComplex) {
+                        tracing::warn!(error = ?error, "read_url page rejected");
+                    }
+                })?;
+                read_url_extracted(page.text.chars().count(), page.links.len());
+                if page.text.chars().count() <= settings.cache_chars {
+                    cache_put(requested.clone(), page.clone());
+                    cache_put(url.as_str().to_owned(), page.clone());
+                }
+                return Ok(apply_url_selector(page, &selector));
+            }
         }
-        let status = response.status();
-        if !status.is_success() {
-            return Err(ReadUrlError::Http(status.as_u16()));
+    }
+}
+
+#[derive(Debug)]
+pub(crate) enum Hop {
+    Redirect(Url),
+    Page(String, Vec<u8>),
+}
+
+#[retryable(plan = ReadUrl, at_least_once)]
+pub(crate) async fn read_once(
+    ctx: AttemptCtx,
+    _deadline: time::Instant,
+    url: &Url,
+    client: &reqwest::Client,
+    accept: &'static HeaderValue,
+) -> Result<Hop, AttemptFailure<ReadUrlError>> {
+    let remaining = ctx.deadline.saturating_duration_since(time::Instant::now());
+    if remaining.is_zero() {
+        return Err(AttemptFailure::stop(ReadUrlError::Timeout, "timeout"));
+    }
+    let retry_transport = config().retry.read_url.retry_transport;
+    let per_attempt = Duration::from_secs(config().read_url.timeout_secs);
+    let request = navigation_headers(
+        client.get(url.clone()),
+        accept.clone(),
+        url.scheme().eq("https").then_some(NONE_SITE),
+    );
+    let response = match time::timeout(remaining.min(per_attempt), request.send()).await {
+        Ok(Ok(response)) => response,
+        Ok(Err(error)) => {
+            if error.is_timeout() {
+                return Err(transport_failure(
+                    retry_transport,
+                    ReadUrlError::Timeout,
+                    "transport",
+                ));
+            }
+            return Err(transport_failure(
+                retry_transport,
+                ReadUrlError::Network,
+                "transport",
+            ));
         }
-        let content_type = response
+        Err(_) => {
+            return Err(transport_failure(
+                retry_transport,
+                ReadUrlError::Timeout,
+                "timeout",
+            ))
+        }
+    };
+    let status = response.status();
+    if status.is_redirection() {
+        let location = response
             .headers()
-            .get(reqwest::header::CONTENT_TYPE)
+            .get(reqwest::header::LOCATION)
             .and_then(|value| value.to_str().ok())
-            .unwrap_or("")
-            .to_owned();
-        read_url_response_type(&content_type);
-        let remaining = deadline.saturating_duration_since(time::Instant::now());
-        if remaining.is_zero() {
-            return Err(ReadUrlError::Timeout);
+            .ok_or(ReadUrlError::Redirect)
+            .map_err(|error| AttemptFailure::stop(error, "redirect"))?;
+        let next = url
+            .join(location)
+            .map_err(|_| AttemptFailure::stop(ReadUrlError::Redirect, "redirect"))?;
+        validate_url(&next).inspect_err(
+ |error| tracing::warn!(host = next.host_str(), error = ?error, "read_url redirect rejected"),
+ )
+ .map_err(|error| AttemptFailure::stop(error, "redirect"))?;
+        return Ok(Hop::Redirect(next));
+    }
+    if !status.is_success() {
+        let policy = &config().retry.read_url;
+        let error = ReadUrlError::Http(status.as_u16());
+        if policy.retry_statuses.contains(&status.as_u16()) {
+            return Err(AttemptFailure::retry(error, "http"));
         }
-        let body = match time::timeout(remaining, read_body(response, &content_type)).await {
-            Ok(Ok(body)) => body,
-            Ok(Err(error @ (ReadUrlError::TooLarge | ReadUrlError::Empty))) => {
-                tracing::warn!(error = ?error, "read_url body rejected");
-                return Err(error);
-            }
-            Ok(Err(error)) => {
-                if policy.retry_transport && policy.should_retry(attempt) {
-                    if !policy.backoff(attempt, deadline).await {
-                        return Err(ReadUrlError::Timeout);
-                    }
-                    attempt += 1;
-                    continue 'fetch;
-                }
-                return Err(error);
-            }
-            Err(_) => {
-                if policy.retry_transport && policy.should_retry(attempt) {
-                    if !policy.backoff(attempt, deadline).await {
-                        return Err(ReadUrlError::Timeout);
-                    }
-                    attempt += 1;
-                    continue 'fetch;
-                }
-                return Err(ReadUrlError::Timeout);
-            }
-        };
-        let page = match special_method {
-            Some(method) => render_page_with_method(&url, &content_type, &body, Some(method)),
-            None => render_page(&url, &content_type, &body),
+        return Err(AttemptFailure::stop(error, "http"));
+    }
+    let content_type = response
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or("")
+        .to_owned();
+    let remaining = ctx.deadline.saturating_duration_since(time::Instant::now());
+    if remaining.is_zero() {
+        return Err(AttemptFailure::stop(ReadUrlError::Timeout, "timeout"));
+    }
+    let body = match time::timeout(remaining, read_body(response, &content_type)).await {
+        Ok(Ok(body)) => body,
+        Ok(Err(error @ (ReadUrlError::TooLarge | ReadUrlError::Empty))) => {
+            tracing::warn!(error = ?error, "read_url body rejected");
+            return Err(AttemptFailure::stop(error, "body"));
         }
-        .inspect_err(|error| {
-            if matches!(error, ReadUrlError::TooLarge | ReadUrlError::TooComplex) {
-                tracing::warn!(error = ?error, "read_url page rejected");
+        Ok(Err(error)) => {
+            if matches!(error, ReadUrlError::Network | ReadUrlError::Timeout) {
+                return Err(transport_failure(retry_transport, error, "body"));
             }
-        })?;
-        read_url_extracted(page.text.chars().count(), page.links.len());
-        if page.text.chars().count() <= settings.cache_chars {
-            cache_put(requested.clone(), page.clone());
-            cache_put(url.as_str().to_owned(), page.clone());
+            return Err(AttemptFailure::stop(error, "body"));
         }
-        return Ok(apply_url_selector(page, &selector));
+        Err(_) => {
+            return Err(transport_failure(
+                retry_transport,
+                ReadUrlError::Timeout,
+                "body",
+            ))
+        }
+    };
+    Ok(Hop::Page(content_type, body))
+}
+
+pub(crate) fn transport_failure(
+    retry_transport: bool,
+    error: ReadUrlError,
+    detail: &'static str,
+) -> AttemptFailure<ReadUrlError> {
+    if retry_transport {
+        AttemptFailure::retry(error, detail)
+    } else {
+        AttemptFailure::stop(error, detail)
     }
 }
 

@@ -1,3 +1,5 @@
+use crate::retryable;
+use crate::rich_message::delivery_failure;
 use crate::*;
 
 #[derive(Debug)]
@@ -97,8 +99,6 @@ pub(crate) struct SendPolicy {
     pub(crate) deadline: time::Instant,
 }
 
-const RETRY_PAUSE: Duration = Duration::from_millis(500);
-
 pub(crate) async fn send_single_media(
     bot: &Bot,
     chat_id: ChatId,
@@ -110,35 +110,29 @@ pub(crate) async fn send_single_media(
     let fallback_input = (policy.allow_document_fallback
         && matches!(kind, MediaKind::Photo | MediaKind::Audio | MediaKind::Video))
     .then(|| input.clone());
-    // A video is the most expensive upload and Telegram has been seen dropping
-    // the connection after accepting the bytes. The retry is bounded by the
-    // policy deadline and by the time the first attempt took; the document
-    // fallback below is a separate delivery that only runs after both video
-    // attempts failed.
-    let retry_input = (kind == MediaKind::Video && policy.allow_retry).then(|| input.clone());
-    let attempt = time::Instant::now();
-    let mut sent = send_kind(bot, chat_id, input, kind, caption).await;
-    let mut last_elapsed = attempt.elapsed();
-    if let Err(error) = &sent {
-        let retry = retry_input.filter(|_| {
-            user_errors::upload_retry(error)
-                && time::Instant::now() + last_elapsed + RETRY_PAUSE < policy.deadline
-        });
-        if let Some(input) = retry {
-            time::sleep(RETRY_PAUSE).await;
-            let attempt = time::Instant::now();
-            sent = send_kind(bot, chat_id, input, kind, caption).await;
-            last_elapsed = attempt.elapsed();
-        }
-    }
-    match sent {
+    // Only a fresh video may be replayed after a network failure; a cached
+    // `file_id` and other kinds take one shot, so their budget is empty.
+    let retry_deadline = if kind == MediaKind::Video && policy.allow_retry {
+        policy.deadline
+    } else {
+        time::Instant::now()
+    };
+    let started = time::Instant::now();
+    match send_kind_once(retry_deadline, bot, chat_id, &input, kind, caption).await {
         Ok(message) => Ok(DeliveryReceipt { kind, message }),
-        Err(error) => {
+        Err(failure) => {
+            let elapsed = started.elapsed();
+            let ambiguous = failure.ambiguous;
+            let error = failure.error;
+            if ambiguous {
+                tracing::error!(kind = ?kind, "media send outcome unknown, not retrying");
+                return Err(DeliveryError::request(error, policy.max_bytes));
+            }
             let fallback = fallback_input.filter(|_| {
                 user_errors::rejected_media_upload(&error)
                     || (kind == MediaKind::Video
                         && user_errors::upload_retry(&error)
-                        && time::Instant::now() + last_elapsed < policy.deadline)
+                        && time::Instant::now() + elapsed < policy.deadline)
             });
             if let Some(input) = fallback {
                 tracing::warn!(kind = ?kind, "media upload failed, sending as document");
@@ -158,6 +152,35 @@ pub(crate) async fn send_single_media(
             Err(DeliveryError::request(error, policy.max_bytes))
         }
     }
+}
+
+#[retryable(plan = Delivery, at_most_once)]
+async fn send_kind_once(
+    ctx: AttemptCtx,
+    _deadline: time::Instant,
+    bot: &Bot,
+    chat_id: ChatId,
+    input: &InputFile,
+    kind: MediaKind,
+    caption: &str,
+) -> Result<Message, AttemptFailure<teloxide::RequestError>> {
+    let started = time::Instant::now();
+    let result = send_kind(bot, chat_id, InputFile::clone(input), kind, caption)
+        .await
+        .map_err(delivery_failure);
+    let Err(failure) = result else {
+        return result;
+    };
+    // A retry must fit the measured upload duration plus the backoff; the
+    // driver only checks that some time is left.
+    let wait = failure
+        .retry_after
+        .unwrap_or_else(|| config().retry.delivery.delay(ctx.attempt));
+    let retry_fits = time::Instant::now() + started.elapsed() + wait < ctx.deadline;
+    if failure.decision == RetryDecision::Retry && !retry_fits {
+        return Err(AttemptFailure::stop(failure.error, failure.detail));
+    }
+    Err(failure)
 }
 
 async fn send_kind(

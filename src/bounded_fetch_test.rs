@@ -1,6 +1,9 @@
-use crate::bounded_fetch::{fetch_until, retryable, FetchCategory, FetchError};
+use crate::bounded_fetch::{
+    fetch_until, fetch_until_with, retryable, ClientSource, FetchCategory, FetchError,
+};
 use crate::prelude::*;
-use crate::retry::RetryPolicy;
+use crate::retry::{run, AttemptFailure, Category, RetryPolicy};
+use crate::test_support::mock_server_with_statuses;
 
 fn error(category: FetchCategory, status: Option<u16>) -> FetchError {
     FetchError {
@@ -45,6 +48,7 @@ fn retry_matches_policy_statuses_and_the_transport_flag() {
         max_backoff_ms: 1,
         retry_statuses: vec![429, 500],
         retry_transport: true,
+        attempt_window_ms: None,
     };
     for status in [429, 500] {
         assert!(
@@ -102,57 +106,63 @@ fn retry_policy() -> RetryPolicy {
         max_backoff_ms: 1,
         retry_statuses: vec![429],
         retry_transport: false,
+        attempt_window_ms: None,
     }
 }
 
 #[tokio::test]
-async fn retry_attempts_retries_a_429_then_succeeds() {
-    let calls = std::cell::Cell::new(0u32);
-    let deadline = time::Instant::now() + Duration::from_secs(1);
-    let result: Result<u8, FetchError> =
-        crate::bounded_fetch::retry_attempts(&retry_policy(), deadline, || {
-            let call = calls.get();
-            calls.set(call + 1);
-            async move {
-                if call == 0 {
-                    Err(error(FetchCategory::Http, Some(429)))
-                } else {
-                    Ok(7)
-                }
-            }
-        })
-        .await;
-    assert_eq!(result.expect("second attempt must succeed"), 7);
-    assert_eq!(calls.get(), 2);
+async fn fetch_until_retries_a_429_then_succeeds() {
+    let server = mock_server_with_statuses(vec![(429, "{}".into()), (200, "ok".into())]).await;
+    let address = server.url.socket_addrs(|| None).unwrap()[0];
+    let client = reqwest::Client::builder()
+        .resolve("example.com", address)
+        .build()
+        .unwrap();
+    let url = Url::parse("http://example.com/").unwrap();
+    let fetched = fetch_until_with(
+        url,
+        "*/*",
+        None,
+        1024,
+        time::Instant::now() + Duration::from_secs(5),
+        ClientSource::Fixed(&client),
+    )
+    .await
+    .unwrap();
+    assert_eq!(fetched.body, b"ok");
+    assert_eq!(server.requests.lock().unwrap().len(), 2);
+    server.task.abort();
 }
 
 #[tokio::test]
-async fn retry_attempts_stops_after_the_policy_budget() {
+async fn fetch_stops_after_the_policy_budget() {
     let calls = std::cell::Cell::new(0u32);
     let deadline = time::Instant::now() + Duration::from_secs(1);
-    let result: Result<u8, FetchError> =
-        crate::bounded_fetch::retry_attempts(&retry_policy(), deadline, || {
-            calls.set(calls.get() + 1);
-            async move { Err(error(FetchCategory::Http, Some(429))) }
-        })
-        .await;
+    let policy = retry_policy();
+    let result: Result<u8, _> = run(&policy, Category::AtLeastOnce, deadline, |_ctx| {
+        calls.set(calls.get() + 1);
+        let error = error(FetchCategory::Http, Some(429));
+        async move { Err(AttemptFailure::retry(error, "fetch retry")) }
+    })
+    .await;
     assert_eq!(
-        result.expect_err("both attempts must fail").status,
+        result.expect_err("both attempts must fail").error.status,
         Some(429)
     );
     assert_eq!(calls.get(), 2);
 }
 
 #[tokio::test]
-async fn retry_attempts_does_not_retry_a_404() {
+async fn fetch_does_not_retry_a_404() {
     let calls = std::cell::Cell::new(0u32);
     let deadline = time::Instant::now() + Duration::from_secs(1);
-    let result: Result<u8, FetchError> =
-        crate::bounded_fetch::retry_attempts(&retry_policy(), deadline, || {
-            calls.set(calls.get() + 1);
-            async move { Err(error(FetchCategory::Http, Some(404))) }
-        })
-        .await;
-    assert_eq!(result.expect_err("404 must fail").status, Some(404));
+    let policy = retry_policy();
+    let result: Result<u8, _> = run(&policy, Category::AtLeastOnce, deadline, |_ctx| {
+        calls.set(calls.get() + 1);
+        let error = error(FetchCategory::Http, Some(404));
+        async move { Err(AttemptFailure::stop(error, "fetch failed")) }
+    })
+    .await;
+    assert_eq!(result.expect_err("404 must fail").error.status, Some(404));
     assert_eq!(calls.get(), 1);
 }

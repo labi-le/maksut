@@ -1,6 +1,6 @@
 # AGENTS.md
 
-This repository is **maksut** (binary crate `maksut`): a Rust Telegram bot for media downloading (`yt-dlp` + `ffmpeg`), LLM free chat with web search/research/URL reading, and a self-improvement / GitHub issue intake pipeline (`tools/self_improve_orchestrator.py`, plus the standalone sandbox helper `tools/omp_worker.py`).
+This repository is **maksut** (workspace: binary crate `maksut` + proc-macro crate `maksut-macros`): a Rust Telegram bot for media downloading (`yt-dlp` + `ffmpeg`), LLM free chat with web search/research/URL reading, and a self-improvement / GitHub issue intake pipeline (`tools/self_improve_orchestrator.py`, plus the standalone sandbox helper `tools/omp_worker.py`).
 
 ## Running commands
 
@@ -34,9 +34,10 @@ These hold everywhere. A change that needs to break one of them needs a differen
 - **Every external URL and fetched body is untrusted.** Media URLs pass `allowed_url` (`src/links.rs`), CDN image URLs pass `image_cdn_url` and `pinned_client` (`src/images.rs`, `src/image_fetch.rs`), and `read_url` (`src/read_url.rs`) requires an allowed URL match (`allowed_target`) plus public-IPv4 DNS pinning, manual redirect validation (max 5), size caps, and HTML complexity bounds. Never enable `yt-dlp`'s generic extractor (`--ies default,-generic`).
 - **No silent degradation and no secret leaks.** Never send raw `yt-dlp`/`ffmpeg` stderr, API bodies, query strings, `.env`, or `cookies.txt` to Telegram or SQLite (`download_failures` records only static categories, host, and path without query). Every video sent as a video must have an audio stream verified by `ffprobe`.
 - **No `.unwrap()` / `.expect()` on fallible runtime paths** (network, I/O, user input, external JSON/HTML, subprocesses), and **never hold a `std::sync::Mutex` guard across an `.await`**.
-- **Strict separation of production code and tests.** Never place `#[cfg(test)] mod ...`, `#[test]`, `#[tokio::test]`, or `#[cfg(test)]` helper methods/functions inside production `src/*.rs` modules (or `unittest` cases inside production `tools/*.py` scripts). All unit and integration tests live in dedicated `src/*_test.rs` files (`tools/test_*.py`), and shared test builders/fixtures live in `src/test_support.rs` and `src/feature_support.rs`.
+- **Strict separation of production code and tests.** Never place `#[cfg(test)] mod ...`, `#[test]`, `#[tokio::test]`, or `#[cfg(test)]` helper methods/functions inside production `src/*.rs` modules (or `unittest` cases inside production `tools/*.py` scripts). All unit and integration tests live in dedicated `src/*_test.rs` files (`tools/test_*.py`), and shared test builders/fixtures live in `src/test_support.rs` and `src/feature_support.rs`. The single exception is the `maksut-macros` proc-macro crate, which keeps its own `parse_test.rs` / `expand_test.rs` inside `maksut-macros/src/`.
 - **Single responsibility and bounded module size.** Each file owns one cohesive concern and stays under ~500 lines. Never turn a file into a multi-domain god-module (such as mixing HTTP clients, search providers, tool dispatch, status formatting, and HTML scraping in one file). When adding a capability that crosses responsibilities or pushes a module past ~500 lines, split along clear responsibility seams instead of appending.
 - **Never weaken a test to make it pass.** A failing test found a real behavior change. A test that pinned only an incidental detail is deleted outright, not re-pinned to new text.
+- **No hand-rolled retry loops.** Every network path goes through `retry::run` and the `#[retryable]` attribute; do not add a `for attempt in 0..2` loop or a local backoff in `src/`. The only exceptions are `main.rs` get_me, `links.rs` next_hop and `download.rs` metadata (each with a named reason), and tests.
 
 ## Workflow: mandatory, not advisory
 

@@ -1,3 +1,8 @@
+use crate::retry::{AttemptCtx, AttemptFailure};
+use crate::retryable;
+use crate::telegram_file_retry::{
+    http_status, teloxide_fault, timeout, transport, TelegramFileFault,
+};
 use crate::*;
 use teloxide::types::Audio;
 
@@ -327,82 +332,99 @@ fn truncate_chars(text: &str, max: usize) -> &str {
     }
 }
 
-enum DownloadError {
-    Transient,
-    Permanent,
+enum BodyReadError {
+    TooLarge,
+    Transport,
 }
 
 async fn download(bot: &Bot, attachment: &VoiceAttachment) -> Result<Vec<u8>, VoiceError> {
-    for attempt in 0..2u8 {
-        match download_once(bot, attachment).await {
-            Ok(bytes) => return Ok(bytes),
-            Err(DownloadError::Permanent) => break,
-            Err(DownloadError::Transient) if attempt == 0 => {
-                time::sleep(Duration::from_millis(150)).await;
-            }
-            Err(DownloadError::Transient) => break,
+    let deadline = time::Instant::now() + Duration::from_secs(60);
+    match voice_once(deadline, bot, attachment).await {
+        Ok(bytes) => Ok(bytes),
+        Err(_) => {
+            tracing::warn!("Voice download failed");
+            Err(VoiceError::Download)
         }
     }
-    tracing::warn!("Voice download failed");
-    Err(VoiceError::Download)
 }
 
-async fn download_once(bot: &Bot, attachment: &VoiceAttachment) -> Result<Vec<u8>, DownloadError> {
+#[retryable(plan = TelegramFile, at_least_once)]
+async fn voice_once(
+    ctx: AttemptCtx,
+    _deadline: time::Instant,
+    bot: &Bot,
+    attachment: &VoiceAttachment,
+) -> Result<Vec<u8>, AttemptFailure<TelegramFileFault>> {
+    let policy = &config().retry.telegram_file;
+    let remaining = ctx.deadline.saturating_duration_since(time::Instant::now());
+    if remaining.is_zero() {
+        return Err(AttemptFailure::stop(
+            TelegramFileFault::Permanent,
+            "deadline",
+        ));
+    }
+    match time::timeout(remaining, download_once(bot, attachment, policy)).await {
+        Ok(Ok(bytes)) => Ok(bytes),
+        Ok(Err(TelegramFileFault::Transient)) => Err(AttemptFailure::retry(
+            TelegramFileFault::Transient,
+            "transient",
+        )),
+        Ok(Err(TelegramFileFault::Permanent)) => Err(AttemptFailure::stop(
+            TelegramFileFault::Permanent,
+            "permanent",
+        )),
+        Err(_) => Err(timeout(policy)),
+    }
+}
+
+async fn download_once(
+    bot: &Bot,
+    attachment: &VoiceAttachment,
+    policy: &RetryPolicy,
+) -> Result<Vec<u8>, TelegramFileFault> {
     let file = bot
         .get_file(attachment.file_id.clone())
         .await
-        .map_err(|err| match &err {
-            teloxide::RequestError::Network(_) | teloxide::RequestError::RetryAfter(_) => {
-                DownloadError::Transient
-            }
-            teloxide::RequestError::Api(teloxide::ApiError::Unknown(msg))
-                if msg.contains("500") || msg.contains("502") || msg.contains("503") =>
-            {
-                DownloadError::Transient
-            }
-            teloxide::RequestError::Api(_)
-            | teloxide::RequestError::MigrateToChatId(_)
-            | teloxide::RequestError::InvalidJson { .. }
-            | teloxide::RequestError::Io(_) => DownloadError::Permanent,
-        })?;
+        .map_err(|err| teloxide_fault(policy, &err))?;
     let url = bot
         .api_url()
         .join(&format!("file/bot{}/{}", bot.token(), file.path))
-        .map_err(|_| DownloadError::Permanent)?;
+        .map_err(|_| TelegramFileFault::Permanent)?;
     let response = VOICE_CLIENT
         .get(url)
         .send()
         .await
-        .map_err(|_| DownloadError::Transient)?;
+        .map_err(|_| transport(policy))?;
     let status = response.status();
     if !status.is_success() {
-        return if status.is_server_error() || status.as_u16() == 408 || status.as_u16() == 429 {
-            Err(DownloadError::Transient)
-        } else {
-            Err(DownloadError::Permanent)
-        };
+        return Err(http_status(policy, status.as_u16()));
     }
-    let bytes = read_bounded_body(response, config().voice.max_bytes).await?;
+    let bytes = read_bounded_body(response, config().voice.max_bytes)
+        .await
+        .map_err(|error| match error {
+            BodyReadError::TooLarge => TelegramFileFault::Permanent,
+            BodyReadError::Transport => transport(policy),
+        })?;
     (!bytes.is_empty())
         .then_some(bytes)
-        .ok_or(DownloadError::Permanent)
+        .ok_or(TelegramFileFault::Permanent)
 }
 
 async fn read_bounded_body(
     mut response: reqwest::Response,
     max_bytes: u64,
-) -> Result<Vec<u8>, DownloadError> {
+) -> Result<Vec<u8>, BodyReadError> {
     if response.content_length().is_some_and(|len| len > max_bytes) {
-        return Err(DownloadError::Permanent);
+        return Err(BodyReadError::TooLarge);
     }
     let mut bytes = Vec::new();
     while let Some(chunk) = response
         .chunk()
         .await
-        .map_err(|_| DownloadError::Transient)?
+        .map_err(|_| BodyReadError::Transport)?
     {
         if bytes.len() as u64 + chunk.len() as u64 > max_bytes {
-            return Err(DownloadError::Permanent);
+            return Err(BodyReadError::TooLarge);
         }
         bytes.extend_from_slice(&chunk);
     }

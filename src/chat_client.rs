@@ -1,4 +1,6 @@
 use crate::prelude::*;
+use crate::retry::{AttemptCtx, AttemptFailure, Category};
+use crate::retryable;
 use crate::search::{SearchClient, SearchProvider};
 use crate::{llm_request_built, llm_response};
 use crate::{
@@ -307,161 +309,173 @@ impl ChatConfig {
         with_tools: bool,
         with_reasoning: bool,
     ) -> Result<Completion, CompleteError> {
-        let complete_started = time::Instant::now();
-        let mut body = serde_json::Map::new();
-        body.insert("model".to_owned(), json!(self.model));
-        body.insert("messages".to_owned(), json!(request.messages));
-        body.insert("max_tokens".to_owned(), json!(request.max_tokens));
-        body.insert("temperature".to_owned(), json!(request.temperature));
-        let effort = match (&self.judge.mode, with_reasoning) {
-            (ReasoningMode::Fixed(effort), true) => Some(effort.as_str()),
-            (ReasoningMode::Auto(policy), true) => Some(policy.resolve(request.effort).as_str()),
-            _ => None,
-        };
-        if let Some(effort) = effort {
-            body.insert("reasoning_effort".to_owned(), json!(effort));
-        } else if !with_reasoning && self.judge.mode.is_configured() {
-            body.insert("reasoning_effort".to_owned(), json!("none"));
-        }
-        if with_tools {
-            if let Some(tools) = self.tools.payload_for_mode(request.tool_mode()) {
-                body.insert("tools".to_owned(), tools);
-                body.insert("tool_choice".to_owned(), json!("auto"));
-            }
-        }
-        let body = Value::Object(body);
-        let endpoint = self.endpoint().map_err(|_| CompleteError::Failed)?;
-        let policy = &config().retry.llm;
-        let max_bytes = config().llm.max_response_bytes;
-        let policy_attempts = policy.attempts;
         let per_attempt = Duration::from_secs(config().llm.request_timeout_secs);
-        let deadline = time::Instant::now() + per_attempt.saturating_mul(policy_attempts);
-        let payload = body.to_string();
-        llm_request_built(request.messages.len(), payload.len(), request.temperature);
-        let mut attempt = 0u32;
-        loop {
-            tracing::debug!(attempt = attempt + 1, "llm attempt");
-            let remaining = deadline.saturating_duration_since(time::Instant::now());
-            if remaining.is_zero() {
-                return Err(CompleteError::Timeout);
-            }
-            let attempt_timeout = remaining.min(per_attempt);
-            let request = self
-                .http
-                .post(endpoint.clone())
-                .bearer_auth(&self.api_key)
-                .header("content-type", "application/json")
-                .body(payload.clone());
-            let response = match time::timeout(attempt_timeout, request.send()).await {
-                Ok(Ok(response)) => response,
-                Ok(Err(err)) => {
-                    tracing::warn!(attempt = attempt + 1, error = %err, "LLM transport error");
-                    if policy.retry_transport && policy.should_retry(attempt) {
-                        if !policy.backoff(attempt, deadline).await {
-                            return Err(CompleteError::Timeout);
-                        }
-                        attempt += 1;
-                        continue;
-                    }
-                    return Err(CompleteError::Failed);
-                }
-                Err(_) => {
-                    tracing::warn!(attempt = attempt + 1, "LLM request timed out");
-                    if policy.retry_transport && policy.should_retry(attempt) {
-                        if !policy.backoff(attempt, deadline).await {
-                            return Err(CompleteError::Timeout);
-                        }
-                        attempt += 1;
-                        continue;
-                    }
-                    return Err(CompleteError::Timeout);
-                }
-            };
-            let status = response.status();
-            if matches!(status.as_u16(), 400 | 404 | 422) {
-                tracing::warn!(status = status.as_u16(), "LLM rejected request");
-                return Err(CompleteError::Rejected);
-            }
-            if !status.is_success() {
-                tracing::warn!(
-                    status = status.as_u16(),
-                    attempt = attempt + 1,
-                    "LLM HTTP error"
-                );
-                if policy.retry_status(status.as_u16()) && policy.should_retry(attempt) {
-                    if !policy.backoff(attempt, deadline).await {
-                        return Err(CompleteError::Status(status.as_u16()));
-                    }
-                    attempt += 1;
-                    continue;
-                }
-                return Err(CompleteError::Status(status.as_u16()));
-            }
-            let remaining = deadline.saturating_duration_since(time::Instant::now());
-            if remaining.is_zero() {
-                return Err(CompleteError::Timeout);
-            }
-            let bytes = match time::timeout(remaining.min(per_attempt), response.bytes()).await {
-                Ok(Ok(bytes)) => bytes,
-                Ok(Err(_)) | Err(_) => {
-                    if policy.retry_transport && policy.should_retry(attempt) {
-                        if !policy.backoff(attempt, deadline).await {
-                            return Err(CompleteError::Timeout);
-                        }
-                        attempt += 1;
-                        continue;
-                    }
-                    return Err(CompleteError::Timeout);
-                }
-            };
-            if bytes.len() > max_bytes {
-                tracing::warn!(
-                    bytes = bytes.len(),
-                    max = max_bytes,
-                    "LLM response too large"
-                );
-                return Err(CompleteError::Failed);
-            }
-            let value: Value = match serde_json::from_slice(&bytes) {
-                Ok(value) => value,
-                Err(_) => {
-                    tracing::warn!(bytes = bytes.len(), "LLM response is not JSON");
-                    return Err(CompleteError::Failed);
-                }
-            };
-            let usage = Usage::from_response(&value);
-            let Some(mut msg) = value.pointer("/choices/0/message").cloned() else {
-                tracing::warn!("LLM response has no message");
-                return Err(CompleteError::Failed);
-            };
-            let finish_reason = value
-                .pointer("/choices/0/finish_reason")
-                .and_then(Value::as_str)
-                .unwrap_or("");
-            llm_response(
-                complete_started,
-                finish_reason,
-                usage.map(|u| u.input_tokens as u64),
-                usage.map(|u| u.output_tokens as u64),
-            );
-            if with_reasoning && self.judge.mode.is_configured() {
-                if let (Some(obj), Some(fr)) = (
-                    msg.as_object_mut(),
-                    value
-                        .pointer("/choices/0/finish_reason")
-                        .and_then(Value::as_str),
-                ) {
-                    obj.insert("finish_reason".to_owned(), Value::String(fr.to_owned()));
-                }
-            }
-            return Ok(Completion {
-                message: msg,
-                usage,
-            });
-        }
+        let attempts = config().retry.llm.attempts;
+        let deadline = time::Instant::now() + per_attempt.saturating_mul(attempts);
+        let body = completion_body(self, request, with_tools, with_reasoning).to_string();
+        llm_request_built(request.messages.len(), body.len(), request.temperature);
+        completion_once(deadline, self, &body, with_reasoning, per_attempt)
+            .await
+            .map_err(|failure| failure.error)
     }
 
     pub(crate) async fn web_search_with(&self, q: &str, rec: Option<&str>, lim: usize) -> String {
         self.search.web_search_with(q, rec, lim).await
     }
+}
+
+fn completion_body(
+    chat: &ChatConfig,
+    request: &CompletionRequest<'_>,
+    with_tools: bool,
+    with_reasoning: bool,
+) -> Value {
+    let mut body = serde_json::Map::new();
+    body.insert("model".to_owned(), json!(chat.model));
+    body.insert("messages".to_owned(), json!(request.messages));
+    body.insert("max_tokens".to_owned(), json!(request.max_tokens));
+    body.insert("temperature".to_owned(), json!(request.temperature));
+    let effort = match (&chat.judge.mode, with_reasoning) {
+        (ReasoningMode::Fixed(effort), true) => Some(effort.as_str()),
+        (ReasoningMode::Auto(policy), true) => Some(policy.resolve(request.effort).as_str()),
+        _ => None,
+    };
+    if let Some(effort) = effort {
+        body.insert("reasoning_effort".to_owned(), json!(effort));
+    } else if !with_reasoning && chat.judge.mode.is_configured() {
+        body.insert("reasoning_effort".to_owned(), json!("none"));
+    }
+    if with_tools {
+        if let Some(tools) = chat.tools.payload_for_mode(request.tool_mode()) {
+            body.insert("tools".to_owned(), tools);
+            body.insert("tool_choice".to_owned(), json!("auto"));
+        }
+    }
+    Value::Object(body)
+}
+
+#[retryable(plan = Llm, at_least_once)]
+async fn completion_once(
+    ctx: AttemptCtx,
+    _deadline: time::Instant,
+    chat: &ChatConfig,
+    body: &str,
+    with_reasoning: bool,
+    per_attempt: Duration,
+) -> Result<Completion, AttemptFailure<CompleteError>> {
+    let policy = &config().retry.llm;
+    let max_bytes = config().llm.max_response_bytes;
+    let started = time::Instant::now();
+    let endpoint = chat
+        .endpoint()
+        .map_err(|_| AttemptFailure::stop(CompleteError::Failed, "endpoint"))?;
+    let remaining = ctx.deadline.saturating_duration_since(time::Instant::now());
+    if remaining.is_zero() {
+        return Err(AttemptFailure::stop(CompleteError::Timeout, "deadline"));
+    }
+    let attempt_timeout = remaining.min(per_attempt);
+    let sent = chat
+        .http
+        .post(endpoint)
+        .bearer_auth(&chat.api_key)
+        .header("content-type", "application/json")
+        .body(body.to_owned());
+    let response = match time::timeout(attempt_timeout, sent.send()).await {
+        Ok(Ok(response)) => response,
+        Ok(Err(err)) => {
+            tracing::warn!(attempt = ctx.attempt + 1, error = %err, "LLM transport error");
+            let failure = CompleteError::Failed;
+            return Err(if policy.retry_transport {
+                AttemptFailure::retry(failure, "transport")
+            } else {
+                AttemptFailure::stop(failure, "transport")
+            });
+        }
+        Err(_) => {
+            tracing::warn!(attempt = ctx.attempt + 1, "LLM request timed out");
+            let failure = CompleteError::Timeout;
+            return Err(if policy.retry_transport {
+                AttemptFailure::retry(failure, "timeout")
+            } else {
+                AttemptFailure::stop(failure, "timeout")
+            });
+        }
+    };
+    let status = response.status();
+    if matches!(status.as_u16(), 400 | 404 | 422) {
+        tracing::warn!(status = status.as_u16(), "LLM rejected request");
+        return Err(AttemptFailure::stop(CompleteError::Rejected, "rejected"));
+    }
+    if !status.is_success() {
+        tracing::warn!(
+            status = status.as_u16(),
+            attempt = ctx.attempt + 1,
+            "LLM HTTP error"
+        );
+        let failure = CompleteError::Status(status.as_u16());
+        return Err(if policy.retry_statuses.contains(&status.as_u16()) {
+            AttemptFailure::retry(failure, "status")
+        } else {
+            AttemptFailure::stop(failure, "status")
+        });
+    }
+    let remaining = ctx.deadline.saturating_duration_since(time::Instant::now());
+    if remaining.is_zero() {
+        return Err(AttemptFailure::stop(CompleteError::Timeout, "deadline"));
+    }
+    let bytes = match time::timeout(remaining.min(per_attempt), response.bytes()).await {
+        Ok(Ok(bytes)) => bytes,
+        Ok(Err(_)) | Err(_) => {
+            let failure = CompleteError::Timeout;
+            return Err(if policy.retry_transport {
+                AttemptFailure::retry(failure, "body")
+            } else {
+                AttemptFailure::stop(failure, "body")
+            });
+        }
+    };
+    if bytes.len() > max_bytes {
+        tracing::warn!(
+            bytes = bytes.len(),
+            max = max_bytes,
+            "LLM response too large"
+        );
+        return Err(AttemptFailure::stop(CompleteError::Failed, "too_large"));
+    }
+    let value: Value = match serde_json::from_slice(&bytes) {
+        Ok(value) => value,
+        Err(_) => {
+            tracing::warn!(bytes = bytes.len(), "LLM response is not JSON");
+            return Err(AttemptFailure::stop(CompleteError::Failed, "json"));
+        }
+    };
+    let usage = Usage::from_response(&value);
+    let Some(mut msg) = value.pointer("/choices/0/message").cloned() else {
+        tracing::warn!("LLM response has no message");
+        return Err(AttemptFailure::stop(CompleteError::Failed, "message"));
+    };
+    let finish_reason = value
+        .pointer("/choices/0/finish_reason")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    llm_response(
+        started,
+        finish_reason,
+        usage.map(|u| u.input_tokens as u64),
+        usage.map(|u| u.output_tokens as u64),
+    );
+    if with_reasoning && chat.judge.mode.is_configured() {
+        if let (Some(obj), Some(fr)) = (
+            msg.as_object_mut(),
+            value
+                .pointer("/choices/0/finish_reason")
+                .and_then(Value::as_str),
+        ) {
+            obj.insert("finish_reason".to_owned(), Value::String(fr.to_owned()));
+        }
+    }
+    Ok(Completion {
+        message: msg,
+        usage,
+    })
 }

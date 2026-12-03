@@ -25,9 +25,11 @@ mod log_fields;
 mod log_redact;
 mod logging;
 mod retry;
+mod telegram_file_retry;
 pub(crate) use config::*;
 pub(crate) use config_sections::*;
 pub(crate) use log_fields::*;
+pub(crate) use maksut_macros::retryable;
 pub(crate) use retry::*;
 
 mod media_cache;
@@ -88,6 +90,7 @@ pub(crate) use research_registry::*;
 mod research_tools;
 mod search;
 mod search_parse;
+mod search_provider_common;
 mod search_providers;
 mod torrent;
 mod torrent_parse;
@@ -157,6 +160,8 @@ mod stickers;
 pub(crate) use stickers::*;
 mod download_videos;
 pub(crate) use download_videos::*;
+mod download_attempt;
+pub(crate) use download_attempt::*;
 mod caption;
 pub(crate) use caption::*;
 mod video_convert;
@@ -377,11 +382,21 @@ mod research_registry_test;
 #[cfg(test)]
 mod research_test;
 #[cfg(test)]
+mod retry_macro_test;
+#[cfg(test)]
+mod retry_test;
+#[cfg(test)]
+mod rich_message_test;
+#[cfg(test)]
 mod router_test;
+#[cfg(test)]
+mod search_retry_test;
 #[cfg(test)]
 mod self_improve_test;
 #[cfg(test)]
 mod stickers_test;
+#[cfg(test)]
+mod telegram_file_retry_test;
 #[cfg(test)]
 mod test_support;
 #[cfg(test)]

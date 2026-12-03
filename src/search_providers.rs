@@ -2,42 +2,34 @@ use crate::browser::{navigation_headers, referer_site, HTML_ACCEPT, USER_AGENT};
 use crate::prelude::*;
 use crate::search::{SearchClient, SearchFailure, SearchHit};
 use crate::search_parse::*;
+use crate::search_provider_common::{recency_ddg, recency_tavily, recency_tbs, search_once};
 use crate::{search_request, search_response};
 use serde_json::json;
 
 impl SearchClient {
-    /// One search request with the configured retry policy. Callers bound the
-    /// whole attempt sequence by their own deadline, so a retry cannot extend
-    /// the total budget.
-    async fn send_with_retry<F>(&self, mut build: F) -> Result<reqwest::Response, SearchFailure>
-    where
-        F: FnMut() -> reqwest::RequestBuilder,
-    {
+    fn retry_deadline(&self) -> time::Instant {
         let policy = &config().retry.search;
-        let mut attempt = 0u32;
-        loop {
-            match build().send().await {
-                Ok(response) => {
-                    if !response.status().is_success()
-                        && policy.retry_status(response.status().as_u16())
-                        && policy.should_retry(attempt)
-                    {
-                        time::sleep(policy.delay(attempt)).await;
-                        attempt += 1;
-                        continue;
-                    }
-                    return Ok(response);
-                }
-                Err(_) if policy.retry_transport && policy.should_retry(attempt) => {
-                    time::sleep(policy.delay(attempt)).await;
-                    attempt += 1;
-                }
-                Err(error) => return Err(Self::map_error(error)),
-            }
-        }
+        let budget = config()
+            .search
+            .http_timeout_secs
+            .saturating_mul(u64::from(policy.attempts));
+        time::Instant::now() + Duration::from_secs(budget)
     }
 
-    fn map_error(error: reqwest::Error) -> SearchFailure {
+    async fn send_with_retry<F>(
+        &self,
+        build: F,
+        deadline: time::Instant,
+    ) -> Result<reqwest::Response, SearchFailure>
+    where
+        F: Fn() -> reqwest::RequestBuilder + Sync,
+    {
+        search_once(deadline, &build)
+            .await
+            .map_err(|failure| failure.error)
+    }
+
+    pub(crate) fn map_error(error: reqwest::Error) -> SearchFailure {
         if error.is_timeout() {
             SearchFailure::Timeout
         } else {
@@ -71,11 +63,15 @@ impl SearchClient {
             .scheme()
             .eq("https")
             .then(|| referer_site(&url, referer));
+        let deadline = self.retry_deadline();
         let response = self
-            .send_with_retry(|| {
-                navigation_headers(self.http.get(url.clone()), HTML_ACCEPT, site.clone())
-                    .header("referer", referer)
-            })
+            .send_with_retry(
+                || {
+                    navigation_headers(self.http.get(url.clone()), HTML_ACCEPT, site.clone())
+                        .header("referer", referer)
+                },
+                deadline,
+            )
             .await?;
         let status = response.status();
         if !status.is_success() {
@@ -117,13 +113,17 @@ impl SearchClient {
         }
         let body = body.to_string();
         search_request("tavily", url, query);
+        let deadline = self.retry_deadline();
         let response = self
-            .send_with_retry(|| {
-                self.http
-                    .post(url.clone())
-                    .header("content-type", "application/json")
-                    .body(body.clone())
-            })
+            .send_with_retry(
+                || {
+                    self.http
+                        .post(url.clone())
+                        .header("content-type", "application/json")
+                        .body(body.clone())
+                },
+                deadline,
+            )
             .await?;
         let status = response.status();
         if !status.is_success() {
@@ -192,13 +192,17 @@ impl SearchClient {
         }
         let body = body.to_string();
         search_request("firecrawl", url, query);
+        let deadline = self.retry_deadline();
         let response = self
-            .send_with_retry(|| {
-                self.http
-                    .post(url.clone())
-                    .header("content-type", "application/json")
-                    .body(body.clone())
-            })
+            .send_with_retry(
+                || {
+                    self.http
+                        .post(url.clone())
+                        .header("content-type", "application/json")
+                        .body(body.clone())
+                },
+                deadline,
+            )
             .await?;
         let status = response.status();
         if !status.is_success() {
@@ -280,15 +284,19 @@ impl SearchClient {
         });
         let body = body.to_string();
         search_request("parallel", url, query);
+        let deadline = self.retry_deadline();
         let response = self
-            .send_with_retry(|| {
-                self.http
-                    .post(url.clone())
-                    .header("content-type", "application/json")
-                    .header("accept", "application/json, text/event-stream")
-                    .header("user-agent", "omp/18.13.2")
-                    .body(body.clone())
-            })
+            .send_with_retry(
+                || {
+                    self.http
+                        .post(url.clone())
+                        .header("content-type", "application/json")
+                        .header("accept", "application/json, text/event-stream")
+                        .header("user-agent", "omp/18.13.2")
+                        .body(body.clone())
+                },
+                deadline,
+            )
             .await?;
         let status = response.status();
         if !status.is_success() {
@@ -326,15 +334,19 @@ impl SearchClient {
         });
         let body = body.to_string();
         search_request("exa", url, query);
+        let deadline = self.retry_deadline();
         let response = self
-            .send_with_retry(|| {
-                self.http
-                    .post(url.clone())
-                    .header("content-type", "application/json")
-                    .header("accept", "application/json, text/event-stream")
-                    .header("user-agent", USER_AGENT)
-                    .body(body.clone())
-            })
+            .send_with_retry(
+                || {
+                    self.http
+                        .post(url.clone())
+                        .header("content-type", "application/json")
+                        .header("accept", "application/json, text/event-stream")
+                        .header("user-agent", USER_AGENT)
+                        .body(body.clone())
+                },
+                deadline,
+            )
             .await?;
         let status = response.status();
         if !status.is_success() {
@@ -460,35 +472,5 @@ impl SearchClient {
             )
             .await?;
         Ok(extract_ecosia_results(&html, limit))
-    }
-}
-
-fn recency_ddg(recency: &str) -> Option<&'static str> {
-    match recency.trim().to_ascii_lowercase().as_str() {
-        "day" | "d" => Some("d"),
-        "week" | "w" => Some("w"),
-        "month" | "m" => Some("m"),
-        "year" | "y" => Some("y"),
-        _ => None,
-    }
-}
-
-fn recency_tbs(recency: &str) -> Option<&'static str> {
-    match recency.trim().to_ascii_lowercase().as_str() {
-        "day" | "d" => Some("qdr:d"),
-        "week" | "w" => Some("qdr:w"),
-        "month" | "m" => Some("qdr:m"),
-        "year" | "y" => Some("qdr:y"),
-        _ => None,
-    }
-}
-
-fn recency_tavily(recency: &str) -> Option<&'static str> {
-    match recency.trim().to_ascii_lowercase().as_str() {
-        "day" | "d" => Some("day"),
-        "week" | "w" => Some("week"),
-        "month" | "m" => Some("month"),
-        "year" | "y" => Some("year"),
-        _ => None,
     }
 }

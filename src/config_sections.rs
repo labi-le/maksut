@@ -430,6 +430,14 @@ pub(crate) struct RetrySettings {
     pub(crate) read_url: RetryPolicy,
     #[serde(default = "RetryPolicy::search")]
     pub(crate) search: RetryPolicy,
+    #[serde(default = "RetryPolicy::download")]
+    pub(crate) download: RetryPolicy,
+    #[serde(default = "RetryPolicy::download_fallback")]
+    pub(crate) download_fallback: RetryPolicy,
+    #[serde(default = "RetryPolicy::delivery")]
+    pub(crate) delivery: RetryPolicy,
+    #[serde(default = "RetryPolicy::telegram_file")]
+    pub(crate) telegram_file: RetryPolicy,
 }
 
 macro_rules! defaults {
@@ -742,4 +750,8 @@ defaults!(RetrySettings {
     llm: RetryPolicy::llm(),
     read_url: RetryPolicy::read_url(),
     search: RetryPolicy::search(),
+    download: RetryPolicy::download(),
+    download_fallback: RetryPolicy::download_fallback(),
+    delivery: RetryPolicy::delivery(),
+    telegram_file: RetryPolicy::telegram_file(),
 });

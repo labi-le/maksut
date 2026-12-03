@@ -352,3 +352,32 @@ base_backoff_ms = 150
 max_backoff_ms = 1000
 retry_statuses = [429, 500, 502, 503, 504]
 retry_transport = true
+
+[retry.download]
+attempts = 2
+base_backoff_ms = 1
+max_backoff_ms = 1
+retry_statuses = []
+retry_transport = true
+attempt_window_ms = 45000
+
+[retry.download_fallback]
+attempts = 1
+base_backoff_ms = 1
+max_backoff_ms = 1
+retry_statuses = []
+retry_transport = false
+
+[retry.delivery]
+attempts = 2
+base_backoff_ms = 200
+max_backoff_ms = 400
+retry_statuses = [429]
+retry_transport = true
+
+[retry.telegram_file]
+attempts = 2
+base_backoff_ms = 150
+max_backoff_ms = 300
+retry_statuses = [408, 429, 500, 502, 503, 504]
+retry_transport = true
