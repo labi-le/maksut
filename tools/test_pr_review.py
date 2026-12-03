@@ -48,7 +48,7 @@ class FakeGitHub:
     def pull(self, number):
         return self.pull_value
 
-    def diff(self, number):
+    def diff(self, number, pull=None):
         return self.diff_value
 
     def reviews(self, number):
@@ -62,6 +62,20 @@ class FakeGitHub:
             raise pr_review.ReviewError("POST submit: HTTP 422")
         self.submitted.append(review)
         return {"id": 900 + len(self.submitted)}
+
+
+class RecordingGitHub(pr_review.GitHub):
+    def __init__(self, responses):
+        super().__init__("reviewer-token", "labi-le/maksut")
+        self.responses = list(responses)
+        self.calls = []
+
+    def _call(self, path, *, method="GET", payload=None, accept=pr_review.GITHUB_ACCEPT):
+        self.calls.append((path, accept))
+        value = self.responses.pop(0)
+        if isinstance(value, Exception):
+            raise value
+        return value
 
 
 def reviewer(github, answer=CLEAN, **kwargs):
@@ -122,6 +136,31 @@ class ParseTests(unittest.TestCase):
         self.assertIsNone(pr_review.parse_review(answer)["findings"][0]["line"])
 
 
+class DiffSplitTests(unittest.TestCase):
+    def section(self, name, hunks):
+        head = f"diff --git a/{name} b/{name}\n--- a/{name}\n+++ b/{name}\n"
+        return head + "".join(f"@@ -{i},1 +{i},1 @@\n" + ("+line\n" * 40) for i in range(1, hunks + 1))
+
+    def test_small_diff_stays_one_chunk(self):
+        diff = self.section("a.rs", 1)
+        self.assertEqual(pr_review.split_diff(diff), [diff])
+
+    def test_split_preserves_every_byte_and_respects_the_limit(self):
+        diff = self.section("a.rs", 3) + self.section("b.rs", 3)
+        chunks = pr_review.split_diff(diff, limit=700)
+        self.assertGreater(len(chunks), 1)
+        self.assertEqual("".join(chunks), diff)
+        for chunk in chunks:
+            self.assertLessEqual(len(chunk), 700)
+
+    def test_single_oversized_file_is_split_at_hunks(self):
+        diff = self.section("big.rs", 4)
+        chunks = pr_review.split_diff(diff, limit=700)
+        self.assertGreater(len(chunks), 1)
+        self.assertEqual("".join(chunks), diff)
+        self.assertTrue(all(chunk.startswith(("diff --git ", "@@ ")) for chunk in chunks))
+
+
 class GitHubErrorTests(unittest.TestCase):
     def test_403_reports_the_permission_github_expects(self):
         headers = Message()
@@ -138,6 +177,22 @@ class GitHubErrorTests(unittest.TestCase):
         finally:
             pr_review._request = original
         self.assertIn("accepted: pull_requests=write", str(caught.exception))
+
+    def test_too_large_pull_diff_falls_back_to_the_compare_endpoint(self):
+        github = RecordingGitHub([
+            pr_review.ReviewError("GET /pulls/31: HTTP 406: too_large"),
+            "diff --git a/a.rs b/a.rs\n",
+        ])
+        value = {"base": {"sha": "b" * 40}, "head": {"sha": "a" * 40}}
+        self.assertEqual(github.diff(31, value), "diff --git a/a.rs b/a.rs\n")
+        self.assertEqual(github.calls[1][0], f"/compare/{'b' * 40}...{'a' * 40}")
+        self.assertEqual(github.calls[1][1], "application/vnd.github.v3.diff")
+
+    def test_diff_errors_other_than_too_large_propagate(self):
+        github = RecordingGitHub([pr_review.ReviewError("GET /pulls/31: HTTP 404: not found")])
+        with self.assertRaises(pr_review.ReviewError):
+            github.diff(31)
+        self.assertEqual(len(github.calls), 1)
 
 
 class EventTests(unittest.TestCase):
@@ -331,6 +386,40 @@ class RunTests(unittest.TestCase):
         answer = json.dumps({"summary": "s", "verdict": "approve", "findings": []})
         instance = reviewer(github, answer=["nope", answer])
         self.assertTrue(instance.run()["submitted"])
+
+    def test_large_diff_is_reviewed_in_chunks_and_findings_are_merged(self):
+        line = "+x" + ("y" * 98) + "\n"
+        per_file = pr_review.MAX_DIFF_CHUNK_CHARS // 2
+        body = line * (per_file // len(line))
+        diff = (
+            f"diff --git a/a.rs b/a.rs\n--- a/a.rs\n+++ b/a.rs\n{body}"
+            f"diff --git a/b.rs b/b.rs\n--- a/b.rs\n+++ b/b.rs\n{body}"
+        )
+        answers = [
+            json.dumps({"summary": "часть 1", "verdict": "approve",
+                        "findings": [{"severity": "P2", "file": "a.rs", "claim": "c1"}]}),
+            json.dumps({"summary": "часть 2", "verdict": "request_changes",
+                        "findings": [{"severity": "P1", "file": "b.rs", "claim": "c2"}]}),
+        ]
+        prompts = []
+
+        def complete(prompt):
+            prompts.append(prompt)
+            return answers.pop(0)
+
+        github = FakeGitHub(diff=diff)
+        instance = pr_review.Reviewer(
+            github=github, complete=complete, repo="labi-le/maksut", number=31,
+            model="gemini-4-argon", log=lambda message: None,
+        )
+        result = instance.run()
+        self.assertEqual(len(prompts), 2)
+        self.assertIn("часть 1 из 2", prompts[0])
+        self.assertIn("часть 2 из 2", prompts[1])
+        self.assertEqual(result["event"], "REQUEST_CHANGES")
+        body = github.submitted[0]["body"]
+        self.assertIn("a.rs", body)
+        self.assertIn("b.rs", body)
 
     def test_dry_run_does_not_submit(self):
         github = FakeGitHub()

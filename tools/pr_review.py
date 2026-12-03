@@ -39,6 +39,10 @@ GITHUB_ACCEPT = "application/vnd.github+json"
 REVIEW_TIMEOUT_SECS = 3600
 MAX_REVIEW_BODY_CHARS = 60_000
 MAX_LLM_ATTEMPTS = 2
+# GitHub refuses the PR diff media type above 20 000 lines; the compare media
+# type has no such cap, so the diff is fetched from there as a fallback.
+MAX_DIFF_CHUNK_CHARS = 600_000
+MAX_REVIEW_CHUNKS = 12
 
 DIFF_FILE_RE = re.compile(r"^diff --git a/(.+?) b/(.+)$", re.MULTILINE)
 RULE_DIRECTORIES = ("docs/guides", "docs/adr")
@@ -139,8 +143,18 @@ class GitHub:
     def pull(self, number):
         return json.loads(self._call(f"/pulls/{number}"))
 
-    def diff(self, number):
-        return self._call(f"/pulls/{number}", accept="application/vnd.github.v3.diff")
+    def diff(self, number, pull=None):
+        try:
+            return self._call(f"/pulls/{number}", accept="application/vnd.github.v3.diff")
+        except ReviewError as error:
+            if "HTTP 406" not in str(error):
+                raise
+        pull = pull or json.loads(self._call(f"/pulls/{number}"))
+        base = str((pull.get("base") or {}).get("sha") or "")
+        head = str((pull.get("head") or {}).get("sha") or "")
+        if not base or not head:
+            raise ReviewError("pull request has no base or head sha")
+        return self._call(f"/compare/{base}...{head}", accept="application/vnd.github.v3.diff")
 
     def reviews(self, number):
         return json.loads(self._call(f"/pulls/{number}/reviews?per_page=100"))
@@ -224,6 +238,55 @@ def diff_paths(diff):
     return seen
 
 
+def _diff_sections(diff):
+    return [part for part in re.split(r"(?m)^(?=diff --git )", diff) if part]
+
+
+def _split_section(section, limit):
+    pieces = []
+    for hunk in re.split(r"(?m)^(?=@@ )", section):
+        if not hunk:
+            continue
+        if len(hunk) <= limit:
+            pieces.append(hunk)
+            continue
+        current = ""
+        for line in hunk.splitlines(keepends=True):
+            if current and len(current) + len(line) > limit:
+                pieces.append(current)
+                current = ""
+            current += line
+        if current:
+            pieces.append(current)
+    return pieces
+
+
+def split_diff(diff, limit=MAX_DIFF_CHUNK_CHARS):
+    """Split a diff on file and hunk boundaries so every piece fits the model budget."""
+    if len(diff) <= limit:
+        return [diff]
+    chunks = []
+    current = []
+    size = 0
+    for section in _diff_sections(diff):
+        if len(section) > limit:
+            if current:
+                chunks.append("".join(current))
+                current = []
+                size = 0
+            chunks.extend(_split_section(section, limit))
+            continue
+        if current and size + len(section) > limit:
+            chunks.append("".join(current))
+            current = []
+            size = 0
+        current.append(section)
+        size += len(section)
+    if current:
+        chunks.append("".join(current))
+    return chunks
+
+
 def select_guides(paths=None, root="."):
     root_path = pathlib.Path(root)
     guides = []
@@ -255,11 +318,12 @@ def load_guides(diff="", root="."):
     return loaded
 
 
-def build_prompt(pull, diff, agents, model, guides=()):
+def build_prompt(pull, diff, agents, model, guides=(), chunk=None):
     body = str(pull.get("body") or "").strip()
     files = pull.get("changed_files")
     additions = pull.get("additions")
     deletions = pull.get("deletions")
+    heading = "# Diff" if chunk is None else f"# Diff (часть {chunk[0]} из {chunk[1]})"
     sections = [
         f"# Pull request #{pull.get('number')}: {pull.get('title') or ''}\n"
         f"files changed: {files}, +{additions}/-{deletions}\n"
@@ -272,7 +336,7 @@ def build_prompt(pull, diff, agents, model, guides=()):
         sections.append(f"# {guide_path} (доверенный контекст из базовой ревизии)\n{guide_text}")
     sections.extend(
         [
-            f"# Diff\n```diff\n{diff}```",
+            f"{heading}\n```diff\n{diff}```",
             f"Ответь одним JSON-объектом без пояснений. Модель: {model}.",
         ]
     )
@@ -336,6 +400,22 @@ def parse_review(text):
     return {"summary": summary, "verdict": verdict, "findings": findings}
 
 
+def merge_reviews(reviews):
+    """Combine per-chunk reviews into one, dropping duplicates and keeping the strictest verdict."""
+    findings = []
+    seen = set()
+    for review in reviews:
+        for item in review["findings"]:
+            key = (item["severity"], item["file"], item["line"], item["claim"])
+            if key in seen:
+                continue
+            seen.add(key)
+            findings.append(item)
+    verdict = "request_changes" if any(item["verdict"] == "request_changes" for item in reviews) else "approve"
+    summary = "\n\n".join(dict.fromkeys(item["summary"] for item in reviews if item["summary"]))
+    return {"summary": summary, "verdict": verdict, "findings": findings}
+
+
 def decide_event(review):
     """REQUEST_CHANGES on any blocking finding or an explicit model verdict."""
     blocking = [item for item in review["findings"] if item["severity"] in BLOCKING]
@@ -390,6 +470,19 @@ class Reviewer:
         self.log(f"pr-review: skip #{self.number}: {reason}")
         return {"submitted": False, "skipped": reason}
 
+    def _prompt_review(self, prompt):
+        for attempt in range(1, MAX_LLM_ATTEMPTS + 1):
+            try:
+                return parse_review(self.complete(prompt))
+            except ReviewError as error:
+                if attempt == MAX_LLM_ATTEMPTS:
+                    raise
+                self.log(f"pr-review: model answer rejected ({error}); retrying")
+                prompt += (
+                    "\n\nПредыдущий ответ не прошёл проверку: " + str(error) +
+                    ". Ответь заново одним JSON-объектом по заданной схеме."
+                )
+
     def run(self):
         if not self.github.token:
             return self._skip("GH_TOKEN is empty (fork PR or missing secret)")
@@ -408,7 +501,7 @@ class Reviewer:
         reviews = self.github.reviews(self.number)
         if not self.force and already_reviewed(reviews, login, head_sha):
             return self._skip(f"head {head_sha[:12]} already reviewed by {login}")
-        diff = self.github.diff(self.number)
+        diff = self.github.diff(self.number, pull)
         if not diff.strip():
             return self._skip("empty diff")
         agents = read_text("AGENTS.md")
@@ -418,20 +511,19 @@ class Reviewer:
             f"pr-review: loaded AGENTS.md ({len(agents)} chars) and "
             f"{len(guides)} rule doc(s) ({total_rule_chars} chars total)"
         )
-        prompt = build_prompt(pull, diff, agents, self.model, guides=guides)
-        for attempt in range(1, MAX_LLM_ATTEMPTS + 1):
-            try:
-                answer = self.complete(prompt)
-                review = parse_review(answer)
-                break
-            except ReviewError as error:
-                if attempt == MAX_LLM_ATTEMPTS:
-                    raise
-                self.log(f"pr-review: model answer rejected ({error}); retrying")
-                prompt += (
-                    "\n\nПредыдущий ответ не прошёл проверку: " + str(error) +
-                    ". Ответь заново одним JSON-объектом по заданной схеме."
-                )
+        chunks = split_diff(diff)
+        if len(chunks) > MAX_REVIEW_CHUNKS:
+            raise ReviewError(
+                f"diff needs {len(chunks)} chunks, above MAX_REVIEW_CHUNKS={MAX_REVIEW_CHUNKS}"
+            )
+        if len(chunks) > 1:
+            self.log(f"pr-review: diff is {len(diff)} chars; reviewing in {len(chunks)} chunks")
+        reviews = []
+        for index, chunk in enumerate(chunks, 1):
+            label = None if len(chunks) == 1 else (index, len(chunks))
+            prompt = build_prompt(pull, chunk, agents, self.model, guides=guides, chunk=label)
+            reviews.append(self._prompt_review(prompt))
+        review = reviews[0] if len(reviews) == 1 else merge_reviews(reviews)
         event = decide_event(review)
         body = review_body(review, event)
         payload = {"commit_id": head_sha, "event": event, "body": body}

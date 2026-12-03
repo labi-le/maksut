@@ -90,10 +90,13 @@ With `enforce_admins: false` an administrator can still merge without the approv
 | `HTTP 403` on the gateway | the key may not use `gemini-4-argon` |
 | `HTTP 403`/`422` on `POST .../reviews` | reviewer is not a collaborator, the PAT lost `repo`, or a fine-grained PAT is read-only; the error prints `(accepted: pull_requests=write)` in that case |
 | `model answer contains no JSON object` | the model ignored the schema twice; the job fails and the PR stays unreviewed |
+| `diff needs N chunks, above MAX_REVIEW_CHUNKS` | the diff is too large for the per-chunk budget; raise `MAX_DIFF_CHUNK_CHARS`/`MAX_REVIEW_CHUNKS` in `tools/pr_review.py` |
 | no review on a push | the workflow only runs for the four event types above and once per head SHA |
 
 ## Limits and costs
 
 - Rule documents (`AGENTS.md`, `docs/communication-guide.md`, `docs/guides/*.md`, `docs/adr/*.md`), the PR body, and the diff are loaded in full without character caps; the job is bounded by the 1-hour execution timeout (`timeout-minutes: 60` in `.github/workflows/pr-review.yml`, `REVIEW_TIMEOUT_SECS = 3600` in `tools/pr_review.py`), and the published review body is capped only at GitHub's 60 000-character REST limit.
-- One review per head SHA per repository: one gateway call per push, plus one retry when the final answer is malformed.
+- GitHub refuses the pull-request diff media type above 20 000 lines (`HTTP 406`); the reviewer then fetches the same diff from `GET /repos/{repo}/compare/{base}...{head}`, which has no such cap.
+- A diff longer than `MAX_DIFF_CHUNK_CHARS` (600 000 characters) is split on file and hunk boundaries; each chunk is one gateway call with the full rule documents, and the findings are merged into a single review. `MAX_REVIEW_CHUNKS` (12) bounds the run.
+- One review per head SHA per repository: one gateway call per chunk per push, plus one retry per chunk when its answer is malformed.
 - The workflow inherits the repository's Actions minutes; `labi-le/maksut` is public, so they are free.
