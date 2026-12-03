@@ -25,6 +25,7 @@ mod log_fields;
 mod log_redact;
 mod logging;
 mod retry;
+mod telegram_file_retry;
 pub(crate) use config::*;
 pub(crate) use config_sections::*;
 pub(crate) use log_fields::*;
@@ -385,6 +386,8 @@ mod retry_macro_test;
 #[cfg(test)]
 mod retry_test;
 #[cfg(test)]
+mod rich_message_test;
+#[cfg(test)]
 mod router_test;
 #[cfg(test)]
 mod search_retry_test;
@@ -392,6 +395,8 @@ mod search_retry_test;
 mod self_improve_test;
 #[cfg(test)]
 mod stickers_test;
+#[cfg(test)]
+mod telegram_file_retry_test;
 #[cfg(test)]
 mod test_support;
 #[cfg(test)]

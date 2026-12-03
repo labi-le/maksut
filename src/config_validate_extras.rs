@@ -232,6 +232,18 @@ impl RetryPolicy {
                 599,
             )?;
         }
+        if matches!(prefix, "retry.download" | "retry.download_fallback")
+            && !self.retry_statuses.is_empty()
+        {
+            return Err(format!(
+                "{prefix}.retry_statuses is not used: yt-dlp does not expose HTTP statuses"
+            ));
+        }
+        if prefix == "retry.delivery" && self.retry_statuses.iter().any(|status| *status != 429) {
+            return Err(format!(
+                "{prefix}.retry_statuses only accepts 429: a 5xx reply may already have been delivered"
+            ));
+        }
         if let Some(window) = self.attempt_window_ms {
             count(&format!("{prefix}.attempt_window_ms"), window, 1, 120_000)?;
         }

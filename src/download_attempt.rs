@@ -52,8 +52,9 @@ fn failed_result(failure: DownloadFailure) -> DownloadResult {
     }
 }
 
-fn attempt_outcome(
+pub(crate) fn attempt_outcome(
     attempt: Result<(DownloadResult, bool), String>,
+    retry_interrupted: bool,
 ) -> Result<DownloadResult, AttemptFailure<Box<DownloadFailure>>> {
     let (result, interrupted) = match attempt {
         Ok(value) => value,
@@ -85,7 +86,7 @@ fn attempt_outcome(
     if interrupted {
         // Resuming only helps the partial file; a recorded skip is evidence the
         // ladder must see, and another attempt cannot unskip it.
-        return if result.selection.skipped == 0 {
+        return if result.selection.skipped == 0 && retry_interrupted {
             Err(AttemptFailure::keep_state(failure, "Timeout"))
         } else {
             Ok(result)
@@ -109,8 +110,12 @@ pub(crate) async fn download_selected_attempt(
     cfg: &Settings,
     dir: &Path,
     format: Option<&str>,
+    retry_interrupted: bool,
 ) -> Result<DownloadResult, AttemptFailure<Box<DownloadFailure>>> {
-    attempt_outcome(download_videos_attempt(url, cfg, dir, deadline, format).await)
+    attempt_outcome(
+        download_videos_attempt(url, cfg, dir, deadline, format).await,
+        retry_interrupted,
+    )
 }
 
 #[retryable(plan = Download, at_least_once)]
@@ -130,6 +135,7 @@ pub(crate) async fn download_selected(
         cfg,
         dir,
         format,
+        config().retry.download.retry_transport,
     )
     .await
 }
@@ -161,7 +167,15 @@ pub(crate) async fn download_bounded(
         ));
     }
     let bounded = size_bounded_formats(cfg.max_media_bytes);
-    download_selected_attempt(ctx.deadline, url, cfg, dir, Some(&bounded)).await
+    download_selected_attempt(
+        ctx.deadline,
+        url,
+        cfg,
+        dir,
+        Some(&bounded),
+        config().retry.download_fallback.retry_transport,
+    )
+    .await
 }
 
 #[retryable(plan = DownloadFallback, at_least_once)]
@@ -178,7 +192,15 @@ pub(crate) async fn download_default(
             "Preparation failed",
         ));
     }
-    download_selected_attempt(deadline, url, cfg, dir, None).await
+    download_selected_attempt(
+        deadline,
+        url,
+        cfg,
+        dir,
+        None,
+        config().retry.download_fallback.retry_transport,
+    )
+    .await
 }
 
 async fn download_videos_attempt(

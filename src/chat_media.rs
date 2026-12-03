@@ -1,6 +1,9 @@
 use crate::prelude::*;
-use crate::retry::{AttemptCtx, AttemptFailure, Category};
+use crate::retry::{AttemptCtx, AttemptFailure, Category, RetryPolicy};
 use crate::retryable;
+use crate::telegram_file_retry::{
+    http_status, teloxide_fault, timeout, transport, TelegramFileFault,
+};
 use crate::RouterMode;
 
 #[derive(Clone)]
@@ -206,11 +209,6 @@ pub(crate) async fn download_pending_image(
     (img, held)
 }
 
-enum DownloadImageError {
-    Transient,
-    Permanent,
-}
-
 pub(crate) async fn download_image(bot: &Bot, file_id: &FileId, mime: &str) -> Option<ChatImage> {
     let bytes = download_file_bytes(bot, file_id, config().chat.image_max_bytes).await?;
     Some(ChatImage {
@@ -248,28 +246,31 @@ async fn file_once(
     bot: &Bot,
     file_id: &FileId,
     max_bytes: u64,
-) -> Result<Vec<u8>, AttemptFailure<DownloadImageError>> {
+) -> Result<Vec<u8>, AttemptFailure<TelegramFileFault>> {
+    let policy = &config().retry.telegram_file;
     let remaining = ctx.deadline.saturating_duration_since(time::Instant::now());
     if remaining.is_zero() {
         return Err(AttemptFailure::stop(
-            DownloadImageError::Transient,
+            TelegramFileFault::Permanent,
             "deadline",
         ));
     }
-    match time::timeout(remaining, download_bytes_once(bot, file_id, max_bytes)).await {
+    match time::timeout(
+        remaining,
+        download_bytes_once(bot, file_id, max_bytes, policy),
+    )
+    .await
+    {
         Ok(Ok(bytes)) => Ok(bytes),
-        Ok(Err(DownloadImageError::Transient)) => Err(AttemptFailure::retry(
-            DownloadImageError::Transient,
+        Ok(Err(TelegramFileFault::Transient)) => Err(AttemptFailure::retry(
+            TelegramFileFault::Transient,
             "transient",
         )),
-        Ok(Err(DownloadImageError::Permanent)) => Err(AttemptFailure::stop(
-            DownloadImageError::Permanent,
+        Ok(Err(TelegramFileFault::Permanent)) => Err(AttemptFailure::stop(
+            TelegramFileFault::Permanent,
             "permanent",
         )),
-        Err(_) => Err(AttemptFailure::retry(
-            DownloadImageError::Transient,
-            "timeout",
-        )),
+        Err(_) => Err(timeout(policy)),
     }
 }
 
@@ -277,58 +278,38 @@ async fn download_bytes_once(
     bot: &Bot,
     file_id: &FileId,
     max_bytes: u64,
-) -> Result<Vec<u8>, DownloadImageError> {
+    policy: &RetryPolicy,
+) -> Result<Vec<u8>, TelegramFileFault> {
     let file = bot
         .get_file(file_id.clone())
         .await
-        .map_err(|err| match err {
-            teloxide::RequestError::Network(_) | teloxide::RequestError::RetryAfter(_) => {
-                DownloadImageError::Transient
-            }
-            teloxide::RequestError::Api(teloxide::ApiError::Unknown(ref msg))
-                if msg.contains("500") || msg.contains("502") || msg.contains("503") =>
-            {
-                DownloadImageError::Transient
-            }
-            teloxide::RequestError::Api(_)
-            | teloxide::RequestError::MigrateToChatId(_)
-            | teloxide::RequestError::InvalidJson { .. }
-            | teloxide::RequestError::Io(_) => DownloadImageError::Permanent,
-        })?;
+        .map_err(|err| teloxide_fault(policy, &err))?;
     let url = bot
         .api_url()
         .join(&format!("file/bot{}/{}", bot.token(), file.path))
-        .map_err(|_| DownloadImageError::Permanent)?;
+        .map_err(|_| TelegramFileFault::Permanent)?;
     let mut response = IMAGE_CLIENT
         .get(url)
         .send()
         .await
-        .map_err(|_| DownloadImageError::Transient)?;
+        .map_err(|_| transport(policy))?;
     let status = response.status();
     if !status.is_success() {
-        return if status.is_server_error() || status.as_u16() == 408 || status.as_u16() == 429 {
-            Err(DownloadImageError::Transient)
-        } else {
-            Err(DownloadImageError::Permanent)
-        };
+        return Err(http_status(policy, status.as_u16()));
     }
     if response.content_length().is_some_and(|len| len > max_bytes) {
-        return Err(DownloadImageError::Permanent);
+        return Err(TelegramFileFault::Permanent);
     }
     let mut bytes = Vec::new();
-    while let Some(chunk) = response
-        .chunk()
-        .await
-        .map_err(|_| DownloadImageError::Transient)?
-    {
+    while let Some(chunk) = response.chunk().await.map_err(|_| transport(policy))? {
         if bytes.len() as u64 + chunk.len() as u64 > max_bytes {
-            return Err(DownloadImageError::Permanent);
+            return Err(TelegramFileFault::Permanent);
         }
         bytes.extend_from_slice(&chunk);
     }
     (!bytes.is_empty())
         .then_some(bytes)
-        .ok_or(DownloadImageError::Permanent)
+        .ok_or(TelegramFileFault::Permanent)
 }
 
 pub(crate) struct ResolvedChatInput {

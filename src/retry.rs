@@ -66,7 +66,7 @@ impl RetryPolicy {
             base_backoff_ms: 1,
             max_backoff_ms: 1,
             retry_statuses: vec![],
-            retry_transport: false,
+            retry_transport: true,
             attempt_window_ms: Some(45_000),
         }
     }
@@ -87,8 +87,8 @@ impl RetryPolicy {
             attempts: 2,
             base_backoff_ms: 200,
             max_backoff_ms: 400,
-            retry_statuses: vec![],
-            retry_transport: false,
+            retry_statuses: vec![429],
+            retry_transport: true,
             attempt_window_ms: None,
         }
     }
@@ -98,8 +98,8 @@ impl RetryPolicy {
             attempts: 2,
             base_backoff_ms: 150,
             max_backoff_ms: 300,
-            retry_statuses: vec![],
-            retry_transport: false,
+            retry_statuses: vec![408, 429, 500, 502, 503, 504],
+            retry_transport: true,
             attempt_window_ms: None,
         }
     }

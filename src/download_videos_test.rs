@@ -238,17 +238,16 @@ printf '%s\n' "$dir/link.mp4" > "$manifest"
     let cfg = &cfg;
     let url = &url;
     let dir = work.path();
-    let result =
-        crate::retry::run(
-            &policy,
-            Category::AtLeastOnce,
-            time::Instant::now() + Duration::from_secs(5),
-            |ctx| async move {
-                download_selected_attempt(ctx.deadline, url, cfg, dir, Some("18")).await
-            },
-        )
-        .await
-        .unwrap();
+    let result = crate::retry::run(
+        &policy,
+        Category::AtLeastOnce,
+        time::Instant::now() + Duration::from_secs(5),
+        |ctx| async move {
+            download_selected_attempt(ctx.deadline, url, cfg, dir, Some("18"), true).await
+        },
+    )
+    .await
+    .unwrap();
     assert!(result.process_ok);
     assert_eq!(result.selection.files.len(), 1);
     assert_eq!(result.selection.files[0].kind, MediaKind::Video);
@@ -276,6 +275,33 @@ fn the_plan_window_only_caps_the_selected_format() {
     let overall = time::Instant::now() + Duration::from_secs(300);
     assert_eq!(attempt_deadline(true, plan, overall), plan);
     assert_eq!(attempt_deadline(false, plan, overall), overall);
+}
+
+#[test]
+fn an_interrupted_attempt_resumes_only_when_the_plan_allows_transport_retry() {
+    let interrupted = || DownloadResult {
+        selection: Selection {
+            files: Vec::new(),
+            skipped: 0,
+            size_skipped: 0,
+            limit_skipped: 0,
+        },
+        description: None,
+        file_descriptions: Vec::new(),
+        process_ok: false,
+        limited: false,
+        twitter_photos_failed: false,
+        diagnostic: Some(FailureDiagnostic::new("yt-dlp", "Timeout")),
+        events: Vec::new(),
+    };
+    let failure = attempt_outcome(Ok((interrupted(), true)), true)
+        .err()
+        .expect("an interrupted attempt must request the resume");
+    assert_eq!(failure.decision, RetryDecision::KeepState);
+    let result = attempt_outcome(Ok((interrupted(), true)), false)
+        .expect("a disabled resume must surface the failed result");
+    assert!(!result.process_ok);
+    assert!(result.selection.files.is_empty());
 }
 
 #[cfg(unix)]

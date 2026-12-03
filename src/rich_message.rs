@@ -51,7 +51,7 @@ pub(crate) fn prefer_rich(prompt: &str, text: &str) -> bool {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum DeliveryFault {
+pub(crate) enum DeliveryFault {
     Timeout,
     ServerError,
     Network,
@@ -59,12 +59,64 @@ enum DeliveryFault {
     Rejected,
 }
 
-/// A timeout or a 5xx may already have delivered the message, so the driver
-/// must not replay it.
+/// Classifies one delivery failure under `retry.delivery`. A timeout or a 5xx
+/// may already have delivered the message, so both stay ambiguous stops and
+/// `retry_statuses` cannot enable their replay; only the definitive 429 is
+/// gated by the plan.
 pub(crate) fn delivery_failure(
     error: teloxide::RequestError,
 ) -> AttemptFailure<teloxide::RequestError> {
-    let fault = match &error {
+    delivery_failure_with(&config().retry.delivery, error)
+}
+
+pub(crate) fn delivery_failure_with(
+    policy: &RetryPolicy,
+    error: teloxide::RequestError,
+) -> AttemptFailure<teloxide::RequestError> {
+    let fault = fault_of(&error);
+    let (decision, ambiguous, retry_after) = delivery_action(fault, policy);
+    let detail = match fault {
+        DeliveryFault::Timeout => "timeout",
+        DeliveryFault::ServerError => "server error",
+        DeliveryFault::Network => "network",
+        DeliveryFault::RateLimited(_) => "rate limited",
+        DeliveryFault::Rejected => "rejected",
+    };
+    let failure = match decision {
+        RetryDecision::Retry => AttemptFailure::retry(error, detail),
+        RetryDecision::Stop => AttemptFailure::stop(error, detail),
+        RetryDecision::KeepState => AttemptFailure::keep_state(error, detail),
+    };
+    let failure = if ambiguous {
+        failure.ambiguous()
+    } else {
+        failure
+    };
+    match retry_after {
+        Some(wait) => failure.after(wait),
+        None => failure,
+    }
+}
+
+pub(crate) fn delivery_action(
+    fault: DeliveryFault,
+    policy: &RetryPolicy,
+) -> (RetryDecision, bool, Option<Duration>) {
+    match fault {
+        DeliveryFault::Timeout => (RetryDecision::Stop, true, None),
+        DeliveryFault::ServerError => (RetryDecision::Stop, true, None),
+        DeliveryFault::Network if policy.retry_transport => (RetryDecision::Retry, false, None),
+        DeliveryFault::Network => (RetryDecision::Stop, false, None),
+        DeliveryFault::RateLimited(wait) if policy.retry_statuses.contains(&429) => {
+            (RetryDecision::Retry, false, Some(wait))
+        }
+        DeliveryFault::RateLimited(_) => (RetryDecision::Stop, false, None),
+        DeliveryFault::Rejected => (RetryDecision::Stop, false, None),
+    }
+}
+
+fn fault_of(error: &teloxide::RequestError) -> DeliveryFault {
+    match error {
         teloxide::RequestError::Network(err) if err.is_timeout() => DeliveryFault::Timeout,
         teloxide::RequestError::Network(_) => DeliveryFault::Network,
         teloxide::RequestError::RetryAfter(wait) => {
@@ -79,15 +131,6 @@ pub(crate) fn delivery_failure(
         | teloxide::RequestError::MigrateToChatId(_)
         | teloxide::RequestError::InvalidJson { .. }
         | teloxide::RequestError::Io(_) => DeliveryFault::Rejected,
-    };
-    match fault {
-        DeliveryFault::Timeout => AttemptFailure::stop(error, "timeout").ambiguous(),
-        DeliveryFault::ServerError => AttemptFailure::stop(error, "server error").ambiguous(),
-        DeliveryFault::Network => AttemptFailure::retry(error, "network"),
-        DeliveryFault::RateLimited(wait) => {
-            AttemptFailure::retry(error, "rate limited").after(wait)
-        }
-        DeliveryFault::Rejected => AttemptFailure::stop(error, "rejected"),
     }
 }
 

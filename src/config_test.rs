@@ -24,10 +24,26 @@ fn example_config_matches_defaults_and_validates() {
         parsed.read_url.max_bytes,
         Config::default().read_url.max_bytes
     );
-    assert_eq!(
-        parsed.retry.search.attempts,
-        Config::default().retry.search.attempts
-    );
+    let defaults = Config::default().retry;
+    for (parsed_plan, default_plan) in [
+        (&parsed.retry.llm, &defaults.llm),
+        (&parsed.retry.read_url, &defaults.read_url),
+        (&parsed.retry.search, &defaults.search),
+        (&parsed.retry.download, &defaults.download),
+        (&parsed.retry.download_fallback, &defaults.download_fallback),
+        (&parsed.retry.delivery, &defaults.delivery),
+        (&parsed.retry.telegram_file, &defaults.telegram_file),
+    ] {
+        assert_eq!(parsed_plan.attempts, default_plan.attempts);
+        assert_eq!(parsed_plan.base_backoff_ms, default_plan.base_backoff_ms);
+        assert_eq!(parsed_plan.max_backoff_ms, default_plan.max_backoff_ms);
+        assert_eq!(parsed_plan.retry_statuses, default_plan.retry_statuses);
+        assert_eq!(parsed_plan.retry_transport, default_plan.retry_transport);
+        assert_eq!(
+            parsed_plan.attempt_window_ms,
+            default_plan.attempt_window_ms
+        );
+    }
 }
 
 #[test]
@@ -215,9 +231,42 @@ fn new_retry_plans_have_bounded_defaults() {
     let retry = Config::default().retry;
     assert_eq!(retry.download.attempts, 2);
     assert_eq!(retry.download.attempt_window_ms, Some(45_000));
+    assert!(retry.download.retry_transport);
     assert_eq!(retry.download_fallback.attempts, 1);
     assert_eq!(retry.delivery.attempts, 2);
+    assert!(retry.delivery.retry_transport);
+    assert_eq!(retry.delivery.retry_statuses, vec![429]);
     assert_eq!(retry.telegram_file.attempts, 2);
+    assert!(retry.telegram_file.retry_transport);
+    assert_eq!(
+        retry.telegram_file.retry_statuses,
+        vec![408, 429, 500, 502, 503, 504]
+    );
+}
+
+#[test]
+fn subprocess_retry_plans_reject_http_statuses() {
+    let mut cfg = Config::default();
+    cfg.retry.download.retry_statuses = vec![503];
+    let error = cfg.validate().unwrap_err();
+    assert!(error.contains("retry.download.retry_statuses"), "{error}");
+    cfg.retry.download.retry_statuses.clear();
+    cfg.retry.download_fallback.retry_statuses = vec![429];
+    let error = cfg.validate().unwrap_err();
+    assert!(
+        error.contains("retry.download_fallback.retry_statuses"),
+        "{error}"
+    );
+}
+
+#[test]
+fn delivery_statuses_only_accept_429() {
+    let mut cfg = Config::default();
+    cfg.retry.delivery.retry_statuses = vec![500];
+    let error = cfg.validate().unwrap_err();
+    assert!(error.contains("retry.delivery.retry_statuses"), "{error}");
+    cfg.retry.delivery.retry_statuses = vec![429];
+    cfg.validate().unwrap();
 }
 
 #[test]
