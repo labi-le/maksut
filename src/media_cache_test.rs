@@ -60,13 +60,15 @@ async fn features_cached_album_uses_ids_and_latest_sender_after_database_reopen(
         1,
         "cached publications must survive a database reopen"
     );
-    assert!(fixture
-        .api
-        .snapshot()
-        .await
-        .iter()
-        .filter(|request| request.is_media())
-        .all(|request| request.uploads.is_empty()));
+    assert!(
+        fixture
+            .api
+            .snapshot()
+            .await
+            .iter()
+            .filter(|request| request.is_media())
+            .all(|request| request.uploads.is_empty())
+    );
     let rows: Vec<(String, String)> =
         sqlx::query_as("SELECT cache_key, items_json FROM media_cache")
             .fetch_all(&fixture.cfg.database)
@@ -108,13 +110,15 @@ async fn features_cache_is_scoped_to_chat_full_query_and_bot_token() {
             expected,
             "different chat/query must download a separate publication"
         );
-        assert!(fixture
-            .api
-            .snapshot()
-            .await
-            .iter()
-            .filter(|request| request.is_media())
-            .all(|request| !request.uploads.is_empty()));
+        assert!(
+            fixture
+                .api
+                .snapshot()
+                .await
+                .iter()
+                .filter(|request| request.is_media())
+                .all(|request| !request.uploads.is_empty())
+        );
     }
     fixture.api.bot = Bot::new("456:features-token-two").set_api_url(fixture.api.url.clone());
     fixture.api.clear().await;
@@ -124,13 +128,15 @@ async fn features_cache_is_scoped_to_chat_full_query_and_bot_token() {
         expected + 1,
         "a different bot token cannot reuse another bot's file_ids"
     );
-    assert!(fixture
-        .api
-        .snapshot()
-        .await
-        .iter()
-        .filter(|request| request.is_media())
-        .all(|request| !request.uploads.is_empty()));
+    assert!(
+        fixture
+            .api
+            .snapshot()
+            .await
+            .iter()
+            .filter(|request| request.is_media())
+            .all(|request| !request.uploads.is_empty())
+    );
 }
 
 #[tokio::test]
@@ -172,13 +178,15 @@ async fn features_cache_hit_does_not_renew_twenty_four_hour_expiry() {
         calls + 1,
         "expired cache must return to the source"
     );
-    assert!(fixture
-        .api
-        .snapshot()
-        .await
-        .iter()
-        .filter(|request| request.is_media())
-        .all(|request| !request.uploads.is_empty()));
+    assert!(
+        fixture
+            .api
+            .snapshot()
+            .await
+            .iter()
+            .filter(|request| request.is_media())
+            .all(|request| !request.uploads.is_empty())
+    );
 }
 
 #[tokio::test]
@@ -222,9 +230,11 @@ async fn features_definitively_invalid_cached_id_downloads_once_before_any_deliv
             "invalid cached album must recover as an album, not duplicate-prone single sends"
         );
         assert_eq!(requests.last().unwrap().method, "deletemessage");
-        assert!(!requests
-            .iter()
-            .any(|request| request.method == "sendmessage"));
+        assert!(
+            !requests
+                .iter()
+                .any(|request| request.method == "sendmessage")
+        );
         fixture.api.clear().await;
         fixture.send(1, 1, "New cache", LINK).await;
         assert_eq!(
@@ -232,13 +242,15 @@ async fn features_definitively_invalid_cached_id_downloads_once_before_any_deliv
             calls + 1,
             "replacement IDs should populate a new complete cache entry"
         );
-        assert!(fixture
-            .api
-            .snapshot()
-            .await
-            .iter()
-            .filter(|request| request.is_media())
-            .all(|request| request.uploads.is_empty()));
+        assert!(
+            fixture
+                .api
+                .snapshot()
+                .await
+                .iter()
+                .filter(|request| request.is_media())
+                .all(|request| request.uploads.is_empty())
+        );
     }
 }
 
@@ -290,27 +302,48 @@ async fn features_invalid_cached_id_after_partial_delivery_never_restarts_or_cha
 #[tokio::test]
 async fn features_cached_rate_limit_unknown_rejection_and_network_error_never_restart() {
     for (reply, keywords) in [
-            (FeatureReply::rate_limit(), &["17", "429", "част", "лимит", "подожд"][..]),
-            (FeatureReply::reject(&format!("Bad Request: unknown failure https://evil.invalid/?token={SECRET} Cookie: {SECRET} BOT_TOKEN={SECRET}")),
-                &["неизвест", "unknown", "отклонил", "отклон", "причин"][..]),
-            (FeatureReply::Disconnect, &["сет", "соедин", "связ", "network", "тайм", "врем"][..]),
-        ] {
-            let fixture = FeatureFixture::new(&["jpg"], "exit 0").await;
-            fixture.warm().await;
-            let calls = fixture.calls();
-            fixture.api.clear().await;
-            fixture.api.reject_next(reply).await;
-            fixture.send(1, 1, "Failing hit", LINK).await;
-            let requests = fixture.api.snapshot().await;
-            let media: Vec<_> = requests.iter().filter(|request| request.is_media()).collect();
-            assert_eq!(fixture.calls(), calls, "ambiguous cache errors cannot trigger a fresh source attempt");
-            assert_eq!(media.len(), 1, "no cached resend or photo-to-document fallback is safe");
-            assert_eq!(media[0].method, "sendphoto");
-            assert!(media[0].uploads.is_empty());
-            feature_retained(&requests);
-            feature_reason(&requests, keywords);
-            feature_journal_is_safe(&fixture.cfg.database).await;
-        }
+        (
+            FeatureReply::rate_limit(),
+            &["17", "429", "част", "лимит", "подожд"][..],
+        ),
+        (
+            FeatureReply::reject(&format!(
+                "Bad Request: unknown failure https://evil.invalid/?token={SECRET} Cookie: {SECRET} BOT_TOKEN={SECRET}"
+            )),
+            &["неизвест", "unknown", "отклонил", "отклон", "причин"][..],
+        ),
+        (
+            FeatureReply::Disconnect,
+            &["сет", "соедин", "связ", "network", "тайм", "врем"][..],
+        ),
+    ] {
+        let fixture = FeatureFixture::new(&["jpg"], "exit 0").await;
+        fixture.warm().await;
+        let calls = fixture.calls();
+        fixture.api.clear().await;
+        fixture.api.reject_next(reply).await;
+        fixture.send(1, 1, "Failing hit", LINK).await;
+        let requests = fixture.api.snapshot().await;
+        let media: Vec<_> = requests
+            .iter()
+            .filter(|request| request.is_media())
+            .collect();
+        assert_eq!(
+            fixture.calls(),
+            calls,
+            "ambiguous cache errors cannot trigger a fresh source attempt"
+        );
+        assert_eq!(
+            media.len(),
+            1,
+            "no cached resend or photo-to-document fallback is safe"
+        );
+        assert_eq!(media[0].method, "sendphoto");
+        assert!(media[0].uploads.is_empty());
+        feature_retained(&requests);
+        feature_reason(&requests, keywords);
+        feature_journal_is_safe(&fixture.cfg.database).await;
+    }
 }
 
 #[tokio::test]
@@ -395,14 +428,19 @@ async fn features_missing_telegram_ids_skip_cache_without_failing_successful_del
             "deletemessage",
             "a successful Message without an expected file ID is still successful delivery"
         );
-        assert!(!requests
-            .iter()
-            .any(|request| request.method == "sendmessage"));
+        assert!(
+            !requests
+                .iter()
+                .any(|request| request.method == "sendmessage")
+        );
         let calls = fixture.calls();
         fixture.api.clear().await;
         fixture.send(1, 1, "Owner", LINK).await;
-        assert_eq!(fixture.calls(), calls + 1,
-                "one missing response ID forbids caching either the full publication or a successful subset");
+        assert_eq!(
+            fixture.calls(),
+            calls + 1,
+            "one missing response ID forbids caching either the full publication or a successful subset"
+        );
     }
 }
 
@@ -412,12 +450,16 @@ async fn features_delete_failure_does_not_disqualify_successful_media_from_cache
     fixture.api.state.lock().await.delete_fails = true;
     fixture.send(1, 1, "First", LINK).await;
     let requests = fixture.api.snapshot().await;
-    assert!(requests
-        .iter()
-        .any(|request| request.method == "deletemessage"));
-    assert!(!requests
-        .iter()
-        .any(|request| request.method == "sendmessage"));
+    assert!(
+        requests
+            .iter()
+            .any(|request| request.method == "deletemessage")
+    );
+    assert!(
+        !requests
+            .iter()
+            .any(|request| request.method == "sendmessage")
+    );
     feature_silent(&requests);
     let calls = fixture.calls();
     fixture.api.clear().await;
@@ -428,10 +470,12 @@ async fn features_delete_failure_does_not_disqualify_successful_media_from_cache
         "delete permission failures must not force another media download"
     );
     let requests = fixture.api.snapshot().await;
-    assert!(requests
-        .iter()
-        .filter(|request| request.is_media())
-        .all(|request| request.uploads.is_empty()));
+    assert!(
+        requests
+            .iter()
+            .filter(|request| request.is_media())
+            .all(|request| request.uploads.is_empty())
+    );
 }
 
 #[tokio::test]
@@ -462,9 +506,11 @@ async fn features_cache_read_and_write_database_errors_do_not_fail_fresh_deliver
         "deletemessage",
         "failed cache write must not convert successful media delivery into failure"
     );
-    assert!(!requests
-        .iter()
-        .any(|request| request.method == "sendmessage"));
+    assert!(
+        !requests
+            .iter()
+            .any(|request| request.method == "sendmessage")
+    );
 }
 
 #[tokio::test]
@@ -583,8 +629,10 @@ async fn features_cache_initialization_failures_are_not_silently_ignored() {
         "sqlite://{}?mode=ro",
         fixture.root.path().join("state.db").display()
     );
-    assert!(open_database(&read_only).await.is_err(),
-            "a read-only database missing cache schema must fail initialization, not start in a broken state");
+    assert!(
+        open_database(&read_only).await.is_err(),
+        "a read-only database missing cache schema must fail initialization, not start in a broken state"
+    );
 }
 
 #[tokio::test]
@@ -622,13 +670,15 @@ async fn features_unverified_legacy_video_cache_requires_fresh_download() {
     fixture.api.clear().await;
     fixture.send(1, 1, "Owner", LINK).await;
     assert_eq!(fixture.calls(), 1, "verified media remains cacheable");
-    assert!(fixture
-        .api
-        .snapshot()
-        .await
-        .iter()
-        .filter(|request| request.is_media())
-        .all(|request| request.uploads.is_empty()));
+    assert!(
+        fixture
+            .api
+            .snapshot()
+            .await
+            .iter()
+            .filter(|request| request.is_media())
+            .all(|request| request.uploads.is_empty())
+    );
 }
 
 // The key is persisted in `media_cache`, so its exact bytes are a compatibility

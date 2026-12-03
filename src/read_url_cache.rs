@@ -25,14 +25,13 @@ pub(crate) fn cache_put(url: String, page: ReadPage) {
     let now = std::time::Instant::now();
     let ttl = Duration::from_secs(config().read_url.cache_ttl_secs);
     cache.retain(|_, entry| now.duration_since(entry.at) < ttl);
-    if cache.len() >= config().read_url.cache_entries {
-        if let Some(oldest) = cache
+    if cache.len() >= config().read_url.cache_entries
+        && let Some(oldest) = cache
             .iter()
             .min_by_key(|(_, entry)| entry.at)
             .map(|(key, _)| key.clone())
-        {
-            cache.remove(&oldest);
-        }
+    {
+        cache.remove(&oldest);
     }
     cache.insert(url, CachedPage { page, at: now });
 }

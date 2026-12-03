@@ -29,10 +29,10 @@ pub(crate) fn parse_search_request(args: &Value) -> Result<SearchRequest, String
     };
     let since = parse_optional_date(args, "since")?;
     let until = parse_optional_date(args, "until")?;
-    if let (Some(since), Some(until)) = (since, until) {
-        if since >= until {
-            return Err("since должен быть раньше until".into());
-        }
+    if let (Some(since), Some(until)) = (since, until)
+        && since >= until
+    {
+        return Err("since должен быть раньше until".into());
     }
     let max = config().memory.search_limit.max(1);
     let limit = args

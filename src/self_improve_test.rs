@@ -156,21 +156,24 @@ async fn improve_commands_apply_owner_decisions_without_goals() {
             .await
         );
     }
-    assert!(cfg
-        .self_improve_dir
-        .join("approvals")
-        .join("plan-1.json")
-        .exists());
-    assert!(cfg
-        .self_improve_dir
-        .join("rejections")
-        .join("plan-2.json")
-        .exists());
-    assert!(!cfg
-        .self_improve_dir
-        .join("rejections")
-        .join("plan-1.json")
-        .exists());
+    assert!(
+        cfg.self_improve_dir
+            .join("approvals")
+            .join("plan-1.json")
+            .exists()
+    );
+    assert!(
+        cfg.self_improve_dir
+            .join("rejections")
+            .join("plan-2.json")
+            .exists()
+    );
+    assert!(
+        !cfg.self_improve_dir
+            .join("rejections")
+            .join("plan-1.json")
+            .exists()
+    );
     assert!(
         !cfg.self_improve_dir.join("inbox").exists(),
         "commands must not become goals"
@@ -425,16 +428,18 @@ async fn owner_inline_buttons_approve_only_the_matching_task() {
         )
         .await
     );
-    assert!(cfg
-        .self_improve_dir
-        .join("approvals")
-        .join("plan-1.json")
-        .exists());
-    assert!(!cfg
-        .self_improve_dir
-        .join("approvals")
-        .join("plan-2.json")
-        .exists());
+    assert!(
+        cfg.self_improve_dir
+            .join("approvals")
+            .join("plan-1.json")
+            .exists()
+    );
+    assert!(
+        !cfg.self_improve_dir
+            .join("approvals")
+            .join("plan-2.json")
+            .exists()
+    );
 }
 
 #[cfg(unix)]
@@ -509,11 +514,12 @@ async fn inline_trash_rejects_the_proposed_task() {
         )
         .await
     );
-    assert!(cfg
-        .self_improve_dir
-        .join("rejections")
-        .join("plan-2.json")
-        .exists());
+    assert!(
+        cfg.self_improve_dir
+            .join("rejections")
+            .join("plan-2.json")
+            .exists()
+    );
 }
 
 #[cfg(unix)]
@@ -552,11 +558,12 @@ async fn double_callback_writes_one_marker_and_answers_already_decided() {
         first,
         "the first decision wins"
     );
-    assert!(!cfg
-        .self_improve_dir
-        .join("rejections")
-        .join("plan-3.json")
-        .exists());
+    assert!(
+        !cfg.self_improve_dir
+            .join("rejections")
+            .join("plan-3.json")
+            .exists()
+    );
     let answers = callback_answers(&api).await;
     assert_eq!(
         answers.last().map(String::as_str),
@@ -589,16 +596,18 @@ async fn non_owner_callback_and_expired_task_write_nothing() {
         )
         .await
     );
-    assert!(!cfg
-        .self_improve_dir
-        .join("approvals")
-        .join("plan-4.json")
-        .exists());
-    assert!(!cfg
-        .self_improve_dir
-        .join("approvals")
-        .join("missing.json")
-        .exists());
+    assert!(
+        !cfg.self_improve_dir
+            .join("approvals")
+            .join("plan-4.json")
+            .exists()
+    );
+    assert!(
+        !cfg.self_improve_dir
+            .join("approvals")
+            .join("missing.json")
+            .exists()
+    );
     let answers = callback_answers(&api).await;
     assert_eq!(answers[0], "только владелец решает");
     assert_eq!(answers[1], "задача уже неактуальна");
@@ -790,9 +799,11 @@ async fn status_overview_reports_failed_and_active_tasks() {
     );
     let overview = crate::self_improve::status_overview(root, UserId(1));
     let active = overview["active"].as_array().unwrap();
-    assert!(active
-        .iter()
-        .any(|task| task["id"] == "queued" && task["status"] == "queued"));
+    assert!(
+        active
+            .iter()
+            .any(|task| task["id"] == "queued" && task["status"] == "queued")
+    );
     assert_eq!(overview["counts"]["queued"], 1);
     assert_eq!(overview["counts"]["rejected"], 2);
 }
@@ -851,10 +862,12 @@ async fn status_snapshot_for_non_owner_without_requests_reports_no_owner_access(
     let value = crate::self_improve::status_snapshot_for(root, UserId(1), UserId(2), None);
     assert_eq!(value["scope"], "your_requests");
     assert!(value["tasks"].as_array().unwrap().is_empty());
-    assert!(value["error"]
-        .as_str()
-        .unwrap()
-        .contains("очередь владельца недоступна"));
+    assert!(
+        value["error"]
+            .as_str()
+            .unwrap()
+            .contains("очередь владельца недоступна")
+    );
     assert!(!value.to_string().contains("owner goal"));
 }
 
@@ -1019,16 +1032,18 @@ async fn propose_feature_refines_links_parent_without_rejection() {
     assert_eq!(value["feedback"], "добавь кнопку отмены");
     assert_eq!(value["previous_spec"], "старая спека");
     assert_eq!(value["previous_review"], "старое ревью");
-    assert!(!cfg
-        .self_improve_dir
-        .join("rejections")
-        .join("plan-1.json")
-        .exists());
-    assert!(!cfg
-        .self_improve_dir
-        .join("approvals")
-        .join("plan-1.json")
-        .exists());
+    assert!(
+        !cfg.self_improve_dir
+            .join("rejections")
+            .join("plan-1.json")
+            .exists()
+    );
+    assert!(
+        !cfg.self_improve_dir
+            .join("approvals")
+            .join("plan-1.json")
+            .exists()
+    );
     let overview = crate::self_improve::status_overview(&cfg.self_improve_dir, cfg.owner_id);
     let active = overview["active"].as_array().unwrap();
     assert!(
@@ -1064,11 +1079,12 @@ async fn propose_feature_refines_links_parent_without_rejection() {
             refines: Some("rejected-1"),
         })
         .unwrap();
-    assert!(cfg
-        .self_improve_dir
-        .join("inbox")
-        .join(format!("{recreated}.json"))
-        .exists());
+    assert!(
+        cfg.self_improve_dir
+            .join("inbox")
+            .join(format!("{recreated}.json"))
+            .exists()
+    );
 }
 
 #[cfg(unix)]
@@ -1350,11 +1366,12 @@ async fn cancel_command_removes_every_listed_task_in_one_reply() {
             "{id}"
         );
     }
-    assert!(!cfg
-        .self_improve_dir
-        .join("inbox")
-        .join(format!("{queued}.json"))
-        .exists());
+    assert!(
+        !cfg.self_improve_dir
+            .join("inbox")
+            .join(format!("{queued}.json"))
+            .exists()
+    );
     assert!(
         cfg.self_improve_dir
             .join("outbox")
@@ -1411,11 +1428,12 @@ async fn cancel_command_reports_unknown_ids_without_stopping() {
         )
         .await
     );
-    assert!(cfg
-        .self_improve_dir
-        .join("rejections")
-        .join(format!("{planned}.json"))
-        .exists());
+    assert!(
+        cfg.self_improve_dir
+            .join("rejections")
+            .join(format!("{planned}.json"))
+            .exists()
+    );
     let replies: Vec<String> = api
         .snapshot()
         .await
@@ -1572,7 +1590,7 @@ fn owner_command_collects_every_id() {
 
 #[test]
 fn owner_command_keeps_the_typed_case_but_matches_ignoring_it() {
-    use crate::improve_commands::{lookup_in_tasks, TaskIdMatch};
+    use crate::improve_commands::{TaskIdMatch, lookup_in_tasks};
 
     let full_id = "plan-1793567438-1002045081420-214537";
     let typed = "PLAN-1793567438-1002045081420-214537";

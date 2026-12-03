@@ -142,9 +142,11 @@ fn html_bounds_cannot_be_disabled() {
 
 #[tokio::test]
 async fn explicit_missing_config_path_is_an_error() {
-    std::env::set_var("MAKSUT_CONFIG", "/nonexistent/maksut-config.toml");
-    let error = Config::load().await.unwrap_err();
-    std::env::remove_var("MAKSUT_CONFIG");
+    let error = Config::load_explicit(Some(std::path::Path::new(
+        "/nonexistent/maksut-config.toml",
+    )))
+    .await
+    .unwrap_err();
     assert!(error.contains("maksut-config.toml"), "{error}");
 }
 
@@ -277,18 +279,20 @@ fn delivery_statuses_only_accept_429() {
 fn retry_attempt_window_is_validated() {
     let mut cfg = Config::default();
     cfg.retry.download.attempt_window_ms = Some(0);
-    assert!(cfg
-        .validate()
-        .unwrap_err()
-        .contains("retry.download.attempt_window_ms"));
+    assert!(
+        cfg.validate()
+            .unwrap_err()
+            .contains("retry.download.attempt_window_ms")
+    );
 }
 
 #[test]
 fn every_new_retry_plan_is_validated() {
     let mut cfg = Config::default();
     cfg.retry.delivery.attempts = 0;
-    assert!(cfg
-        .validate()
-        .unwrap_err()
-        .contains("retry.delivery.attempts"));
+    assert!(
+        cfg.validate()
+            .unwrap_err()
+            .contains("retry.delivery.attempts")
+    );
 }

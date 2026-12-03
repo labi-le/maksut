@@ -1,5 +1,5 @@
 use crate::prelude::*;
-use crate::read_url::{html_is_too_complex, prompt_urls, truncate_chars, validate_url, ReadPage};
+use crate::read_url::{ReadPage, html_is_too_complex, prompt_urls, truncate_chars, validate_url};
 use serde_json::Value;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -114,7 +114,7 @@ pub(crate) fn apply_url_selector(page: ReadPage, selector: &UrlSelector) -> Read
             return ReadPage {
                 text: body.to_owned(),
                 links: page.links,
-            }
+            };
         }
         UrlSelector::Tail { count, raw } => {
             let start = total.saturating_sub(count);
@@ -159,23 +159,23 @@ pub(crate) fn rewrite_special_target(url: &Url) -> Option<(Url, &'static str)> {
     let path = url.path();
     if host == "github.com" || host == "www.github.com" {
         let segments: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
-        if let [owner, repo, "blob", branch, rest @ ..] = segments.as_slice() {
-            if !rest.is_empty() {
-                let raw = format!(
-                    "https://raw.githubusercontent.com/{owner}/{repo}/{branch}/{}",
-                    rest.join("/")
-                );
-                if let Ok(parsed) = Url::parse(&raw) {
-                    return Some((parsed, "github-raw"));
-                }
+        if let [owner, repo, "blob", branch, rest @ ..] = segments.as_slice()
+            && !rest.is_empty()
+        {
+            let raw = format!(
+                "https://raw.githubusercontent.com/{owner}/{repo}/{branch}/{}",
+                rest.join("/")
+            );
+            if let Ok(parsed) = Url::parse(&raw) {
+                return Some((parsed, "github-raw"));
             }
         }
-        if let [owner, repo, "issues" | "pull", number] = segments.as_slice() {
-            if number.chars().all(|c| c.is_ascii_digit()) {
-                let api = format!("https://api.github.com/repos/{owner}/{repo}/issues/{number}");
-                if let Ok(parsed) = Url::parse(&api) {
-                    return Some((parsed, "github-issue"));
-                }
+        if let [owner, repo, "issues" | "pull", number] = segments.as_slice()
+            && number.chars().all(|c| c.is_ascii_digit())
+        {
+            let api = format!("https://api.github.com/repos/{owner}/{repo}/issues/{number}");
+            if let Ok(parsed) = Url::parse(&api) {
+                return Some((parsed, "github-issue"));
             }
         }
     }
@@ -191,60 +191,59 @@ pub(crate) fn rewrite_special_target(url: &Url) -> Option<(Url, &'static str)> {
     }
     if let Some(lang) = host.strip_suffix(".wikipedia.org") {
         let lang = lang.strip_suffix(".m").unwrap_or(lang);
-        if !lang.is_empty() && lang.chars().all(|c| c.is_ascii_alphabetic() || c == '-') {
-            if let Some(title) = path.strip_prefix("/wiki/") {
-                if !title.is_empty() && !title.contains(':') {
-                    let api =
-                        format!("https://{lang}.wikipedia.org/api/rest_v1/page/summary/{title}");
-                    if let Ok(parsed) = Url::parse(&api) {
-                        return Some((parsed, "wikipedia"));
-                    }
-                }
+        if !lang.is_empty()
+            && lang.chars().all(|c| c.is_ascii_alphabetic() || c == '-')
+            && let Some(title) = path.strip_prefix("/wiki/")
+            && !title.is_empty()
+            && !title.contains(':')
+        {
+            let api = format!("https://{lang}.wikipedia.org/api/rest_v1/page/summary/{title}");
+            if let Ok(parsed) = Url::parse(&api) {
+                return Some((parsed, "wikipedia"));
             }
         }
     }
-    if host == "crates.io" || host == "www.crates.io" {
-        if let Some(rest) = path.strip_prefix("/crates/") {
-            let name = rest.split('/').next().unwrap_or("").trim();
-            if !name.is_empty() {
-                let api = format!("https://crates.io/api/v1/crates/{name}");
-                if let Ok(parsed) = Url::parse(&api) {
-                    return Some((parsed, "crates.io"));
-                }
+    if (host == "crates.io" || host == "www.crates.io")
+        && let Some(rest) = path.strip_prefix("/crates/")
+    {
+        let name = rest.split('/').next().unwrap_or("").trim();
+        if !name.is_empty() {
+            let api = format!("https://crates.io/api/v1/crates/{name}");
+            if let Ok(parsed) = Url::parse(&api) {
+                return Some((parsed, "crates.io"));
             }
         }
     }
-    if host == "pypi.org" || host == "www.pypi.org" {
-        if let Some(rest) = path.strip_prefix("/project/") {
-            let name = rest.split('/').next().unwrap_or("").trim();
-            if !name.is_empty() {
-                let api = format!("https://pypi.org/pypi/{name}/json");
-                if let Ok(parsed) = Url::parse(&api) {
-                    return Some((parsed, "pypi"));
-                }
+    if (host == "pypi.org" || host == "www.pypi.org")
+        && let Some(rest) = path.strip_prefix("/project/")
+    {
+        let name = rest.split('/').next().unwrap_or("").trim();
+        if !name.is_empty() {
+            let api = format!("https://pypi.org/pypi/{name}/json");
+            if let Ok(parsed) = Url::parse(&api) {
+                return Some((parsed, "pypi"));
             }
         }
     }
-    if host == "news.ycombinator.com" && path == "/item" {
-        if let Some(id) = url
+    if host == "news.ycombinator.com"
+        && path == "/item"
+        && let Some(id) = url
             .query_pairs()
             .find(|(k, _)| k == "id")
             .map(|(_, v)| v.into_owned())
             .filter(|v| v.chars().all(|c| c.is_ascii_digit()))
-        {
-            let api = format!("https://hacker-news.firebaseio.com/v0/item/{id}.json");
-            if let Ok(parsed) = Url::parse(&api) {
-                return Some((parsed, "hackernews"));
-            }
+    {
+        let api = format!("https://hacker-news.firebaseio.com/v0/item/{id}.json");
+        if let Ok(parsed) = Url::parse(&api) {
+            return Some((parsed, "hackernews"));
         }
     }
     if matches!(
         host.as_str(),
         "t.me" | "www.t.me" | "telegram.me" | "www.telegram.me"
-    ) {
-        if let Some(rewritten) = crate::read_url_telegram::rewrite_telegram_url(url, path) {
-            return Some((rewritten, "telegram"));
-        }
+    ) && let Some(rewritten) = crate::read_url_telegram::rewrite_telegram_url(url, path)
+    {
+        return Some((rewritten, "telegram"));
     }
     None
 }

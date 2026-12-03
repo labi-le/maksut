@@ -1,5 +1,5 @@
-use crate::bounded_fetch::{fetch, Fetched};
-use crate::cookies::{page_cookies_async, CookieScope};
+use crate::bounded_fetch::{Fetched, fetch};
+use crate::cookies::{CookieScope, page_cookies_async};
 use crate::prelude::*;
 use crate::torrent::TorrentHit;
 

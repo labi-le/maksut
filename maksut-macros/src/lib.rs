@@ -117,11 +117,11 @@ pub(crate) fn parse_args(input: proc_macro2::TokenStream) -> syn::Result<Args> {
             }
         }
         // skip optional comma
-        if let Some(TokenTree::Punct(p)) = tokens.get(i) {
-            if p.as_char() == ',' {
-                i += 1;
-                continue;
-            }
+        if let Some(TokenTree::Punct(p)) = tokens.get(i)
+            && p.as_char() == ','
+        {
+            i += 1;
+            continue;
         }
         if i >= tokens.len() {
             break;

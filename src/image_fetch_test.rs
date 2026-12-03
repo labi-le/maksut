@@ -38,10 +38,12 @@ async fn image_cdn_html_is_never_persisted_as_photo_or_document() {
         );
         assert!(!dir.path().join(name).exists());
         assert!(!manifest.exists());
-        assert!(select_media(dir.path(), &manifest, 100)
-            .unwrap()
-            .files
-            .is_empty());
+        assert!(
+            select_media(dir.path(), &manifest, 100)
+                .unwrap()
+                .files
+                .is_empty()
+        );
     }
 }
 
@@ -61,8 +63,8 @@ async fn features_photo_cdn_http_429_retains_rate_limit_without_body_secrets_or_
 }
 
 #[tokio::test]
-async fn features_photo_cdn_http_503_retains_unavailable_service_without_body_secrets_or_final_file(
-) {
+async fn features_photo_cdn_http_503_retains_unavailable_service_without_body_secrets_or_final_file()
+ {
     feature_photo_cdn_http_failure("503 Service Unavailable", "503").await;
 }
 

@@ -2,12 +2,12 @@ use crate::prelude::*;
 use crate::retry::{AttemptCtx, AttemptFailure, Category};
 use crate::retryable;
 use crate::search::{SearchClient, SearchProvider};
-use crate::{llm_request_built, llm_response};
 use crate::{
-    CompleteError, Completion, CompletionRequest, LlmSettings, ReasoningJudge, ReasoningMode,
-    ResearchRegistry, TitleResult, ToolRegistry, Usage, COMMUNICATION_GUIDE, FEATURE_TITLE_PROMPT,
-    SYSTEM_PROMPT,
+    COMMUNICATION_GUIDE, CompleteError, Completion, CompletionRequest, FEATURE_TITLE_PROMPT,
+    LlmSettings, ReasoningJudge, ReasoningMode, ResearchRegistry, SYSTEM_PROMPT, TitleResult,
+    ToolRegistry, Usage,
 };
+use crate::{llm_request_built, llm_response};
 use serde_json::json;
 use tokio::sync::{Mutex, OwnedSemaphorePermit};
 
@@ -159,14 +159,13 @@ impl ChatConfig {
         let limit = config().chat.max_active_chats;
         if active.len() >= limit && !active.contains_key(&chat_id) {
             active.retain(|_, (at, _)| now.duration_since(*at) < window);
-            if active.len() >= limit {
-                if let Some(oldest) = active
+            if active.len() >= limit
+                && let Some(oldest) = active
                     .iter()
                     .min_by_key(|(_, (at, _))| *at)
                     .map(|(chat, _)| *chat)
-                {
-                    active.remove(&oldest);
-                }
+            {
+                active.remove(&oldest);
             }
         }
         active.insert(chat_id, (now, user_id));
@@ -242,7 +241,7 @@ impl ChatConfig {
                 return TitleResult {
                     title: Err(reason),
                     usage: None,
-                }
+                };
             }
         };
         let usage = completion.usage;
@@ -268,10 +267,10 @@ impl ChatConfig {
             .trim_end_matches(['.', '!', '?', ':', ';', ','])
             .trim();
         let mut short: String = title.chars().take(70).collect();
-        if title.chars().count() > 70 {
-            if let Some(cut) = short.rfind(' ') {
-                short.truncate(cut);
-            }
+        if title.chars().count() > 70
+            && let Some(cut) = short.rfind(' ')
+        {
+            short.truncate(cut);
         }
         let short = short.trim().to_owned();
         let title = if short.is_empty() {
@@ -345,11 +344,9 @@ fn completion_body(
     } else if !with_reasoning && chat.judge.mode.is_configured() {
         body.insert("reasoning_effort".to_owned(), json!("none"));
     }
-    if with_tools {
-        if let Some(tools) = chat.tools.payload_for_mode(request.tool_mode()) {
-            body.insert("tools".to_owned(), tools);
-            body.insert("tool_choice".to_owned(), json!("auto"));
-        }
+    if with_tools && let Some(tools) = chat.tools.payload_for_mode(request.tool_mode()) {
+        body.insert("tools".to_owned(), tools);
+        body.insert("tool_choice".to_owned(), json!("auto"));
     }
     Value::Object(body)
 }
@@ -464,15 +461,16 @@ async fn completion_once(
         usage.map(|u| u.input_tokens as u64),
         usage.map(|u| u.output_tokens as u64),
     );
-    if with_reasoning && chat.judge.mode.is_configured() {
-        if let (Some(obj), Some(fr)) = (
+    if with_reasoning
+        && chat.judge.mode.is_configured()
+        && let (Some(obj), Some(fr)) = (
             msg.as_object_mut(),
             value
                 .pointer("/choices/0/finish_reason")
                 .and_then(Value::as_str),
-        ) {
-            obj.insert("finish_reason".to_owned(), Value::String(fr.to_owned()));
-        }
+        )
+    {
+        obj.insert("finish_reason".to_owned(), Value::String(fr.to_owned()));
     }
     Ok(Completion {
         message: msg,

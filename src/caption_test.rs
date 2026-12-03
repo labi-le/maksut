@@ -16,8 +16,10 @@ fn media_caption_uses_escaped_first_name_even_with_username_and_last_name() {
         })).unwrap();
     let url = allowed_url("https://youtu.be/abc?x=1&next=two").unwrap();
 
-    assert_eq!(media_caption(&sender, &url, Some("Описание & <кот>")).unwrap(),
-            "Описание &amp; &lt;кот&gt;\n<code>От Kitty &amp; &lt;&quot;&#39;🐈&gt; @username tg://user?id=99 &lt;/code&gt;&lt;a href=&quot;tg://user?id=99&quot;&gt;Injected&lt;/a&gt;</code>\n<a href=\"https://youtu.be/abc?x=1&amp;next=two\">Ссылка</a>");
+    assert_eq!(
+        media_caption(&sender, &url, Some("Описание & <кот>")).unwrap(),
+        "Описание &amp; &lt;кот&gt;\n<code>От Kitty &amp; &lt;&quot;&#39;🐈&gt; @username tg://user?id=99 &lt;/code&gt;&lt;a href=&quot;tg://user?id=99&quot;&gt;Injected&lt;/a&gt;</code>\n<a href=\"https://youtu.be/abc?x=1&amp;next=two\">Ссылка</a>"
+    );
 }
 
 #[test]

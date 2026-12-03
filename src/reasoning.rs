@@ -1,6 +1,6 @@
 use crate::jev::{ChoiceQuestion, JevClient};
 use crate::prelude::*;
-use crate::{clamp_state, is_stop_turn, LlmSettings, ReasoningSettings};
+use crate::{LlmSettings, ReasoningSettings, clamp_state, is_stop_turn};
 
 /// Resolved `reasoning_effort` tier. Ordered from cheapest to most expensive so
 /// `min` implements the configured ceiling and `max` the omp-style floor.

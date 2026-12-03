@@ -1,4 +1,4 @@
-use crate::web_config::{effective, ConfigEditor, ConfigWriteError, EditKind, EditValue, EDITABLE};
+use crate::web_config::{ConfigEditor, ConfigWriteError, EDITABLE, EditKind, EditValue, effective};
 use crate::*;
 
 fn no_env(_name: &str) -> Option<String> {

@@ -4,7 +4,7 @@ use crate::chat_client::ChatConfig;
 use crate::chat_tools::ToolContext;
 use crate::media::MediaKind;
 use crate::search::SearchProvider;
-use crate::test_support::{mock_server, test_pool, ONE_PIXEL_PNG};
+use crate::test_support::{ONE_PIXEL_PNG, mock_server, test_pool};
 use crate::*;
 
 fn prepared(root: &Path, bytes: u64) -> PreparedAttachment {
@@ -143,9 +143,11 @@ async fn an_exhausted_deadline_skips_describing() {
     let ctx = context(&fixture);
     let prepared = prepared(fixture._root.path(), ONE_PIXEL_PNG.len() as u64);
 
-    assert!(describe(&ctx, &prepared, time::Instant::now())
-        .await
-        .is_none());
+    assert!(
+        describe(&ctx, &prepared, time::Instant::now())
+            .await
+            .is_none()
+    );
     assert_eq!(server.requests.lock().unwrap().len(), 0);
 }
 

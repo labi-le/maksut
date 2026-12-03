@@ -3,10 +3,10 @@
 //! whitelist, and the router wiring (static assets, CSP, body limit).
 
 use crate::web::WebState;
-use crate::web_config::{EditKind, EDITABLE};
+use crate::web_config::{EDITABLE, EditKind};
 use crate::*;
 use axum::body::Body;
-use axum::http::{header, Request, StatusCode};
+use axum::http::{Request, StatusCode, header};
 use axum::response::Response;
 use tower::ServiceExt;
 
@@ -166,9 +166,11 @@ async fn lists_memory_for_the_owner() {
     let items = json(response).await;
     let items = items.as_array().unwrap();
     assert_eq!(items.len(), 2);
-    assert!(items
-        .iter()
-        .all(|item| item.get("fact_max_chars").is_some()));
+    assert!(
+        items
+            .iter()
+            .all(|item| item.get("fact_max_chars").is_some())
+    );
 }
 
 #[tokio::test]
@@ -334,9 +336,11 @@ async fn exposes_only_the_config_whitelist() {
         .unwrap();
     assert_eq!(media["kind"], "int");
     assert_eq!(media["restart_required"], true);
-    assert!(items
-        .iter()
-        .all(|item| item["kind"] == "int" || item["kind"] == "str"));
+    assert!(
+        items
+            .iter()
+            .all(|item| item["kind"] == "int" || item["kind"] == "str")
+    );
     assert!(EDITABLE.iter().any(|entry| entry.kind == EditKind::Str));
 }
 
@@ -410,7 +414,7 @@ async fn rejects_a_body_over_the_configured_limit() {
 
 #[test]
 fn settings_reply_builds_a_web_app_button_only_when_configured() {
-    use crate::web::{settings_reply, SettingsReply};
+    use crate::web::{SettingsReply, settings_reply};
     let mut web = Config::default().web;
     assert!(matches!(settings_reply(&web), SettingsReply::Text(_)));
     web.enabled = true;

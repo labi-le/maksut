@@ -1,10 +1,10 @@
+use crate::RouterMode;
 use crate::prelude::*;
 use crate::retry::{AttemptCtx, AttemptFailure, Category, RetryPolicy};
 use crate::retryable;
 use crate::telegram_file_retry::{
-    http_status, teloxide_fault, timeout, transport, TelegramFileFault,
+    TelegramFileFault, http_status, teloxide_fault, timeout, transport,
 };
-use crate::RouterMode;
 
 #[derive(Clone)]
 pub(crate) struct ChatImage {
@@ -355,10 +355,9 @@ pub(crate) async fn resolve_chat_input(
             || message.video().is_some()
             || message.animation().is_some()
             || message.video_note().is_some())
+        && let Some(img) = &current_media
     {
-        if let Some(img) = &current_media {
-            note_recent_image(message.chat.id, message.from.as_ref().map(|u| u.id), img).await;
-        }
+        note_recent_image(message.chat.id, message.from.as_ref().map(|u| u.id), img).await;
     }
     let has_reply_photo = !reply_ignored
         && message

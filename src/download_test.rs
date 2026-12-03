@@ -68,10 +68,12 @@ exit 9
         let selected = select_media(dir.path(), &manifest, 100).unwrap();
         assert_eq!(selected.files.len(), if video_expected { 2 } else { 1 });
         assert_eq!(selected.files.last().unwrap().kind, MediaKind::Photo);
-        assert!(!selected
-            .files
-            .iter()
-            .any(|file| file.path.ends_with("unfinished.mp4.part")));
+        assert!(
+            !selected
+                .files
+                .iter()
+                .any(|file| file.path.ends_with("unfinished.mp4.part"))
+        );
     }
 }
 
@@ -189,14 +191,18 @@ async fn tiktok_metadata_refresh_retries_after_cookies_unavailable() {
         ["tiktok"]
     );
     assert_eq!(failure.diagnostic.detail, "Cookies unavailable");
-    assert!(failure
-        .events
-        .iter()
-        .any(|event| event.stage == "refresh" && event.detail == "Acknowledged"));
-    assert!(failure
-        .events
-        .iter()
-        .any(|event| event.stage == "photo-page" && event.detail == "Cookies unavailable"));
+    assert!(
+        failure
+            .events
+            .iter()
+            .any(|event| event.stage == "refresh" && event.detail == "Acknowledged")
+    );
+    assert!(
+        failure
+            .events
+            .iter()
+            .any(|event| event.stage == "photo-page" && event.detail == "Cookies unavailable")
+    );
 }
 
 #[cfg(unix)]
@@ -346,14 +352,18 @@ exit 3
             .map(|diagnostic| (diagnostic.stage, diagnostic.detail)),
         Some(("metadata", "Authentication required"))
     );
-    assert!(result
-        .events
-        .iter()
-        .any(|event| event.stage == "refresh" && event.detail == "Acknowledged"));
-    assert!(result
-        .events
-        .iter()
-        .any(|event| event.stage == "metadata" && event.detail == "Authentication required"));
+    assert!(
+        result
+            .events
+            .iter()
+            .any(|event| event.stage == "refresh" && event.detail == "Acknowledged")
+    );
+    assert!(
+        result
+            .events
+            .iter()
+            .any(|event| event.stage == "metadata" && event.detail == "Authentication required")
+    );
 }
 
 #[cfg(unix)]
@@ -496,17 +506,21 @@ esac
         .diagnostic
         .expect("the original authentication diagnostic must remain");
     assert_eq!(original.detail, "Authentication required");
-    assert!(result
-        .events
-        .iter()
-        .any(|event| event.stage == "refresh" && event.detail == "Acknowledged"));
+    assert!(
+        result
+            .events
+            .iter()
+            .any(|event| event.stage == "refresh" && event.detail == "Acknowledged")
+    );
     assert!(
         result.events.iter().any(|event| event.detail == "Timeout"),
         "the real retry timeout must remain in the diagnostic event stream"
     );
     let user_diagnostic = source_user_diagnostic(original, &result.events);
-    assert_eq!(user_diagnostic.detail, "Timeout",
-            "the user's latest actionable retry failure is timeout, not the original authentication cause");
+    assert_eq!(
+        user_diagnostic.detail, "Timeout",
+        "the user's latest actionable retry failure is timeout, not the original authentication cause"
+    );
     let reason =
         user_errors::diagnostic_message(user_diagnostic, cfg.max_media_bytes).to_lowercase();
     assert!(

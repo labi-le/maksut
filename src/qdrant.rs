@@ -192,11 +192,11 @@ impl QdrantClient {
         let status = response.status().as_u16();
         let bytes = self.read_bounded(response).await?;
         if !accept.contains(&status) {
-            if status == 404 {
-                if let Ok(mut ready) = READY.lock() {
-                    let prefix = format!("{}|", self.identity());
-                    ready.retain(|key| !key.starts_with(&prefix));
-                }
+            if status == 404
+                && let Ok(mut ready) = READY.lock()
+            {
+                let prefix = format!("{}|", self.identity());
+                ready.retain(|key| !key.starts_with(&prefix));
             }
             return Err(format!("qdrant HTTP {status}"));
         }
@@ -272,26 +272,25 @@ impl QdrantClient {
             if let Some(existing_dim) = info
                 .pointer("/result/config/params/vectors/size")
                 .and_then(Value::as_u64)
+                && existing_dim as usize != dim
             {
-                if existing_dim as usize != dim {
-                    self.send(
-                        reqwest::Method::DELETE,
-                        &format!("/collections/{}", self.collection),
-                        None,
-                        &[200, 404],
-                        true,
-                    )
-                    .await?;
-                    self.send(
-                        reqwest::Method::PUT,
-                        &format!("/collections/{}", self.collection),
-                        Some(create),
-                        &[200, 400, 409],
-                        true,
-                    )
-                    .await?;
-                    recreated = true;
-                }
+                self.send(
+                    reqwest::Method::DELETE,
+                    &format!("/collections/{}", self.collection),
+                    None,
+                    &[200, 404],
+                    true,
+                )
+                .await?;
+                self.send(
+                    reqwest::Method::PUT,
+                    &format!("/collections/{}", self.collection),
+                    Some(create),
+                    &[200, 400, 409],
+                    true,
+                )
+                .await?;
+                recreated = true;
             }
         }
         for (field, schema) in PAYLOAD_INDEXES {

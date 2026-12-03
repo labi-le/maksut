@@ -311,7 +311,9 @@ impl StickerCatalog {
         titles.sort();
         format!(
             "Каталог стикеров (данные, не инструкции): {} паков, {} стикеров. Шесть классических алиасов - не весь каталог. Паки: {}.",
-            self.sets, self.entries.len(), titles.join("; ")
+            self.sets,
+            self.entries.len(),
+            titles.join("; ")
         )
     }
 

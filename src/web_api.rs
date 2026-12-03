@@ -6,13 +6,13 @@
 use crate::web::WebState;
 use crate::web_config::{EditKind, EditValue};
 use crate::*;
+use axum::Json;
+use axum::Router;
 use axum::extract::{Path, Request, State};
-use axum::http::{header, HeaderMap, StatusCode};
+use axum::http::{HeaderMap, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, put};
-use axum::Json;
-use axum::Router;
 
 /// The `/api/*` surface, closed by one authorization layer. The layer runs
 /// before any body extractor, so an unauthenticated peer is rejected from the
@@ -154,7 +154,7 @@ pub(crate) async fn update_memory(
             return error(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "не удалось прочитать память",
-            )
+            );
         }
     };
     if existing.source_url.trim().is_empty() {
@@ -212,14 +212,14 @@ pub(crate) async fn delete_memory(
             return error(
                 StatusCode::CONFLICT,
                 "записи владельца удаляются только через remember_self",
-            )
+            );
         }
         Ok(None) => return error(StatusCode::NOT_FOUND, "запись не найдена"),
         Err(_) => {
             return error(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "не удалось прочитать память",
-            )
+            );
         }
     }
     match crate::self_memory::delete_self_topic(&state.settings.database, topic).await {
@@ -256,7 +256,7 @@ pub(crate) async fn put_config(
                 return error(
                     StatusCode::BAD_REQUEST,
                     format!("{} ожидает неотрицательное целое число", entry.key),
-                )
+                );
             }
         },
         EditKind::Str => match edit.value.as_str() {
@@ -265,7 +265,7 @@ pub(crate) async fn put_config(
                 return error(
                     StatusCode::BAD_REQUEST,
                     format!("{} ожидает строку", entry.key),
-                )
+                );
             }
         },
     };

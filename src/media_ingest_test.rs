@@ -1,6 +1,6 @@
 use crate::garage::GarageClient;
-use crate::media_ingest::{candidate, ingest_allowed, persist, IngestError, MediaCandidate};
-use crate::test_support::{read_bot_api_request, AsyncWriteExt};
+use crate::media_ingest::{IngestError, MediaCandidate, candidate, ingest_allowed, persist};
+use crate::test_support::{AsyncWriteExt, read_bot_api_request};
 use crate::*;
 
 type RecordedRequest = (String, Vec<u8>);
@@ -485,11 +485,13 @@ async fn backfill_describes_stored_photo_blobs_from_garage() {
     let (_dir, pool) = crate::test_support::test_pool().await;
     let s3 = fake_s3_get(200, b"jpeg-from-garage".to_vec()).await;
     let garage = client(&s3.endpoint, 1024 * 1024);
-    let llm = crate::test_support::mock_server(vec![serde_json::json!({
-        "choices": [{"message": {"role": "assistant", "content": "Фото кота на диване."}}],
-        "usage": {"prompt_tokens": 80, "completion_tokens": 8}
-    })
-    .to_string()])
+    let llm = crate::test_support::mock_server(vec![
+        serde_json::json!({
+            "choices": [{"message": {"role": "assistant", "content": "Фото кота на диване."}}],
+            "usage": {"prompt_tokens": 80, "completion_tokens": 8}
+        })
+        .to_string(),
+    ])
     .await;
     let chat = ChatConfig::new(
         llm.url.clone(),

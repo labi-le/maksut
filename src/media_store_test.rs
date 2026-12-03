@@ -1,6 +1,6 @@
 use crate::media_store::{
-    blob_description, blob_known, insert_binding, insert_blob, lookup_binding,
-    refresh_binding_file_id, set_blob_description, BlobRecord, MediaBinding,
+    BlobRecord, MediaBinding, blob_description, blob_known, insert_binding, insert_blob,
+    lookup_binding, refresh_binding_file_id, set_blob_description,
 };
 use crate::*;
 

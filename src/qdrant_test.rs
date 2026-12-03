@@ -1,6 +1,6 @@
 use crate::chat_embeddings::index_pending;
 use crate::chat_search::{parse_search_request, search_with};
-use crate::qdrant::{point_id, QdrantClient};
+use crate::qdrant::{QdrantClient, point_id};
 use crate::test_support::*;
 use crate::*;
 use serde_json::json;
@@ -144,20 +144,22 @@ async fn chat_search_answers_from_qdrant_when_indexed() {
     let qdrant = mock_server(
         [
             ready_responses(),
-            vec![json!({
-                "result": {"points": [{
-                    "id": 1,
-                    "score": 0.9,
-                    "payload": {
-                        "message_id": message_id,
-                        "author_id": 10,
-                        "author_name": "аня",
-                        "created_at": 1_700_000_000,
-                        "text": "котики любят рыбу",
-                    },
-                }]},
-            })
-            .to_string()],
+            vec![
+                json!({
+                    "result": {"points": [{
+                        "id": 1,
+                        "score": 0.9,
+                        "payload": {
+                            "message_id": message_id,
+                            "author_id": 10,
+                            "author_name": "аня",
+                            "created_at": 1_700_000_000,
+                            "text": "котики любят рыбу",
+                        },
+                    }]},
+                })
+                .to_string(),
+            ],
         ]
         .concat(),
     )
@@ -177,9 +179,10 @@ async fn chat_search_answers_from_qdrant_when_indexed() {
     assert!(must.iter().any(
         |clause| clause["key"] == "kind" && clause["match"]["any"] == json!(["chat", "media"])
     ));
-    assert!(must
-        .iter()
-        .any(|clause| clause["key"] == "chat_id" && clause["match"]["value"] == 1));
+    assert!(
+        must.iter()
+            .any(|clause| clause["key"] == "chat_id" && clause["match"]["value"] == 1)
+    );
     assert!(must.iter().any(|clause| clause["key"] == "model"));
     embed.task.abort();
     qdrant.task.abort();
@@ -488,33 +491,35 @@ async fn chat_search_rejects_stale_author_payload() {
     let qdrant = mock_server(
         [
             ready_responses(),
-            vec![json!({
-                "result": {"points": [
-                    {
-                        "id": 1,
-                        "score": 0.9,
-                        "payload": {
-                            "message_id": user_id,
-                            "author_id": 10,
-                            "author_name": "аня",
-                            "created_at": 1_700_000_000,
-                            "text": "котики любят рыбу",
+            vec![
+                json!({
+                    "result": {"points": [
+                        {
+                            "id": 1,
+                            "score": 0.9,
+                            "payload": {
+                                "message_id": user_id,
+                                "author_id": 10,
+                                "author_name": "аня",
+                                "created_at": 1_700_000_000,
+                                "text": "котики любят рыбу",
+                            },
                         },
-                    },
-                    {
-                        "id": 2,
-                        "score": 0.8,
-                        "payload": {
-                            "message_id": assistant_id,
-                            "author_id": 10,
-                            "author_name": "бот",
-                            "created_at": 1_700_000_001,
-                            "text": "бот ответил про котиков",
+                        {
+                            "id": 2,
+                            "score": 0.8,
+                            "payload": {
+                                "message_id": assistant_id,
+                                "author_id": 10,
+                                "author_name": "бот",
+                                "created_at": 1_700_000_001,
+                                "text": "бот ответил про котиков",
+                            },
                         },
-                    },
-                ]},
-            })
-            .to_string()],
+                    ]},
+                })
+                .to_string(),
+            ],
         ]
         .concat(),
     )
@@ -662,20 +667,22 @@ async fn chat_search_qdrant_expands_user_hit_with_adjacent_assistant_reply() {
     let qdrant = mock_server(
         [
             ready_responses(),
-            vec![json!({
-                "result": {"points": [{
-                    "id": 1,
-                    "score": 0.88,
-                    "payload": {
-                        "message_id": user_msg_id,
-                        "author_id": 10,
-                        "author_name": "денис",
-                        "created_at": created_at,
-                        "text": "какой я пылесос выбрал",
-                    },
-                }]},
-            })
-            .to_string()],
+            vec![
+                json!({
+                    "result": {"points": [{
+                        "id": 1,
+                        "score": 0.88,
+                        "payload": {
+                            "message_id": user_msg_id,
+                            "author_id": 10,
+                            "author_name": "денис",
+                            "created_at": created_at,
+                            "text": "какой я пылесос выбрал",
+                        },
+                    }]},
+                })
+                .to_string(),
+            ],
         ]
         .concat(),
     )

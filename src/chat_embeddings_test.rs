@@ -1,5 +1,5 @@
 use crate::chat_embeddings::{coverage, embed_texts, index_pending, reindex_with};
-use crate::chat_search::{parse_search_request, search, search_with, SearchRequest};
+use crate::chat_search::{SearchRequest, parse_search_request, search, search_with};
 use crate::qdrant::QdrantClient;
 use crate::test_support::*;
 use crate::*;
@@ -136,44 +136,46 @@ async fn search_scopes_to_one_chat_and_drops_low_scores() {
     let qdrant = mock_server(
         [
             ready_responses(),
-            vec![json!({
-                "result": {"points": [
-                    {
-                        "id": 1,
-                        "score": 0.9,
-                        "payload": {
-                            "message_id": ids[0],
-                            "author_id": 10,
-                            "author_name": "аня",
-                            "created_at": 1_700_000_000,
-                            "text": "котики любят рыбу",
+            vec![
+                json!({
+                    "result": {"points": [
+                        {
+                            "id": 1,
+                            "score": 0.9,
+                            "payload": {
+                                "message_id": ids[0],
+                                "author_id": 10,
+                                "author_name": "аня",
+                                "created_at": 1_700_000_000,
+                                "text": "котики любят рыбу",
+                            },
                         },
-                    },
-                    {
-                        "id": 2,
-                        "score": 0.1,
-                        "payload": {
-                            "message_id": ids[1],
-                            "author_id": 11,
-                            "author_name": "петя",
-                            "created_at": 1_700_000_001,
-                            "text": "погода в москве",
+                        {
+                            "id": 2,
+                            "score": 0.1,
+                            "payload": {
+                                "message_id": ids[1],
+                                "author_id": 11,
+                                "author_name": "петя",
+                                "created_at": 1_700_000_001,
+                                "text": "погода в москве",
+                            },
                         },
-                    },
-                    {
-                        "id": 3,
-                        "score": 0.95,
-                        "payload": {
-                            "message_id": ids[2],
-                            "author_id": 10,
-                            "author_name": "аня",
-                            "created_at": 1_700_000_002,
-                            "text": "котики в чужом чате",
+                        {
+                            "id": 3,
+                            "score": 0.95,
+                            "payload": {
+                                "message_id": ids[2],
+                                "author_id": 10,
+                                "author_name": "аня",
+                                "created_at": 1_700_000_002,
+                                "text": "котики в чужом чате",
+                            },
                         },
-                    },
-                ]},
-            })
-            .to_string()],
+                    ]},
+                })
+                .to_string(),
+            ],
         ]
         .concat(),
     )
@@ -215,20 +217,22 @@ async fn search_merges_recent_messages_and_dedupes() {
     let qdrant = mock_server(
         [
             ready_responses(),
-            vec![json!({
-                "result": {"points": [{
-                    "id": 1,
-                    "score": 0.9,
-                    "payload": {
-                        "message_id": first_id,
-                        "author_id": 10,
-                        "author_name": "аня",
-                        "created_at": 1_700_000_000,
-                        "text": "старая реплика про котиков",
-                    },
-                }]},
-            })
-            .to_string()],
+            vec![
+                json!({
+                    "result": {"points": [{
+                        "id": 1,
+                        "score": 0.9,
+                        "payload": {
+                            "message_id": first_id,
+                            "author_id": 10,
+                            "author_name": "аня",
+                            "created_at": 1_700_000_000,
+                            "text": "старая реплика про котиков",
+                        },
+                    }]},
+                })
+                .to_string(),
+            ],
         ]
         .concat(),
     )
@@ -324,20 +328,22 @@ async fn search_never_returns_flagged_rows() {
     let qdrant = mock_server(
         [
             ready_responses(),
-            vec![json!({
-                "result": {"points": [{
-                    "id": 1,
-                    "score": 0.99,
-                    "payload": {
-                        "message_id": message_id,
-                        "author_id": 10,
-                        "author_name": "аня",
-                        "created_at": 1_700_000_000,
-                        "text": "секрет token=abcdef",
-                    },
-                }]},
-            })
-            .to_string()],
+            vec![
+                json!({
+                    "result": {"points": [{
+                        "id": 1,
+                        "score": 0.99,
+                        "payload": {
+                            "message_id": message_id,
+                            "author_id": 10,
+                            "author_name": "аня",
+                            "created_at": 1_700_000_000,
+                            "text": "секрет token=abcdef",
+                        },
+                    }]},
+                })
+                .to_string(),
+            ],
         ]
         .concat(),
     )
@@ -480,10 +486,12 @@ fn search_request_rejects_bad_arguments_and_bounds_limit() {
     assert!(parse_search_request(&json!({"query": "x", "author_id": 0})).is_err());
     assert!(parse_search_request(&json!({"query": "x", "since": "2026-13-01"})).is_err());
     assert!(parse_search_request(&json!({"query": "x", "until": "not-a-date"})).is_err());
-    assert!(parse_search_request(&json!({
-        "query": "x", "since": "2026-05-01", "until": "2026-05-01"
-    }))
-    .is_err());
+    assert!(
+        parse_search_request(&json!({
+            "query": "x", "since": "2026-05-01", "until": "2026-05-01"
+        }))
+        .is_err()
+    );
     let limit = config().memory.search_limit;
     assert_eq!(
         parse_search_request(&json!({"query": "x", "limit": 999}))

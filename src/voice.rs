@@ -1,7 +1,7 @@
 use crate::retry::{AttemptCtx, AttemptFailure};
 use crate::retryable;
 use crate::telegram_file_retry::{
-    http_status, teloxide_fault, timeout, transport, TelegramFileFault,
+    TelegramFileFault, http_status, teloxide_fault, timeout, transport,
 };
 use crate::*;
 use teloxide::types::Audio;

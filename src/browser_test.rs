@@ -1,4 +1,4 @@
-use crate::browser::{navigation_headers, referer_site, HTML_ACCEPT, NONE_SITE};
+use crate::browser::{HTML_ACCEPT, NONE_SITE, navigation_headers, referer_site};
 use crate::prelude::*;
 
 fn headers(url: &str, site: Option<reqwest::header::HeaderValue>) -> reqwest::header::HeaderMap {

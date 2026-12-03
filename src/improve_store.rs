@@ -1,4 +1,4 @@
-use crate::improve_commands::{ambiguous_reply, lookup_task_id, TaskIdMatch};
+use crate::improve_commands::{TaskIdMatch, ambiguous_reply, lookup_task_id};
 use crate::memory::unix_now;
 use crate::prelude::*;
 use crate::queue_write_failed;
@@ -456,13 +456,12 @@ pub(crate) fn find_task(dir: &Path, id: &str) -> Option<(Value, bool)> {
 /// otherwise the whole id. Notifications and status lines both display it, so
 /// lookups must accept it back.
 pub(crate) fn short_task_id(id: &str) -> &str {
-    if let Some((prefix, tail)) = id.rsplit_once('-') {
-        if prefix.starts_with("plan-")
-            && tail.len() >= 4
-            && tail.chars().all(|ch| ch.is_ascii_digit())
-        {
-            return tail;
-        }
+    if let Some((prefix, tail)) = id.rsplit_once('-')
+        && prefix.starts_with("plan-")
+        && tail.len() >= 4
+        && tail.chars().all(|ch| ch.is_ascii_digit())
+    {
+        return tail;
     }
     id
 }

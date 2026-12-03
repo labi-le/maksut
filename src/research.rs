@@ -3,9 +3,9 @@ use crate::prelude::*;
 
 use crate::chat_client::ChatConfig;
 use crate::chat_text::{is_bidi_or_control, strip_url_schemes, truncate_text};
-use crate::research_dossier::{fit_dossier, Interrupted};
+use crate::research_dossier::{Interrupted, fit_dossier};
 use crate::research_registry::{ResearchJob, ResearchStatus};
-use crate::search::{clean_text, SearchClient, SearchFailure, SearchHit};
+use crate::search::{SearchClient, SearchFailure, SearchHit, clean_text};
 
 const TRACKER_NOTE: &str = "\n[трекеры: часть источников недоступна]\n";
 
@@ -402,13 +402,12 @@ fn record_research_task(
             results.push((index, result));
         }
         Err(error) => {
-            if let Some(index) = task_indices.get(&error.id()).copied() {
-                if let Some(done) = completed.get_mut(index) {
-                    if !*done {
-                        *done = true;
-                        results.push((index, Err(SearchFailure::Canceled)));
-                    }
-                }
+            if let Some(index) = task_indices.get(&error.id()).copied()
+                && let Some(done) = completed.get_mut(index)
+                && !*done
+            {
+                *done = true;
+                results.push((index, Err(SearchFailure::Canceled)));
             }
         }
     }

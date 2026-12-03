@@ -5,7 +5,7 @@ use crate::media::MediaKind;
 use crate::read_url_attachment::queue;
 use crate::research_attachments::ResearchAttachment;
 use crate::search::SearchProvider;
-use crate::test_support::{test_pool, MockAttachmentFetcher};
+use crate::test_support::{MockAttachmentFetcher, test_pool};
 use crate::*;
 
 fn attachment(url: &str, filename: &str) -> ResearchAttachment {

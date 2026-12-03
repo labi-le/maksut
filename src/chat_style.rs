@@ -1,4 +1,4 @@
-use crate::addressing::{reply_to_bot, strip_name, trim_name_edges, BOT_NAME_FORMS};
+use crate::addressing::{BOT_NAME_FORMS, reply_to_bot, strip_name, trim_name_edges};
 use crate::chat_text::{ends_inside_fence, flatten_reply_text, shorten, truncate_text};
 use crate::config::config;
 use crate::research::ResearchSource;
@@ -131,14 +131,14 @@ fn sanitize_citations(text: &str, source_count: usize) -> (String, Vec<usize>) {
                     .iter()
                     .collect();
                 if !content.is_empty() && content.chars().all(|ch| ch.is_ascii_digit()) {
-                    if let Ok(id) = content.parse::<usize>() {
-                        if (1..=source_count).contains(&id) {
-                            output.push('[');
-                            output.push_str(&id.to_string());
-                            output.push(']');
-                            if !cited.contains(&id) {
-                                cited.push(id);
-                            }
+                    if let Ok(id) = content.parse::<usize>()
+                        && (1..=source_count).contains(&id)
+                    {
+                        output.push('[');
+                        output.push_str(&id.to_string());
+                        output.push(']');
+                        if !cited.contains(&id) {
+                            cited.push(id);
                         }
                     }
                     index += close + 2;

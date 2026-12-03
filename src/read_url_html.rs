@@ -1,5 +1,5 @@
 use crate::prelude::*;
-use crate::read_url::{truncate_chars, validate_url, ReadUrlError};
+use crate::read_url::{ReadUrlError, truncate_chars, validate_url};
 use dom_smoothie::{Config, Readability, TextMode};
 
 pub(crate) fn extract_html_with_links(
@@ -39,36 +39,36 @@ pub(crate) fn extract_html_with_links(
         max_elements_to_parse: config().read_url.max_html_elements,
         ..Config::default()
     };
-    if let Ok(mut readability) = Readability::new(cleaned, Some(url.as_str()), Some(config)) {
-        if let Ok(article) = readability.parse() {
-            let text = article.text_content.to_string();
-            if !text.trim().is_empty() {
-                let article_title = article.title.trim();
-                let title = if article_title.is_empty() {
-                    title
-                } else {
-                    article_title.to_owned()
-                };
-                let r_chars = text.chars().count();
-                let chosen = if r_chars < 600 {
-                    let fallback = fallback_text(&document);
-                    let f_chars = fallback.chars().count();
-                    if f_chars >= 600 && f_chars > r_chars.saturating_mul(2) {
-                        format!("{text}\n\n{fallback}")
-                    } else {
-                        text
-                    }
+    if let Ok(mut readability) = Readability::new(cleaned, Some(url.as_str()), Some(config))
+        && let Ok(article) = readability.parse()
+    {
+        let text = article.text_content.to_string();
+        if !text.trim().is_empty() {
+            let article_title = article.title.trim();
+            let title = if article_title.is_empty() {
+                title
+            } else {
+                article_title.to_owned()
+            };
+            let r_chars = text.chars().count();
+            let chosen = if r_chars < 600 {
+                let fallback = fallback_text(&document);
+                let f_chars = fallback.chars().count();
+                if f_chars >= 600 && f_chars > r_chars.saturating_mul(2) {
+                    format!("{text}\n\n{fallback}")
                 } else {
                     text
-                };
-                tracing::debug!(
-                    method = "readability",
-                    chars = chosen.chars().count(),
-                    links = links.len(),
-                    "html extraction"
-                );
-                return Ok(((!title.is_empty()).then_some(title), chosen));
-            }
+                }
+            } else {
+                text
+            };
+            tracing::debug!(
+                method = "readability",
+                chars = chosen.chars().count(),
+                links = links.len(),
+                "html extraction"
+            );
+            return Ok(((!title.is_empty()).then_some(title), chosen));
         }
     }
     // A readability failure must not turn a simple page into an error. Fall

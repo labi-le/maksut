@@ -39,30 +39,32 @@ async fn video_delivery_deletes_only_after_success_and_keeps_the_video_type() {
     }
     let oversized = root.path().join("oversized.mkv");
     if fixture.exists() {
-        assert!(std::process::Command::new("ffmpeg")
-            .args([
-                "-v",
-                "error",
-                "-f",
-                "lavfi",
-                "-i",
-                "testsrc2=size=4000x100:rate=1",
-                "-f",
-                "lavfi",
-                "-i",
-                "sine=frequency=440:duration=1",
-                "-t",
-                "1",
-                "-c:v",
-                "mpeg4",
-                "-c:a",
-                "aac",
-                "-y"
-            ])
-            .arg(&oversized)
-            .status()
-            .unwrap()
-            .success());
+        assert!(
+            std::process::Command::new("ffmpeg")
+                .args([
+                    "-v",
+                    "error",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    "testsrc2=size=4000x100:rate=1",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    "sine=frequency=440:duration=1",
+                    "-t",
+                    "1",
+                    "-c:v",
+                    "mpeg4",
+                    "-c:a",
+                    "aac",
+                    "-y"
+                ])
+                .arg(&oversized)
+                .status()
+                .unwrap()
+                .success()
+        );
     }
     for (extension, contents, video_ok, delete_ok, expect_video, expect_delete) in [
         ("mp4", "video", true, true, true, true),
@@ -153,20 +155,26 @@ printf '%s\n' "$dir/finished.{extension}" > "$manifest"
                 .any(|(path, _)| api_method_is(path, "deleteMessage")),
             expect_delete
         );
-        assert!(!requests
-            .iter()
-            .any(|(path, _)| api_method_is(path, "sendDocument")));
-        if contents == "unsupported pair" {
-            assert!(requests
+        assert!(
+            !requests
                 .iter()
-                .any(|(path, body)| api_method_is(path, "sendMessage")
-                    && body.contains("Некоторые файлы пропущены")));
+                .any(|(path, _)| api_method_is(path, "sendDocument"))
+        );
+        if contents == "unsupported pair" {
+            assert!(
+                requests
+                    .iter()
+                    .any(|(path, body)| api_method_is(path, "sendMessage")
+                        && body.contains("Некоторые файлы пропущены"))
+            );
         }
         if contents == "oversized mkv" {
-            assert!(requests
-                .iter()
-                .any(|(path, body)| api_method_is(path, "sendMessage")
-                    && body.contains("Разрешение видео превышает допустимый предел")));
+            assert!(
+                requests
+                    .iter()
+                    .any(|(path, body)| api_method_is(path, "sendMessage")
+                        && body.contains("Разрешение видео превышает допустимый предел"))
+            );
         }
         if expect_video {
             let video = requests
@@ -234,8 +242,10 @@ async fn metadata_caption_instagram_description_precedes_sender_code_and_preserv
     )
     .await;
     assert_eq!(probes, 1, "Instagram should fetch post metadata only once");
-    assert_eq!(metadata_caption_from_video(&calls),
-            "Какой красивый котик &amp; &lt;милый&gt;\n<code>От Kitty</code>\n<a href=\"https://instagram.com/p/DdwhVt0RuIq/?stkn=one&amp;next=two\">Ссылка</a>");
+    assert_eq!(
+        metadata_caption_from_video(&calls),
+        "Какой красивый котик &amp; &lt;милый&gt;\n<code>От Kitty</code>\n<a href=\"https://instagram.com/p/DdwhVt0RuIq/?stkn=one&amp;next=two\">Ссылка</a>"
+    );
     let video_index = calls
         .iter()
         .position(|(path, _)| api_method_is(path, "sendVideo"))
@@ -248,9 +258,11 @@ async fn metadata_caption_instagram_description_precedes_sender_code_and_preserv
         video_index < delete_index,
         "the source cannot be deleted before video delivery"
     );
-    assert!(!calls
-        .iter()
-        .any(|(path, _)| api_method_is(path, "sendDocument")));
+    assert!(
+        !calls
+            .iter()
+            .any(|(path, _)| api_method_is(path, "sendDocument"))
+    );
 }
 
 #[cfg(unix)]
@@ -273,8 +285,10 @@ async fn metadata_caption_youtube_uses_download_description_when_probe_has_no_me
         probes, 1,
         "YouTube format probe must not be repeated for the description"
     );
-    assert_eq!(metadata_caption_from_video(&calls),
-            "Видео &amp; &lt;кот&gt;\n<code>От Kitty</code>\n<a href=\"https://youtu.be/abc\">Ссылка</a>");
+    assert_eq!(
+        metadata_caption_from_video(&calls),
+        "Видео &amp; &lt;кот&gt;\n<code>От Kitty</code>\n<a href=\"https://youtu.be/abc\">Ссылка</a>"
+    );
 }
 
 #[cfg(unix)]
@@ -293,8 +307,10 @@ async fn metadata_caption_keeps_post_title_before_description() {
         },
     )
     .await;
-    assert_eq!(metadata_caption_from_video(&calls),
-            "Заголовок &amp; &lt;ролик&gt;\n\nОписание\n<code>От Kitty</code>\n<a href=\"https://youtu.be/abc\">Ссылка</a>");
+    assert_eq!(
+        metadata_caption_from_video(&calls),
+        "Заголовок &amp; &lt;ролик&gt;\n\nОписание\n<code>От Kitty</code>\n<a href=\"https://youtu.be/abc\">Ссылка</a>"
+    );
 }
 
 #[cfg(unix)]
@@ -359,8 +375,10 @@ async fn metadata_caption_without_description_starts_with_escaped_name_in_code()
             },
         )
         .await;
-        assert_eq!(metadata_caption_from_video(&calls),
-                "<code>От Alice &amp; &lt;Bob&gt;</code>\n<a href=\"https://instagram.com/p/abc/\">Ссылка</a>");
+        assert_eq!(
+            metadata_caption_from_video(&calls),
+            "<code>От Alice &amp; &lt;Bob&gt;</code>\n<a href=\"https://instagram.com/p/abc/\">Ссылка</a>"
+        );
     }
 }
 
@@ -416,9 +434,11 @@ async fn metadata_caption_failed_video_upload_keeps_source_message() {
         },
     )
     .await;
-    assert!(calls
-        .iter()
-        .any(|(path, _)| api_method_is(path, "sendVideo")));
+    assert!(
+        calls
+            .iter()
+            .any(|(path, _)| api_method_is(path, "sendVideo"))
+    );
     assert!(
         !calls
             .iter()
@@ -523,8 +543,10 @@ cat '{0}/rows'
         first_caption.starts_with("Описание 0 "),
         "first video lost its description"
     );
-    assert!(first_caption
-        .ends_with("\n<code>От Kitty</code>\n<a href=\"https://youtu.be/abc\">Ссылка</a>"));
+    assert!(
+        first_caption
+            .ends_with("\n<code>От Kitty</code>\n<a href=\"https://youtu.be/abc\">Ссылка</a>")
+    );
 
     let last_path = &result.selection.files[config().media.max_files - 1].path;
     let last_description = result
@@ -620,9 +642,11 @@ async fn features_albums_preserve_contiguous_compatible_runs_order_and_per_item_
         "deletemessage",
         "source is deleted only after all compatible groups and singletons succeed"
     );
-    assert!(!requests
-        .iter()
-        .any(|request| request.method == "sendmessage"));
+    assert!(
+        !requests
+            .iter()
+            .any(|request| request.method == "sendmessage")
+    );
     feature_silent(&requests);
 }
 
@@ -713,35 +737,66 @@ async fn features_ten_photos_are_one_album_without_losing_the_last_item() {
 async fn features_album_rejection_or_network_ambiguity_never_retries_as_singles_or_caches() {
     let mut reasons = Vec::new();
     for (reply, cause, journal_cause) in [
-            (FeatureReply::reject(&format!("Bad Request: not enough rights to send photos https://evil.invalid/?token={SECRET} Cookie: {SECRET} BOT_TOKEN={SECRET}")),
-                &["прав", "rights"][..], &["rights", "forbidden", "blocked", "kicked"][..]),
-            (FeatureReply::reject("Bad Request: file is too big"),
-                &["размер", "слишком больш", "size"][..], &["size", "large", "big"][..]),
-            (FeatureReply::rate_limit(), &["17", "429", "част", "лимит", "подожд"][..],
-                &["429", "rate", "limit"][..]),
-            (FeatureReply::Disconnect, &["сет", "соедин", "связ", "network", "тайм", "врем"][..],
-                &["network", "timeout", "connection"][..]),
-            (FeatureReply::InvalidResponse, &["некоррект", "неверн", "ответ", "invalid response"][..],
-                &["invalid", "response", "json"][..]),
-        ] {
-            let fixture = FeatureFixture::new(&["jpg", "png"], "exit 0").await;
-            fixture.api.reject_next(reply).await;
-            fixture.send(1, 1, "Owner", LINK).await;
-            let requests = fixture.api.snapshot().await;
-            let media: Vec<_> = requests.iter().filter(|request| request.is_media()).collect();
-            assert_eq!(media.len(), 1, "an ambiguous album must never be resent as individual files");
-            assert_eq!(media[0].method, "sendmediagroup");
-            feature_retained(&requests);
-            let reason = feature_reason(&requests, cause);
-            assert!(!reasons.contains(&reason), "distinct Telegram failure causes must stay distinguishable");
-            reasons.push(reason);
-            feature_journal_is_safe(&fixture.cfg.database).await;
-            feature_journal_cause(&fixture.cfg.database, journal_cause).await;
-            let before = fixture.calls();
-            fixture.api.clear().await;
-            fixture.send(1, 1, "Owner", LINK).await;
-            assert_eq!(fixture.calls(), before + 1, "failed album must not populate the cache");
-        }
+        (
+            FeatureReply::reject(&format!(
+                "Bad Request: not enough rights to send photos https://evil.invalid/?token={SECRET} Cookie: {SECRET} BOT_TOKEN={SECRET}"
+            )),
+            &["прав", "rights"][..],
+            &["rights", "forbidden", "blocked", "kicked"][..],
+        ),
+        (
+            FeatureReply::reject("Bad Request: file is too big"),
+            &["размер", "слишком больш", "size"][..],
+            &["size", "large", "big"][..],
+        ),
+        (
+            FeatureReply::rate_limit(),
+            &["17", "429", "част", "лимит", "подожд"][..],
+            &["429", "rate", "limit"][..],
+        ),
+        (
+            FeatureReply::Disconnect,
+            &["сет", "соедин", "связ", "network", "тайм", "врем"][..],
+            &["network", "timeout", "connection"][..],
+        ),
+        (
+            FeatureReply::InvalidResponse,
+            &["некоррект", "неверн", "ответ", "invalid response"][..],
+            &["invalid", "response", "json"][..],
+        ),
+    ] {
+        let fixture = FeatureFixture::new(&["jpg", "png"], "exit 0").await;
+        fixture.api.reject_next(reply).await;
+        fixture.send(1, 1, "Owner", LINK).await;
+        let requests = fixture.api.snapshot().await;
+        let media: Vec<_> = requests
+            .iter()
+            .filter(|request| request.is_media())
+            .collect();
+        assert_eq!(
+            media.len(),
+            1,
+            "an ambiguous album must never be resent as individual files"
+        );
+        assert_eq!(media[0].method, "sendmediagroup");
+        feature_retained(&requests);
+        let reason = feature_reason(&requests, cause);
+        assert!(
+            !reasons.contains(&reason),
+            "distinct Telegram failure causes must stay distinguishable"
+        );
+        reasons.push(reason);
+        feature_journal_is_safe(&fixture.cfg.database).await;
+        feature_journal_cause(&fixture.cfg.database, journal_cause).await;
+        let before = fixture.calls();
+        fixture.api.clear().await;
+        fixture.send(1, 1, "Owner", LINK).await;
+        assert_eq!(
+            fixture.calls(),
+            before + 1,
+            "failed album must not populate the cache"
+        );
+    }
 }
 
 #[tokio::test]
@@ -844,10 +899,12 @@ async fn features_single_photo_and_audio_document_fallback_cache_the_actual_deli
         );
         assert!(media[0].uploads.is_empty());
         assert_eq!(media[0].media()[0]["media"], "features-document-1");
-        assert!(media[0].media()[0]["caption"]
-            .as_str()
-            .unwrap()
-            .contains("<code>От Current</code>"));
+        assert!(
+            media[0].media()[0]["caption"]
+                .as_str()
+                .unwrap()
+                .contains("<code>От Current</code>")
+        );
         feature_silent(&requests);
     }
 }

@@ -1,4 +1,4 @@
-use crate::browser::{navigation_headers, NONE_SITE};
+use crate::browser::{NONE_SITE, navigation_headers};
 use crate::permitted_ipv4;
 use crate::prelude::*;
 pub(crate) use crate::read_url_cache::{cache_get, cache_put};
@@ -207,7 +207,7 @@ pub(crate) async fn read_once(
                 retry_transport,
                 ReadUrlError::Timeout,
                 "timeout",
-            ))
+            ));
         }
     };
     let status = response.status();
@@ -262,7 +262,7 @@ pub(crate) async fn read_once(
                 retry_transport,
                 ReadUrlError::Timeout,
                 "body",
-            ))
+            ));
         }
     };
     Ok(Hop::Page(content_type, body))

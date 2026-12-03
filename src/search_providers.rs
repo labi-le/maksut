@@ -1,4 +1,4 @@
-use crate::browser::{navigation_headers, referer_site, HTML_ACCEPT, USER_AGENT};
+use crate::browser::{HTML_ACCEPT, USER_AGENT, navigation_headers, referer_site};
 use crate::prelude::*;
 use crate::search::{SearchClient, SearchFailure, SearchHit};
 use crate::search_parse::*;
@@ -106,10 +106,10 @@ impl SearchClient {
             "max_results": limit,
             "search_depth": "basic",
         });
-        if let Some(range) = recency.and_then(recency_tavily) {
-            if let Some(obj) = body.as_object_mut() {
-                obj.insert("time_range".into(), json!(range));
-            }
+        if let Some(range) = recency.and_then(recency_tavily)
+            && let Some(obj) = body.as_object_mut()
+        {
+            obj.insert("time_range".into(), json!(range));
         }
         let body = body.to_string();
         search_request("tavily", url, query);
@@ -185,10 +185,10 @@ impl SearchClient {
         } else {
             json!({"query": query, "limit": limit})
         };
-        if let Some(tbs) = recency.and_then(recency_tbs) {
-            if let Some(obj) = body.as_object_mut() {
-                obj.insert("tbs".into(), json!(tbs));
-            }
+        if let Some(tbs) = recency.and_then(recency_tbs)
+            && let Some(obj) = body.as_object_mut()
+        {
+            obj.insert("tbs".into(), json!(tbs));
         }
         let body = body.to_string();
         search_request("firecrawl", url, query);

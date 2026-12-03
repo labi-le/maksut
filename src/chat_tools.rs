@@ -160,59 +160,61 @@ pub(crate) async fn run_tool_call(
             "remember_self доступен только владельцу бота".to_string()
         }
         None => "Инструмент недоступен.".to_string(),
-        Some(ToolKind::ProposeFeature) => {
-            match ctx.proposal {
-                None => "инструмент недоступен".to_string(),
-                Some(proposal) => {
-                    let goal = args
-                        .get("goal")
-                        .and_then(Value::as_str)
-                        .unwrap_or("")
-                        .to_owned();
-                    let refines = args
-                        .get("refines")
-                        .and_then(Value::as_str)
-                        .map(str::trim)
-                        .filter(|value| !value.is_empty())
-                        .map(str::to_owned);
-                    let dir = proposal.dir.clone();
-                    let owner_id = proposal.owner_id;
-                    let source_chat_id = ctx.chat_id.0;
-                    let proposed_by = ctx.user_id;
-                    let proposer = ctx.sender_name.to_owned();
-                    let username = ctx.username.map(str::to_owned);
-                    let message_id = ctx.message_id;
-                    let result = tokio::task::spawn_blocking(move || {
-                        crate::self_improve::queue_feature_refined(
-                            crate::self_improve::RefineProposal {
-                                dir: &dir,
-                                owner: owner_id,
-                                source_chat_id,
-                                proposed_by,
-                                proposer: &proposer,
-                                username: username.as_deref(),
-                                message_id,
-                                goal: &goal,
-                                refines: refines.as_deref(),
-                            },
-                        )
-                    })
-                    .await
-                    .unwrap_or_else(|_| Err("не удалось поставить идею в очередь".to_string()));
-                    match result {
-                        Ok(id) => {
-                            state.proposed_feature = true;
-                            if ctx.owner {
-                                format!("хотелка #{id} записана; после аппрува создадим issue на GitHub")
-                            } else {
-                                format!("хотелка #{id} передана владельцу; после аппрува появится issue на GitHub")
-                            }
+        Some(ToolKind::ProposeFeature) => match ctx.proposal {
+            None => "инструмент недоступен".to_string(),
+            Some(proposal) => {
+                let goal = args
+                    .get("goal")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_owned();
+                let refines = args
+                    .get("refines")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|value| !value.is_empty())
+                    .map(str::to_owned);
+                let dir = proposal.dir.clone();
+                let owner_id = proposal.owner_id;
+                let source_chat_id = ctx.chat_id.0;
+                let proposed_by = ctx.user_id;
+                let proposer = ctx.sender_name.to_owned();
+                let username = ctx.username.map(str::to_owned);
+                let message_id = ctx.message_id;
+                let result = tokio::task::spawn_blocking(move || {
+                    crate::self_improve::queue_feature_refined(
+                        crate::self_improve::RefineProposal {
+                            dir: &dir,
+                            owner: owner_id,
+                            source_chat_id,
+                            proposed_by,
+                            proposer: &proposer,
+                            username: username.as_deref(),
+                            message_id,
+                            goal: &goal,
+                            refines: refines.as_deref(),
+                        },
+                    )
+                })
+                .await
+                .unwrap_or_else(|_| Err("не удалось поставить идею в очередь".to_string()));
+                match result {
+                    Ok(id) => {
+                        state.proposed_feature = true;
+                        if ctx.owner {
+                            format!(
+                                "хотелка #{id} записана; после аппрува создадим issue на GitHub"
+                            )
+                        } else {
+                            format!(
+                                "хотелка #{id} передана владельцу; после аппрува появится issue на GitHub"
+                            )
                         }
-                        Err(reason) => reason,
                     }
+                    Err(reason) => reason,
                 }
             }
-        }
+        },
         Some(ToolKind::FeatureStatus) => match ctx.proposal {
             None => "инструмент недоступен".to_string(),
             Some(proposal) => {
@@ -490,12 +492,11 @@ pub(crate) async fn run_tool_call(
                         state.search_calls += outcome.queries_used;
                         state.research.used = true;
                         for source in &outcome.sources {
-                            if let Ok(url) = Url::parse(&source.url) {
-                                if state.discovered_urls.len() < 64
-                                    && !state.discovered_urls.contains(&url)
-                                {
-                                    state.discovered_urls.push(url);
-                                }
+                            if let Ok(url) = Url::parse(&source.url)
+                                && state.discovered_urls.len() < 64
+                                && !state.discovered_urls.contains(&url)
+                            {
+                                state.discovered_urls.push(url);
                             }
                         }
                         state.research.sources = outcome.sources;

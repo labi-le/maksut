@@ -88,40 +88,46 @@ fn usage_config_bounds_are_validated() {
 
     let mut cfg = Config::default();
     cfg.usage.input_price_per_m = -0.1;
-    assert!(cfg
-        .validate()
-        .unwrap_err()
-        .contains("usage.input_price_per_m"));
+    assert!(
+        cfg.validate()
+            .unwrap_err()
+            .contains("usage.input_price_per_m")
+    );
 
     let mut cfg = Config::default();
     cfg.usage.cached_input_price_per_m = f64::INFINITY;
-    assert!(cfg
-        .validate()
-        .unwrap_err()
-        .contains("usage.cached_input_price_per_m"));
+    assert!(
+        cfg.validate()
+            .unwrap_err()
+            .contains("usage.cached_input_price_per_m")
+    );
 
     let mut cfg = Config::default();
     cfg.usage.output_price_per_m = f64::NAN;
-    assert!(cfg
-        .validate()
-        .unwrap_err()
-        .contains("usage.output_price_per_m"));
+    assert!(
+        cfg.validate()
+            .unwrap_err()
+            .contains("usage.output_price_per_m")
+    );
 
     let mut cfg = Config::default();
     cfg.chat.usage_stats_calls_per_reply = 0;
-    assert!(cfg
-        .validate()
-        .unwrap_err()
-        .contains("chat.usage_stats_calls_per_reply"));
+    assert!(
+        cfg.validate()
+            .unwrap_err()
+            .contains("chat.usage_stats_calls_per_reply")
+    );
 }
 
 #[tokio::test]
 async fn completion_returns_provider_usage() {
-    let server = mock_server(vec![json!({
-        "choices": [{"message": {"role": "assistant", "content": "ok"}}],
-        "usage": {"prompt_tokens": 10, "completion_tokens": 3, "total_tokens": 13},
-    })
-    .to_string()])
+    let server = mock_server(vec![
+        json!({
+            "choices": [{"message": {"role": "assistant", "content": "ok"}}],
+            "usage": {"prompt_tokens": 10, "completion_tokens": 3, "total_tokens": 13},
+        })
+        .to_string(),
+    ])
     .await;
     let chat = ChatConfig::new(
         server.url.clone(),

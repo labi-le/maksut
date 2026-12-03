@@ -168,10 +168,10 @@ impl RouterSettingsUpdate {
                 "роутер jev недоступен: нужны JEV_API_KEY и корректный router.jev_url".to_string(),
             );
         }
-        if let Some(min_confidence) = self.min_confidence {
-            if !min_confidence.is_finite() || !(0.0..=1.0).contains(&min_confidence) {
-                return Err("router_min_confidence должен быть между 0 и 1".to_string());
-            }
+        if let Some(min_confidence) = self.min_confidence
+            && (!min_confidence.is_finite() || !(0.0..=1.0).contains(&min_confidence))
+        {
+            return Err("router_min_confidence должен быть между 0 и 1".to_string());
         }
         Ok(())
     }
@@ -266,7 +266,7 @@ pub(crate) async fn run_tool(args: &Value, ctx: &crate::ToolContext<'_>) -> Stri
                 return format!(
                     "router_mode должен быть одним из: {}",
                     RouterMode::names().join(", ")
-                )
+                );
             }
         },
         Some(_) => return "router_mode должен быть строкой".to_string(),

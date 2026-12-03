@@ -306,12 +306,12 @@ impl ConfigEditor {
             .iter()
             .find(|entry| entry.key == key)
             .ok_or_else(|| ConfigWriteError::rejected(format!("неизвестный ключ: {key}")))?;
-        if let Some(variable) = entry.env {
-            if self.shadowed(variable) {
-                return Err(ConfigWriteError::rejected(format!(
-                    "{key} задаётся переменной окружения {variable}; правка файла не действует"
-                )));
-            }
+        if let Some(variable) = entry.env
+            && self.shadowed(variable)
+        {
+            return Err(ConfigWriteError::rejected(format!(
+                "{key} задаётся переменной окружения {variable}; правка файла не действует"
+            )));
         }
         if !value.matches(entry.kind) {
             return Err(ConfigWriteError::rejected(format!(

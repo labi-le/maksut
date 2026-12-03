@@ -45,37 +45,39 @@ pub(crate) fn signed_init_data(token: &str, user_id: u64, auth_date: i64) -> Str
 pub(crate) fn av_fixture() -> &'static Path {
     static FILE: std::sync::LazyLock<tempfile::NamedTempFile> = std::sync::LazyLock::new(|| {
         let file = tempfile::NamedTempFile::new().unwrap();
-        assert!(std::process::Command::new("ffmpeg")
-            .args([
-                "-nostdin",
-                "-v",
-                "error",
-                "-f",
-                "lavfi",
-                "-i",
-                "testsrc2=size=32x32:rate=5",
-                "-f",
-                "lavfi",
-                "-i",
-                "sine=frequency=440:duration=0.2",
-                "-t",
-                "0.2",
-                "-c:v",
-                "libx264",
-                "-threads:v",
-                "1",
-                "-pix_fmt",
-                "yuv420p",
-                "-c:a",
-                "aac",
-                "-f",
-                "mp4",
-                "-y",
-            ])
-            .arg(file.path())
-            .status()
-            .expect("ffmpeg fixture prerequisite")
-            .success());
+        assert!(
+            std::process::Command::new("ffmpeg")
+                .args([
+                    "-nostdin",
+                    "-v",
+                    "error",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    "testsrc2=size=32x32:rate=5",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    "sine=frequency=440:duration=0.2",
+                    "-t",
+                    "0.2",
+                    "-c:v",
+                    "libx264",
+                    "-threads:v",
+                    "1",
+                    "-pix_fmt",
+                    "yuv420p",
+                    "-c:a",
+                    "aac",
+                    "-f",
+                    "mp4",
+                    "-y",
+                ])
+                .arg(file.path())
+                .status()
+                .expect("ffmpeg fixture prerequisite")
+                .success()
+        );
         file
     });
     FILE.path()
@@ -261,12 +263,11 @@ pub(crate) async fn fake_cookie_service(
                     return;
                 }
                 calls.fetch_add(1, Ordering::SeqCst);
-                if let Some((_, body)) = request.split_once("\r\n\r\n") {
-                    if let Ok(value) = serde_json::from_str::<Value>(body.trim()) {
-                        if let Some(source) = value.get("source").and_then(Value::as_str) {
-                            sources.lock().unwrap().push(source.to_owned());
-                        }
-                    }
+                if let Some((_, body)) = request.split_once("\r\n\r\n")
+                    && let Ok(value) = serde_json::from_str::<Value>(body.trim())
+                    && let Some(source) = value.get("source").and_then(Value::as_str)
+                {
+                    sources.lock().unwrap().push(source.to_owned());
                 }
                 if status == 200 {
                     let replacement = source.with_extension("new");
@@ -280,8 +281,14 @@ pub(crate) async fn fake_cookie_service(
                 };
                 let response = format!(
                     "HTTP/1.1 {status} {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-                    if status == 200 { "OK" } else { "Service Unavailable" },
-                    body.len(), body);
+                    if status == 200 {
+                        "OK"
+                    } else {
+                        "Service Unavailable"
+                    },
+                    body.len(),
+                    body
+                );
                 let _ = stream.write_all(response.as_bytes()).await;
             });
         }
@@ -366,7 +373,9 @@ pub(crate) async fn mock_photo_response(
         } else {
             String::new()
         };
-        let headers = format!("HTTP/1.1 {status}\r\n{length}Content-Type: {content_type}\r\nLocation: http://127.0.0.1/private\r\nConnection: close\r\n\r\n");
+        let headers = format!(
+            "HTTP/1.1 {status}\r\n{length}Content-Type: {content_type}\r\nLocation: http://127.0.0.1/private\r\nConnection: close\r\n\r\n"
+        );
         stream.write_all(headers.as_bytes()).await.unwrap();
         let _ = stream.write_all(body).await;
     });
@@ -441,8 +450,10 @@ pub(crate) async fn recording_bot_with_rich(
                 r#"{"ok":true,"result":{"message_id":99,"date":1700000000,"chat":{"id":1,"type":"private"}}}"#
             };
             records.lock().await.push((path.clone(), body));
-            let headers = format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                response.len());
+            let headers = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                response.len()
+            );
             stream.write_all(headers.as_bytes()).await.unwrap();
             stream.write_all(response.as_bytes()).await.unwrap();
         }
@@ -746,7 +757,9 @@ pub(crate) async fn mock_server_with_statuses(responses: Vec<(u16, String)>) -> 
                 });
                 let response = format!(
                     "HTTP/1.1 {status} Status\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-                    body.len(), body);
+                    body.len(),
+                    body
+                );
                 let _ = stream.write_all(response.as_bytes()).await;
             });
         }

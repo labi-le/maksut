@@ -23,10 +23,10 @@ async fn reply_with_sticker(bot: &Bot, message: &Message, cfg: &Settings, text: 
         {
             return false;
         }
-        if let Some(chat) = cfg.chat.as_ref() {
-            if chat.followup_active(message.chat.id).await {
-                return false;
-            }
+        if let Some(chat) = cfg.chat.as_ref()
+            && chat.followup_active(message.chat.id).await
+        {
+            return false;
         }
         if !group_enabled(&cfg.database, message.chat.id)
             .await

@@ -1,4 +1,4 @@
-use crate::addressing::{address_kind, explicit_mention, named_content_left, AddressKind};
+use crate::addressing::{AddressKind, address_kind, explicit_mention, named_content_left};
 use teloxide::types::Message;
 
 fn message(chat_type: &str, text: &str) -> Message {
@@ -106,14 +106,11 @@ fn reply_to_bot_media_post_is_not_addressed_to_bot() {
         AddressKind::None,
         "oblique case mention in reply to another user must not address the bot"
     );
-    assert!(crate::chat_style::resolve_addressed_chat(
-        &reply_to_video,
-        "это Максут",
-        "MyBot",
-        false
-    )
-    .0
-    .is_none());
+    assert!(
+        crate::chat_style::resolve_addressed_chat(&reply_to_video, "это Максут", "MyBot", false)
+            .0
+            .is_none()
+    );
     assert_eq!(
         crate::chat_style::resolve_addressed_chat(
             &reply_to_video,

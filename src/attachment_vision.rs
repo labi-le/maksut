@@ -2,7 +2,7 @@ use crate::attachment_image::PreparedAttachment;
 use crate::chat_tools::ToolContext;
 use crate::media::MediaKind;
 use crate::prelude::*;
-use crate::usage::{UsageSite, KIND_MEDIA_DESCRIBE};
+use crate::usage::{KIND_MEDIA_DESCRIBE, UsageSite};
 
 /// One bounded VLM pass over a prepared image. Every failure is optional: a
 /// missing key, a broken gateway, an unreadable temp file, or a flagged

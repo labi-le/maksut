@@ -1,5 +1,5 @@
 use crate::self_improve::short_task_id;
-use crate::{Completion, UsageSite, KIND_STATUS_REPAIR};
+use crate::{Completion, KIND_STATUS_REPAIR, UsageSite};
 use serde_json::Value;
 
 fn status_label(status: &str) -> &'static str {

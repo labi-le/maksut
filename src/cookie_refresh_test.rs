@@ -622,7 +622,10 @@ async fn cookie_refresh_non_auth_failure_does_not_request_or_retry() {
     let root = tempfile::tempdir().unwrap();
     let source = root.path().join("mounted-cookies.txt");
     fs::write(&source, cookie_refresh_jar(false)).unwrap();
-    let script = format!("#!/bin/sh\n# CUSTOM_METADATA\ncase \"$*\" in *--dump-single-json*) printf '%s\\n' '{{\"formats\":[]}}'; exit 0 ;; esac\nprintf 'attempt\\n' >> '{}/attempts'\nprintf '%s\\n' 'ERROR: [youtube] HTTP Error 403' >&2\nexit 1\n", root.path().display());
+    let script = format!(
+        "#!/bin/sh\n# CUSTOM_METADATA\ncase \"$*\" in *--dump-single-json*) printf '%s\\n' '{{\"formats\":[]}}'; exit 0 ;; esac\nprintf 'attempt\\n' >> '{}/attempts'\nprintf '%s\\n' 'ERROR: [youtube] HTTP Error 403' >&2\nexit 1\n",
+        root.path().display()
+    );
     let mut cfg = fake_settings(root.path(), &script).await;
     cfg.cookies_file = Some(source.clone());
     let (url, calls, _sources, server) = fake_cookie_service(source, 200).await;

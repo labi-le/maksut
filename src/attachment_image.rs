@@ -266,10 +266,10 @@ pub(crate) fn image_candidates(html: &str, base: &Url) -> Vec<Url> {
         if !is_image_src {
             continue;
         }
-        if let Some(href) = node.attr("href") {
-            if let Some(url) = resolve_candidate(&href, base, max_chars) {
-                push_candidate(&mut candidates, url);
-            }
+        if let Some(href) = node.attr("href")
+            && let Some(url) = resolve_candidate(&href, base, max_chars)
+        {
+            push_candidate(&mut candidates, url);
         }
         if candidates.len() >= MAX_CANDIDATES {
             return candidates;
@@ -415,7 +415,7 @@ pub(crate) async fn prepare(
         match fetcher.fetch(candidate, ACCEPT_ANY, cap, deadline).await {
             Ok(fetched) => match sniff_image(&fetched.body) {
                 Some(format) => {
-                    return save(&fetched, format, cap, dir, AttachmentOrigin::Page).await
+                    return save(&fetched, format, cap, dir, AttachmentOrigin::Page).await;
                 }
                 None => {
                     last = Some(AttachmentError::not_image(

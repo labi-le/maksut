@@ -266,12 +266,16 @@ async fn owner_gets_feature_status_and_confirmation_tools_non_owner_gets_scoped_
     }
     let non_owner = body_of(&requests[1]);
     let non_owner_tools = non_owner["tools"].as_array().unwrap();
-    assert!(non_owner_tools
-        .iter()
-        .any(|tool| tool["function"]["name"] == "feature_status"));
-    assert!(!non_owner_tools
-        .iter()
-        .any(|tool| tool["function"]["name"] == "feature_confirmation"));
+    assert!(
+        non_owner_tools
+            .iter()
+            .any(|tool| tool["function"]["name"] == "feature_status")
+    );
+    assert!(
+        !non_owner_tools
+            .iter()
+            .any(|tool| tool["function"]["name"] == "feature_confirmation")
+    );
     let non_owner_prompt = non_owner["messages"]
         .as_array()
         .unwrap()
@@ -331,9 +335,11 @@ async fn feature_tools_require_a_queue_context() {
     assert_eq!(reply.text, "ок");
     let requests = llm.requests.lock().unwrap();
     let tools = body_of(&requests[0])["tools"].as_array().unwrap().clone();
-    assert!(tools
-        .iter()
-        .any(|tool| tool["function"]["name"] == "web_search"));
+    assert!(
+        tools
+            .iter()
+            .any(|tool| tool["function"]["name"] == "web_search")
+    );
     for name in ["feature_status", "feature_confirmation"] {
         assert!(
             !tools.iter().any(|tool| tool["function"]["name"] == name),
@@ -1308,7 +1314,10 @@ async fn feature_status_returns_issue_links_for_ready_plans() {
     )
     .await
     .unwrap();
-    assert_eq!(reply.text, "Ссылки на issue:\n\n#214537 — issue создана: threads links\nhttps://github.com/labi-le/maksut/issues/7");
+    assert_eq!(
+        reply.text,
+        "Ссылки на issue:\n\n#214537 — issue создана: threads links\nhttps://github.com/labi-le/maksut/issues/7"
+    );
     assert!(!reply.text.contains("остальное"), "{}", reply.text);
     let requests = llm.requests.lock().unwrap();
     let result = tool_contents(&requests[1]).join("\n");

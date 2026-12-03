@@ -1,4 +1,4 @@
-use crate::web_auth::{init_data_from_authorization, verify, AuthError};
+use crate::web_auth::{AuthError, init_data_from_authorization, verify};
 use crate::*;
 
 const TOKEN: &str = "123456:test-token";

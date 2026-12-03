@@ -15,10 +15,10 @@ pub(crate) fn parse_mcp_jsonrpc_result(bytes: &[u8]) -> Option<Value> {
             if data.is_empty() || data == "[DONE]" {
                 continue;
             }
-            if let Ok(value) = serde_json::from_str::<Value>(data) {
-                if let Some(result) = extract_rpc_result(&value) {
-                    return Some(result);
-                }
+            if let Ok(value) = serde_json::from_str::<Value>(data)
+                && let Some(result) = extract_rpc_result(&value)
+            {
+                return Some(result);
             }
         }
         return None;
@@ -102,12 +102,12 @@ pub(crate) fn parse_exa_mcp_hits(result: &Value, limit: usize) -> Vec<SearchHit>
         let Some(text) = item.get("text").and_then(Value::as_str) else {
             continue;
         };
-        if let Ok(parsed) = serde_json::from_str::<Value>(text) {
-            if let Some(items) = parsed.get("results").and_then(Value::as_array) {
-                let hits = parse_json_hits(items, limit);
-                if !hits.is_empty() {
-                    return hits;
-                }
+        if let Ok(parsed) = serde_json::from_str::<Value>(text)
+            && let Some(items) = parsed.get("results").and_then(Value::as_array)
+        {
+            let hits = parse_json_hits(items, limit);
+            if !hits.is_empty() {
+                return hits;
             }
         }
         if !text.trim().is_empty() {

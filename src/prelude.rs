@@ -15,7 +15,7 @@ pub(crate) use std::{
 pub(crate) use crate::config::config;
 pub(crate) use reqwest::redirect::Policy;
 pub(crate) use serde_json::Value;
-pub(crate) use sqlx::{sqlite::SqliteConnectOptions, sqlite::SqlitePoolOptions, SqlitePool};
+pub(crate) use sqlx::{SqlitePool, sqlite::SqliteConnectOptions, sqlite::SqlitePoolOptions};
 pub(crate) use teloxide::{
     prelude::*,
     types::{

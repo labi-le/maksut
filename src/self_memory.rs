@@ -139,12 +139,11 @@ pub(crate) async fn record_self_fact(
     .unwrap_or_default();
     if let Some(client) = QdrantClient::from_config() {
         let mirror = async {
-            if !evicted.is_empty() {
-                if let Err(reason) =
+            if !evicted.is_empty()
+                && let Err(reason) =
                     crate::qdrant_index::delete_self_points(&client, &evicted).await
-                {
-                    tracing::warn!("self memory qdrant eviction failed: {reason}");
-                }
+            {
+                tracing::warn!("self memory qdrant eviction failed: {reason}");
             }
             if !source_url.is_empty() {
                 match crate::qdrant_index::index_self_fact(chat, &client, &topic, &fact, source_url)
@@ -288,18 +287,16 @@ pub(crate) async fn delete_self_topic(pool: &SqlitePool, topic: &str) -> Result<
             .map_err(|_| MEMORY_UPDATE_FAILURE.to_string())?
             .rows_affected()
             > 0;
-    if deleted {
-        if let Some(client) = QdrantClient::from_config() {
-            let mirror = async {
-                if let Err(reason) =
-                    crate::qdrant_index::delete_self_points(&client, &[topic.to_owned()]).await
-                {
-                    tracing::warn!("self memory qdrant delete failed: {reason}");
-                }
-            };
-            if time::timeout(SELF_INDEX_BUDGET, mirror).await.is_err() {
-                tracing::warn!(stage = "self-memory-index", "self memory delete timed out");
+    if deleted && let Some(client) = QdrantClient::from_config() {
+        let mirror = async {
+            if let Err(reason) =
+                crate::qdrant_index::delete_self_points(&client, &[topic.to_owned()]).await
+            {
+                tracing::warn!("self memory qdrant delete failed: {reason}");
             }
+        };
+        if time::timeout(SELF_INDEX_BUDGET, mirror).await.is_err() {
+            tracing::warn!(stage = "self-memory-index", "self memory delete timed out");
         }
     }
     Ok(deleted)

@@ -36,7 +36,7 @@ mod media_cache;
 mod user_errors;
 
 pub(crate) use media_cache::{
-    cache_key, init_cache, invalidate_cache, lookup_cache, store_cache, CachedMedia,
+    CachedMedia, cache_key, init_cache, invalidate_cache, lookup_cache, store_cache,
 };
 
 mod addressing;

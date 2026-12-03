@@ -1,5 +1,5 @@
-use crate::config::config;
 use crate::MediaKind;
+use crate::config::config;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use sqlx::{SqliteConnection, SqlitePool};

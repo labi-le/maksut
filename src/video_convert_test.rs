@@ -21,30 +21,32 @@ async fn real_webm_video_converts_but_audio_only_stays_document() {
     }
     let dir = tempfile::tempdir().unwrap();
     let video = dir.path().join("sample.webm");
-    assert!(std::process::Command::new("ffmpeg")
-        .args([
-            "-v",
-            "error",
-            "-f",
-            "lavfi",
-            "-i",
-            "testsrc=size=33x31:rate=1",
-            "-f",
-            "lavfi",
-            "-i",
-            "sine=frequency=440:duration=1",
-            "-t",
-            "1",
-            "-c:v",
-            "libvpx",
-            "-c:a",
-            "libopus",
-            "-y"
-        ])
-        .arg(&video)
-        .status()
-        .unwrap()
-        .success());
+    assert!(
+        std::process::Command::new("ffmpeg")
+            .args([
+                "-v",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "testsrc=size=33x31:rate=1",
+                "-f",
+                "lavfi",
+                "-i",
+                "sine=frequency=440:duration=1",
+                "-t",
+                "1",
+                "-c:v",
+                "libvpx",
+                "-c:a",
+                "libopus",
+                "-y"
+            ])
+            .arg(&video)
+            .status()
+            .unwrap()
+            .success()
+    );
     let deadline = time::Instant::now() + Duration::from_secs(20);
     let dimensions = video_dimensions(&video, deadline, "V:0")
         .await
@@ -76,33 +78,37 @@ async fn real_webm_video_converts_but_audio_only_stays_document() {
     assert!(video.exists());
     drop(mp4);
     assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
-    assert!(convert_video(
-        &video,
-        dimensions,
-        1,
-        time::Instant::now() + Duration::from_secs(20)
-    )
-    .await
-    .is_err());
+    assert!(
+        convert_video(
+            &video,
+            dimensions,
+            1,
+            time::Instant::now() + Duration::from_secs(20)
+        )
+        .await
+        .is_err()
+    );
     assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
 
     let audio = dir.path().join("audio.webm");
-    assert!(std::process::Command::new("ffmpeg")
-        .args([
-            "-v",
-            "error",
-            "-f",
-            "lavfi",
-            "-i",
-            "sine=frequency=440:duration=0.2",
-            "-c:a",
-            "libopus",
-            "-y"
-        ])
-        .arg(&audio)
-        .status()
-        .unwrap()
-        .success());
+    assert!(
+        std::process::Command::new("ffmpeg")
+            .args([
+                "-v",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "sine=frequency=440:duration=0.2",
+                "-c:a",
+                "libopus",
+                "-y"
+            ])
+            .arg(&audio)
+            .status()
+            .unwrap()
+            .success()
+    );
     assert_eq!(media_kind(&audio), Some(MediaKind::Document));
     assert!(
         video_dimensions(&audio, time::Instant::now() + Duration::from_secs(5), "V:0")
@@ -180,50 +186,52 @@ async fn attached_cover_is_never_converted_as_motion_video() {
     }
     let dir = tempfile::tempdir().unwrap();
     let mixed = dir.path().join("mixed.m4v");
-    assert!(std::process::Command::new("ffmpeg")
-        .args([
-            "-v",
-            "error",
-            "-f",
-            "lavfi",
-            "-i",
-            "testsrc2=size=64x48:rate=1",
-            "-f",
-            "lavfi",
-            "-i",
-            "color=red:size=32x32:rate=1",
-            "-f",
-            "lavfi",
-            "-i",
-            "sine=frequency=440:duration=1",
-            "-map",
-            "0:v",
-            "-map",
-            "1:v",
-            "-map",
-            "2:a",
-            "-t",
-            "1",
-            "-frames:v:0",
-            "1",
-            "-frames:v:1",
-            "1",
-            "-c:a",
-            "aac",
-            "-c:v:0",
-            "mpeg4",
-            "-c:v:1",
-            "mjpeg",
-            "-disposition:v:1",
-            "attached_pic",
-            "-f",
-            "mp4",
-            "-y"
-        ])
-        .arg(&mixed)
-        .status()
-        .unwrap()
-        .success());
+    assert!(
+        std::process::Command::new("ffmpeg")
+            .args([
+                "-v",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "testsrc2=size=64x48:rate=1",
+                "-f",
+                "lavfi",
+                "-i",
+                "color=red:size=32x32:rate=1",
+                "-f",
+                "lavfi",
+                "-i",
+                "sine=frequency=440:duration=1",
+                "-map",
+                "0:v",
+                "-map",
+                "1:v",
+                "-map",
+                "2:a",
+                "-t",
+                "1",
+                "-frames:v:0",
+                "1",
+                "-frames:v:1",
+                "1",
+                "-c:a",
+                "aac",
+                "-c:v:0",
+                "mpeg4",
+                "-c:v:1",
+                "mjpeg",
+                "-disposition:v:1",
+                "attached_pic",
+                "-f",
+                "mp4",
+                "-y"
+            ])
+            .arg(&mixed)
+            .status()
+            .unwrap()
+            .success()
+    );
     let deadline = time::Instant::now() + Duration::from_secs(20);
     let details = std::process::Command::new("ffprobe")
         .args([
@@ -239,13 +247,15 @@ async fn attached_cover_is_never_converted_as_motion_video() {
         .unwrap();
     assert!(details.status.success());
     let streams: Value = serde_json::from_slice(&details.stdout).unwrap();
-    assert!(streams["streams"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .any(|stream| stream["width"] == 32
-            && stream["height"] == 32
-            && stream["disposition"]["attached_pic"] == 1));
+    assert!(
+        streams["streams"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|stream| stream["width"] == 32
+                && stream["height"] == 32
+                && stream["disposition"]["attached_pic"] == 1)
+    );
     assert_eq!(
         video_dimensions(&mixed, deadline, "V:0").await.unwrap(),
         Some((64, 48))
@@ -274,38 +284,40 @@ async fn attached_cover_is_never_converted_as_motion_video() {
     assert_eq!(streams["streams"][0]["height"], 48);
 
     let cover_only = dir.path().join("cover-only.m4v");
-    assert!(std::process::Command::new("ffmpeg")
-        .args([
-            "-v",
-            "error",
-            "-f",
-            "lavfi",
-            "-i",
-            "sine=frequency=440:duration=0.2",
-            "-f",
-            "lavfi",
-            "-i",
-            "color=red:size=32x32:rate=1",
-            "-map",
-            "0:a",
-            "-map",
-            "1:v",
-            "-frames:v",
-            "1",
-            "-c:a",
-            "aac",
-            "-c:v",
-            "mjpeg",
-            "-disposition:v:0",
-            "attached_pic",
-            "-f",
-            "mp4",
-            "-y"
-        ])
-        .arg(&cover_only)
-        .status()
-        .unwrap()
-        .success());
+    assert!(
+        std::process::Command::new("ffmpeg")
+            .args([
+                "-v",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "sine=frequency=440:duration=0.2",
+                "-f",
+                "lavfi",
+                "-i",
+                "color=red:size=32x32:rate=1",
+                "-map",
+                "0:a",
+                "-map",
+                "1:v",
+                "-frames:v",
+                "1",
+                "-c:a",
+                "aac",
+                "-c:v",
+                "mjpeg",
+                "-disposition:v:0",
+                "attached_pic",
+                "-f",
+                "mp4",
+                "-y"
+            ])
+            .arg(&cover_only)
+            .status()
+            .unwrap()
+            .success()
+    );
     let details = std::process::Command::new("ffprobe")
         .args([
             "-v",
@@ -320,13 +332,15 @@ async fn attached_cover_is_never_converted_as_motion_video() {
         .unwrap();
     assert!(details.status.success());
     let streams: Value = serde_json::from_slice(&details.stdout).unwrap();
-    assert!(streams["streams"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .any(|stream| stream["width"] == 32
-            && stream["height"] == 32
-            && stream["disposition"]["attached_pic"] == 1));
+    assert!(
+        streams["streams"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|stream| stream["width"] == 32
+                && stream["height"] == 32
+                && stream["disposition"]["attached_pic"] == 1)
+    );
     assert_eq!(
         video_dimensions(&cover_only, deadline, "V:0")
             .await
@@ -356,19 +370,21 @@ async fn attached_cover_is_never_converted_as_motion_video() {
         )
         .await
         .unwrap();
-        assert!(send_media(
-            &bot,
-            ChatId(1),
-            &MediaFile {
-                path: cover_only,
-                kind: MediaKind::Document
-            },
-            caption,
-            1_000_000,
-            deadline
-        )
-        .await
-        .is_err());
+        assert!(
+            send_media(
+                &bot,
+                ChatId(1),
+                &MediaFile {
+                    path: cover_only,
+                    kind: MediaKind::Document
+                },
+                caption,
+                1_000_000,
+                deadline
+            )
+            .await
+            .is_err()
+        );
         let calls = records.lock().await;
         assert_eq!(
             calls
@@ -377,9 +393,11 @@ async fn attached_cover_is_never_converted_as_motion_video() {
                 .count(),
             1
         );
-        assert!(!calls
-            .iter()
-            .any(|(path, _)| api_method_is(path, "sendDocument")));
+        assert!(
+            !calls
+                .iter()
+                .any(|(path, _)| api_method_is(path, "sendDocument"))
+        );
         server.abort();
     }
 }
@@ -402,23 +420,25 @@ async fn features_silent_or_unreadable_video_never_uploads_caches_or_deletes_sou
             } else {
                 "libx264"
             };
-            assert!(std::process::Command::new("ffmpeg")
-                .args(["-nostdin", "-v", "error", "-i",])
-                .arg(av_fixture())
-                .args([
-                    "-map",
-                    "0:v:0",
-                    "-an",
-                    "-c:v",
-                    codec,
-                    "-threads:v",
-                    "1",
-                    "-y",
-                ])
-                .arg(&input)
-                .status()
-                .unwrap()
-                .success());
+            assert!(
+                std::process::Command::new("ffmpeg")
+                    .args(["-nostdin", "-v", "error", "-i",])
+                    .arg(av_fixture())
+                    .args([
+                        "-map",
+                        "0:v:0",
+                        "-an",
+                        "-c:v",
+                        codec,
+                        "-threads:v",
+                        "1",
+                        "-y",
+                    ])
+                    .arg(&input)
+                    .status()
+                    .unwrap()
+                    .success()
+            );
         }
         let create = if file_extension == "mp4" {
             format!("cp '{}' \"$dir/asset-01.mp4\"", av_fixture().display())
@@ -456,31 +476,33 @@ async fn features_silent_or_unreadable_video_never_uploads_caches_or_deletes_sou
 async fn features_converted_video_stays_alive_in_visual_album_and_caches_as_video() {
     let fixture = FeatureFixture::new(&["jpg", "webm", "png"], "exit 0").await;
     let input = fixture.root.path().join("moving.webm");
-    assert!(std::process::Command::new("ffmpeg")
-        .args([
-            "-nostdin",
-            "-v",
-            "error",
-            "-f",
-            "lavfi",
-            "-i",
-            "testsrc2=size=32x32:rate=1",
-            "-f",
-            "lavfi",
-            "-i",
-            "sine=frequency=440:duration=1",
-            "-t",
-            "1",
-            "-c:v",
-            "libvpx",
-            "-c:a",
-            "libopus",
-            "-y",
-        ])
-        .arg(&input)
-        .status()
-        .expect("project ffmpeg fixture prerequisite")
-        .success());
+    assert!(
+        std::process::Command::new("ffmpeg")
+            .args([
+                "-nostdin",
+                "-v",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "testsrc2=size=32x32:rate=1",
+                "-f",
+                "lavfi",
+                "-i",
+                "sine=frequency=440:duration=1",
+                "-t",
+                "1",
+                "-c:v",
+                "libvpx",
+                "-c:a",
+                "libopus",
+                "-y",
+            ])
+            .arg(&input)
+            .status()
+            .expect("project ffmpeg fixture prerequisite")
+            .success()
+    );
     let script = feature_script(fixture.root.path(), &["jpg", "webm", "png"], "exit 0").replace(
         "printf '%s' 'asset-01' > \"$dir/asset-02.webm\"",
         &format!("cp '{}' \"$dir/asset-02.webm\"", input.display()),

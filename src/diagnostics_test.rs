@@ -98,11 +98,13 @@ async fn failed_tiktok_download_persists_sanitized_http_diagnostic_after_reopen(
     .await
     .expect("fake yt-dlp request stalled")
     .unwrap();
-    assert!(calls
-        .lock()
-        .await
-        .iter()
-        .any(|(path, _)| api_method_is(path, "sendMessage")));
+    assert!(
+        calls
+            .lock()
+            .await
+            .iter()
+            .any(|(path, _)| api_method_is(path, "sendMessage"))
+    );
     server.abort();
 
     // Read from a fresh pool, not the request's in-memory state.
@@ -360,7 +362,9 @@ async fn features_actual_source_failures_explain_distinct_causes_without_leaking
             &["неизвест", "unknown", "причин"][..],
         ),
     ] {
-        let tail = format!("printf '%s\\n' 'ERROR: {stderr} https://evil.invalid/?token={SECRET} Cookie: {SECRET} BOT_TOKEN={SECRET}' >&2\nexit 9");
+        let tail = format!(
+            "printf '%s\\n' 'ERROR: {stderr} https://evil.invalid/?token={SECRET} Cookie: {SECRET} BOT_TOKEN={SECRET}' >&2\nexit 9"
+        );
         let fixture = FeatureFixture::new(&[], &tail).await;
         fixture
             .send(1, 1, "Owner", &format!("{LINK}&token={SECRET}"))

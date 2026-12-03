@@ -1,8 +1,8 @@
 use crate::bounded_fetch::{
-    fetch_until, fetch_until_with, retryable, ClientSource, FetchCategory, FetchError,
+    ClientSource, FetchCategory, FetchError, fetch_until, fetch_until_with, retryable,
 };
 use crate::prelude::*;
-use crate::retry::{run, AttemptFailure, Category, RetryPolicy};
+use crate::retry::{AttemptFailure, Category, RetryPolicy, run};
 use crate::test_support::mock_server_with_statuses;
 
 fn error(category: FetchCategory, status: Option<u16>) -> FetchError {

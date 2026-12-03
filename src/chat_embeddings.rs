@@ -285,57 +285,53 @@ pub(crate) async fn reindex_with(
 pub(crate) async fn chat_indexer(cfg: Arc<Settings>) {
     let mut auth_failed = false;
     loop {
-        if let Some(chat) = cfg.chat.as_ref() {
-            if enabled() && !auth_failed {
-                if let Some(client) = QdrantClient::from_config() {
-                    match index_pending(chat, &cfg.database, &client).await {
-                        Ok(0) => {}
-                        Ok(count) => tracing::debug!(count, "chat vectors indexed in qdrant"),
-                        Err(reason) => {
-                            if matches!(
-                                reason.as_str(),
-                                "embeddings HTTP 400"
-                                    | "embeddings HTTP 401"
-                                    | "embeddings HTTP 403"
-                                    | "embeddings HTTP 404"
-                            ) {
-                                auth_failed = true;
-                            }
-                            tracing::warn!("Qdrant chat index failed: {reason}");
-                        }
+        if let Some(chat) = cfg.chat.as_ref()
+            && enabled()
+            && !auth_failed
+            && let Some(client) = QdrantClient::from_config()
+        {
+            match index_pending(chat, &cfg.database, &client).await {
+                Ok(0) => {}
+                Ok(count) => tracing::debug!(count, "chat vectors indexed in qdrant"),
+                Err(reason) => {
+                    if matches!(
+                        reason.as_str(),
+                        "embeddings HTTP 400"
+                            | "embeddings HTTP 401"
+                            | "embeddings HTTP 403"
+                            | "embeddings HTTP 404"
+                    ) {
+                        auth_failed = true;
                     }
-                    if !auth_failed {
-                        match crate::qdrant_index::sync_self_points(chat, &cfg.database, &client)
-                            .await
-                        {
-                            Ok(0) => {}
-                            Ok(count) => tracing::debug!(count, "self facts synced to qdrant"),
-                            Err(reason) => {
-                                tracing::warn!("Qdrant self memory sync failed: {reason}");
-                            }
-                        }
+                    tracing::warn!("Qdrant chat index failed: {reason}");
+                }
+            }
+            if !auth_failed {
+                match crate::qdrant_index::sync_self_points(chat, &cfg.database, &client).await {
+                    Ok(0) => {}
+                    Ok(count) => tracing::debug!(count, "self facts synced to qdrant"),
+                    Err(reason) => {
+                        tracing::warn!("Qdrant self memory sync failed: {reason}");
                     }
-                    if let Some(garage) = cfg.garage.as_deref() {
-                        let count = crate::media_describe::backfill_blob_descriptions(
-                            chat,
-                            &cfg.database,
-                            garage,
-                            4,
-                        )
-                        .await;
-                        if count > 0 {
-                            tracing::debug!(count, "backfilled blob descriptions from garage");
-                        }
-                    }
-                    match crate::media_describe::sync_media_points(chat, &cfg.database, &client)
-                        .await
-                    {
-                        Ok(0) => {}
-                        Ok(count) => tracing::debug!(count, "media vectors indexed in qdrant"),
-                        Err(reason) => {
-                            tracing::warn!("Qdrant media index failed: {reason}");
-                        }
-                    }
+                }
+            }
+            if let Some(garage) = cfg.garage.as_deref() {
+                let count = crate::media_describe::backfill_blob_descriptions(
+                    chat,
+                    &cfg.database,
+                    garage,
+                    4,
+                )
+                .await;
+                if count > 0 {
+                    tracing::debug!(count, "backfilled blob descriptions from garage");
+                }
+            }
+            match crate::media_describe::sync_media_points(chat, &cfg.database, &client).await {
+                Ok(0) => {}
+                Ok(count) => tracing::debug!(count, "media vectors indexed in qdrant"),
+                Err(reason) => {
+                    tracing::warn!("Qdrant media index failed: {reason}");
                 }
             }
         }

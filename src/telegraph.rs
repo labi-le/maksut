@@ -5,7 +5,7 @@ use crate::config::config;
 use crate::permitted_ipv4;
 use crate::prelude::*;
 use crate::{telegraph_fallback, telegraph_finished, telegraph_start};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::sync::LazyLock;
 use tokio::sync::Mutex;
 
@@ -20,14 +20,13 @@ fn unescape_markdown(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut chars = text.chars().peekable();
     while let Some(ch) = chars.next() {
-        if ch == '\\' {
-            if let Some(&next) = chars.peek() {
-                if next.is_ascii_punctuation() {
-                    out.push(next);
-                    chars.next();
-                    continue;
-                }
-            }
+        if ch == '\\'
+            && let Some(&next) = chars.peek()
+            && next.is_ascii_punctuation()
+        {
+            out.push(next);
+            chars.next();
+            continue;
         }
         out.push(ch);
     }
@@ -435,10 +434,10 @@ pub(crate) async fn publish_telegraph_with_prompt(
     let token = ensure_telegraph_token(&client, base).await?;
     let (mut t, nodes) = telegraph_document(text);
     telegraph_start(host, text.chars().count(), nodes.len());
-    if t == "Maksut" {
-        if let Some(p) = prompt_title(prompt) {
-            t = p;
-        }
+    if t == "Maksut"
+        && let Some(p) = prompt_title(prompt)
+    {
+        t = p;
     }
     let title = t.lines().next().unwrap_or("Maksut").trim();
     let title = if title.is_empty() { "Maksut" } else { title };

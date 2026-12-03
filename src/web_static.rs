@@ -5,7 +5,7 @@
 //! injects its own stylesheet when the app runs inside Telegram Web.
 
 use axum::body::Body;
-use axum::http::{header, HeaderName, HeaderValue, StatusCode};
+use axum::http::{HeaderName, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 
 const INDEX: &str = include_str!("web_assets/index.html");

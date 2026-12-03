@@ -1,6 +1,6 @@
 use crate::browser::USER_AGENT;
 use crate::prelude::*;
-use crate::read_url::{pinned_public_client, validate_url, ReadUrlError};
+use crate::read_url::{ReadUrlError, pinned_public_client, validate_url};
 use crate::retry::{AttemptCtx, AttemptFailure, Category, RetryPolicy};
 use crate::retryable;
 

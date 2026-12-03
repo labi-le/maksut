@@ -1,4 +1,4 @@
-use crate::chat_profile::{profile_from_member, run, ProfileCache};
+use crate::chat_profile::{ProfileCache, profile_from_member, run};
 use crate::test_support::*;
 use crate::*;
 use serde_json::json;

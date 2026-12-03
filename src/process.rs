@@ -155,22 +155,17 @@ impl DownloadProcess {
                     let mut overlong = false;
                     let mut buffer = [0u8; 1024];
                     let finish_line = |line: &mut Vec<u8>, records: &mut Vec<(PathBuf, String)>| {
-                        if let Ok(text) = std::str::from_utf8(line) {
-                            if let Some((path, rest)) = text.split_once('\t') {
-                                if let Some((title, description)) = rest.split_once('\t') {
-                                    if let (Ok(path), Ok(title), Ok(description)) = (
-                                        serde_json::from_str::<String>(path),
-                                        serde_json::from_str::<String>(title),
-                                        serde_json::from_str::<String>(description),
-                                    ) {
-                                        if let Some(body) =
-                                            caption_text(Some(&title), Some(&description))
-                                        {
-                                            records.push((PathBuf::from(path), body));
-                                        }
-                                    }
-                                }
-                            }
+                        if let Ok(text) = std::str::from_utf8(line)
+                            && let Some((path, rest)) = text.split_once('\t')
+                            && let Some((title, description)) = rest.split_once('\t')
+                            && let (Ok(path), Ok(title), Ok(description)) = (
+                                serde_json::from_str::<String>(path),
+                                serde_json::from_str::<String>(title),
+                                serde_json::from_str::<String>(description),
+                            )
+                            && let Some(body) = caption_text(Some(&title), Some(&description))
+                        {
+                            records.push((PathBuf::from(path), body));
                         }
                         line.clear();
                     };
@@ -301,12 +296,12 @@ impl Drop for DownloadProcess {
         }
         if !self.reaped {
             self.stop();
-            if let Some(mut child) = self.child.take() {
-                if let Ok(runtime) = tokio::runtime::Handle::try_current() {
-                    runtime.spawn(async move {
-                        let _ = child.wait().await;
-                    });
-                }
+            if let Some(mut child) = self.child.take()
+                && let Ok(runtime) = tokio::runtime::Handle::try_current()
+            {
+                runtime.spawn(async move {
+                    let _ = child.wait().await;
+                });
                 // Without a runtime, kill_on_drop still kills the leader.
             }
         }

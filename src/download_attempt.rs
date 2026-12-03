@@ -145,11 +145,7 @@ pub(crate) fn attempt_deadline(
     plan_deadline: time::Instant,
     overall: time::Instant,
 ) -> time::Instant {
-    if selected {
-        plan_deadline
-    } else {
-        overall
-    }
+    if selected { plan_deadline } else { overall }
 }
 
 #[retryable(plan = DownloadFallback, at_least_once)]

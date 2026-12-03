@@ -48,10 +48,12 @@ async fn rejected_status_is_not_retried() {
 async fn an_exhausted_429_cools_the_engine_down() {
     let server = mock_server_with_statuses(vec![(429, "{}".into()), (429, "{}".into())]).await;
     let client = client(&server.url);
-    assert!(client
-        .tavily_search(&server.url, "key", "query", 5, None)
-        .await
-        .is_err());
+    assert!(
+        client
+            .tavily_search(&server.url, "key", "query", 5, None)
+            .await
+            .is_err()
+    );
     assert!(
         client.is_engine_cooled_down(SearchProvider::Tavily),
         "the exhausted 429 must set the engine cooldown"

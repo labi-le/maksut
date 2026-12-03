@@ -2,7 +2,7 @@ use crate::prelude::*;
 use crate::retry::{AttemptCtx, AttemptFailure, Category};
 use crate::retryable;
 use crate::settings::Settings;
-use crate::{UsageSite, KIND_FEATURE_TITLE};
+use crate::{KIND_FEATURE_TITLE, UsageSite};
 
 pub(crate) use crate::improve_commands::*;
 pub(crate) use crate::improve_store::*;

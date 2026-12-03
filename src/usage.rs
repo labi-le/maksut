@@ -1,7 +1,7 @@
 use crate::*;
 use serde_json::json;
-use sqlx::sqlite::SqliteRow;
 use sqlx::Row;
+use sqlx::sqlite::SqliteRow;
 
 pub(crate) const KIND_CHAT: &str = "chat";
 pub(crate) const KIND_CHAT_RETRY: &str = "chat_retry";

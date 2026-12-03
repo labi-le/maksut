@@ -85,7 +85,9 @@ fn replies_keep_casing_stay_bounded_and_drop_the_trailing_period() {
         "Смотри https://Example.com/Path"
     );
     assert_eq!(
-        style_reply("пруф в /docs/adr/012-free-chat.md#L8, docs/guides/chat.md#delivery, см. src/chat.rs:10:, config_sections.rs#L275-277 и (src/memory.rs:15)."),
+        style_reply(
+            "пруф в /docs/adr/012-free-chat.md#L8, docs/guides/chat.md#delivery, см. src/chat.rs:10:, config_sections.rs#L275-277 и (src/memory.rs:15)."
+        ),
         "пруф в [docs/adr/012-free-chat.md#L8](https://github.com/labi-le/maksut/blob/main/docs/adr/012-free-chat.md#L8), [docs/guides/chat.md#delivery](https://github.com/labi-le/maksut/blob/main/docs/guides/chat.md#delivery), см. [src/chat.rs#L10](https://github.com/labi-le/maksut/blob/main/src/chat.rs#L10):, [src/config_sections.rs#L275-L277](https://github.com/labi-le/maksut/blob/main/src/config_sections.rs#L275-L277) и ([src/memory.rs#L15](https://github.com/labi-le/maksut/blob/main/src/memory.rs#L15))"
     );
     let near_limit = format!("{} src/chat.rs#L10 хвост", "слово ".repeat(645));
@@ -152,7 +154,9 @@ fn style_reply_keeps_fenced_code_blocks_on_their_own_lines() {
     let inline = "смотри `<tag>` & `x > 1` и ``a ` b`` в прозе";
     assert_eq!(
         render_telegram_html(inline).as_deref(),
-        Some("смотри <code>&lt;tag&gt;</code> &amp; <code>x &gt; 1</code> и <code>a ` b</code> в прозе")
+        Some(
+            "смотри <code>&lt;tag&gt;</code> &amp; <code>x &gt; 1</code> и <code>a ` b</code> в прозе"
+        )
     );
     let untouched = "```\nсм. src/chat.rs:10 — тире & <ok>\n```";
     assert_eq!(style_reply(untouched), untouched);
@@ -171,10 +175,14 @@ fn style_reply_keeps_fenced_code_blocks_on_their_own_lines() {
     let prose_only = "первая строка\nвторая строка";
     assert_eq!(style_reply(prose_only), "первая строка\nвторая строка");
     assert_eq!(render_telegram_html(&style_reply(prose_only)), None);
-    let md_link = style_reply("смотри [snapcompact.rs#L400](snapcompact.rs:400) и `fn build` в [chat.rs](https://github.com/labi-le/maksut/blob/main/src/chat.rs#L300).");
+    let md_link = style_reply(
+        "смотри [snapcompact.rs#L400](snapcompact.rs:400) и `fn build` в [chat.rs](https://github.com/labi-le/maksut/blob/main/src/chat.rs#L300).",
+    );
     assert_eq!(
         render_telegram_html(&md_link).as_deref(),
-        Some("смотри <a href=\"https://github.com/labi-le/maksut/blob/main/src/snapcompact.rs#L400\">snapcompact.rs#L400</a> и <code>fn build</code> в <a href=\"https://github.com/labi-le/maksut/blob/main/src/chat.rs#L300\">chat.rs</a>")
+        Some(
+            "смотри <a href=\"https://github.com/labi-le/maksut/blob/main/src/snapcompact.rs#L400\">snapcompact.rs#L400</a> и <code>fn build</code> в <a href=\"https://github.com/labi-le/maksut/blob/main/src/chat.rs#L300\">chat.rs</a>"
+        )
     );
     let bold_and_heading = style_reply("## Заголовок\n\n**Суть.** текст с `<tag>`.");
     assert_eq!(
@@ -205,9 +213,11 @@ fn split_message_respects_the_telegram_limit() {
         .map(|index| format!("строка {index}"))
         .collect::<Vec<_>>()
         .join("\n");
-    assert!(split_message(&many_lines)
-        .iter()
-        .all(|chunk| chunk.chars().count() <= 3900));
+    assert!(
+        split_message(&many_lines)
+            .iter()
+            .all(|chunk| chunk.chars().count() <= 3900)
+    );
     let long_code_body = (0..300)
         .map(|index| format!("let value_{index} = {index} < 1000;"))
         .collect::<Vec<_>>()
@@ -215,9 +225,11 @@ fn split_message_respects_the_telegram_limit() {
     let long_fenced = format!("вступление\n```rust\n{long_code_body}\n```\nпослесловие");
     let fenced_chunks = split_message(&long_fenced);
     assert!(fenced_chunks.len() >= 2);
-    assert!(fenced_chunks
-        .iter()
-        .all(|chunk| chunk.chars().count() <= 3900));
+    assert!(
+        fenced_chunks
+            .iter()
+            .all(|chunk| chunk.chars().count() <= 3900)
+    );
     let first_html = render_telegram_html(&fenced_chunks[0]).unwrap();
     assert!(
         first_html.starts_with("вступление\n<pre><code class=\"language-rust\">")
@@ -231,9 +243,11 @@ fn split_message_respects_the_telegram_limit() {
         "{last_html}"
     );
     let huge_ticks = format!("{}\ncode\n{}", "`".repeat(200), "`".repeat(200));
-    assert!(split_message(&huge_ticks)
-        .iter()
-        .all(|c| c.chars().count() <= 3900));
+    assert!(
+        split_message(&huge_ticks)
+            .iter()
+            .all(|c| c.chars().count() <= 3900)
+    );
 }
 
 #[test]
@@ -499,10 +513,12 @@ async fn chat_reply_runs_registered_search_tool() {
     assert_eq!(requests.len(), 2);
     let second = body_of(&requests[1]);
     let messages = second["messages"].as_array().unwrap();
-    assert!(messages.iter().any(|message| message["role"] == "tool"
-        && message["content"]
-            .as_str()
-            .is_some_and(|content| content.contains("https://example.com/page"))));
+    assert!(messages.iter().any(|message| {
+        message["role"] == "tool"
+            && message["content"]
+                .as_str()
+                .is_some_and(|content| content.contains("https://example.com/page"))
+    }));
     let search_requests = search.requests.lock().unwrap();
     assert!(search_requests[0].contains("q=Rust"));
     llm.task.abort();
@@ -890,12 +906,16 @@ async fn chat_reply_can_send_a_pack_sticker() {
     assert_eq!(reply.text, "держи");
     let requests = llm.requests.lock().unwrap();
     let tools = body_of(&requests[0])["tools"].as_array().unwrap().to_vec();
-    assert!(tools
-        .iter()
-        .any(|tool| tool["function"]["name"] == "find_stickers"));
-    assert!(tools
-        .iter()
-        .any(|tool| tool["function"]["name"] == "send_sticker"));
+    assert!(
+        tools
+            .iter()
+            .any(|tool| tool["function"]["name"] == "find_stickers")
+    );
+    assert!(
+        tools
+            .iter()
+            .any(|tool| tool["function"]["name"] == "send_sticker")
+    );
     llm.task.abort();
 }
 
@@ -1096,10 +1116,12 @@ async fn non_owner_can_propose_a_feature_through_the_tool() {
         .iter()
         .find(|message| message["role"] == "tool")
         .unwrap();
-    assert!(tool["content"]
-        .as_str()
-        .unwrap()
-        .contains("передана владельцу"));
+    assert!(
+        tool["content"]
+            .as_str()
+            .unwrap()
+            .contains("передана владельцу")
+    );
     llm.task.abort();
 }
 
@@ -1172,31 +1194,41 @@ async fn new_public_tool_is_visible_to_owner_and_non_owner() {
     let non_owner = body_of(&requests[0]);
     let owner = body_of(&requests[1]);
     for body in [&non_owner, &owner] {
-        assert!(body["tools"]
+        assert!(
+            body["tools"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|tool| tool["function"]["name"] == "visibility_probe")
+        );
+    }
+    let tools = non_owner["tools"].as_array().unwrap();
+    assert!(
+        tools
+            .iter()
+            .any(|tool| tool["function"]["name"] == "send_sticker")
+    );
+    assert!(
+        tools
+            .iter()
+            .any(|tool| tool["function"]["name"] == "find_stickers")
+    );
+    assert!(
+        !tools
+            .iter()
+            .any(|tool| tool["function"]["name"] == "remember_self")
+    );
+    assert!(
+        non_owner["messages"]
             .as_array()
             .unwrap()
             .iter()
-            .any(|tool| tool["function"]["name"] == "visibility_probe"));
-    }
-    let tools = non_owner["tools"].as_array().unwrap();
-    assert!(tools
-        .iter()
-        .any(|tool| tool["function"]["name"] == "send_sticker"));
-    assert!(tools
-        .iter()
-        .any(|tool| tool["function"]["name"] == "find_stickers"));
-    assert!(!tools
-        .iter()
-        .any(|tool| tool["function"]["name"] == "remember_self"));
-    assert!(non_owner["messages"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .any(|message| message["role"] == "system"
-            && message["content"]
-                .as_str()
-                .unwrap()
-                .contains("visibility_probe")));
+            .any(|message| message["role"] == "system"
+                && message["content"]
+                    .as_str()
+                    .unwrap()
+                    .contains("visibility_probe"))
+    );
     llm.task.abort();
 }
 
@@ -1326,14 +1358,16 @@ async fn chat_reply_finds_and_sends_a_semantic_sticker() {
     assert_eq!(reply.text, "держи");
     let requests = llm.requests.lock().unwrap();
     let second = body_of(&requests[1]);
-    assert!(second["messages"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .any(|message| message["role"] == "tool"
-            && message["content"]
-                .as_str()
-                .is_some_and(|content| content.contains("pack:1"))));
+    assert!(
+        second["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|message| message["role"] == "tool"
+                && message["content"]
+                    .as_str()
+                    .is_some_and(|content| content.contains("pack:1")))
+    );
     llm.task.abort();
 }
 
@@ -2570,9 +2604,11 @@ fn split_message_preserves_multiline_code_fences_and_telegraph_extracts_body() {
         );
     }
     let nodes = crate::telegraph::markdown_to_telegraph_nodes(&styled);
-    assert!(nodes
-        .iter()
-        .any(|n| n.get("tag").and_then(|t| t.as_str()) == Some("pre")));
+    assert!(
+        nodes
+            .iter()
+            .any(|n| n.get("tag").and_then(|t| t.as_str()) == Some("pre"))
+    );
 }
 
 #[test]
@@ -2647,7 +2683,9 @@ async fn inspect_code_injects_github_link_reminder_and_expands_bare_filenames() 
     );
     assert_eq!(
         render_telegram_html(&reply.text).as_deref(),
-        Some("сжатие контекста лежит в <a href=\"https://github.com/labi-le/maksut/blob/main/src/snapcompact.rs#L1\">snapcompact.rs#L1</a>, а вызов идёт из <a href=\"https://github.com/labi-le/maksut/blob/main/src/memory.rs#L260\">src/memory.rs#L260</a>")
+        Some(
+            "сжатие контекста лежит в <a href=\"https://github.com/labi-le/maksut/blob/main/src/snapcompact.rs#L1\">snapcompact.rs#L1</a>, а вызов идёт из <a href=\"https://github.com/labi-le/maksut/blob/main/src/memory.rs#L260\">src/memory.rs#L260</a>"
+        )
     );
     let requests = llm.requests.lock().unwrap();
     assert_eq!(requests.len(), 2);

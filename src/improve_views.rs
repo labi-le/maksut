@@ -1,5 +1,5 @@
 use crate::improve_commands::{
-    display_id, lookup_task_id, DecisionGate, PendingDecision, TaskIdMatch,
+    DecisionGate, PendingDecision, TaskIdMatch, display_id, lookup_task_id,
 };
 use crate::improve_store::{decision_marker, read_queue_tasks, truncate_chars, valid_id};
 use crate::memory::unix_now;

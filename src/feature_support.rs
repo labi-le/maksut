@@ -266,7 +266,11 @@ impl FeatureApi {
                     Some(FeatureReply::InvalidResponse) => Value::String(format!(
                         "invalid JSON https://evil.invalid/?token={SECRET} Cookie: {SECRET} BOT_TOKEN={SECRET}"
                     )),
-                    Some(FeatureReply::Reject { code, description, retry_after }) => {
+                    Some(FeatureReply::Reject {
+                        code,
+                        description,
+                        retry_after,
+                    }) => {
                         let mut response = serde_json::json!({"ok": false,
                             "error_code": code, "description": description});
                         if let Some(seconds) = retry_after {
@@ -275,21 +279,34 @@ impl FeatureApi {
                         response
                     }
                     Some(FeatureReply::MissingIds) => {
-                        let messages: Vec<_> = media.iter().enumerate().map(|(index, item)| {
-                            ordinal += 1;
-                            let kind = item["type"].as_str().unwrap();
-                            feature_message(chat, ordinal, (index != 0).then_some(kind),
-                                &format!("features-{kind}-{ordinal}"))
-                        }).collect();
-                        let result = if method == "sendmediagroup" { serde_json::json!(messages) }
-                            else { messages.into_iter().next().unwrap() };
+                        let messages: Vec<_> = media
+                            .iter()
+                            .enumerate()
+                            .map(|(index, item)| {
+                                ordinal += 1;
+                                let kind = item["type"].as_str().unwrap();
+                                feature_message(
+                                    chat,
+                                    ordinal,
+                                    (index != 0).then_some(kind),
+                                    &format!("features-{kind}-{ordinal}"),
+                                )
+                            })
+                            .collect();
+                        let result = if method == "sendmediagroup" {
+                            serde_json::json!(messages)
+                        } else {
+                            messages.into_iter().next().unwrap()
+                        };
                         serde_json::json!({"ok": true, "result": result})
                     }
                     None if method == "deletemessage" => {
                         if delete_fails {
                             serde_json::json!({"ok": false, "error_code": 400,
                                 "description": "Bad Request: not enough rights to delete messages"})
-                        } else { serde_json::json!({"ok": true, "result": true}) }
+                        } else {
+                            serde_json::json!({"ok": true, "result": true})
+                        }
                     }
                     None if method == "getfile" => {
                         let file_id = file_id.as_str();
@@ -327,17 +344,27 @@ impl FeatureApi {
                         continue;
                     }
                     None => {
-                        let messages: Vec<_> = media.iter().map(|item| {
-                            ordinal += 1;
-                            let kind = item["type"].as_str().unwrap();
-                            let id = item["media"].as_str().filter(|id| !id.starts_with("attach://"))
-                                .map(str::to_owned).unwrap_or_else(|| format!("features-{kind}-{ordinal}"));
-                            feature_message(chat, ordinal, Some(kind), &id)
-                        }).collect();
-                        let result = if method == "sendmediagroup" { serde_json::json!(messages) }
-                            else { messages.into_iter().next().unwrap_or_else(|| {
-                                feature_message(chat, ordinal, None, "")
-                            }) };
+                        let messages: Vec<_> = media
+                            .iter()
+                            .map(|item| {
+                                ordinal += 1;
+                                let kind = item["type"].as_str().unwrap();
+                                let id = item["media"]
+                                    .as_str()
+                                    .filter(|id| !id.starts_with("attach://"))
+                                    .map(str::to_owned)
+                                    .unwrap_or_else(|| format!("features-{kind}-{ordinal}"));
+                                feature_message(chat, ordinal, Some(kind), &id)
+                            })
+                            .collect();
+                        let result = if method == "sendmediagroup" {
+                            serde_json::json!(messages)
+                        } else {
+                            messages
+                                .into_iter()
+                                .next()
+                                .unwrap_or_else(|| feature_message(chat, ordinal, None, ""))
+                        };
                         serde_json::json!({"ok": true, "result": result})
                     }
                 };
@@ -349,7 +376,10 @@ impl FeatureApi {
                     | Value::Array(_)
                     | Value::Object(_) => response.to_string(),
                 };
-                let headers = format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
+                let headers = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
                 stream.write_all(headers.as_bytes()).await.unwrap();
                 stream.write_all(body.as_bytes()).await.unwrap();
             }
@@ -589,8 +619,12 @@ pub(crate) async fn feature_journal_cause(pool: &SqlitePool, keywords: &[&str]) 
     .fetch_all(pool)
     .await
     .unwrap();
-    assert!(details.iter().any(|detail| keywords.iter().any(|keyword|
-        detail.to_lowercase().contains(keyword))),
+    assert!(
+        details.iter().any(|detail| keywords
+            .iter()
+            .any(|keyword| detail.to_lowercase().contains(keyword))),
         "owner journal must keep the specific safe cause {:?}, not a generic delivery failure: {:?}",
-        keywords, details);
+        keywords,
+        details
+    );
 }

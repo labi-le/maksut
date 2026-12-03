@@ -1,5 +1,5 @@
 use crate::garage::GarageClient;
-use crate::media_store::{lookup_binding, refresh_binding_file_id, StoredChatMedia};
+use crate::media_store::{StoredChatMedia, lookup_binding, refresh_binding_file_id};
 use crate::*;
 
 #[derive(Debug, PartialEq, Eq)]
@@ -29,10 +29,10 @@ pub(crate) fn parse_send_args(args: &Value) -> Result<(Option<i64>, Option<Strin
         .and_then(Value::as_str)
         .map(|s| s.trim().to_ascii_lowercase())
         .filter(|s| !s.is_empty());
-    if let Some(key) = &storage_key {
-        if key.len() != 64 || !key.bytes().all(|b| b.is_ascii_hexdigit()) {
-            return Err("storage_key должен быть 64-символьным sha256".into());
-        }
+    if let Some(key) = &storage_key
+        && (key.len() != 64 || !key.bytes().all(|b| b.is_ascii_hexdigit()))
+    {
+        return Err("storage_key должен быть 64-символьным sha256".into());
     }
     if message_id.is_none() && storage_key.is_none() {
         return Err("укажи message_id или storage_key из chat_search".into());
@@ -126,11 +126,10 @@ pub(crate) async fn deliver_stored_media(
     let sent = send_by_kind(bot, chat_id, &stored.kind, input)
         .await
         .map_err(|_| "не удалось отправить медиа в Telegram".to_string())?;
-    if let Some(fresh_id) = extract_sent_file_id(&sent) {
-        if fresh_id != stored.file_id {
-            let _ =
-                refresh_binding_file_id(pool, stored.chat_id, stored.message_id, &fresh_id).await;
-        }
+    if let Some(fresh_id) = extract_sent_file_id(&sent)
+        && fresh_id != stored.file_id
+    {
+        let _ = refresh_binding_file_id(pool, stored.chat_id, stored.message_id, &fresh_id).await;
     }
     Ok((sent.id.0, SendMediaOutcome::GarageFallback))
 }

@@ -215,20 +215,20 @@ impl SearchClient {
             .tavily_key
             .as_deref()
             .filter(|_| !self.is_engine_cooled_down(SearchProvider::Tavily));
-        if let Some(key) = tavily_key {
-            if let Ok(url) = Url::parse("https://api.tavily.com/search") {
-                let remaining = deadline.saturating_duration_since(time::Instant::now());
-                match time::timeout(
-                    remaining,
-                    self.tavily_search(&url, key, query, limit, recency),
-                )
-                .await
-                {
-                    Ok(Ok(hits)) if !hits.is_empty() => return Ok(hits),
-                    Ok(Ok(_)) => saw_empty = true,
-                    Ok(Err(err)) => last_error = err,
-                    Err(_) => return Err(SearchFailure::Timeout),
-                }
+        if let Some(key) = tavily_key
+            && let Ok(url) = Url::parse("https://api.tavily.com/search")
+        {
+            let remaining = deadline.saturating_duration_since(time::Instant::now());
+            match time::timeout(
+                remaining,
+                self.tavily_search(&url, key, query, limit, recency),
+            )
+            .await
+            {
+                Ok(Ok(hits)) if !hits.is_empty() => return Ok(hits),
+                Ok(Ok(_)) => saw_empty = true,
+                Ok(Err(err)) => last_error = err,
+                Err(_) => return Err(SearchFailure::Timeout),
             }
         }
         for engine in [
@@ -290,13 +290,13 @@ impl SearchClient {
             SearchProvider::Parallel => {
                 return self
                     .parallel_mcp_search(&self.url, query, limit, recency)
-                    .await
+                    .await;
             }
             SearchProvider::Exa => return self.exa_mcp_search(&self.url, query, limit).await,
             SearchProvider::Firecrawl => {
                 return self
                     .firecrawl_search(&self.url, query, limit, recency)
-                    .await
+                    .await;
             }
             SearchProvider::Tavily => {
                 if let Some(key) = self.tavily_key.as_deref() {
@@ -306,15 +306,15 @@ impl SearchClient {
                 }
             }
             SearchProvider::DuckDuckGo => {
-                return self.ddg_search(&self.url, query, limit, recency).await
+                return self.ddg_search(&self.url, query, limit, recency).await;
             }
             SearchProvider::Startpage => {
                 return self
                     .startpage_search(&self.url, query, limit, recency)
-                    .await
+                    .await;
             }
             SearchProvider::Mojeek => {
-                return self.mojeek_search(&self.url, query, limit, recency).await
+                return self.mojeek_search(&self.url, query, limit, recency).await;
             }
             SearchProvider::Ecosia => return self.ecosia_search(&self.url, query, limit).await,
         }

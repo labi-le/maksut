@@ -7,11 +7,15 @@ fn tiktok_photo_links_use_only_signed_public_image_cdn_urls() {
     assert_eq!(image_source(&photo), Some("tiktok"));
 
     for url in [
-            "https://p16-sign-va.tiktokcdn.com/tos-useast2a-p-0037/first~tplv-photomode-image.jpeg?x-expires=1900000000&x-signature=abc",
-            "https://p16-sign.tiktokcdn-us.com/tos-useast5-p-0068-tx/second~tplv-photomode-image.jpeg?x-expires=1900000000&x-signature=def",
-        ] {
-            assert_eq!(image_cdn_url(url, "tiktok").as_ref().map(Url::as_str), Some(url), "{url}");
-        }
+        "https://p16-sign-va.tiktokcdn.com/tos-useast2a-p-0037/first~tplv-photomode-image.jpeg?x-expires=1900000000&x-signature=abc",
+        "https://p16-sign.tiktokcdn-us.com/tos-useast5-p-0068-tx/second~tplv-photomode-image.jpeg?x-expires=1900000000&x-signature=def",
+    ] {
+        assert_eq!(
+            image_cdn_url(url, "tiktok").as_ref().map(Url::as_str),
+            Some(url),
+            "{url}"
+        );
+    }
     for url in [
         "https://p16-sign-va.tiktokcdn.com.evil.test/photo.jpeg?x-signature=abc",
         "https://evil-tiktokcdn.com/photo.jpeg?x-signature=abc",

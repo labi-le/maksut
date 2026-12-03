@@ -1,8 +1,8 @@
-use crate::attachment_image::{prepare, AttachmentOrigin};
-use crate::chat_tools::{ack_lookup, ToolContext, ToolState};
+use crate::attachment_image::{AttachmentOrigin, prepare};
+use crate::chat_tools::{ToolContext, ToolState, ack_lookup};
 use crate::media::MediaKind;
 use crate::prelude::*;
-use crate::research_attachments::{push_bounded, ResearchAttachment};
+use crate::research_attachments::{ResearchAttachment, push_bounded};
 
 /// Resolves one `read_url` attachment for the reply. A photo is downloaded,
 /// sniffed and described inside the turn so the answer can say what is on it

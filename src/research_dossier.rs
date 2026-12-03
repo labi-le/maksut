@@ -1,7 +1,7 @@
+use crate::ResearchSource;
 use crate::chat_text::truncate_text;
 use crate::prelude::*;
 use crate::search::SearchFailure;
-use crate::ResearchSource;
 
 /// Facts for the partial-dossier header when a pass is canceled or times out.
 pub(crate) struct Interrupted {
@@ -56,12 +56,11 @@ pub(crate) fn fit_dossier(
             if let Some(source) = displayed
                 .iter_mut()
                 .max_by_key(|source| source.snippet.chars().count())
+                && !source.snippet.is_empty()
             {
-                if !source.snippet.is_empty() {
-                    let target = source.snippet.chars().count() / 2;
-                    source.snippet = truncate_text(&source.snippet, target);
-                    trimmed = true;
-                }
+                let target = source.snippet.chars().count() / 2;
+                source.snippet = truncate_text(&source.snippet, target);
+                trimmed = true;
             }
             trimmed
         };

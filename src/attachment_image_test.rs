@@ -1,6 +1,6 @@
 use crate::attachment_image::{
-    image_candidates, looks_like_html, prepare, sniff_image, AttachmentErrorKind, AttachmentOrigin,
-    ImageFormat, PreparedAttachment,
+    AttachmentErrorKind, AttachmentOrigin, ImageFormat, PreparedAttachment, image_candidates,
+    looks_like_html, prepare, sniff_image,
 };
 use crate::bounded_fetch::{FetchCategory, FetchError, Fetched};
 use crate::media::MediaKind;

@@ -1,7 +1,7 @@
 use crate::attachment_image::{
-    prepare, AttachmentErrorKind, AttachmentFetcher, PreparedAttachment,
+    AttachmentErrorKind, AttachmentFetcher, PreparedAttachment, prepare,
 };
-use crate::bounded_fetch::{fetch, FetchCategory};
+use crate::bounded_fetch::{FetchCategory, fetch};
 use crate::media::MediaKind;
 use crate::prelude::*;
 use crate::research_attachments::ResearchAttachment;
@@ -344,10 +344,10 @@ fn from_prepared(
 /// removes it. A failed unlink leaks one file; it must not turn an attachment
 /// that was already delivered into a failure.
 async fn remove_temp(path: &Path) {
-    if let Err(error) = tokio::fs::remove_file(path).await {
-        if error.kind() != std::io::ErrorKind::NotFound {
-            tracing::debug!(kind = ?error.kind(), "attachment temp file not removed");
-        }
+    if let Err(error) = tokio::fs::remove_file(path).await
+        && error.kind() != std::io::ErrorKind::NotFound
+    {
+        tracing::debug!(kind = ?error.kind(), "attachment temp file not removed");
     }
 }
 

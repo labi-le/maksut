@@ -322,9 +322,11 @@ fn public_tool_is_visible_to_owner_and_non_owner() {
     let registry = ToolRegistry::builtin().with(probe(ToolVisibility::All));
     for owner in [false, true] {
         assert!(registry.find("visibility_probe", owner).is_some());
-        assert!(payload_names(registry.payload(owner))
-            .iter()
-            .any(|name| name == "visibility_probe"));
+        assert!(
+            payload_names(registry.payload(owner))
+                .iter()
+                .any(|name| name == "visibility_probe")
+        );
     }
 }
 
@@ -332,13 +334,17 @@ fn public_tool_is_visible_to_owner_and_non_owner() {
 fn owner_only_probe_is_hidden_from_non_owner() {
     let registry = ToolRegistry::builtin().with(probe(ToolVisibility::Owner));
     assert!(registry.find("visibility_probe", false).is_none());
-    assert!(!payload_names(registry.payload(false))
-        .iter()
-        .any(|name| name == "visibility_probe"));
+    assert!(
+        !payload_names(registry.payload(false))
+            .iter()
+            .any(|name| name == "visibility_probe")
+    );
     assert!(registry.find("visibility_probe", true).is_some());
-    assert!(payload_names(registry.payload(true))
-        .iter()
-        .any(|name| name == "visibility_probe"));
+    assert!(
+        payload_names(registry.payload(true))
+            .iter()
+            .any(|name| name == "visibility_probe")
+    );
 }
 
 #[test]
@@ -362,7 +368,9 @@ fn duplicate_tool_name_replaces_previous_spec() {
             .count(),
         1,
     );
-    assert!(!payload_names(registry.payload(false))
-        .iter()
-        .any(|name| name == "visibility_probe"));
+    assert!(
+        !payload_names(registry.payload(false))
+            .iter()
+            .any(|name| name == "visibility_probe")
+    );
 }

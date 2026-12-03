@@ -319,12 +319,16 @@ printf '%s\n' "$dir/finished.mp4" > "$manifest"
             .filter(|(path, _)| api_method_is(path, "sendVideo"))
             .collect();
         assert_eq!(videos.len(), 2, "member and owner links are downloaded");
-        assert!(videos
-            .iter()
-            .any(|(_, body)| body.contains("<code>От Member</code>")));
-        assert!(videos
-            .iter()
-            .any(|(_, body)| body.contains("<code>От Owner</code>")));
+        assert!(
+            videos
+                .iter()
+                .any(|(_, body)| body.contains("<code>От Member</code>"))
+        );
+        assert!(
+            videos
+                .iter()
+                .any(|(_, body)| body.contains("<code>От Owner</code>"))
+        );
         assert_eq!(
             calls
                 .iter()
@@ -688,31 +692,35 @@ async fn owner_text_actions_apply_from_plain_text() {
         .await
         .unwrap();
     }
-    assert!(cfg
-        .self_improve_dir
-        .join("approvals")
-        .join("plan-1.json")
-        .exists());
-    assert!(cfg
-        .self_improve_dir
-        .join("approvals")
-        .join("plan-5.json")
-        .exists());
-    assert!(cfg
-        .self_improve_dir
-        .join("rejections")
-        .join("plan-2.json")
-        .exists());
+    assert!(
+        cfg.self_improve_dir
+            .join("approvals")
+            .join("plan-1.json")
+            .exists()
+    );
+    assert!(
+        cfg.self_improve_dir
+            .join("approvals")
+            .join("plan-5.json")
+            .exists()
+    );
+    assert!(
+        cfg.self_improve_dir
+            .join("rejections")
+            .join("plan-2.json")
+            .exists()
+    );
     let priority: serde_json::Value = serde_json::from_slice(
         &std::fs::read(cfg.self_improve_dir.join("outbox").join("plan-3.json")).unwrap(),
     )
     .unwrap();
     assert_eq!(priority["priority"], 7);
-    assert!(!cfg
-        .self_improve_dir
-        .join("inbox")
-        .join("plan-4.json")
-        .exists());
+    assert!(
+        !cfg.self_improve_dir
+            .join("inbox")
+            .join("plan-4.json")
+            .exists()
+    );
     let marker: serde_json::Value = serde_json::from_slice(
         &std::fs::read(cfg.self_improve_dir.join("approvals").join("plan-1.json")).unwrap(),
     )
@@ -759,11 +767,12 @@ async fn forwarded_improve_command_does_not_approve() {
     handle_message(api.bot.clone(), message, Arc::clone(&cfg))
         .await
         .unwrap();
-    assert!(!cfg
-        .self_improve_dir
-        .join("plan-approvals")
-        .join("plan-1.json")
-        .exists());
+    assert!(
+        !cfg.self_improve_dir
+            .join("plan-approvals")
+            .join("plan-1.json")
+            .exists()
+    );
     assert!(api.snapshot().await.iter().any(|request| {
         request
             .fields
@@ -1450,10 +1459,10 @@ async fn group_chat_formats_display_names_forwards_and_followup_reply_media() {
             false,
             RouterMode::Off
         )
-            .await
-            .unwrap()
-            .pending_media
-            .map(|(id, _)| id.0),
+        .await
+        .unwrap()
+        .pending_media
+        .map(|(id, _)| id.0),
         Some("vid-thumb-1".to_owned()),
         "addressed question referencing 'видео' must attach the recent uncaptioned video's thumbnail"
     );

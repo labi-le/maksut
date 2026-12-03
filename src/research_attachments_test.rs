@@ -4,7 +4,7 @@ use crate::attachment_image::{AttachmentOrigin, PreparedAttachment};
 use crate::media::MediaKind;
 use crate::research::ResearchSource;
 use crate::research_attachments::{
-    attachment_kind, select, source_attachment, source_attachment_url, ResearchAttachment,
+    ResearchAttachment, attachment_kind, select, source_attachment, source_attachment_url,
 };
 use crate::torrent::TorrentHit;
 

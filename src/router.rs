@@ -1,6 +1,6 @@
 use crate::addressing::AddressKind;
 use crate::prelude::*;
-use crate::{parse_http_endpoint, ChatRouterSettings, RouterMode, RouterSettings};
+use crate::{ChatRouterSettings, RouterMode, RouterSettings, parse_http_endpoint};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Decision {

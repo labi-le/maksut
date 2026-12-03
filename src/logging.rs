@@ -161,7 +161,7 @@ pub(crate) fn init() -> Result<(), String> {
         other => {
             return Err(format!(
                 "log.level must be one of trace, debug, info, warn, error, off (got {other})"
-            ))
+            ));
         }
     };
     let settings = &config().log;

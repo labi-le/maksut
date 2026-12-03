@@ -88,17 +88,19 @@ async fn issue_renders_state_comments_and_pr_details_then_serves_cache() {
 
 #[tokio::test]
 async fn issue_truncates_long_bodies_to_the_output_cap() {
-    let llm = mock_server(vec![json!({
-        "number": 91,
-        "title": "long",
-        "state": "closed",
-        "state_reason": "completed",
-        "body": "x".repeat(20_000),
-        "user": {"login": "labi-le"},
-        "labels": [],
-        "comments": 0
-    })
-    .to_string()])
+    let llm = mock_server(vec![
+        json!({
+            "number": 91,
+            "title": "long",
+            "state": "closed",
+            "state_reason": "completed",
+            "body": "x".repeat(20_000),
+            "user": {"login": "labi-le"},
+            "labels": [],
+            "comments": 0
+        })
+        .to_string(),
+    ])
     .await;
     let cfg = settings(llm.url.as_str());
     let text = crate::github_tools::issue(&cfg, None, 91, false).await;
@@ -184,19 +186,23 @@ async fn search_scopes_the_query_to_the_fixed_repo() {
 
 #[tokio::test]
 async fn comment_refuses_bad_input_and_posts_a_valid_body() {
-    let llm = mock_server(vec![json!({
-        "html_url": "https://github.com/labi-le/maksut/issues/90#issuecomment-1"
-    })
-    .to_string()])
+    let llm = mock_server(vec![
+        json!({
+            "html_url": "https://github.com/labi-le/maksut/issues/90#issuecomment-1"
+        })
+        .to_string(),
+    ])
     .await;
     let cfg = settings(llm.url.as_str());
     assert_eq!(
         crate::github_tools::comment(&cfg, None, 90, "ok").await,
         "GITHUB_TOKEN не настроен: писать комментарии нельзя"
     );
-    assert!(crate::github_tools::comment(&cfg, Some("t"), 90, "   ")
-        .await
-        .contains("пустой"));
+    assert!(
+        crate::github_tools::comment(&cfg, Some("t"), 90, "   ")
+            .await
+            .contains("пустой")
+    );
     assert!(
         crate::github_tools::comment(&cfg, Some("t"), 90, "token=abc123")
             .await
@@ -324,12 +330,16 @@ async fn search_refuses_repo_qualifiers_in_the_query() {
 
 #[test]
 fn comment_pre_validation_matches_the_dispatcher_contract() {
-    assert!(crate::github_tools::validate_comment(None, "hi")
-        .unwrap_err()
-        .contains("GITHUB_TOKEN"));
-    assert!(crate::github_tools::validate_comment(Some("t"), "   ")
-        .unwrap_err()
-        .contains("пустой"));
+    assert!(
+        crate::github_tools::validate_comment(None, "hi")
+            .unwrap_err()
+            .contains("GITHUB_TOKEN")
+    );
+    assert!(
+        crate::github_tools::validate_comment(Some("t"), "   ")
+            .unwrap_err()
+            .contains("пустой")
+    );
     assert!(
         crate::github_tools::validate_comment(Some("t"), "token=abc")
             .unwrap_err()
@@ -353,19 +363,21 @@ async fn invalid_arguments_never_reach_the_network() {
         crate::github_tools::comment(&cfg, Some("t"), 0, "hi").await,
         "укажи номер issue или PR"
     );
-    assert!(crate::github_tools::search(
-        &cfg,
-        None,
-        &"x".repeat(201),
-        crate::github_tools::SearchFilters {
-            state: "all",
-            label: "",
-            kind: "all",
-            limit: 5,
-        },
-    )
-    .await
-    .contains("слишком длинный"));
+    assert!(
+        crate::github_tools::search(
+            &cfg,
+            None,
+            &"x".repeat(201),
+            crate::github_tools::SearchFilters {
+                state: "all",
+                label: "",
+                kind: "all",
+                limit: 5,
+            },
+        )
+        .await
+        .contains("слишком длинный")
+    );
     assert!(llm.requests.lock().unwrap().is_empty());
     llm.task.abort();
 }

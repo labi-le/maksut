@@ -52,10 +52,17 @@ pub(crate) fn install(loaded: Config) -> Result<(), String> {
 impl Config {
     /// Defaults, then the config file, then the legacy environment variables.
     pub(crate) async fn load() -> Result<Self, String> {
+        let explicit = explicit_config_path();
+        Self::load_explicit(explicit.as_deref().map(std::path::Path::new)).await
+    }
+
+    pub(crate) async fn load_explicit(explicit: Option<&std::path::Path>) -> Result<Self, String> {
         // A missing implicit file means "run on defaults"; a missing explicit
         // path is an operator error and must not degrade silently.
-        let explicit = explicit_config_path();
-        let path = config_path();
+        let path = explicit.map_or_else(
+            || PathBuf::from(DEFAULT_CONFIG_PATH),
+            std::path::Path::to_path_buf,
+        );
         let mut loaded = match tokio::fs::read_to_string(&path).await {
             Ok(text) => {
                 Self::parse(&text).map_err(|reason| format!("{}: {reason}", path.display()))?

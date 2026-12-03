@@ -222,9 +222,10 @@ fn table_layout_with_sidebar_stub_preserves_main_body_and_links() {
         "{}",
         page.text
     );
-    assert!(page
-        .links
-        .contains(&Url::parse("http://stolyarov.info/node/1").unwrap()));
+    assert!(
+        page.links
+            .contains(&Url::parse("http://stolyarov.info/node/1").unwrap())
+    );
 }
 
 #[test]
@@ -411,9 +412,11 @@ fn special_site_rewrites_and_json_renderers_format_cleanly() {
         "{}",
         krate_page.text
     );
-    assert!(krate_page
-        .links
-        .contains(&Url::parse("https://github.com/teloxide/teloxide").unwrap()));
+    assert!(
+        krate_page
+            .links
+            .contains(&Url::parse("https://github.com/teloxide/teloxide").unwrap())
+    );
 }
 
 #[test]

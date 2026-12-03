@@ -1,6 +1,6 @@
 use crate::retry::RetryPolicy;
 use crate::telegram_file_retry::{
-    classify, http_status, teloxide_fault, transport, TelegramFileFault, TeloxideFault,
+    TelegramFileFault, TeloxideFault, classify, http_status, teloxide_fault, transport,
 };
 
 fn policy(retry_transport: bool, retry_statuses: Vec<u16>) -> RetryPolicy {

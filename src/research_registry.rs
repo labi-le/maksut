@@ -1,6 +1,6 @@
 use crate::chat_text::truncate_text;
 use crate::prelude::*;
-use tokio::sync::{watch, Mutex};
+use tokio::sync::{Mutex, watch};
 
 /// Upper bound on the rows `research_status` returns in one call, so the tool
 /// payload stays bounded even for the owner's `all_chats` view.

@@ -269,29 +269,30 @@ pub(crate) async fn turn(
         };
     }
     let direct_cand = candidate(message, reply_ignored);
-    if let Some(mut cand) = direct_cand.clone() {
-        if !cand.from_reply && !message.chat.is_private() {
-            if crate::group_enabled(&cfg.database, message.chat.id)
-                .await
-                .is_ok_and(|enabled| enabled)
-            {
-                cand.author = message
-                    .from
-                    .as_ref()
-                    .map(crate::chat_style::display_author_name);
-                note_recent_doc(message.chat.id, &cand).await;
-                if typed.trim().is_empty() {
-                    return DocTurn {
-                        text: None,
-                        quoted: false,
-                    };
-                }
-            } else {
+    if let Some(mut cand) = direct_cand.clone()
+        && !cand.from_reply
+        && !message.chat.is_private()
+    {
+        if crate::group_enabled(&cfg.database, message.chat.id)
+            .await
+            .is_ok_and(|enabled| enabled)
+        {
+            cand.author = message
+                .from
+                .as_ref()
+                .map(crate::chat_style::display_author_name);
+            note_recent_doc(message.chat.id, &cand).await;
+            if typed.trim().is_empty() {
                 return DocTurn {
                     text: None,
                     quoted: false,
                 };
             }
+        } else {
+            return DocTurn {
+                text: None,
+                quoted: false,
+            };
         }
     }
     if !message.chat.is_private()

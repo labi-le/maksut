@@ -1,5 +1,5 @@
-use crate::prelude::*;
 use crate::Selection;
+use crate::prelude::*;
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct FailureDiagnostic {

@@ -39,9 +39,11 @@ exit 1
         .unwrap();
     assert!(!result.process_ok);
     let args = fs::read_to_string(root.path().join("args")).unwrap();
-    assert!(!args
-        .lines()
-        .any(|arg| arg == "--add-header" || arg.starts_with("User-Agent:")));
+    assert!(
+        !args
+            .lines()
+            .any(|arg| arg == "--add-header" || arg.starts_with("User-Agent:"))
+    );
     assert!(!args.lines().any(|arg| arg == "-S"));
     assert_eq!(
         fs::read_to_string(root.path().join("calls"))

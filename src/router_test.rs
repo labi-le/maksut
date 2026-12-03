@@ -1,7 +1,7 @@
 use crate::addressing::AddressKind;
 use crate::prelude::*;
-use crate::router::{decide_rules, Decision, Router, RouterInput};
-use crate::test_support::{jev_stub, JevStub};
+use crate::router::{Decision, Router, RouterInput, decide_rules};
+use crate::test_support::{JevStub, jev_stub};
 use crate::{ChatConfig, ChatRouterSettings, ResolvedChatInput, RouterMode, SearchProvider};
 use std::sync::atomic::Ordering;
 
@@ -306,11 +306,7 @@ async fn off_mode_never_changes_the_historical_answer() {
 
 fn choice_body(choice: &str, confidence: f64) -> String {
     let probability = |name: &str| {
-        if name == choice {
-            confidence
-        } else {
-            0.05
-        }
+        if name == choice { confidence } else { 0.05 }
     };
     format!(
         r#"{{"model":"jev-latest","answers":{{"action":{{"type":"choice","choice":"{choice}","confidence":{confidence},"probabilities":{{"reply":{},"sticker":{},"wait":{},"silent":{}}}}}}},"usage":{{"input_tokens":10,"output_tokens":1}}}}"#,

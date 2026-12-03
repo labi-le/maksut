@@ -1,5 +1,5 @@
 use crate::retry::{RetryDecision, RetryPolicy};
-use crate::rich_message::{delivery_action, delivery_failure_with, DeliveryFault};
+use crate::rich_message::{DeliveryFault, delivery_action, delivery_failure_with};
 use std::time::Duration;
 
 fn policy(retry_transport: bool, retry_statuses: Vec<u16>) -> RetryPolicy {

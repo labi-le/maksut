@@ -42,7 +42,9 @@ async fn an_expired_deadline_does_not_spawn_ffmpeg() {
     let source = dir.path().join("wallpaper.png");
     std::fs::write(&source, ONE_PIXEL_PNG).unwrap();
 
-    assert!(jpeg_preview(&source, 10_000_000, time::Instant::now())
-        .await
-        .is_none());
+    assert!(
+        jpeg_preview(&source, 10_000_000, time::Instant::now())
+            .await
+            .is_none()
+    );
 }

@@ -1,5 +1,5 @@
 use crate::log_fields::{
-    mask_secret, sanitize_json, sanitize_json_text, sanitize_text, MAX_JSON_CHARS, MAX_TEXT_CHARS,
+    MAX_JSON_CHARS, MAX_TEXT_CHARS, mask_secret, sanitize_json, sanitize_json_text, sanitize_text,
 };
 use serde_json::json;
 

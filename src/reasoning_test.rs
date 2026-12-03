@@ -1,5 +1,5 @@
 use crate::jev::JevClient;
-use crate::test_support::{jev_stub, JevStub};
+use crate::test_support::{JevStub, jev_stub};
 use crate::*;
 use std::sync::atomic::Ordering;
 

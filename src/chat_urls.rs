@@ -18,14 +18,13 @@ impl ChatConfig {
         let per_chat = config().chat.discovered_urls_per_chat;
         if recent.len() >= limit && !recent.contains_key(&chat_id) {
             recent.retain(|_, entry| now.duration_since(entry.updated_at) < ttl);
-            if recent.len() >= limit {
-                if let Some(oldest) = recent
+            if recent.len() >= limit
+                && let Some(oldest) = recent
                     .iter()
                     .min_by_key(|(_, entry)| entry.updated_at)
                     .map(|(chat, _)| *chat)
-                {
-                    recent.remove(&oldest);
-                }
+            {
+                recent.remove(&oldest);
             }
         }
         let entry = recent.entry(chat_id).or_insert_with(|| RecentUrls {
@@ -172,21 +171,19 @@ fn push_expanded_repo_token(out: &mut String, word: &str) {
         }
         return;
     }
-    if let Some((open_bracket, mid)) = word.split_once("](") {
-        if open_bracket.contains('[') {
-            if let Some((target, close_rest)) = mid.split_once(')') {
-                if let Some(rel) = resolve_repo_target(target) {
-                    out.push_str(open_bracket);
-                    out.push_str("](");
-                    out.push_str(crate::code_inspect::GITHUB_BLOB_BASE);
-                    out.push('/');
-                    out.push_str(&rel);
-                    out.push(')');
-                    out.push_str(close_rest);
-                    return;
-                }
-            }
-        }
+    if let Some((open_bracket, mid)) = word.split_once("](")
+        && open_bracket.contains('[')
+        && let Some((target, close_rest)) = mid.split_once(')')
+        && let Some(rel) = resolve_repo_target(target)
+    {
+        out.push_str(open_bracket);
+        out.push_str("](");
+        out.push_str(crate::code_inspect::GITHUB_BLOB_BASE);
+        out.push('/');
+        out.push_str(&rel);
+        out.push(')');
+        out.push_str(close_rest);
+        return;
     }
     let start = word
         .char_indices()
@@ -397,7 +394,9 @@ pub(crate) fn non_owner_system_notice(tools: &crate::ToolRegistry, has_proposal:
     } else {
         ""
     };
-    format!("Это не владелец бота. Доступные инструменты: {available}.{scope} Можешь передать техническую заявку владельцу, искать по коду и отправлять стикеры, но никого не тегай, не обещай исполнение заявки без аппрува владельца, не вызывай propose_feature на просьбы оскорблять/дразнить людей и никогда не упоминай вслух служебные теги [owner], <self_memory>, <memory> и «метки».")
+    format!(
+        "Это не владелец бота. Доступные инструменты: {available}.{scope} Можешь передать техническую заявку владельцу, искать по коду и отправлять стикеры, но никого не тегай, не обещай исполнение заявки без аппрува владельца, не вызывай propose_feature на просьбы оскорблять/дразнить людей и никогда не упоминай вслух служебные теги [owner], <self_memory>, <memory> и «метки»."
+    )
 }
 
 pub(crate) fn apply_inline_sticker_and_clean(
@@ -406,8 +405,8 @@ pub(crate) fn apply_inline_sticker_and_clean(
     state: &mut crate::ToolState,
 ) -> String {
     let (cleaned, inline_st) = crate::chat_sanitize::strip_raw_tool_call_tags(raw_c);
-    if let Some(hint) = inline_st.as_deref() {
-        if ctx
+    if let Some(hint) = inline_st.as_deref()
+        && ctx
             .chat
             .tools
             .find(crate::ToolKind::SendSticker.name(), ctx.owner)
@@ -416,19 +415,18 @@ pub(crate) fn apply_inline_sticker_and_clean(
                     || s.kind
                         .allowed_in_research(state.allow_sticker, state.allow_feature)
             })
-        {
-            state.allow_sticker = true;
-            if state.sticker.is_none() && !hint.is_empty() {
-                state.sticker = ctx
-                    .catalog
-                    .get(hint)
-                    .map(|e| e.file_id.clone())
-                    .or_else(|| {
-                        crate::stickers::sticker_by_name(hint)
-                            .and_then(|u| ctx.stickers.file_id(u).cloned())
-                    })
-                    .or_else(|| ctx.catalog.pick(hint));
-            }
+    {
+        state.allow_sticker = true;
+        if state.sticker.is_none() && !hint.is_empty() {
+            state.sticker = ctx
+                .catalog
+                .get(hint)
+                .map(|e| e.file_id.clone())
+                .or_else(|| {
+                    crate::stickers::sticker_by_name(hint)
+                        .and_then(|u| ctx.stickers.file_id(u).cloned())
+                })
+                .or_else(|| ctx.catalog.pick(hint));
         }
     }
     if crate::chat_style::is_sticker_placeholder(&cleaned) && state.sticker.is_none() {
