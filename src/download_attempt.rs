@@ -75,7 +75,7 @@ pub(crate) fn attempt_outcome(
     let (result, interrupted) = match attempt {
         Ok(value) => value,
         Err(reason) => {
-            let detail = if reason == "Не удалось запустить yt-dlp" {
+            let detail = if reason.starts_with("Не удалось запустить yt-dlp") {
                 "Launch failed"
             } else {
                 "Attempt failed"

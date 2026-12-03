@@ -88,6 +88,9 @@ pub(crate) async fn queue(
                     .iter()
                     .any(|existing| existing.url == attachment.url)
             {
+                // The download already ran, so its cost counts even when the
+                // file is dropped.
+                state.attachment_budget = Some(allowed.saturating_sub(started.elapsed()));
                 drop(remove_file(&prepared.path).await);
                 return "лимит вложений на ответ".to_owned();
             }
