@@ -1,5 +1,6 @@
 use crate::attachment_image::{
-    image_candidates, looks_like_html, prepare, sniff_image, AttachmentErrorKind, ImageFormat,
+    image_candidates, looks_like_html, prepare, sniff_image, AttachmentErrorKind, AttachmentOrigin,
+    ImageFormat, PreparedAttachment,
 };
 use crate::bounded_fetch::{FetchCategory, FetchError, Fetched};
 use crate::media::MediaKind;
@@ -221,6 +222,7 @@ async fn prepare_follows_og_image_from_a_html_page() {
         Some("/wikipedia/commons/3/3a/Cat03.jpg")
     );
     assert_eq!(prepared.bytes, image.len() as u64);
+    assert_eq!(prepared.origin, AttachmentOrigin::Page);
     assert!(prepared.filename.starts_with("attach-"));
     assert!(prepared.filename.ends_with(".jpg"));
     assert_eq!(
@@ -247,6 +249,7 @@ async fn prepare_trusts_sniffing_over_the_content_type() {
         .await
         .unwrap();
     assert_eq!(prepared.kind, MediaKind::Photo);
+    assert_eq!(prepared.origin, AttachmentOrigin::Direct);
     assert_eq!(prepared.filename.rsplit('.').next(), Some("png"));
     assert_eq!(std::fs::read(&prepared.path).unwrap(), image);
     let _ = std::fs::remove_dir_all(&dir);
@@ -396,4 +399,24 @@ fn image_candidates_refuses_a_complex_dom() {
     let html = "<div>".repeat(config().read_url.max_html_elements + 1);
     let base = Url::parse("https://example.com/").unwrap();
     assert!(image_candidates(&html, &base).is_empty());
+}
+
+fn prepared(origin: AttachmentOrigin, filename: &str) -> PreparedAttachment {
+    PreparedAttachment {
+        path: PathBuf::from("/tmp").join(filename),
+        kind: MediaKind::Photo,
+        filename: filename.into(),
+        host: Some("github.com".to_owned()),
+        url_path: Some("/labi-le/nixos/blob/main/assets/wallpaper.jpg".to_owned()),
+        bytes: 1,
+        origin,
+    }
+}
+
+#[test]
+fn a_page_preview_does_not_use_the_requested_file_name() {
+    let direct = prepared(AttachmentOrigin::Direct, "attach-1-0.png");
+    assert_eq!(direct.display_name("wallpaper.jpg"), "wallpaper.jpg");
+    let page = prepared(AttachmentOrigin::Page, "attach-2-0.png");
+    assert_eq!(page.display_name("wallpaper.jpg"), "preview-wallpaper.png");
 }

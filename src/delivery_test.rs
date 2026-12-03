@@ -1,4 +1,4 @@
-use crate::attachment_image::PreparedAttachment;
+use crate::attachment_image::{AttachmentOrigin, PreparedAttachment};
 use crate::bounded_fetch::{FetchCategory, FetchError, Fetched};
 use crate::feature_support::*;
 use crate::media::MediaKind;
@@ -1247,6 +1247,7 @@ async fn prepared_attachment_resolves_without_the_network() {
             host: Some("cdn.example.com".to_owned()),
             url_path: Some("/cat.jpg".to_owned()),
             bytes: 3,
+            origin: AttachmentOrigin::Direct,
         }),
     };
     // An exhausted mock fails every call, so a resolve that succeeds proves the
@@ -1267,6 +1268,96 @@ async fn prepared_attachment_resolves_without_the_network() {
     assert_eq!(resolved.url_path.as_deref(), Some("/cat.jpg"));
     assert_eq!(resolved.bytes, Some(3));
     assert_eq!(resolved.source, "prepared");
+}
+
+#[tokio::test]
+async fn a_page_preview_resolves_with_the_preview_name() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("attach-1-0.png");
+    std::fs::write(&path, [0x89, b'P', b'N', b'G']).unwrap();
+    let attachment = ResearchAttachment {
+        url: "https://github.com/labi-le/nixos/blob/main/assets/wallpaper.jpg".to_owned(),
+        filename: "wallpaper.jpg".to_owned(),
+        prepared: Some(PreparedAttachment {
+            path: path.clone(),
+            kind: MediaKind::Photo,
+            filename: "attach-1-0.png".to_owned(),
+            host: Some("github.com".to_owned()),
+            url_path: Some("/preview.png".to_owned()),
+            bytes: 4,
+            origin: AttachmentOrigin::Page,
+        }),
+    };
+    let fetcher = MockAttachmentFetcher::new();
+    let resolved =
+        match crate::attachment_send::resolve_attachment(root.path(), 0, &attachment, &fetcher)
+            .await
+        {
+            Ok(resolved) => resolved,
+            Err(failure) => panic!("page preview failed to resolve: {}", failure.category),
+        };
+    assert_eq!(fetcher.calls(), 0);
+    assert_eq!(resolved.path, path);
+    assert_eq!(resolved.filename, "preview-wallpaper.png");
+}
+
+#[test]
+fn an_oversized_photo_is_delivered_as_a_document() {
+    use crate::attachment_send::delivery_kind;
+    assert_eq!(
+        delivery_kind(MediaKind::Photo, Some(10_000_001)),
+        MediaKind::Document
+    );
+    assert_eq!(
+        delivery_kind(MediaKind::Photo, Some(10_000_000)),
+        MediaKind::Photo
+    );
+    assert_eq!(delivery_kind(MediaKind::Photo, None), MediaKind::Photo);
+    assert_eq!(
+        delivery_kind(MediaKind::Video, Some(20_000_000)),
+        MediaKind::Video
+    );
+}
+
+#[tokio::test]
+async fn a_large_prepared_photo_is_uploaded_as_a_document() {
+    let api = FeatureApi::new().await;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("attach-photo.png");
+    std::fs::write(&path, ONE_PIXEL_PNG).unwrap();
+    let attachments = vec![ResearchAttachment {
+        url: "https://cdn.example.com/wallpaper.jpg".to_owned(),
+        filename: "wallpaper.jpg".to_owned(),
+        prepared: Some(PreparedAttachment {
+            path,
+            kind: MediaKind::Photo,
+            filename: "attach-photo.png".to_owned(),
+            host: Some("cdn.example.com".to_owned()),
+            url_path: Some("/wallpaper.jpg".to_owned()),
+            bytes: 10_000_001,
+            origin: AttachmentOrigin::Direct,
+        }),
+    }];
+    let fetcher = MockAttachmentFetcher::new();
+
+    let report = crate::attachment_send::send(&api.bot, ChatId(1), &attachments, &fetcher).await;
+
+    assert_eq!((report.sent, report.failed), (1, 0));
+    let requests = api.requests.lock().await;
+    assert!(
+        !requests.iter().any(|request| request.method == "sendphoto"),
+        "a photo over the Bot API cap must not be uploaded as a photo"
+    );
+    let upload = requests
+        .iter()
+        .find(|request| request.method == "senddocument")
+        .expect("the oversized picture must be sent as a document");
+    let media = upload.media();
+    let bytes = upload.upload(&media[0]).expect("document upload bytes");
+    assert_eq!(
+        bytes, ONE_PIXEL_PNG,
+        "the document must carry the original bytes, not a downscale"
+    );
 }
 
 #[tokio::test]

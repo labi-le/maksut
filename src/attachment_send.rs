@@ -95,6 +95,20 @@ pub(crate) async fn send(
     report
 }
 
+/// Bot API `sendPhoto` caps a photo at 10 MB; a bigger image is delivered as a
+/// document so the original bytes still arrive instead of a failed upload.
+const TELEGRAM_PHOTO_MAX_BYTES: u64 = 10_000_000;
+
+/// The delivery kind differs from the attachment kind for a large image:
+/// Telegram refuses it as a photo, and the original is not downscaled for
+/// delivery.
+pub(crate) fn delivery_kind(kind: MediaKind, bytes: Option<u64>) -> MediaKind {
+    match (kind, bytes) {
+        (MediaKind::Photo, Some(bytes)) if bytes > TELEGRAM_PHOTO_MAX_BYTES => MediaKind::Document,
+        _ => kind,
+    }
+}
+
 async fn send_one(
     bot: &Bot,
     chat_id: ChatId,
@@ -128,11 +142,12 @@ async fn send_one(
         }
     };
     let (_, max_bytes) = byte_cap();
+    let send_kind = delivery_kind(resolved.kind, resolved.bytes);
     let sent = crate::delivery::send_single_media(
         bot,
         chat_id,
         InputFile::file(resolved.path.clone()).file_name(resolved.filename.clone()),
-        resolved.kind,
+        send_kind,
         "",
         crate::delivery::SendPolicy {
             max_bytes,
@@ -148,7 +163,7 @@ async fn send_one(
         Ok(_) => {
             tracing::debug!(
                 index,
-                kind = ?resolved.kind,
+                kind = ?send_kind,
                 host = resolved.host.as_deref(),
                 path = resolved.url_path.as_deref(),
                 stage = "upload",
@@ -163,7 +178,7 @@ async fn send_one(
         Err(error) => {
             tracing::warn!(
                 index,
-                kind = ?resolved.kind,
+                kind = ?send_kind,
                 host = resolved.host.as_deref(),
                 path = resolved.url_path.as_deref(),
                 stage = error.diagnostic.stage,
@@ -193,7 +208,8 @@ pub(crate) async fn resolve_attachment(
     fetcher: &dyn AttachmentFetcher,
 ) -> Result<ResolvedAttachment, Box<AttachmentFailure>> {
     if let Some(prepared) = &attachment.prepared {
-        return Ok(from_prepared(prepared, &attachment.filename, "prepared"));
+        let name = prepared.display_name(&attachment.filename);
+        return Ok(from_prepared(prepared, &name, "prepared"));
     }
     let mut url = Url::parse(&attachment.url).map_err(|_| {
         Box::new(AttachmentFailure::new(
@@ -229,7 +245,8 @@ pub(crate) async fn resolve_attachment(
                     attempt: None,
                 })
             })?;
-        return Ok(from_prepared(&prepared, &attachment.filename, "delivery"));
+        let name = prepared.display_name(&attachment.filename);
+        return Ok(from_prepared(&prepared, &name, "delivery"));
     }
     let host = url.host_str().map(str::to_owned);
     let url_path = Some(url.path().to_owned());

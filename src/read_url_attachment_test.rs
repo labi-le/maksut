@@ -238,6 +238,92 @@ fn photo_attachment_is_recognised_by_kind() {
 }
 
 #[tokio::test]
+async fn a_page_preview_is_labelled_and_described() {
+    let server = crate::test_support::mock_server(vec![
+        r#"{"choices":[{"message":{"role":"assistant","content":"карточка репозитория labi-le/nixos"}}]}"#
+            .to_owned(),
+    ])
+    .await;
+    let (_dir, pool) = test_pool().await;
+    let url = Url::parse("http://127.0.0.1:1/v1").unwrap();
+    let mut chat = ChatConfig::new(
+        server.url.clone(),
+        "key".into(),
+        "deepseek-v4.1-flash".into(),
+        url,
+        SearchProvider::DuckDuckGo,
+        None,
+    );
+    let fetcher = Arc::new(MockAttachmentFetcher::new());
+    fetcher.push(Ok(Fetched {
+        body: br#"<!doctype html><html><head>
+            <meta property="og:image" content="https://github.com/preview.png">
+            </head></html>"#
+            .to_vec(),
+        content_type: "text/html; charset=utf-8".to_owned(),
+        host: Some("github.com".to_owned()),
+        path: Some("/labi-le/nixos/blob/main/assets/wallpaper.jpg".to_owned()),
+    }));
+    fetcher.push(Ok(Fetched {
+        body: png(),
+        content_type: "image/png".to_owned(),
+        host: Some("github.com".to_owned()),
+        path: Some("/preview.png".to_owned()),
+    }));
+    chat.attachment_fetcher = fetcher.clone();
+    let stickers = StickerReplies::for_tests();
+    let catalog = StickerCatalog::for_tests(&[]);
+    let ctx = context(&chat, &pool, &stickers, &catalog).await;
+    let mut state = ToolState::new(false, false);
+
+    let output = queue(
+        &ctx,
+        &mut state,
+        attachment(
+            "https://github.com/labi-le/nixos/blob/main/assets/wallpaper.jpg",
+            "wallpaper.jpg",
+        ),
+        3,
+    )
+    .await;
+
+    assert!(output.contains("превью страницы"), "{output}");
+    assert!(output.contains("preview-wallpaper.png"), "{output}");
+    assert!(
+        output.contains("на картинке: карточка репозитория labi-le/nixos"),
+        "{output}"
+    );
+    let duplicate = queue(
+        &ctx,
+        &mut state,
+        attachment(
+            "https://github.com/labi-le/nixos/blob/main/assets/wallpaper.jpg",
+            "wallpaper.jpg",
+        ),
+        3,
+    )
+    .await;
+    assert!(
+        duplicate.contains("preview-wallpaper.png") && duplicate.contains("уже в очереди"),
+        "{duplicate}"
+    );
+    let prepared = state.research.attachments[0]
+        .prepared
+        .as_ref()
+        .expect("prepared preview");
+    let _guard = FileGuard(prepared.path.clone());
+    assert_eq!(
+        prepared.origin,
+        crate::attachment_image::AttachmentOrigin::Page
+    );
+    assert_eq!(
+        prepared.display_name("wallpaper.jpg"),
+        "preview-wallpaper.png"
+    );
+    server.task.abort();
+}
+
+#[tokio::test]
 async fn an_exhausted_turn_budget_does_not_touch_the_network() {
     let (_dir, pool) = test_pool().await;
     let url = Url::parse("http://127.0.0.1:1/v1").unwrap();
@@ -287,6 +373,7 @@ async fn cleanup_prepared_removes_a_file_left_by_a_failed_turn() {
             host: Some("files.example.com".to_owned()),
             url_path: Some("/cat.png".to_owned()),
             bytes: png().len() as u64,
+            origin: crate::attachment_image::AttachmentOrigin::Direct,
         }),
     });
 

@@ -21,6 +21,10 @@ fn example_config_matches_defaults_and_validates() {
     parsed.validate().unwrap();
     assert_eq!(parsed.chat.tool_rounds, Config::default().chat.tool_rounds);
     assert_eq!(
+        parsed.research.attachment_max_bytes,
+        Config::default().research.attachment_max_bytes
+    );
+    assert_eq!(
         parsed.read_url.max_bytes,
         Config::default().read_url.max_bytes
     );

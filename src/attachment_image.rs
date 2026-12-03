@@ -14,6 +14,15 @@ const HTML_SNIFF_BYTES: usize = 512;
 
 static ATTACHMENT_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum AttachmentOrigin {
+    /// The URL itself served the image.
+    Direct,
+    /// The image was found inside an HTML page (`og:image` or `img[src]`), so
+    /// the bytes are the page's preview, not the file the URL named.
+    Page,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct PreparedAttachment {
     pub(crate) path: PathBuf,
@@ -23,6 +32,31 @@ pub(crate) struct PreparedAttachment {
     /// Request path of the image that was actually accepted, without the query.
     pub(crate) url_path: Option<String>,
     pub(crate) bytes: u64,
+    pub(crate) origin: AttachmentOrigin,
+}
+
+impl PreparedAttachment {
+    /// The name Telegram shows. A page preview must not borrow the requested
+    /// file's name: `wallpaper.jpg` from a GitHub blob page is a social card,
+    /// and naming it after the wallpaper makes the bot claim a delivery that
+    /// never happened.
+    pub(crate) fn display_name(&self, requested: &str) -> String {
+        match self.origin {
+            AttachmentOrigin::Direct => requested.to_owned(),
+            AttachmentOrigin::Page => {
+                let stem = requested
+                    .rsplit_once('.')
+                    .map_or(requested, |(stem, _)| stem)
+                    .trim();
+                let stem = if stem.is_empty() { "image" } else { stem };
+                format!("preview-{stem}.{}", self.extension())
+            }
+        }
+    }
+
+    fn extension(&self) -> &str {
+        self.filename.rsplit('.').next().unwrap_or("jpg")
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -333,7 +367,7 @@ pub(crate) async fn prepare(
         .await
         .map_err(AttachmentError::from_fetch)?;
     if let Some(format) = sniff_image(&page.body) {
-        return save(&page, format, cap, dir).await;
+        return save(&page, format, cap, dir, AttachmentOrigin::Direct).await;
     }
     let page_host = page.host.clone();
     let page_path = page.path.clone();
@@ -380,7 +414,9 @@ pub(crate) async fn prepare(
         }
         match fetcher.fetch(candidate, ACCEPT_ANY, cap, deadline).await {
             Ok(fetched) => match sniff_image(&fetched.body) {
-                Some(format) => return save(&fetched, format, cap, dir).await,
+                Some(format) => {
+                    return save(&fetched, format, cap, dir, AttachmentOrigin::Page).await
+                }
                 None => {
                     last = Some(AttachmentError::not_image(
                         fetched.host,
@@ -408,6 +444,7 @@ async fn save(
     format: ImageFormat,
     cap: usize,
     dir: &Path,
+    origin: AttachmentOrigin,
 ) -> Result<PreparedAttachment, AttachmentError> {
     if fetched.body.len() > cap {
         return Err(AttachmentError {
@@ -435,6 +472,7 @@ async fn save(
         host: fetched.host.clone(),
         url_path: fetched.path.clone(),
         bytes: fetched.body.len() as u64,
+        origin,
     })
 }
 

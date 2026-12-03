@@ -43,8 +43,9 @@ pub(crate) struct ToolState {
     pub(crate) usage_calls: usize,
     pub(crate) proposed_feature: bool,
     pub(crate) discovered_urls: Vec<Url>,
-    /// Remaining download time for attachments in this turn. LLM latency
-    /// between tool calls must not spend it; only `prepare` does.
+    /// Remaining time for attachment work in this turn: the download and the
+    /// in-turn VLM description. LLM latency between tool calls must not spend
+    /// it; only `read_url_attachment::queue` does.
     pub(crate) attachment_budget: Option<Duration>,
     pub(crate) allow_sticker: bool,
     pub(crate) allow_feature: bool,

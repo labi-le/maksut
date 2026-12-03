@@ -1,13 +1,14 @@
-use crate::attachment_image::prepare;
+use crate::attachment_image::{prepare, AttachmentOrigin};
 use crate::chat_tools::{ack_lookup, ToolContext, ToolState};
 use crate::media::MediaKind;
 use crate::prelude::*;
 use crate::research_attachments::{push_bounded, ResearchAttachment};
 
-/// Resolves one `read_url` attachment for the reply. A photo is downloaded and
-/// sniffed inside the turn so the answer can say whether it will actually
-/// arrive; every other kind stays a promise the send step keeps or reports,
-/// because only an image gives the model a reason it can act on right away.
+/// Resolves one `read_url` attachment for the reply. A photo is downloaded,
+/// sniffed and described inside the turn so the answer can say what is on it
+/// and whether it will actually arrive; every other kind stays a promise the
+/// send step keeps or reports, because only an image gives the model a reason
+/// it can act on right away.
 pub(crate) async fn queue(
     ctx: &ToolContext<'_>,
     state: &mut ToolState,
@@ -26,13 +27,17 @@ pub(crate) async fn queue(
     }
     // A second call for the same image would download it again and then be
     // dropped by `push_bounded`, leaving the saved file behind.
-    if state
+    if let Some(queued) = state
         .research
         .attachments
         .iter()
-        .any(|queued| queued.url == attachment.url)
+        .find(|queued| queued.url == attachment.url)
     {
-        return format!("картинка {} уже в очереди на отправку", attachment.filename);
+        let name = queued.prepared.as_ref().map_or_else(
+            || attachment.filename.clone(),
+            |prepared| prepared.display_name(&attachment.filename),
+        );
+        return format!("картинка {name} уже в очереди на отправку");
     }
     let settings = config();
     // Beyond either cap the file can never be delivered, so the fetch must not
@@ -43,7 +48,7 @@ pub(crate) async fn queue(
         .min(settings.telegram.file_limit_bytes);
     let cap = usize::try_from(max_bytes).unwrap_or(usize::MAX);
     let dir = PathBuf::from(&settings.paths.download_dir);
-    // Only time spent downloading counts against the turn budget: a slow LLM
+    // Every attachment step inside this call spends the turn budget; a slow LLM
     // round between two `read_url` calls must not expire the second attempt.
     let allowed = *state
         .attachment_budget
@@ -67,19 +72,33 @@ pub(crate) async fn queue(
         deadline,
     )
     .await;
-    state.attachment_budget = Some(allowed.saturating_sub(started.elapsed()));
     match result {
         Ok(prepared) => {
-            let filename = attachment.filename.clone();
+            let origin = prepared.origin;
+            let filename = prepared.display_name(&attachment.filename);
+            let description = crate::attachment_vision::describe(ctx, &prepared, deadline).await;
+            // Description time counts too: the turn budget bounds every
+            // attachment step that holds the chat turn, not only the download.
+            state.attachment_budget = Some(allowed.saturating_sub(started.elapsed()));
             let path = prepared.path.clone();
             attachment.prepared = Some(prepared);
             if !push_bounded(&mut state.research.attachments, attachment, limit) {
                 let _ = tokio::fs::remove_file(&path).await;
                 return "лимит вложений на ответ".to_string();
             }
-            format!("картинка {filename} готова к отправке")
+            let mut message = match origin {
+                AttachmentOrigin::Direct => format!("картинка {filename} готова к отправке"),
+                AttachmentOrigin::Page => format!(
+                    "картинка {filename} готова к отправке, но это превью страницы, а не сам файл по ссылке"
+                ),
+            };
+            if let Some(description) = description {
+                message.push_str(&format!("\nна картинке: {description}"));
+            }
+            message
         }
         Err(error) => {
+            state.attachment_budget = Some(allowed.saturating_sub(started.elapsed()));
             tracing::warn!(
                 category = error.category(),
                 reason = %error.user_reason(),

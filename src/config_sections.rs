@@ -235,7 +235,8 @@ pub(crate) struct ResearchSettings {
     pub(crate) torrent_max_bytes: usize,
     /// Files a reply may attach after the text (`research` and `read_url`).
     pub(crate) max_attachments: usize,
-    /// Byte cap for one attachment download; Telegram rejects 50 MB uploads.
+    /// Byte cap for one attachment download; Telegram rejects 50 MB uploads,
+    /// so the default leaves headroom for 20+ MiB wallpapers and big scans.
     pub(crate) attachment_max_bytes: u64,
 }
 
@@ -601,7 +602,7 @@ defaults!(ResearchSettings {
     torrent_hits: 5,
     torrent_max_bytes: 512 * 1024,
     max_attachments: 3,
-    attachment_max_bytes: 20 * 1024 * 1024,
+    attachment_max_bytes: 45 * 1024 * 1024,
 });
 
 defaults!(ReadUrlSettings {

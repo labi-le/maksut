@@ -3775,6 +3775,7 @@ async fn read_url_queues_direct_image_attachment_for_telegram_upload() {
     let llm = mock_server(vec![
         r#"{"choices":[{"message":{"role":"assistant","content":null,"tool_calls":[{"id":"call_img","type":"function","function":{"name":"read_url","arguments":"{\"url\":\"https://files.catbox.moe/i9b4qr.png\"}"}}]}}]}"#.to_owned(),
         r#"{"choices":[{"message":{"role":"assistant","content":""}}]}"#.to_owned(),
+        r#"{"choices":[{"message":{"role":"assistant","content":""}}]}"#.to_owned(),
     ])
     .await;
     let fetcher = Arc::new(MockAttachmentFetcher::new());
@@ -3847,7 +3848,7 @@ async fn read_url_queues_direct_image_attachment_for_telegram_upload() {
     );
     let _guard = PreparedFileGuard(prepared.path.clone());
     let requests = llm.requests.lock().unwrap();
-    let second = body_of(&requests[1]);
+    let second = body_of(&requests[2]);
     let tool_msg = second["messages"]
         .as_array()
         .unwrap()
@@ -3974,6 +3975,7 @@ async fn read_url_honours_a_second_image_url_in_the_same_turn() {
     let llm = mock_server(vec![
         r#"{"choices":[{"message":{"role":"assistant","content":null,"tool_calls":[{"id":"call_a","type":"function","function":{"name":"read_url","arguments":"{\"url\":\"https://files.catbox.moe/blocked.png\"}"}}]}}]}"#.to_owned(),
         r#"{"choices":[{"message":{"role":"assistant","content":null,"tool_calls":[{"id":"call_b","type":"function","function":{"name":"read_url","arguments":"{\"url\":\"https://files.catbox.moe/ok.png\"}"}}]}}]}"#.to_owned(),
+        r#"{"choices":[{"message":{"role":"assistant","content":"описание картинки"}}]}"#.to_owned(),
         r#"{"choices":[{"message":{"role":"assistant","content":"вот картинка"}}]}"#.to_owned(),
     ])
     .await;
@@ -4024,7 +4026,7 @@ async fn read_url_honours_a_second_image_url_in_the_same_turn() {
     assert_eq!(prepared.url_path.as_deref(), Some("/ok.png"));
     let _guard = PreparedFileGuard(prepared.path.clone());
     let requests = llm.requests.lock().unwrap();
-    let tool_msgs = tool_contents(&requests[2]);
+    let tool_msgs = tool_contents(&requests[3]);
     assert_eq!(tool_msgs.len(), 2, "{tool_msgs:?}");
     assert!(
         tool_msgs[0].contains("не отправлено"),
@@ -4034,6 +4036,11 @@ async fn read_url_honours_a_second_image_url_in_the_same_turn() {
     assert!(
         tool_msgs[1].contains("готова к отправке"),
         "the second url must be reported as ready: {}",
+        tool_msgs[1]
+    );
+    assert!(
+        tool_msgs[1].contains("описание картинки"),
+        "the description must reach the model: {}",
         tool_msgs[1]
     );
     llm.task.abort();

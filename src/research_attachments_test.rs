@@ -1,6 +1,6 @@
 use crate::prelude::*;
 
-use crate::attachment_image::PreparedAttachment;
+use crate::attachment_image::{AttachmentOrigin, PreparedAttachment};
 use crate::media::MediaKind;
 use crate::research::ResearchSource;
 use crate::research_attachments::{
@@ -135,6 +135,7 @@ fn prepared_fixture() -> PreparedAttachment {
         host: Some("example.com".into()),
         url_path: Some("/book.pdf".into()),
         bytes: 4096,
+        origin: AttachmentOrigin::Direct,
     }
 }
 

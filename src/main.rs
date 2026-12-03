@@ -168,8 +168,10 @@ mod video_convert;
 pub(crate) use video_convert::*;
 mod attachment_image;
 mod attachment_send;
+mod attachment_vision;
 mod bounded_fetch;
 mod delivery;
+mod image_downscale;
 pub(crate) use delivery::*;
 mod source_message;
 pub(crate) use source_message::*;
@@ -300,6 +302,8 @@ mod addressing_test;
 #[cfg(test)]
 mod attachment_image_test;
 #[cfg(test)]
+mod attachment_vision_test;
+#[cfg(test)]
 mod bounded_fetch_test;
 #[cfg(test)]
 mod browser_test;
@@ -343,6 +347,8 @@ mod github_tools_test;
 mod handler_test;
 #[cfg(test)]
 mod ignore_window_test;
+#[cfg(test)]
+mod image_downscale_test;
 #[cfg(test)]
 mod image_fetch_test;
 #[cfg(test)]
