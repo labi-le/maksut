@@ -39,8 +39,8 @@ sent at all.
 ## Consequences
 
 - Reviews run on `server`, not on Actions minutes, and the service must stay
-  reachable at `review.labile.cc`; the runner's secrets live in
-  `/home/labile/projects/maksut/.secrets/pr-review.env`.
+  reachable at `review.labile.cc`; the runner's secrets live in the agenix file
+  `secrets/pr-review-env.age`.
 - The agent's sandbox is the next step: it must be isolated the way `buer`
   isolates omp, because the pull-request content is untrusted input.
 - Reviews remain body-only; inline comments are still not posted.

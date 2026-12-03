@@ -18,14 +18,14 @@ The runner re-execs itself detached, because GitHub times out a delivery after t
 
 ## Configuration
 
-The service reads one environment file, `/home/labile/projects/maksut/.secrets/pr-review.env` (mode 0600):
+The service reads its secrets from the agenix file `secrets/pr-review-env.age` in the NixOS repository, declared by the module and decrypted to `/run/agenix/pr-review-env` (owner `labile`, mode 0400):
 
 ```sh
-PR_REVIEW_GITHUB_TOKEN=...   # fine-grained PAT: Pull requests read/write + Metadata read
-PR_REVIEW_WEBHOOK_SECRET=... # the same value registered on the repository webhook
+PR_REVIEW_GITHUB_TOKEN=...   # classic PAT: public_repo + write:repo_hook
+PR_REVIEW_WEBHOOK_SECRET=... # the same value registered on each repository webhook
 ```
 
-The webhook secret never enters the Nix store: the unit fills it into `/run/pr-review/hooks.json` at start. `services.pr-review.*` in `~/nix/hosts/configuration-server.nix` sets the port, model, repository, author, and state directory.
+The webhook secret never enters the Nix store: the unit fills it into `/run/pr-review/hooks.json` at start. `services.pr-review.*` in `~/nix/hosts/configuration-server.nix` sets the port, model, repositories, author, and state directory; each reviewed repository needs its own webhook pointing at the same endpoint.
 
 ## Operations
 
