@@ -1,5 +1,5 @@
 use crate::addressing::{BOT_NAME_FORMS, reply_to_bot, strip_name, trim_name_edges};
-use crate::chat_doc::{is_text_document, reply_label};
+use crate::chat_doc::reply_label;
 use crate::chat_media::message_has_attachment;
 use crate::chat_text::{ends_inside_fence, flatten_reply_text, shorten, truncate_text};
 use crate::config::config;
@@ -434,10 +434,7 @@ pub(crate) fn format_reply_context(reply: &Message, reply_ignored: bool) -> Opti
             fallback = format!("[стикер {emoji}]");
             fallback.trim()
         }
-        _ if let Some(doc) = reply
-            .document()
-            .filter(|document| is_text_document(document)) =>
-        {
+        _ if let Some(doc) = reply.document() => {
             fallback = reply_label(doc);
             &fallback
         }

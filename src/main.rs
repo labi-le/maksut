@@ -120,10 +120,22 @@ pub(crate) use chat_media::{
 };
 /// Document attachments in chat.
 mod chat_doc;
+/// Prompt blocks for document attachments.
+mod chat_doc_block;
 /// Conversation profile tracking.
 mod chat_profile;
 /// Status answers for chat requests.
 mod chat_status;
+/// Office Open XML text extraction for chat attachments.
+mod office_doc;
+/// Worksheet table scanning for xlsx attachments.
+mod office_sheet;
+/// Flow text extraction for Word and PowerPoint attachments.
+mod office_text;
+/// Minimal XML scanning for Office Open XML parts.
+mod office_xml;
+/// Bounded ZIP reading for Office Open XML parts.
+mod office_zip;
 pub(crate) use chat_status::{resolve_status_reply, status_answer};
 /// Reply styling and addressing rules.
 mod chat_style;
@@ -581,6 +593,8 @@ mod browser_test;
 #[cfg(test)]
 mod caption_test;
 #[cfg(test)]
+mod chat_doc_test;
+#[cfg(test)]
 mod chat_embeddings_test;
 #[cfg(test)]
 mod chat_profile_test;
@@ -644,6 +658,12 @@ mod media_store_test;
 mod media_test;
 #[cfg(test)]
 mod memory_test;
+#[cfg(test)]
+mod office_doc_test;
+#[cfg(test)]
+mod office_xml_test;
+#[cfg(test)]
+mod office_zip_test;
 #[cfg(test)]
 mod process_test;
 #[cfg(test)]
