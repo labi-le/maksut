@@ -1,9 +1,8 @@
-use crate::bounded_fetch::{
-    ClientSource, FetchCategory, FetchError, fetch_until, fetch_until_with, retryable,
-};
+use crate::bounded_fetch::{ClientSource, fetch_until, fetch_until_with};
+use crate::fetch_error::{FetchCategory, FetchError};
 use crate::prelude::*;
 use crate::retry::{AttemptFailure, Category, RetryPolicy, run};
-use crate::test_support::mock_server_with_statuses;
+use crate::test_support::{mock_server_with_headers, mock_server_with_statuses};
 use core::cell::Cell;
 
 fn error(category: FetchCategory, status: Option<u16>) -> FetchError {
@@ -13,85 +12,7 @@ fn error(category: FetchCategory, status: Option<u16>) -> FetchError {
         host: None,
         path: None,
         message: String::new(),
-    }
-}
-
-/// # Panics
-///
-/// Panics when the conversion does not keep exactly the user text.
-#[test]
-fn display_and_string_conversion_carry_only_the_user_text() {
-    let failure = FetchError {
-        category: FetchCategory::Http,
-        status: Some(503),
-        host: Some("example.com".into()),
-        path: Some("/feed".into()),
-        message: "хост ответил HTTP 503".into(),
-    };
-    assert_eq!(failure.to_string(), "хост ответил HTTP 503");
-    assert_eq!(failure.user_reason(), failure.to_string());
-    let text: String = failure.into();
-    assert_eq!(text, "хост ответил HTTP 503");
-}
-
-/// # Panics
-///
-/// Panics when the stored host or path is wrong or the query leaks.
-#[test]
-fn locating_an_error_keeps_host_and_path_but_drops_the_query() {
-    let url = Url::parse("https://example.com/search?q=term&token=bar").unwrap();
-    let failure = FetchError::new(FetchCategory::Http, "хост ответил HTTP 500").at(&url);
-    assert_eq!(failure.host.as_deref(), Some("example.com"));
-    assert_eq!(failure.path.as_deref(), Some("/search"));
-    assert!(!failure.to_string().contains("term"));
-    assert!(!failure.path.unwrap_or_default().contains('?'));
-}
-
-/// # Panics
-///
-/// Panics when a status or category retries against the policy.
-#[test]
-fn retry_matches_policy_statuses_and_the_transport_flag() {
-    let policy = RetryPolicy {
-        attempts: 3,
-        base_backoff_ms: 1,
-        max_backoff_ms: 1,
-        retry_statuses: vec![429, 500],
-        retry_transport: true,
-        attempt_window_ms: None,
-    };
-    for status in [429, 500] {
-        assert!(
-            retryable(&policy, &error(FetchCategory::Http, Some(status))),
-            "listed status {status} must retry"
-        );
-    }
-    for status in [404, 503] {
-        assert!(
-            !retryable(&policy, &error(FetchCategory::Http, Some(status))),
-            "unlisted status {status} must not retry"
-        );
-    }
-    assert!(!retryable(&policy, &error(FetchCategory::Http, None)));
-    assert!(retryable(&policy, &error(FetchCategory::Transport, None)));
-    let no_transport_retry = RetryPolicy {
-        retry_transport: false,
-        ..policy.clone()
-    };
-    assert!(!retryable(
-        &no_transport_retry,
-        &error(FetchCategory::Transport, None)
-    ));
-    for category in [
-        FetchCategory::Timeout,
-        FetchCategory::TooLarge,
-        FetchCategory::Redirect,
-        FetchCategory::InvalidUrl,
-    ] {
-        assert!(
-            !retryable(&policy, &error(category, None)),
-            "{category:?} must never retry"
-        );
+        retry_after: None,
     }
 }
 
@@ -147,6 +68,90 @@ async fn fetch_until_retries_a_429_then_succeeds() {
     .unwrap();
     assert_eq!(fetched.body, b"ok");
     assert_eq!(server.requests.lock().unwrap().len(), 2);
+    server.task.abort();
+}
+
+/// # Panics
+///
+/// Panics when the retry ignores the server's `Retry-After` and comes back
+/// after the ordinary backoff.
+#[tokio::test]
+async fn fetch_until_waits_for_retry_after_before_the_next_attempt() {
+    let server = mock_server_with_headers(vec![
+        (429, vec![("Retry-After", "1")], "{}".into()),
+        (200, Vec::new(), "ok".into()),
+    ])
+    .await;
+    let address = server.url.socket_addrs(|| None).unwrap()[0];
+    let client = reqwest::Client::builder()
+        .resolve("retry-after.example", address)
+        .build()
+        .unwrap();
+    let url = Url::parse("http://retry-after.example/").unwrap();
+    let started = time::Instant::now();
+    let fetched = fetch_until_with(
+        url,
+        "*/*",
+        None,
+        1024,
+        time::Instant::now() + Duration::from_secs(5),
+        ClientSource::Fixed(&client),
+    )
+    .await
+    .unwrap();
+    assert_eq!(fetched.body, b"ok");
+    assert!(
+        started.elapsed() >= Duration::from_millis(900),
+        "the retry came back after {:?}, before the 1 s Retry-After",
+        started.elapsed()
+    );
+    assert_eq!(server.requests.lock().unwrap().len(), 2);
+    server.task.abort();
+}
+
+/// # Panics
+///
+/// Panics when a host that asked for a 30 s wait is dialled again inside the
+/// same turn instead of being skipped.
+#[tokio::test]
+async fn a_host_that_asked_to_wait_is_skipped_until_retry_after() {
+    let server =
+        mock_server_with_headers(vec![(429, vec![("Retry-After", "30")], "{}".into())]).await;
+    let address = server.url.socket_addrs(|| None).unwrap()[0];
+    let client = reqwest::Client::builder()
+        .resolve("cooldown.example", address)
+        .build()
+        .unwrap();
+    let deadline = time::Instant::now() + Duration::from_secs(2);
+    let first = fetch_until_with(
+        Url::parse("http://cooldown.example/first").unwrap(),
+        "*/*",
+        None,
+        1024,
+        deadline,
+        ClientSource::Fixed(&client),
+    )
+    .await
+    .err()
+    .expect("a 30 s Retry-After cannot fit the 2 s deadline");
+    assert_eq!(first.status, Some(429));
+    let second = fetch_until_with(
+        Url::parse("http://cooldown.example/second").unwrap(),
+        "*/*",
+        None,
+        1024,
+        time::Instant::now() + Duration::from_secs(2),
+        ClientSource::Fixed(&client),
+    )
+    .await
+    .err()
+    .expect("the host is still cooling down");
+    assert_eq!(second.status, Some(429));
+    assert_eq!(
+        server.requests.lock().unwrap().len(),
+        1,
+        "the cooling host must not be dialled again"
+    );
     server.task.abort();
 }
 

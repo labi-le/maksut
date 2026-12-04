@@ -1,5 +1,6 @@
 use crate::attachment_image::AttachmentFetcher;
-use crate::bounded_fetch::{FetchCategory, FetchError, Fetched};
+use crate::bounded_fetch::Fetched;
+use crate::fetch_error::{FetchCategory, FetchError};
 use crate::read_url_attachment::queue;
 use crate::research_attachments::ResearchAttachment;
 use crate::test_support::{MockAttachmentFetcher, test_pool};
@@ -207,6 +208,7 @@ async fn a_429_is_reported_without_queueing() {
         host: Some("files.example.com".to_owned()),
         path: Some("/cat.png".to_owned()),
         message: "хост ответил HTTP 429".to_owned(),
+        retry_after: None,
     }));
     let shared_fetcher: Arc<dyn AttachmentFetcher> = Arc::<MockAttachmentFetcher>::clone(&fetcher);
     chat.attachment_fetcher = shared_fetcher;

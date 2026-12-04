@@ -18,6 +18,7 @@
 
 ### Fixed
 
+- A reply image whose source answers `429` is now left alone for the interval it asks for: the attachment fetch honours `Retry-After`, retries after that wait instead of the fixed backoff, and skips the host until the window expires instead of dialling it again ([#145](https://github.com/labi-le/maksut/issues/145))
 - A download that cannot clear the previous attempt's files now reports «Ошибка очистки загрузки» instead of appending the operating system's error text, `errno` included, to the message sent to chat; the cause goes to the log
 - A cookie preparation failure now reports «Не удалось подготовить cookies» instead of appending the operating system's error text, which named the jar path and `errno`, to the message sent to chat; the cause goes to the log
 - `read_url` no longer passes a page's social preview off as the requested file: an image pulled from `og:image` is reported as a page preview and uploaded as `preview-*` instead of borrowing the file's name

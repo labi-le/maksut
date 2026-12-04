@@ -1,5 +1,6 @@
 use crate::attachment_image::AttachmentFetcher;
-use crate::bounded_fetch::{FetchCategory, FetchError, Fetched};
+use crate::bounded_fetch::Fetched;
+use crate::fetch_error::{FetchCategory, FetchError};
 use crate::test_support::*;
 use crate::test_support::{chat_reply, chat_reply_with_proposal};
 use crate::*;
@@ -4236,6 +4237,7 @@ fn throttled(host: &str, path: &str) -> FetchError {
         host: Some(host.to_owned()),
         path: Some(path.to_owned()),
         message: "хост ответил ошибкой".to_owned(),
+        retry_after: None,
     }
 }
 

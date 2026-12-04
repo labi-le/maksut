@@ -787,6 +787,22 @@ pub(crate) async fn mock_server(responses: Vec<String>) -> MockServer {
 ///
 /// Panics when the listener cannot bind or a request cannot be read.
 pub(crate) async fn mock_server_with_statuses(responses: Vec<(u16, String)>) -> MockServer {
+    let parts = responses
+        .into_iter()
+        .map(|(status, body)| (status, Vec::new(), body))
+        .collect();
+    mock_server_with_headers(parts).await
+}
+
+/// One canned mock response: status, extra headers, body.
+type MockResponse = (u16, Vec<(&'static str, &'static str)>, String);
+
+/// Same endpoint with explicit status codes and response headers.
+///
+/// # Panics
+///
+/// Panics when the listener cannot bind or a request cannot be read.
+pub(crate) async fn mock_server_with_headers(responses: Vec<MockResponse>) -> MockServer {
     let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
     let address = listener.local_addr().unwrap();
     let requests = Arc::new(Mutex::new(Vec::new()));
@@ -827,21 +843,33 @@ pub(crate) async fn mock_server_with_statuses(responses: Vec<(u16, String)>) -> 
                     .lock()
                     .unwrap()
                     .push(String::from_utf8_lossy(&buffer).into_owned());
-                let (status, body) = connection_queue
-                    .lock()
-                    .unwrap()
-                    .drain(..1)
-                    .next()
-                    .unwrap_or_else(|| {
-                        (
-                            200,
-                            r#"{"choices":[{"message":{"role":"assistant","content":""}}]}"#.into(),
-                        )
-                    });
-                let response = format!(
-                    "HTTP/1.1 {status} Status\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                let queued = {
+                    let mut pending = connection_queue.lock().unwrap();
+                    if pending.is_empty() {
+                        None
+                    } else {
+                        Some(pending.remove(0))
+                    }
+                };
+                let (status, headers, body) = queued.unwrap_or_else(|| {
+                    (
+                        200,
+                        Vec::new(),
+                        r#"{"choices":[{"message":{"role":"assistant","content":""}}]}"#.into(),
+                    )
+                });
+                let mut response = format!(
+                    "HTTP/1.1 {status} Status\r\nContent-Type: application/json\r\nContent-Length: {}\r\n",
                     body.len(),
                 );
+                for (name, value) in &headers {
+                    response.push_str(name);
+                    response.push_str(": ");
+                    response.push_str(value);
+                    response.push_str("\r\n");
+                }
+                response.push_str("Connection: close\r\n\r\n");
+                response.push_str(&body);
                 drop(stream.write_all(response.as_bytes()).await);
             }));
         }
@@ -1196,7 +1224,8 @@ pub(crate) async fn jev_stub(status: &'static str, body: String, delay: Duration
 
 use self::alloc::collections::VecDeque;
 use crate::attachment_image::AttachmentFetcher;
-use crate::bounded_fetch::{FetchCategory, FetchError, Fetched};
+use crate::bounded_fetch::Fetched;
+use crate::fetch_error::{FetchCategory, FetchError};
 use core::pin::Pin;
 use std::sync::Mutex;
 
@@ -1264,6 +1293,7 @@ impl AttachmentFetcher for MockAttachmentFetcher {
                     host: None,
                     path: None,
                     message: "mock attachment fetcher is exhausted".to_owned(),
+                    retry_after: None,
                 })
             })
         })

@@ -1,8 +1,9 @@
 use crate::attachment_image::{
     AttachmentErrorKind, AttachmentFetcher, PreparedAttachment, prepare,
 };
-use crate::bounded_fetch::{FetchCategory, fetch};
+use crate::bounded_fetch::fetch;
 use crate::delivery::{SendPolicy, send_single_media};
+use crate::fetch_error::FetchCategory;
 use crate::log_fields::{content_kind, elapsed_ms};
 use crate::media::MediaKind;
 use crate::prelude::*;
@@ -58,6 +59,8 @@ pub(crate) struct AttachmentFailure {
     pub path: Option<String>,
     /// HTTP status when the failure came from a response.
     pub status: Option<u16>,
+    /// Server-provided wait from a `Retry-After` header, when present.
+    pub retry_after: Option<Duration>,
     /// Response media type when the failure came from a rejected body.
     pub content_kind: Option<&'static str>,
     /// Attempt number when the failing stage counts its own attempts.
@@ -74,6 +77,7 @@ impl AttachmentFailure {
             host: None,
             path: None,
             status: None,
+            retry_after: None,
             content_kind: None,
             attempt: None,
         }
@@ -212,6 +216,7 @@ fn log_resolve_failure(
         category = failure.category,
         reason = failure.reason.as_str(),
         status = failure.status,
+        retry_after = ?failure.retry_after,
         content_kind = failure.content_kind,
         attempt = failure.attempt,
         elapsed_ms = elapsed_ms(started),
@@ -343,6 +348,7 @@ async fn prepare_photo(
                 host: error.host,
                 path: error.path,
                 status: error.status,
+                retry_after: error.retry_after,
                 content_kind: error.content_kind,
                 // The retry budget lives in `bounded_fetch`, so the caller
                 // cannot count the requests the detector made.
@@ -379,6 +385,7 @@ async fn fetch_and_store(
             host: host.clone(),
             path: url_path.clone(),
             status: None,
+            retry_after: None,
             content_kind: None,
             attempt: Some(1),
         })
@@ -394,6 +401,7 @@ async fn fetch_and_store(
                 host: error.host.or(host),
                 path: error.path.or(url_path),
                 status: error.status,
+                retry_after: error.retry_after,
                 content_kind: None,
                 // The retry budget of `fetch` is internal, so the request count
                 // of a failed fetch is not observable from here.
@@ -408,6 +416,7 @@ async fn fetch_and_store(
             host: downloaded.host.clone(),
             path: downloaded.path.clone(),
             status: None,
+            retry_after: None,
             content_kind: Some(content_kind(&downloaded.content_type)),
             attempt: Some(1),
         })
@@ -426,6 +435,7 @@ async fn fetch_and_store(
             host: downloaded.host,
             path: downloaded.path,
             status: None,
+            retry_after: None,
             content_kind: None,
             attempt: Some(1),
         }));
