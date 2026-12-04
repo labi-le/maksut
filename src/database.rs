@@ -1,5 +1,11 @@
 use crate::*;
+use sqlx::sqlite::SqliteQueryResult;
 
+/// Opens the SQLite pool and brings the schema up to date.
+///
+/// # Errors
+///
+/// Returns the SQLite error when the connection, schema, or a migration fails.
 pub(crate) async fn open_database(url: &str) -> Result<SqlitePool, sqlx::Error> {
     let started = time::Instant::now();
     let options = SqliteConnectOptions::from_str(url)
@@ -18,92 +24,7 @@ pub(crate) async fn open_database(url: &str) -> Result<SqlitePool, sqlx::Error> 
                 "database open failed"
             );
         })?;
-    sqlx::query(
-        "CREATE TABLE IF NOT EXISTS group_settings (chat_id INTEGER PRIMARY KEY, enabled INTEGER NOT NULL CHECK(enabled IN (0, 1)))",
-    )
-    .execute(&pool)
-    .await?;
-    sqlx::query(
-        "CREATE TABLE IF NOT EXISTS chat_settings (chat_id INTEGER PRIMARY KEY, router_mode TEXT NOT NULL, router_min_confidence REAL NOT NULL)",
-    )
-    .execute(&pool)
-    .await?;
-    sqlx::query(
-        "CREATE TABLE IF NOT EXISTS download_failures (created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')), url_host TEXT NOT NULL, url_path TEXT NOT NULL, stage TEXT NOT NULL, detail TEXT NOT NULL, exit_code INTEGER)",
-    )
-    .execute(&pool)
-    .await?;
-    sqlx::query(
-        "CREATE TABLE IF NOT EXISTS download_failure_events (failure_rowid INTEGER NOT NULL, event_index INTEGER NOT NULL, stage TEXT NOT NULL, detail TEXT NOT NULL, exit_code INTEGER, PRIMARY KEY(failure_rowid, event_index))",
-    )
-    .execute(&pool)
-    .await?;
-    sqlx::query(
-        "CREATE TABLE IF NOT EXISTS chat_turns (id INTEGER PRIMARY KEY AUTOINCREMENT, chat_id INTEGER NOT NULL, user_id INTEGER NOT NULL, role TEXT NOT NULL CHECK(role IN ('user', 'assistant')), content TEXT NOT NULL, created_at INTEGER NOT NULL)",
-    )
-    .execute(&pool)
-    .await?;
-    sqlx::query(
-        "CREATE INDEX IF NOT EXISTS chat_turns_lookup ON chat_turns(chat_id, user_id, created_at)",
-    )
-    .execute(&pool)
-    .await?;
-    sqlx::query(
-        "CREATE TABLE IF NOT EXISTS chat_messages (id INTEGER PRIMARY KEY AUTOINCREMENT, chat_id INTEGER NOT NULL, author_id INTEGER NOT NULL, author_name TEXT NOT NULL, role TEXT NOT NULL CHECK(role IN ('user', 'assistant')), text TEXT NOT NULL, message_id INTEGER, flags INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL, compacted_at INTEGER)",
-    )
-    .execute(&pool)
-    .await?;
-    sqlx::query(
-        "CREATE INDEX IF NOT EXISTS chat_messages_lookup ON chat_messages(chat_id, compacted_at, id)",
-    )
-    .execute(&pool)
-    .await?;
-    sqlx::query(
-        "CREATE TABLE IF NOT EXISTS chat_summaries (chat_id INTEGER PRIMARY KEY, summary TEXT NOT NULL, through_message_id INTEGER NOT NULL, updated_at INTEGER NOT NULL)",
-    )
-    .execute(&pool)
-    .await?;
-    // Vectors live exclusively in Qdrant; drop any legacy SQLite vector table
-    // so existing databases release the blob pages.
-    sqlx::query("DROP INDEX IF EXISTS chat_embeddings_lookup")
-        .execute(&pool)
-        .await?;
-    sqlx::query("DROP TABLE IF EXISTS chat_embeddings")
-        .execute(&pool)
-        .await?;
-    sqlx::query(
-        "CREATE TABLE IF NOT EXISTS memory_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)",
-    )
-    .execute(&pool)
-    .await?;
-    sqlx::query(
-        "CREATE TABLE IF NOT EXISTS ignored_users (user_id INTEGER PRIMARY KEY, until INTEGER NOT NULL, reason TEXT NOT NULL, created_at INTEGER NOT NULL, source_chat_id INTEGER NOT NULL, source_message_id INTEGER)",
-    )
-    .execute(&pool)
-    .await?;
-    sqlx::query("CREATE INDEX IF NOT EXISTS ignored_users_until ON ignored_users(until)")
-        .execute(&pool)
-        .await?;
-    sqlx::query(
-        "CREATE TABLE IF NOT EXISTS bot_self_memory (topic TEXT PRIMARY KEY, fact TEXT NOT NULL, source_url TEXT NOT NULL, updated_at INTEGER NOT NULL)",
-    )
-    .execute(&pool)
-    .await?;
-    sqlx::query(
-        "CREATE TABLE IF NOT EXISTS llm_usage (id INTEGER PRIMARY KEY AUTOINCREMENT, chat_id INTEGER NOT NULL, user_id INTEGER NOT NULL, author_name TEXT NOT NULL, model TEXT NOT NULL, kind TEXT NOT NULL, input_tokens INTEGER NOT NULL, output_tokens INTEGER NOT NULL, cached_tokens INTEGER NOT NULL DEFAULT 0, reasoning_tokens INTEGER NOT NULL DEFAULT 0, cost_microdollars INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL)",
-    )
-    .execute(&pool)
-    .await?;
-    sqlx::query("CREATE INDEX IF NOT EXISTS llm_usage_chat_time ON llm_usage(chat_id, created_at)")
-        .execute(&pool)
-        .await?;
-    // Retention deletes and the owner's all-chats report filter on time alone.
-    sqlx::query("CREATE INDEX IF NOT EXISTS llm_usage_time ON llm_usage(created_at)")
-        .execute(&pool)
-        .await?;
-    migrate_chat_turns(&pool).await?;
-    init_cache(&pool).await?;
-    crate::media_store::init_media_store(&pool).await?;
+    ensure_schema(&pool).await?;
     tracing::info!(
         elapsed_ms = elapsed_ms(started),
         "database pool and schema ready"
@@ -111,6 +32,50 @@ pub(crate) async fn open_database(url: &str) -> Result<SqlitePool, sqlx::Error> 
     Ok(pool)
 }
 
+/// Schema statements applied in order on every open.
+///
+/// The `DROP` entries retire legacy tables that must not survive an upgrade.
+const SCHEMA: &[&str] = &[
+    "CREATE TABLE IF NOT EXISTS group_settings (chat_id INTEGER PRIMARY KEY, enabled INTEGER NOT NULL CHECK(enabled IN (0, 1)))",
+    "CREATE TABLE IF NOT EXISTS chat_settings (chat_id INTEGER PRIMARY KEY, router_mode TEXT NOT NULL, router_min_confidence REAL NOT NULL)",
+    "CREATE TABLE IF NOT EXISTS download_failures (created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')), url_host TEXT NOT NULL, url_path TEXT NOT NULL, stage TEXT NOT NULL, detail TEXT NOT NULL, exit_code INTEGER)",
+    "CREATE TABLE IF NOT EXISTS download_failure_events (failure_rowid INTEGER NOT NULL, event_index INTEGER NOT NULL, stage TEXT NOT NULL, detail TEXT NOT NULL, exit_code INTEGER, PRIMARY KEY(failure_rowid, event_index))",
+    "CREATE TABLE IF NOT EXISTS chat_turns (id INTEGER PRIMARY KEY AUTOINCREMENT, chat_id INTEGER NOT NULL, user_id INTEGER NOT NULL, role TEXT NOT NULL CHECK(role IN ('user', 'assistant')), content TEXT NOT NULL, created_at INTEGER NOT NULL)",
+    "CREATE INDEX IF NOT EXISTS chat_turns_lookup ON chat_turns(chat_id, user_id, created_at)",
+    "CREATE TABLE IF NOT EXISTS chat_messages (id INTEGER PRIMARY KEY AUTOINCREMENT, chat_id INTEGER NOT NULL, author_id INTEGER NOT NULL, author_name TEXT NOT NULL, role TEXT NOT NULL CHECK(role IN ('user', 'assistant')), text TEXT NOT NULL, message_id INTEGER, flags INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL, compacted_at INTEGER)",
+    "CREATE INDEX IF NOT EXISTS chat_messages_lookup ON chat_messages(chat_id, compacted_at, id)",
+    "CREATE TABLE IF NOT EXISTS chat_summaries (chat_id INTEGER PRIMARY KEY, summary TEXT NOT NULL, through_message_id INTEGER NOT NULL, updated_at INTEGER NOT NULL)",
+    "DROP INDEX IF EXISTS chat_embeddings_lookup",
+    "DROP TABLE IF EXISTS chat_embeddings",
+    "CREATE TABLE IF NOT EXISTS memory_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)",
+    "CREATE TABLE IF NOT EXISTS ignored_users (user_id INTEGER PRIMARY KEY, until INTEGER NOT NULL, reason TEXT NOT NULL, created_at INTEGER NOT NULL, source_chat_id INTEGER NOT NULL, source_message_id INTEGER)",
+    "CREATE INDEX IF NOT EXISTS ignored_users_until ON ignored_users(until)",
+    "CREATE TABLE IF NOT EXISTS bot_self_memory (topic TEXT PRIMARY KEY, fact TEXT NOT NULL, source_url TEXT NOT NULL, updated_at INTEGER NOT NULL)",
+    "CREATE TABLE IF NOT EXISTS llm_usage (id INTEGER PRIMARY KEY AUTOINCREMENT, chat_id INTEGER NOT NULL, user_id INTEGER NOT NULL, author_name TEXT NOT NULL, model TEXT NOT NULL, kind TEXT NOT NULL, input_tokens INTEGER NOT NULL, output_tokens INTEGER NOT NULL, cached_tokens INTEGER NOT NULL DEFAULT 0, reasoning_tokens INTEGER NOT NULL DEFAULT 0, cost_microdollars INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL)",
+    "CREATE INDEX IF NOT EXISTS llm_usage_chat_time ON llm_usage(chat_id, created_at)",
+    "CREATE INDEX IF NOT EXISTS llm_usage_time ON llm_usage(created_at)",
+];
+
+/// Creates the SQLite schema and runs one-time migrations.
+///
+/// # Errors
+///
+/// Returns the SQLite error when a schema statement or migration fails.
+async fn ensure_schema(pool: &SqlitePool) -> Result<(), sqlx::Error> {
+    for &statement in SCHEMA {
+        let _: SqliteQueryResult = sqlx::query(statement).execute(pool).await?;
+    }
+    migrate_chat_turns(pool).await?;
+    init_cache(pool).await?;
+    media_store::init_media_store(pool).await?;
+    Ok(())
+}
+
+/// Reports whether replies are enabled in a group.
+///
+/// # Errors
+///
+/// Returns the SQLite error when the lookup fails.
 pub(crate) async fn group_enabled(pool: &SqlitePool, chat_id: ChatId) -> Result<bool, sqlx::Error> {
     let enabled: Option<i64> =
         sqlx::query_scalar("SELECT enabled FROM group_settings WHERE chat_id = ?")
@@ -120,12 +85,17 @@ pub(crate) async fn group_enabled(pool: &SqlitePool, chat_id: ChatId) -> Result<
     Ok(enabled == Some(1))
 }
 
+/// Enables or disables replies in a group.
+///
+/// # Errors
+///
+/// Returns the SQLite error when the write fails.
 pub(crate) async fn set_group_enabled(
     pool: &SqlitePool,
     chat_id: ChatId,
     enabled: bool,
 ) -> Result<(), sqlx::Error> {
-    sqlx::query(
+    let _: SqliteQueryResult = sqlx::query(
         "INSERT INTO group_settings (chat_id, enabled) VALUES (?, ?) ON CONFLICT(chat_id) DO UPDATE SET enabled = excluded.enabled",
     )
     .bind(chat_id.0)
@@ -138,6 +108,10 @@ pub(crate) async fn set_group_enabled(
 /// Stored per-chat router override; `None` means the chat follows the global
 /// `[router]` section. The row keeps raw text so a value this build cannot
 /// parse is handled by the caller, not by SQL.
+///
+/// # Errors
+///
+/// Returns the SQLite error when the lookup fails.
 pub(crate) async fn chat_router_row(
     pool: &SqlitePool,
     chat_id: ChatId,
@@ -148,13 +122,18 @@ pub(crate) async fn chat_router_row(
         .await
 }
 
+/// Stores the per-chat router override.
+///
+/// # Errors
+///
+/// Returns the SQLite error when the write fails.
 pub(crate) async fn set_chat_router_row(
     pool: &SqlitePool,
     chat_id: ChatId,
     mode: &str,
     min_confidence: f64,
 ) -> Result<(), sqlx::Error> {
-    sqlx::query(
+    let _: SqliteQueryResult = sqlx::query(
         "INSERT INTO chat_settings (chat_id, router_mode, router_min_confidence) VALUES (?, ?, ?) ON CONFLICT(chat_id) DO UPDATE SET router_mode = excluded.router_mode, router_min_confidence = excluded.router_min_confidence",
     )
     .bind(chat_id.0)
@@ -165,6 +144,11 @@ pub(crate) async fn set_chat_router_row(
     Ok(())
 }
 
+/// Deletes the per-chat router override; returns whether a row existed.
+///
+/// # Errors
+///
+/// Returns the SQLite error when the delete fails.
 pub(crate) async fn delete_chat_router_row(
     pool: &SqlitePool,
     chat_id: ChatId,
@@ -178,6 +162,10 @@ pub(crate) async fn delete_chat_router_row(
 
 /// Bounded listing for the owner surfaces; the caller supplies the limit so a
 /// future export cannot turn this into an unbounded scan.
+///
+/// # Errors
+///
+/// Returns the SQLite error when the lookup fails.
 pub(crate) async fn list_chat_router_rows(
     pool: &SqlitePool,
     limit: i64,
@@ -190,6 +178,11 @@ pub(crate) async fn list_chat_router_rows(
     .await
 }
 
+/// Migrates legacy `chat_turns` rows once and records the marker.
+///
+/// # Errors
+///
+/// Returns the SQLite error when the read, insert, or commit fails.
 async fn migrate_chat_turns(pool: &SqlitePool) -> Result<(), sqlx::Error> {
     let migrated: Option<String> =
         sqlx::query_scalar("SELECT value FROM memory_meta WHERE key = 'chat_turns_migrated'")
@@ -198,21 +191,23 @@ async fn migrate_chat_turns(pool: &SqlitePool) -> Result<(), sqlx::Error> {
     if migrated.is_some() {
         return Ok(());
     }
-    let cutoff = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|elapsed| elapsed.as_secs() as i64)
-        .unwrap_or(0)
-        - 24 * 60 * 60;
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |elapsed| {
+            i64::try_from(elapsed.as_secs()).unwrap_or(i64::MAX)
+        });
+    let cutoff = now.saturating_sub(86_400);
     let mut tx = pool.begin().await?;
-    sqlx::query(
+    let _: SqliteQueryResult = sqlx::query(
         "INSERT INTO chat_messages (chat_id, author_id, author_name, role, text, message_id, flags, created_at, compacted_at) SELECT chat_id, CASE WHEN role = 'assistant' THEN 0 ELSE user_id END, CASE WHEN role = 'assistant' THEN 'максут' ELSE CAST(user_id AS TEXT) END, role, content, NULL, 0, created_at, NULL FROM chat_turns WHERE created_at >= ? ORDER BY id",
     )
     .bind(cutoff)
     .execute(&mut *tx)
     .await?;
-    sqlx::query("INSERT INTO memory_meta (key, value) VALUES ('chat_turns_migrated', '1')")
-        .execute(&mut *tx)
-        .await?;
+    let _: SqliteQueryResult =
+        sqlx::query("INSERT INTO memory_meta (key, value) VALUES ('chat_turns_migrated', '1')")
+            .execute(&mut *tx)
+            .await?;
     tx.commit().await?;
     Ok(())
 }

@@ -1,3 +1,7 @@
+use crate::chat_media::message_has_attachment;
+use teloxide::types::Message;
+
+/// Case-folded name forms that address the bot by name.
 pub(crate) const BOT_NAME_FORMS: &[&str] = &[
     "максут",
     "максута",
@@ -19,8 +23,10 @@ pub(crate) const BOT_NAME_FORMS: &[&str] = &[
     "maksut",
 ];
 
+/// Name forms that can act as a vocative at a message edge.
 const BOT_VOCATIVE_FORMS: &[&str] = &["максут", "максутка", "максутик", "maksut"];
 
+/// Lead words that turn a name mention into a third-person statement.
 const THIRD_PERSON_LEAD_WORDS: &[&str] = &[
     "это",
     "вот",
@@ -50,12 +56,14 @@ pub(crate) enum AddressKind {
 }
 
 /// Media uploads posted by the bot always end with an attribution line
-/// (`От <name>`) and a trailing `Ссылка` line (`src/caption.rs`). A reply to
-/// such a post is a comment to the human who shared the link, not a reply to
-/// the bot unless the message also mentions the bot by name or `@username`.
-pub(crate) fn is_bot_media_post(reply: &teloxide::types::Message) -> bool {
+/// (`От <name>`) and a trailing `Ссылка` line (`src/caption.rs`).
+///
+/// A reply to such a post is a comment to the human who shared the link, not
+/// a reply to the bot unless the message also mentions the bot by name or
+/// `@username`.
+pub(crate) fn is_bot_media_post(reply: &Message) -> bool {
     let Some(caption) = reply.caption().or_else(|| {
-        crate::chat_media::message_has_attachment(reply)
+        message_has_attachment(reply)
             .then(|| reply.text())
             .flatten()
     }) else {
@@ -68,7 +76,8 @@ pub(crate) fn is_bot_media_post(reply: &teloxide::types::Message) -> bool {
             .is_some_and(|line| line.starts_with("От ") && line.len() > "От ".len())
 }
 
-pub(crate) fn reply_to_bot(message: &teloxide::types::Message, bot_username: &str) -> bool {
+/// Whether the message replies to one of the bot's own messages.
+pub(crate) fn reply_to_bot(message: &Message, bot_username: &str) -> bool {
     message.reply_to_message().is_some_and(|reply| {
         !is_bot_media_post(reply)
             && reply.from.as_ref().is_some_and(|user| {
@@ -103,11 +112,8 @@ pub(crate) fn explicit_mention(text: &str, bot_username: &str) -> bool {
     found && !trim_name_edges(&rest).is_empty()
 }
 
-pub(crate) fn address_kind(
-    message: &teloxide::types::Message,
-    text: &str,
-    bot_username: &str,
-) -> AddressKind {
+/// Classifies how the message relates to the bot.
+pub(crate) fn address_kind(message: &Message, text: &str, bot_username: &str) -> AddressKind {
     let private = message.chat.is_private() || reply_to_bot(message, bot_username);
     let kind = if private || explicit_mention(text, bot_username) {
         AddressKind::Explicit
@@ -140,10 +146,11 @@ pub(crate) fn named_content_left(text: &str, bot_username: &str) -> bool {
 }
 
 /// When a group message replies to another human, a casual third-person mention
-/// (`"это Максут"`, `"опять максут акции обрушил"`, `"у максута спроси"`) is
-/// directed at the replied-to human, not the bot; only an edge vocative
-/// (`"максут, ..."`, `"... максут?"`) that is not a bare `"это максут"` clause
-/// addresses the bot directly.
+/// (`"это Максут"`, `"опять максут акции обрушил"`) is directed at the
+/// replied-to human, not the bot.
+///
+/// Only an edge vocative (`"максут, ..."`, `"... максут?"`) that is not a bare
+/// `"это максут"` clause addresses the bot directly.
 pub(crate) fn vocative_bot_address(text: &str, bot_username: &str) -> bool {
     let words: Vec<String> = text
         .split_whitespace()
@@ -156,8 +163,9 @@ pub(crate) fn vocative_bot_address(text: &str, bot_username: &str) -> bool {
         return false;
     }
     let bot_name = (!bot_username.is_empty()).then(|| bot_username.to_lowercase());
-    let is_vocative =
-        |w: &str| BOT_VOCATIVE_FORMS.contains(&w) || bot_name.as_deref().is_some_and(|b| w == b);
+    let is_vocative = |word: &str| {
+        BOT_VOCATIVE_FORMS.contains(&word) || bot_name.as_deref().is_some_and(|name| word == name)
+    };
     let first_voc = words.first().is_some_and(|w| is_vocative(w));
     let last_voc = words.last().is_some_and(|w| is_vocative(w));
     if !first_voc && !last_voc {
@@ -181,6 +189,7 @@ pub(crate) fn trim_name_edges(text: &str) -> &str {
     })
 }
 
+/// Strips one name word from `text`, reporting whether `name` was found.
 pub(crate) fn strip_name(text: &str, name: &str) -> (String, bool) {
     let words: Vec<&str> = text.split_whitespace().collect();
     let matches: Vec<usize> = words
@@ -210,6 +219,7 @@ pub(crate) fn strip_name(text: &str, name: &str) -> (String, bool) {
     (kept.join(" "), true)
 }
 
+/// Other participants' name forms that act as a vocative.
 pub(crate) const OTHER_PARTICIPANT_VOCATIVES: &[&str] = &[
     "денис",
     "дениска",
@@ -248,8 +258,10 @@ pub(crate) const OTHER_PARTICIPANT_VOCATIVES: &[&str] = &[
     "алисой",
 ];
 
+/// Pronouns that start a third-person statement about the bot.
 const THIRD_PERSON_LEAD_PRONOUNS: &[&str] = &["он", "она", "оно", "они", "ему", "ей", "им"];
 
+/// Second-person forms that address the bot directly.
 const SECOND_PERSON_WORDS: &[&str] = &[
     "ты",
     "тебя",
@@ -269,12 +281,14 @@ const SECOND_PERSON_WORDS: &[&str] = &[
     "твоими",
 ];
 
+/// Whether a comma precedes the last word of `text`.
 fn has_comma_before_last_word(text: &str) -> bool {
     let trimmed = text.trim_end_matches(|ch: char| !ch.is_alphanumeric());
     let without_last = trimmed.trim_end_matches(char::is_alphanumeric);
     without_last.trim_end().ends_with(',')
 }
 
+/// Whether the message addresses another participant rather than the bot.
 pub(crate) fn addresses_other_participant(text: &str, has_question: bool) -> bool {
     if text
         .split_whitespace()
@@ -307,6 +321,7 @@ pub(crate) fn addresses_other_participant(text: &str, has_question: bool) -> boo
             || has_comma_before_last_word(text))
 }
 
+/// Whether the text asks for a sticker, matching any verb and noun pair.
 pub(crate) fn explicit_sticker_request(text: &str) -> bool {
     const VERBS: &[&str] = &[
         "скинь",
@@ -321,10 +336,12 @@ pub(crate) fn explicit_sticker_request(text: &str) -> bool {
         "давай",
     ];
     const NOUNS: &[&str] = &["стикер", "пак", "девоч", "девуш", "гачи", "пися", "котик"];
-    let t = text.to_lowercase();
-    VERBS.iter().any(|v| t.contains(v)) && NOUNS.iter().any(|k| t.contains(k))
+    let lowered = text.to_lowercase();
+    VERBS.iter().any(|verb| lowered.contains(verb))
+        && NOUNS.iter().any(|noun| lowered.contains(noun))
 }
 
+/// Whether the text asks for a feature or issue to be filed.
 pub(crate) fn explicit_feature_request(text: &str) -> bool {
     const VERBS: &[&str] = &[
         "добавь",
@@ -351,23 +368,25 @@ pub(crate) fn explicit_feature_request(text: &str) -> bool {
         "задач",
         "заявк",
     ];
-    let t = text.to_lowercase();
-    VERBS.iter().any(|v| t.contains(v)) && NOUNS.iter().any(|k| t.contains(k))
+    let lowered = text.to_lowercase();
+    VERBS.iter().any(|verb| lowered.contains(verb))
+        && NOUNS.iter().any(|noun| lowered.contains(noun))
 }
 
+/// The sticker search query that best matches the request.
 pub(crate) fn sticker_request_query(text: &str) -> &'static str {
-    let t = text.to_lowercase();
-    if t.contains("девоч") || t.contains("девуш") {
+    let lowered = text.to_lowercase();
+    if lowered.contains("девоч") || lowered.contains("девуш") {
         "девушка"
-    } else if t.contains("гачи") {
+    } else if lowered.contains("гачи") {
         "гачимучи"
-    } else if t.contains("пися") || t.contains("член") {
+    } else if lowered.contains("пися") || lowered.contains("член") {
         "пися"
-    } else if t.contains("кот") {
+    } else if lowered.contains("кот") {
         "кот"
-    } else if t.contains("собак") {
+    } else if lowered.contains("собак") {
         "собака"
-    } else if t.contains("груст") {
+    } else if lowered.contains("груст") {
         "грустный"
     } else {
         "стикер"

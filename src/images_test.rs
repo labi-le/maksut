@@ -1,17 +1,24 @@
 use crate::test_support::*;
 use crate::*;
 
+/// # Panics
+///
+/// Panics when a photo link is classified or accepted differently.
 #[test]
 fn tiktok_photo_links_use_only_signed_public_image_cdn_urls() {
     let photo = allowed_url("https://www.tiktok.com/@name/photo/111").unwrap();
     assert_eq!(image_source(&photo), Some("tiktok"));
 
     for url in [
-            "https://p16-sign-va.tiktokcdn.com/tos-useast2a-p-0037/first~tplv-photomode-image.jpeg?x-expires=1900000000&x-signature=abc",
-            "https://p16-sign.tiktokcdn-us.com/tos-useast5-p-0068-tx/second~tplv-photomode-image.jpeg?x-expires=1900000000&x-signature=def",
-        ] {
-            assert_eq!(image_cdn_url(url, "tiktok").as_ref().map(Url::as_str), Some(url), "{url}");
-        }
+        "https://p16-sign-va.tiktokcdn.com/tos-useast2a-p-0037/first~tplv-photomode-image.jpeg?x-expires=1900000000&x-signature=abc",
+        "https://p16-sign.tiktokcdn-us.com/tos-useast5-p-0068-tx/second~tplv-photomode-image.jpeg?x-expires=1900000000&x-signature=def",
+    ] {
+        assert_eq!(
+            image_cdn_url(url, "tiktok").as_ref().map(Url::as_str),
+            Some(url),
+            "{url}"
+        );
+    }
     for url in [
         "https://p16-sign-va.tiktokcdn.com.evil.test/photo.jpeg?x-signature=abc",
         "https://evil-tiktokcdn.com/photo.jpeg?x-signature=abc",
@@ -25,6 +32,9 @@ fn tiktok_photo_links_use_only_signed_public_image_cdn_urls() {
     }
 }
 
+/// # Panics
+///
+/// Panics when photo metadata yields a different image set.
 #[test]
 fn tiktok_photo_metadata_yields_ordered_images_without_cover_or_audio() {
     let first = "https://p16-sign-va.tiktokcdn.com/tos-useast2a-p-0037/first~tplv-photomode-image.jpeg?x-expires=1900000000&x-signature=abc";
@@ -50,9 +60,12 @@ fn tiktok_photo_metadata_yields_ordered_images_without_cover_or_audio() {
     assert!(!images.has_video);
 }
 
+/// # Panics
+///
+/// Panics when the photo cap keeps a different number of images.
 #[test]
 fn tiktok_photo_metadata_keeps_up_to_thirty_five_images() {
-    let urls: Vec<String> = (0..40)
+    let urls: Vec<String> = (0_usize..40_usize)
             .map(|index| format!("https://p16-sign-va.tiktokcdn.com/tos-useast2a-p-0037/{index}~tplv-photomode-image.jpeg?x-expires=1900000000&x-signature=abc"))
             .collect();
     let info = serde_json::json!({
@@ -71,16 +84,19 @@ fn tiktok_photo_metadata_keeps_up_to_thirty_five_images() {
     assert_eq!(images.limit_skipped, images.skipped);
 }
 
+/// # Panics
+///
+/// Panics when overflow entries are not counted as limit skips.
 #[test]
 fn image_metadata_marks_entries_beyond_the_file_cap_as_limit_skips() {
-    let entries: Vec<serde_json::Value> = (0..config().media.max_files + 2)
+    let entries: Vec<Value> = (0..config().media.max_files + 2)
         .map(|index| {
             serde_json::json!({
                 "formats": [],
                 "thumbnails": [{
                     "url": format!("https://scontent.cdninstagram.com/{index}.jpg"),
-                    "width": 1200,
-                    "height": 1200
+                    "width": 1200_u64,
+                    "height": 1200_u64
                 }]
             })
         })
@@ -92,13 +108,16 @@ fn image_metadata_marks_entries_beyond_the_file_cap_as_limit_skips() {
     assert_eq!(post.skipped, 2);
 }
 
+/// # Panics
+///
+/// Panics when a different thumbnail is selected for a photo entry.
 #[test]
 fn image_metadata_uses_full_size_only_for_photo_entries() {
     let pinterest = serde_json::json!({
         "formats": [],
         "thumbnails": [
-            {"url": "https://i.pinimg.com/236x/photo.jpg", "width": 236, "height": 236},
-            {"url": "https://i.pinimg.com/originals/photo.jpg", "width": 1500, "height": 2200}
+            {"url": "https://i.pinimg.com/236x/photo.jpg", "width": 236_u64, "height": 236_u64},
+            {"url": "https://i.pinimg.com/originals/photo.jpg", "width": 1500_u64, "height": 2200_u64}
         ]
     });
     let pin = collect_images(&pinterest, "pinterest");
@@ -107,11 +126,11 @@ fn image_metadata_uses_full_size_only_for_photo_entries() {
     let instagram = serde_json::json!({
         "entries": [
             {"formats": [], "thumbnails": [
-                {"url": "https://scontent.cdninstagram.com/small.jpg", "width": 150, "height": 150},
-                {"url": "https://scontent.cdninstagram.com/large.jpg", "width": 1200, "height": 1200}
+                {"url": "https://scontent.cdninstagram.com/small.jpg", "width": 150_u64, "height": 150_u64},
+                {"url": "https://scontent.cdninstagram.com/large.jpg", "width": 1200_u64, "height": 1200_u64}
             ]},
             {"formats": [{"url": "https://video.example/video.mp4"}],
-             "thumbnails": [{"url": "https://scontent.cdninstagram.com/cover.jpg", "width": 9000, "height": 9000}]}
+             "thumbnails": [{"url": "https://scontent.cdninstagram.com/cover.jpg", "width": 9000_u64, "height": 9000_u64}]}
         ]
     });
     let post = collect_images(&instagram, "instagram");
@@ -120,6 +139,9 @@ fn image_metadata_uses_full_size_only_for_photo_entries() {
     assert_eq!(post.images[0].path(), "/large.jpg");
 }
 
+/// # Panics
+///
+/// Panics when an untrusted source or private address is accepted.
 #[test]
 fn rejects_untrusted_photo_sources_and_private_dns_addresses() {
     for url in [
@@ -146,6 +168,9 @@ fn rejects_untrusted_photo_sources_and_private_dns_addresses() {
     assert!(permitted_ipv4("198.18.1.215".parse().unwrap()));
 }
 
+/// # Panics
+///
+/// Panics when an unsafe Twitter origin or non-image is accepted.
 #[test]
 fn twitter_photos_reject_unsafe_origins_and_non_images() {
     for raw in [
@@ -182,9 +207,12 @@ fn twitter_photos_reject_unsafe_origins_and_non_images() {
 }
 
 #[cfg(unix)]
+/// # Panics
+///
+/// Panics when photo-only metadata claims video or loses the photo.
 #[tokio::test]
 async fn twitter_photo_only_helper_metadata_preserves_photo_without_claiming_video() {
-    use std::os::unix::fs::PermissionsExt;
+    use std::os::unix::fs::PermissionsExt as _;
     let root = tempfile::tempdir().unwrap();
     let mut settings = fake_settings(root.path(), "#!/bin/sh\nexit 1\n").await;
     let fake_python = root.path().join("fake-python");
@@ -206,9 +234,12 @@ async fn twitter_photo_only_helper_metadata_preserves_photo_without_claiming_vid
 }
 
 #[cfg(unix)]
+/// # Panics
+///
+/// Panics when a missing or nonboolean classification is accepted.
 #[tokio::test]
 async fn twitter_helper_metadata_rejects_missing_or_nonboolean_video_classification() {
-    use std::os::unix::fs::PermissionsExt;
+    use std::os::unix::fs::PermissionsExt as _;
     let root = tempfile::tempdir().unwrap();
     let mut settings = fake_settings(root.path(), "#!/bin/sh\nexit 1\n").await;
     let fake_python = root.path().join("fake-python");
@@ -220,8 +251,8 @@ async fn twitter_helper_metadata_rejects_missing_or_nonboolean_video_classificat
         Some(serde_json::json!(null)),
         Some(serde_json::json!("false")),
         Some(serde_json::json!("true")),
-        Some(serde_json::json!(0)),
-        Some(serde_json::json!(1)),
+        Some(serde_json::json!(0_u64)),
+        Some(serde_json::json!(1_u64)),
         Some(serde_json::json!([])),
         Some(serde_json::json!({})),
     ] {
@@ -251,9 +282,12 @@ async fn twitter_helper_metadata_rejects_missing_or_nonboolean_video_classificat
 }
 
 #[cfg(unix)]
+/// # Panics
+///
+/// Panics when a partial helper failure loses the surviving media.
 #[tokio::test]
 async fn twitter_mixed_photos_and_videos_survive_partial_helper_failure() {
-    use std::os::unix::fs::PermissionsExt;
+    use std::os::unix::fs::PermissionsExt as _;
     let root = tempfile::tempdir().unwrap();
     let mut settings = fake_settings(
         root.path(),
@@ -328,10 +362,14 @@ printf '%s\n' "$dir/finished.mp4" > "$manifest"
 
     fs::write(&fake_python, "#!/bin/sh\nsleep 10\n").unwrap();
     let slow = tempfile::tempdir_in(root.path()).unwrap();
-    let result = download_with_timeout(&url, &settings, slow.path(), Duration::from_millis(300))
-        .await
-        .unwrap();
-    assert!(!result.process_ok);
-    assert!(result.twitter_photos_failed);
-    assert_eq!(fs::read(&result.selection.files[0].path).unwrap(), b"video");
+    let slow_result =
+        download_with_timeout(&url, &settings, slow.path(), Duration::from_millis(300))
+            .await
+            .unwrap();
+    assert!(!slow_result.process_ok);
+    assert!(slow_result.twitter_photos_failed);
+    assert_eq!(
+        fs::read(&slow_result.selection.files[0].path).unwrap(),
+        b"video"
+    );
 }

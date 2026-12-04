@@ -5,20 +5,32 @@
 //! words and one candidate row.
 
 use crate::*;
+use core::iter::repeat_n;
 
+/// Validated arguments for one `chat_search` call.
 pub(crate) struct SearchRequest {
-    pub(crate) query: String,
-    pub(crate) author_id: Option<i64>,
-    pub(crate) since: Option<i64>,
-    pub(crate) until: Option<i64>,
-    pub(crate) limit: usize,
+    /// Trimmed query text, truncated to the embedding budget.
+    pub query: String,
+    /// When set, only rows written by this Telegram author are considered.
+    pub author_id: Option<i64>,
+    /// Inclusive lower bound in unix seconds.
+    pub since: Option<i64>,
+    /// Exclusive upper bound in unix seconds.
+    pub until: Option<i64>,
+    /// Effective page size after clamping to the configured search limit.
+    pub limit: usize,
 }
 
 /// Parses `chat_search` arguments. `since`/`until` are `YYYY-MM-DD` dates in
 /// MSK; a malformed date is a caller error, never silently dropped.
+///
+/// # Errors
+///
+/// Returns an error when `query` is empty, `author_id` is not positive, a date
+/// cannot be parsed, or `since` is not earlier than `until`.
 pub(crate) fn parse_search_request(args: &Value) -> Result<SearchRequest, String> {
     let raw = args.get("query").and_then(Value::as_str).unwrap_or("");
-    let query = crate::chat_text::truncate_text(raw.trim(), config().memory.embedding_max_chars);
+    let query = truncate_text(raw.trim(), config().memory.embedding_max_chars);
     if query.is_empty() {
         return Err("укажи query".into());
     }
@@ -29,17 +41,16 @@ pub(crate) fn parse_search_request(args: &Value) -> Result<SearchRequest, String
     };
     let since = parse_optional_date(args, "since")?;
     let until = parse_optional_date(args, "until")?;
-    if let (Some(since), Some(until)) = (since, until) {
-        if since >= until {
-            return Err("since должен быть раньше until".into());
-        }
+    if let (Some(since_value), Some(until_value)) = (since, until)
+        && since_value >= until_value
+    {
+        return Err("since должен быть раньше until".into());
     }
     let max = config().memory.search_limit.max(1);
     let limit = args
         .get("limit")
         .and_then(Value::as_u64)
-        .map(|value| value as usize)
-        .unwrap_or(max)
+        .map_or(max, |value| usize::try_from(value).unwrap_or(max))
         .clamp(1, max);
     Ok(SearchRequest {
         query,
@@ -50,6 +61,13 @@ pub(crate) fn parse_search_request(args: &Value) -> Result<SearchRequest, String
     })
 }
 
+/// Lenient counterpart of the required `query`: a missing or blank key yields
+/// `None` instead of failing the whole call.
+///
+/// # Errors
+///
+/// Returns an error naming `key` when the value is present but not a valid
+/// `YYYY-MM-DD` date.
 fn parse_optional_date(args: &Value, key: &str) -> Result<Option<i64>, String> {
     let raw = args.get(key).and_then(Value::as_str).unwrap_or("").trim();
     if raw.is_empty() {
@@ -73,10 +91,15 @@ fn parse_date_msk(raw: &str) -> Option<i64> {
         return None;
     }
     // A date without a time means the start of that day in MSK (UTC+3).
-    Some(days_from_civil(year, month, day) * 86_400 - 3 * 3_600)
+    Some(
+        days_from_civil(year, month, day)
+            .saturating_mul(86_400)
+            .saturating_sub(3 * 3_600),
+    )
 }
 
-fn days_in_month(year: i64, month: i64) -> i64 {
+/// Length of `month`, honouring the Gregorian leap rule for February.
+const fn days_in_month(year: i64, month: i64) -> i64 {
     match month {
         2 if is_leap(year) => 29,
         2 => 28,
@@ -85,47 +108,72 @@ fn days_in_month(year: i64, month: i64) -> i64 {
     }
 }
 
-fn is_leap(year: i64) -> bool {
-    (year % 4 == 0 && year % 100 != 0) || year % 400 == 0
+/// Proleptic Gregorian leap-year test; valid for the years the parser accepts.
+const fn is_leap(year: i64) -> bool {
+    (year.rem_euclid(4) == 0 && year.rem_euclid(100) != 0) || year.rem_euclid(400) == 0
 }
 
 /// Days since 1970-01-01 for a proleptic Gregorian date.
 fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
-    let year = year - i64::from(month <= 2);
-    let era = year.div_euclid(400);
-    let yoe = year - era * 400;
-    let mp = if month > 2 { month - 3 } else { month + 9 };
-    let doy = (153 * mp + 2) / 5 + day - 1;
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    era * 146_097 + doe - 719_468
+    let adjusted_year = year.saturating_sub(i64::from(month <= 2));
+    let era = adjusted_year.div_euclid(400);
+    let yoe = adjusted_year.saturating_sub(era.saturating_mul(400));
+    let mp = if month > 2 {
+        month.saturating_sub(3)
+    } else {
+        month.saturating_add(9)
+    };
+    let doy = (153_i64.saturating_mul(mp).saturating_add(2))
+        .div_euclid(5)
+        .saturating_add(day)
+        .saturating_sub(1);
+    let doe = yoe
+        .saturating_mul(365)
+        .saturating_add(yoe.div_euclid(4))
+        .saturating_sub(yoe.div_euclid(100))
+        .saturating_add(doy);
+    era.saturating_mul(146_097)
+        .saturating_add(doe)
+        .saturating_sub(719_468)
 }
 
+/// Rewards exact query words, then their stems, then author-name hits.
+///
+/// A bonus applies only when every query word matched; the result never
+/// exceeds `1.0`, so callers can compare it against one configured threshold.
 pub(crate) fn lexical_score(query_words: &[(&str, &str)], text: &str, author: &str) -> f32 {
     let text_lower = text.to_lowercase();
     let author_lower = author.to_lowercase();
-    let mut score = 0.0f32;
-    let mut matched = 0usize;
-    for &(word, stem) in query_words {
-        let exact_text = text_lower.contains(word);
-        let stem_text = !exact_text && text_lower.contains(stem);
-        let exact_author = author_lower.contains(word);
-        if exact_text {
-            score += 0.45;
-        } else if stem_text {
-            score += 0.30;
-        } else if exact_author {
-            score += 0.25;
-        }
-        if exact_text || stem_text || exact_author {
-            matched += 1;
-        }
-    }
-    if query_words.len() > 1 && matched == query_words.len() {
-        score += 0.35;
-    }
+    let matched = query_words
+        .iter()
+        .filter(|&&(word, stem)| {
+            text_lower.contains(word) || text_lower.contains(stem) || author_lower.contains(word)
+        })
+        .count();
+    let bonus = (query_words.len() > 1 && matched == query_words.len()).then_some(0.35);
+    let score: f32 = query_words
+        .iter()
+        .filter_map(|&(word, stem)| {
+            let exact_text = text_lower.contains(word);
+            let stem_text = !exact_text && text_lower.contains(stem);
+            let exact_author = author_lower.contains(word);
+            if exact_text {
+                Some(0.45)
+            } else if stem_text {
+                Some(0.30)
+            } else if exact_author {
+                Some(0.25)
+            } else {
+                None
+            }
+        })
+        .chain(bonus)
+        .sum();
     score.min(1.0)
 }
 
+/// Prefix of `word` that survives stemming; words shorter than five characters
+/// are returned unchanged so the stem never becomes empty.
 pub(crate) fn stem_slice(word: &str) -> &str {
     let count = word.chars().count();
     if count < 5 {
@@ -138,25 +186,30 @@ pub(crate) fn stem_slice(word: &str) -> &str {
         .unwrap_or(word)
 }
 
+/// Metadata of a stored media blob attached to a matched message.
 #[derive(Clone, Debug)]
 pub(crate) struct MediaMeta {
-    pub(crate) telegram_message_id: i64,
-    pub(crate) kind: String,
-    pub(crate) storage_key: String,
-    pub(crate) description: Option<String>,
+    /// Telegram message id used to render the hit back to the reader.
+    pub telegram_message_id: i64,
+    /// Label used when composing the search snippet.
+    pub kind: String,
+    /// Content-addressed key into the blob store.
+    pub storage_key: String,
+    /// Vision description when one was stored, `None` for blank ones.
+    pub description: Option<String>,
 }
 
+/// Joins the scored message rows with their stored media metadata; rows without
+/// media simply do not appear in the map.
 pub(crate) async fn lookup_media_meta(
     pool: &SqlitePool,
     chat_id: ChatId,
     hits: &[(f32, i64, i64, String, i64, String)],
-) -> std::collections::HashMap<i64, MediaMeta> {
+) -> HashMap<i64, MediaMeta> {
     if hits.is_empty() {
-        return std::collections::HashMap::new();
+        return HashMap::new();
     }
-    let placeholders = std::iter::repeat_n("?", hits.len())
-        .collect::<Vec<_>>()
-        .join(",");
+    let placeholders = repeat_n("?", hits.len()).collect::<Vec<_>>().join(",");
     let sql = format!(
         "SELECT m.id, c.message_id, c.kind, c.storage_key, COALESCE(b.description, '') \
          FROM chat_messages m \

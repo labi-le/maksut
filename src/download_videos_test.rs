@@ -1,7 +1,11 @@
+use crate::retry::run;
 use crate::test_support::*;
 use crate::*;
 
 #[cfg(unix)]
+/// # Panics
+///
+/// When the invocation is malformed or the user agent is wrong.
 #[tokio::test]
 async fn tiktok_requests_carry_firefox_user_agent_only_for_tiktok_hosts() {
     let root = tempfile::tempdir().unwrap();
@@ -33,16 +37,19 @@ exit 1
     );
 
     let youtube = allowed_url("https://youtu.be/abc").unwrap();
-    let work = tempfile::tempdir_in(root.path()).unwrap();
-    let result = download_with_timeout(&youtube, &cfg, work.path(), Duration::from_secs(3))
-        .await
-        .unwrap();
-    assert!(!result.process_ok);
-    let args = fs::read_to_string(root.path().join("args")).unwrap();
-    assert!(!args
-        .lines()
-        .any(|arg| arg == "--add-header" || arg.starts_with("User-Agent:")));
-    assert!(!args.lines().any(|arg| arg == "-S"));
+    let youtube_work = tempfile::tempdir_in(root.path()).unwrap();
+    let youtube_result =
+        download_with_timeout(&youtube, &cfg, youtube_work.path(), Duration::from_secs(3))
+            .await
+            .unwrap();
+    assert!(!youtube_result.process_ok);
+    let youtube_args = fs::read_to_string(root.path().join("args")).unwrap();
+    assert!(
+        !youtube_args
+            .lines()
+            .any(|arg| arg == "--add-header" || arg.starts_with("User-Agent:"))
+    );
+    assert!(!youtube_args.lines().any(|arg| arg == "-S"));
     assert_eq!(
         fs::read_to_string(root.path().join("calls"))
             .unwrap()
@@ -53,6 +60,9 @@ exit 1
 }
 
 #[cfg(unix)]
+/// # Panics
+///
+/// When the size-bounded retry is not attempted.
 #[tokio::test]
 async fn oversized_video_pair_retries_with_a_size_bounded_format() {
     let root = tempfile::tempdir().unwrap();
@@ -114,6 +124,9 @@ exit 0
 }
 
 #[cfg(unix)]
+/// # Panics
+///
+/// When a probe-less link does not use the default chain.
 #[tokio::test]
 async fn a_link_without_a_probe_downloads_with_the_default_chain() {
     let root = tempfile::tempdir().unwrap();
@@ -150,6 +163,9 @@ printf '%s\n' "$dir/link.mp4" > "$manifest"
 }
 
 #[cfg(unix)]
+/// # Panics
+///
+/// When an auth failure retries the selected format.
 #[tokio::test]
 async fn an_auth_failure_does_not_retry_the_selected_format() {
     let root = tempfile::tempdir().unwrap();
@@ -195,6 +211,9 @@ exit 1
 }
 
 #[cfg(target_os = "linux")]
+/// # Panics
+///
+/// When the partial file is not resumed.
 #[tokio::test]
 async fn an_interrupted_selected_attempt_resumes_the_partial_file() {
     let root = tempfile::tempdir().unwrap();
@@ -235,15 +254,15 @@ printf '%s\n' "$dir/link.mp4" > "$manifest"
         retry_transport: false,
         attempt_window_ms: Some(200),
     };
-    let cfg = &cfg;
-    let url = &url;
+    let cfg_ref = &cfg;
+    let url_ref = &url;
     let dir = work.path();
-    let result = crate::retry::run(
+    let result = run(
         &policy,
         Category::AtLeastOnce,
         time::Instant::now() + Duration::from_secs(5),
-        |ctx| async move {
-            download_selected_attempt(ctx.deadline, url, cfg, dir, Some("18"), true).await
+        async move |ctx| {
+            download_selected_attempt(ctx.deadline, url_ref, cfg_ref, dir, Some("18"), true).await
         },
     )
     .await
@@ -269,6 +288,9 @@ printf '%s\n' "$dir/link.mp4" > "$manifest"
     assert_descendant_stopped(pid).await;
 }
 
+/// # Panics
+///
+/// When the plan window caps more than the selected format.
 #[test]
 fn the_plan_window_only_caps_the_selected_format() {
     let plan = time::Instant::now() + Duration::from_secs(45);
@@ -277,6 +299,9 @@ fn the_plan_window_only_caps_the_selected_format() {
     assert_eq!(attempt_deadline(false, plan, overall), overall);
 }
 
+/// # Panics
+///
+/// When resume is attempted without a transport retry in the plan.
 #[test]
 fn an_interrupted_attempt_resumes_only_when_the_plan_allows_transport_retry() {
     let interrupted = || DownloadResult {
@@ -305,19 +330,22 @@ fn an_interrupted_attempt_resumes_only_when_the_plan_allows_transport_retry() {
 }
 
 #[cfg(unix)]
+/// # Panics
+///
+/// When a full disk still starts the fallback.
 #[tokio::test]
 async fn a_full_disk_stops_the_ladder_without_starting_the_fallback() {
     let root = tempfile::tempdir().unwrap();
     let script = format!(
-        r#"#!/bin/sh
+        r"#!/bin/sh
 printf '%s\n' call >> '{0}/calls'
 sleep 5
-"#,
+",
         root.path().display()
     );
     let cfg = fake_settings(root.path(), &script).await;
     let work = tempfile::tempdir_in(root.path()).unwrap();
-    fs::write(work.path().join("filler"), vec![0u8; 10_000]).unwrap();
+    fs::write(work.path().join("filler"), vec![0_u8; 10_000]).unwrap();
     let url = allowed_url("https://www.instagram.com/p/example/").unwrap();
     let result = download_videos(&url, &cfg, work.path(), Duration::from_secs(3))
         .await
@@ -339,6 +367,9 @@ sleep 5
 }
 
 #[cfg(unix)]
+/// # Panics
+///
+/// When a failed format does not fall back to the default chain.
 #[tokio::test]
 async fn a_failed_selected_format_falls_back_to_the_default_chain() {
     let root = tempfile::tempdir().unwrap();
@@ -397,6 +428,9 @@ esac
 }
 
 #[cfg(unix)]
+/// # Panics
+///
+/// When a failed size-bounded fallback skips the default chain.
 #[tokio::test]
 async fn a_failed_size_bounded_fallback_still_tries_the_default_chain() {
     let root = tempfile::tempdir().unwrap();

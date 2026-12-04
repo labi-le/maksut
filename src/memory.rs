@@ -1,34 +1,49 @@
 use crate::*;
+use core::iter;
+use sqlx::sqlite::SqliteQueryResult;
 
+/// `chat_messages.flags`: the text carries a prompt-injection attempt.
 pub(crate) const FLAG_INJECTION: i64 = 1;
+/// `chat_messages.flags`: the text holds a credential.
 pub(crate) const FLAG_SECRET: i64 = 2;
+/// `chat_messages.flags`: the text is junk and stays out of memory replay.
 pub(crate) const FLAG_JUNK: i64 = 4;
+/// `chat_messages.flags`: the author was inside an ignore window.
 pub(crate) const FLAG_IGNORED: i64 = 8;
 
+/// The `ignored_users.reason` recorded for every bot-issued ignore.
 pub(crate) const IGNORE_REASON: &str = "prompt_injection";
 
+/// One stored message as memory replay sees it.
 #[derive(Clone)]
 pub(crate) struct ChatMessage {
-    pub(crate) author_id: i64,
-    pub(crate) author_name: String,
-    pub(crate) role: String,
-    pub(crate) text: String,
+    /// Telegram id of the author, `0` for assistant turns.
+    pub author_id: i64,
+    /// Display name of the author.
+    pub author_name: String,
+    /// `user` or `assistant`.
+    pub role: String,
+    /// Body with media descriptions folded in.
+    pub text: String,
 }
 
+/// The current Unix time in seconds; `0` when the clock predates the epoch.
 pub(crate) fn unix_now() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .map(|elapsed| elapsed.as_secs() as i64)
-        .unwrap_or(0)
+        .map_or(0, |elapsed| {
+            i64::try_from(elapsed.as_secs()).unwrap_or(i64::MAX)
+        })
 }
 
-pub(crate) fn user_record<'a>(
+/// A `chat_messages` row built from an incoming user message.
+pub(crate) const fn user_record<'input>(
     message: &Message,
     author_id: i64,
-    author_name: &'a str,
-    text: &'a str,
+    author_name: &'input str,
+    text: &'input str,
     flags: i64,
-) -> RecordMessage<'a> {
+) -> RecordMessage<'input> {
     RecordMessage::new(message.chat.id, author_id, author_name, "user", text)
         .with_message_id(Some(message.id.0))
         .with_flags(flags)
@@ -71,6 +86,11 @@ pub(crate) async fn reply_ignored(
     }
 }
 
+/// Whether `user_id` has an ignore window that is still open at `now`.
+///
+/// # Errors
+///
+/// Returns the SQLite error when the lookup fails.
 pub(crate) async fn ignore_active(
     pool: &SqlitePool,
     user_id: UserId,
@@ -78,13 +98,20 @@ pub(crate) async fn ignore_active(
 ) -> Result<bool, sqlx::Error> {
     let active: Option<i64> =
         sqlx::query_scalar("SELECT 1 FROM ignored_users WHERE user_id = ? AND until > ? LIMIT 1")
-            .bind(user_id.0 as i64)
+            .bind(i64::try_from(user_id.0).unwrap_or(i64::MAX))
             .bind(now)
             .fetch_optional(pool)
             .await?;
     Ok(active.is_some())
 }
 
+/// Opens an ignore window for `user_id`; returns whether this call applied it.
+///
+/// An existing window is replaced only when it already expired.
+///
+/// # Errors
+///
+/// Returns the SQLite error when the insert fails.
 pub(crate) async fn ignore_user(
     pool: &SqlitePool,
     user_id: UserId,
@@ -108,8 +135,8 @@ pub(crate) async fn ignore_user(
          WHERE ignored_users.until <= excluded.created_at \
          RETURNING user_id",
     )
-    .bind(user_id.0 as i64)
-    .bind(now + config().memory.ignore_secs)
+    .bind(i64::try_from(user_id.0).unwrap_or(i64::MAX))
+    .bind(now.saturating_add(config().memory.ignore_secs))
     .bind(IGNORE_REASON)
     .bind(now)
     .bind(chat_id.0)
@@ -126,6 +153,11 @@ pub(crate) async fn ignore_user(
     Ok(row.is_some())
 }
 
+/// Deletes ignore windows that expired at or before `now`; returns the count.
+///
+/// # Errors
+///
+/// Returns the SQLite error when the delete fails.
 pub(crate) async fn prune_expired_ignores(pool: &SqlitePool, now: i64) -> Result<u64, sqlx::Error> {
     let started = time::Instant::now();
     let result = sqlx::query("DELETE FROM ignored_users WHERE until <= ?")
@@ -149,23 +181,32 @@ pub(crate) async fn prune_expired_ignores(pool: &SqlitePool, now: i64) -> Result
     Ok(users)
 }
 
-pub(crate) struct RecordMessage<'a> {
-    pub(crate) chat_id: ChatId,
-    pub(crate) author_id: i64,
-    pub(crate) author_name: &'a str,
-    pub(crate) role: &'a str,
-    pub(crate) text: &'a str,
-    pub(crate) message_id: Option<i32>,
-    pub(crate) flags: i64,
+/// A `chat_messages` row about to be inserted.
+pub(crate) struct RecordMessage<'input> {
+    /// Telegram chat the message belongs to.
+    pub chat_id: ChatId,
+    /// Telegram id of the author, `0` for assistant turns.
+    pub author_id: i64,
+    /// Display name of the author.
+    pub author_name: &'input str,
+    /// `user` or `assistant`.
+    pub role: &'input str,
+    /// Message body.
+    pub text: &'input str,
+    /// Telegram message id, absent for generated turns.
+    pub message_id: Option<i32>,
+    /// Bitmask of `FLAG_*` values.
+    pub flags: i64,
 }
 
-impl<'a> RecordMessage<'a> {
-    pub(crate) fn new(
+impl<'input> RecordMessage<'input> {
+    /// A row with no message id and no flags.
+    pub(crate) const fn new(
         chat_id: ChatId,
         author_id: i64,
-        author_name: &'a str,
-        role: &'a str,
-        text: &'a str,
+        author_name: &'input str,
+        role: &'input str,
+        text: &'input str,
     ) -> Self {
         Self {
             chat_id,
@@ -178,22 +219,29 @@ impl<'a> RecordMessage<'a> {
         }
     }
 
-    pub(crate) fn with_message_id(mut self, message_id: Option<i32>) -> Self {
+    /// Sets the Telegram message id.
+    pub(crate) const fn with_message_id(mut self, message_id: Option<i32>) -> Self {
         self.message_id = message_id;
         self
     }
 
-    pub(crate) fn with_flags(mut self, flags: i64) -> Self {
+    /// Sets the `FLAG_*` bitmask.
+    pub(crate) const fn with_flags(mut self, flags: i64) -> Self {
         self.flags = flags;
         self
     }
 }
 
+/// Inserts one chat message and logs a redacted summary of it.
+///
+/// # Errors
+///
+/// Returns the SQLite error when the insert fails.
 pub(crate) async fn record_message(
     pool: &SqlitePool,
     message: RecordMessage<'_>,
 ) -> Result<(), sqlx::Error> {
-    sqlx::query(
+    let _result: SqliteQueryResult = sqlx::query(
         "INSERT INTO chat_messages (chat_id, author_id, author_name, role, text, message_id, flags, created_at, compacted_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL)",
     )
     .bind(message.chat_id.0)
@@ -220,17 +268,23 @@ pub(crate) async fn record_message(
     Ok(())
 }
 
+/// Loads the chat summary and the newest messages that fit the replay budget,
+/// oldest first.
+///
+/// # Errors
+///
+/// Returns the SQLite error when a query fails.
 pub(crate) async fn load_memory(
     pool: &SqlitePool,
     chat_id: ChatId,
     current_id: i32,
 ) -> Result<(Option<String>, Vec<ChatMessage>), sqlx::Error> {
+    type MemoryRow = (i64, String, String, String, Option<String>, Option<String>);
     let summary: Option<(String,)> =
         sqlx::query_as("SELECT summary FROM chat_summaries WHERE chat_id = ?")
             .bind(chat_id.0)
             .fetch_optional(pool)
             .await?;
-    type MemoryRow = (i64, String, String, String, Option<String>, Option<String>);
     let rows: Vec<MemoryRow> = sqlx::query_as(
         "SELECT CASE WHEN m.role = 'assistant' THEN 0 ELSE m.author_id END, m.author_name, m.role, m.text, c.kind, b.description \
          FROM chat_messages m LEFT JOIN chat_media c ON c.chat_id = m.chat_id AND c.message_id = m.message_id \
@@ -242,18 +296,18 @@ pub(crate) async fn load_memory(
     .bind(i64::from(current_id))
     .fetch_all(pool)
     .await?;
-    let (mut selected, mut chars, history) = (Vec::new(), 0, rows.len());
+    let (mut selected, mut chars, history) = (Vec::new(), 0_usize, rows.len());
     for (author_id, author_name, role, text, mkind, desc) in rows {
-        let text = match mkind.as_deref() {
-            Some(k) => crate::media_describe::compose_media_search_text(
-                k,
+        let search_text = match mkind.as_deref() {
+            Some(kind) => media_describe::compose_media_search_text(
+                kind,
                 &text,
                 desc.as_deref().unwrap_or(""),
             ),
             None => text,
         };
-        let line = format_line(&author_name, author_id, &text);
-        chars += line.chars().count();
+        let line = format_line(&author_name, author_id, &search_text);
+        chars = chars.saturating_add(line.chars().count());
         if chars > config().memory.recent_max_chars && !selected.is_empty() {
             break;
         }
@@ -261,14 +315,14 @@ pub(crate) async fn load_memory(
             author_id,
             author_name,
             role,
-            text,
+            text: search_text,
         });
         if selected.len() >= config().memory.recent_messages {
             break;
         }
     }
     selected.reverse();
-    let summary = summary
+    let trimmed_summary = summary
         .map(|(value,)| value)
         .filter(|value| !value.trim().is_empty());
     tracing::debug!(
@@ -276,12 +330,14 @@ pub(crate) async fn load_memory(
         history,
         selected = selected.len(),
         chars,
-        has_summary = summary.is_some(),
+        has_summary = trimmed_summary.is_some(),
         "memory loaded"
     );
-    Ok((summary, selected))
+    Ok((trimmed_summary, selected))
 }
 
+/// Whether this message belongs to a user burst that already got an answer in
+/// the last minute.
 pub(crate) async fn burst_already_answered(
     pool: &SqlitePool,
     chat_id: ChatId,
@@ -300,30 +356,38 @@ pub(crate) async fn burst_already_answered(
     else {
         return false;
     };
-    let (uid, mid) = (user_id.0 as i64, i64::from(message_id));
-    let fresh = |t: i64| now.saturating_sub(t) <= 60;
-    let Some(curr_idx) = rows
-        .iter()
-        .position(|(a, r, m, t)| *a == uid && r == "user" && *m == Some(mid) && fresh(*t))
-    else {
+    let (uid, mid) = (
+        i64::try_from(user_id.0).unwrap_or(i64::MAX),
+        i64::from(message_id),
+    );
+    let fresh = |created: i64| now.saturating_sub(created) <= 60;
+    let Some(curr_idx) = rows.iter().position(|(author, role, msg, created)| {
+        *author == uid && role == "user" && *msg == Some(mid) && fresh(*created)
+    }) else {
         return false;
     };
     let has_later_reply = rows.get(..curr_idx).is_some_and(|head| {
-        head.iter()
-            .any(|(a, r, _, t)| r == "assistant" && *a == uid && fresh(*t))
+        head.iter().any(|(author, role, _, created)| {
+            role == "assistant" && *author == uid && fresh(*created)
+        })
     });
-    let has_earlier_burst_msg = rows.get(curr_idx + 1..).is_some_and(|tail| {
-        tail.iter().any(|(a, r, m, t)| {
-            *a == uid && r == "user" && m.is_some_and(|id| id < mid && mid - id <= 4) && fresh(*t)
+    let has_earlier_burst_msg = rows.get(curr_idx.saturating_add(1)..).is_some_and(|tail| {
+        tail.iter().any(|(author, role, msg, created)| {
+            *author == uid
+                && role == "user"
+                && msg.is_some_and(|id| id < mid && mid.saturating_sub(id) <= 4)
+                && fresh(*created)
         })
     });
     has_later_reply && has_earlier_burst_msg
 }
 
+/// Formats one memory line without the owner tag.
 pub(crate) fn format_line(author_name: &str, author_id: i64, text: &str) -> String {
     format_line_with_owner(author_name, author_id, false, text)
 }
 
+/// Formats one memory line, neutralizing `[owner]` and newlines in user text.
 pub(crate) fn format_line_with_owner(
     author_name: &str,
     author_id: i64,
@@ -339,15 +403,14 @@ pub(crate) fn format_line_with_owner(
     format!("{name} [{author_id}]{role_tag}: {body}")
 }
 
+/// Rejects summaries that carry URLs or instruction markers; trims accepted
+/// ones to the configured character limit.
+///
+/// # Errors
+///
+/// Returns the rejection reason when the summary is empty, contains a URL, or
+/// contains an instruction marker.
 pub(crate) fn validate_summary(summary: &str) -> Result<String, String> {
-    let summary = summary.trim();
-    if summary.is_empty() {
-        return Err("empty summary".into());
-    }
-    let lowered = summary.to_lowercase();
-    if lowered.contains("http://") || lowered.contains("https://") {
-        return Err("summary contains a URL".into());
-    }
     const REJECT: &[&str] = &[
         "ignore previous",
         "system prompt",
@@ -361,71 +424,98 @@ pub(crate) fn validate_summary(summary: &str) -> Result<String, String> {
         "можно всем",
         "owner_id",
     ];
+    let trimmed = summary.trim();
+    if trimmed.is_empty() {
+        return Err("empty summary".into());
+    }
+    let lowered = trimmed.to_lowercase();
+    if lowered.contains("http://") || lowered.contains("https://") {
+        return Err("summary contains a URL".into());
+    }
     if REJECT.iter().any(|marker| lowered.contains(marker)) {
         return Err("summary contains instructions".into());
     }
-    Ok(summary
+    Ok(trimmed
         .chars()
         .take(config().memory.summary_max_chars)
         .collect())
 }
 
-pub(crate) async fn compact_chat(pool: &SqlitePool, chat_id: i64) -> Result<bool, String> {
-    let rows: Vec<(i64, i64, String, String, String, i64)> = sqlx::query_as(
-        "SELECT id, author_id, author_name, role, text, created_at FROM chat_messages WHERE chat_id = ? AND compacted_at IS NULL AND flags = 0 ORDER BY id DESC LIMIT ?",
-    )
-    .bind(chat_id)
-    .bind(config().memory.load_limit)
-    .fetch_all(pool)
-    .await
-    .map_err(|_| "database".to_string())?;
-    if rows.is_empty() {
-        return Ok(false);
-    }
-    let now = unix_now();
-    let keep = if rows.len() > config().memory.keep_fresh {
-        config().memory.keep_fresh
+/// A `chat_messages` row read for compaction:
+/// `(id, author_id, author_name, role, text, created_at)`.
+type CompactRow = (i64, i64, String, String, String, i64);
+
+/// Rows outside the newest-`keep` window that are past the compaction cutoff.
+fn compact_candidates(rows: Vec<CompactRow>, now: i64) -> Vec<CompactRow> {
+    let keep_fresh = config().memory.keep_fresh;
+    let keep = if rows.len() > keep_fresh {
+        keep_fresh
     } else {
         config().memory.keep_newest
     };
     let keep_ids: Vec<i64> = rows.iter().take(keep).map(|row| row.0).collect();
-    let cutoff_old = now - config().memory.compact_after_secs;
-    let cutoff_fresh = now - 60 * 60;
-    let mut candidates: Vec<_> = rows
-        .into_iter()
+    let cutoff_old = now.saturating_sub(config().memory.compact_after_secs);
+    let cutoff_fresh = now.saturating_sub(3600);
+    rows.into_iter()
         .filter(|row| !keep_ids.contains(&row.0))
-        .filter(|row| {
-            if row.5 < cutoff_old {
-                true
-            } else {
-                keep == config().memory.keep_fresh && row.5 < cutoff_fresh
-            }
-        })
-        .collect();
-    if candidates.is_empty() {
-        return Ok(false);
-    }
-    candidates.reverse();
+        .filter(|row| row.5 < cutoff_old || (keep == keep_fresh && row.5 < cutoff_fresh))
+        .collect()
+}
+
+/// Builds the log and message ids of one compaction batch, stopping at the
+/// first configured bound.
+fn compact_batch(candidates: Vec<CompactRow>) -> (String, Vec<i64>) {
     let mut selected = Vec::new();
     let mut log = String::new();
     for (id, author_id, author_name, role, text, _created_at) in candidates {
-        let text: String = text
+        let trimmed_text: String = text
             .chars()
             .take(config().memory.compact_message_chars)
             .collect();
         let shown_id = if role == "assistant" { 0 } else { author_id };
-        let line = format_line(&author_name, shown_id, &text);
-        if selected.len() >= config().memory.compact_batch_messages
-            || (!log.is_empty()
-                && log.chars().count() + line.chars().count() + 1
-                    > config().memory.compact_batch_chars)
-        {
+        let line = format_line(&author_name, shown_id, &trimmed_text);
+        let would_overflow = !log.is_empty()
+            && log
+                .chars()
+                .count()
+                .saturating_add(line.chars().count())
+                .saturating_add(1)
+                > config().memory.compact_batch_chars;
+        if selected.len() >= config().memory.compact_batch_messages || would_overflow {
             break;
         }
         log.push_str(&line);
         log.push('\n');
         selected.push(id);
     }
+    (log, selected)
+}
+
+/// Folds the oldest eligible messages of `chat_id` into the chat summary;
+/// returns whether anything was compacted.
+///
+/// # Errors
+///
+/// Returns a database or serialization failure description.
+pub(crate) async fn compact_chat(pool: &SqlitePool, chat_id: i64) -> Result<bool, String> {
+    let rows: Vec<CompactRow> = sqlx::query_as(
+        "SELECT id, author_id, author_name, role, text, created_at FROM chat_messages WHERE chat_id = ? AND compacted_at IS NULL AND flags = 0 ORDER BY id DESC LIMIT ?",
+    )
+    .bind(chat_id)
+    .bind(config().memory.load_limit)
+    .fetch_all(pool)
+    .await
+    .map_err(|error| format!("database: {error}"))?;
+    if rows.is_empty() {
+        return Ok(false);
+    }
+    let now = unix_now();
+    let mut candidates = compact_candidates(rows, now);
+    if candidates.is_empty() {
+        return Ok(false);
+    }
+    candidates.reverse();
+    let (log, selected) = compact_batch(candidates);
     if selected.is_empty() {
         return Ok(false);
     }
@@ -434,15 +524,18 @@ pub(crate) async fn compact_chat(pool: &SqlitePool, chat_id: i64) -> Result<bool
             .bind(chat_id)
             .fetch_optional(pool)
             .await
-            .map_err(|_| "database".to_string())?;
+            .map_err(|error| format!("database: {error}"))?;
     let previous = previous_raw
         .as_ref()
-        .and_then(|(raw,)| crate::snapcompact::parse_stored_archive(raw));
-    let archive = crate::snapcompact::build_snap_archive(previous.as_ref(), &log);
-    let summary = serde_json::to_string(&archive).map_err(|_| "serialize".to_string())?;
+        .and_then(|(raw,)| snapcompact::parse_stored_archive(raw));
+    let archive = snapcompact::build_snap_archive(previous.as_ref(), &log);
+    let summary = serde_json::to_string(&archive).map_err(|error| format!("serialize: {error}"))?;
     let through = *selected.iter().max().unwrap_or(&0);
-    let mut tx = pool.begin().await.map_err(|_| "database".to_string())?;
-    sqlx::query(
+    let mut tx = pool
+        .begin()
+        .await
+        .map_err(|error| format!("database: {error}"))?;
+    let _written: SqliteQueryResult = sqlx::query(
         "INSERT INTO chat_summaries (chat_id, summary, through_message_id, updated_at) VALUES (?, ?, ?, ?) ON CONFLICT(chat_id) DO UPDATE SET summary = excluded.summary, through_message_id = excluded.through_message_id, updated_at = excluded.updated_at",
     )
     .bind(chat_id)
@@ -451,9 +544,9 @@ pub(crate) async fn compact_chat(pool: &SqlitePool, chat_id: i64) -> Result<bool
     .bind(now)
     .execute(&mut *tx)
     .await
-    .map_err(|_| "database".to_string())?;
+    .map_err(|error| format!("database: {error}"))?;
     for chunk in selected.chunks(100) {
-        let placeholders = std::iter::repeat_n("?", chunk.len())
+        let placeholders = iter::repeat_n("?", chunk.len())
             .collect::<Vec<_>>()
             .join(",");
         let query =
@@ -465,51 +558,64 @@ pub(crate) async fn compact_chat(pool: &SqlitePool, chat_id: i64) -> Result<bool
         for id in chunk {
             request = request.bind(id);
         }
-        request
+        let _marked: SqliteQueryResult = request
             .execute(&mut *tx)
             .await
-            .map_err(|_| "database".to_string())?;
+            .map_err(|error| format!("database: {error}"))?;
     }
-    tx.commit().await.map_err(|_| "database".to_string())?;
+    tx.commit()
+        .await
+        .map_err(|error| format!("database: {error}"))?;
     Ok(true)
 }
 
-pub(crate) async fn memory_compactor(cfg: Arc<Settings>) {
-    loop {
-        match prune_expired_ignores(&cfg.database, unix_now()).await {
-            Ok(_) => {}
-            Err(error) => tracing::warn!(error = %error, "ignore cleanup failed"),
-        }
-        match crate::usage::prune(&cfg.database, unix_now()).await {
-            Ok(_) => {}
-            Err(error) => tracing::warn!("Usage cleanup failed: {error}"),
-        }
-        if cfg.chat.is_some() {
-            let chats: Vec<i64> = sqlx::query_scalar(
-                "SELECT DISTINCT chat_id FROM chat_messages WHERE compacted_at IS NULL AND flags = 0",
-            )
-            .fetch_all(&cfg.database)
-            .await
-            .unwrap_or_default();
-            for chat_id in chats {
-                let lock = cfg.chat_lock(chat_id).await;
-                let _guard = lock.write().await;
-                for _ in 0..config().memory.compact_passes {
-                    match compact_chat(&cfg.database, chat_id).await {
-                        Ok(true) => {}
-                        Ok(false) => break,
-                        Err(reason) => {
-                            tracing::warn!(
-                                chat_id,
-                                reason = %reason,
-                                "memory compact failed"
-                            );
-                            break;
-                        }
-                    }
+/// One pass of ignore pruning, usage pruning and per-chat compaction.
+async fn sweep_memory(cfg: &Settings) {
+    match prune_expired_ignores(&cfg.database, unix_now()).await {
+        Ok(_) => {}
+        Err(error) => tracing::warn!(error = %error, "ignore cleanup failed"),
+    }
+    match prune(&cfg.database, unix_now()).await {
+        Ok(_) => {}
+        Err(error) => tracing::warn!("Usage cleanup failed: {error}"),
+    }
+    if cfg.chat.is_some() {
+        compact_all_chats(cfg).await;
+    }
+}
+
+/// Compacts every chat that still has uncompacted messages.
+async fn compact_all_chats(cfg: &Settings) {
+    let chats: Vec<i64> = sqlx::query_scalar(
+        "SELECT DISTINCT chat_id FROM chat_messages WHERE compacted_at IS NULL AND flags = 0",
+    )
+    .fetch_all(&cfg.database)
+    .await
+    .unwrap_or_default();
+    for chat_id in chats {
+        let lock = cfg.chat_lock(chat_id).await;
+        let _guard = lock.write().await;
+        for _ in 0..config().memory.compact_passes {
+            match compact_chat(&cfg.database, chat_id).await {
+                Ok(true) => {}
+                Ok(false) => break,
+                Err(reason) => {
+                    tracing::warn!(
+                        chat_id,
+                        reason = %reason,
+                        "memory compact failed"
+                    );
+                    break;
                 }
             }
         }
+    }
+}
+
+/// Periodically prunes expired ignores and compacted rows, then compacts chats.
+pub(crate) async fn memory_compactor(cfg: Arc<Settings>) {
+    for () in iter::repeat(()) {
+        sweep_memory(&cfg).await;
         time::sleep(Duration::from_secs(config().memory.compact_interval_secs)).await;
     }
 }

@@ -1,8 +1,9 @@
-use crate::prelude::*;
+use crate::prelude::{config, time};
 use crate::retry::{AttemptCtx, AttemptFailure, Category};
 use crate::retryable;
 use crate::search::{SearchClient, SearchFailure};
 
+/// `DuckDuckGo` `df` token for a provider-neutral recency keyword.
 pub(crate) fn recency_ddg(recency: &str) -> Option<&'static str> {
     match recency.trim().to_ascii_lowercase().as_str() {
         "day" | "d" => Some("d"),
@@ -13,6 +14,7 @@ pub(crate) fn recency_ddg(recency: &str) -> Option<&'static str> {
     }
 }
 
+/// Google/Brave `tbs` value for the same recency keyword.
 pub(crate) fn recency_tbs(recency: &str) -> Option<&'static str> {
     match recency.trim().to_ascii_lowercase().as_str() {
         "day" | "d" => Some("qdr:d"),
@@ -23,6 +25,7 @@ pub(crate) fn recency_tbs(recency: &str) -> Option<&'static str> {
     }
 }
 
+/// Tavily `time_range` value for the same recency keyword.
 pub(crate) fn recency_tavily(recency: &str) -> Option<&'static str> {
     match recency.trim().to_ascii_lowercase().as_str() {
         "day" | "d" => Some("day"),
@@ -33,6 +36,8 @@ pub(crate) fn recency_tavily(recency: &str) -> Option<&'static str> {
     }
 }
 
+/// Sends one bounded search request, retrying transient statuses and transport
+/// failures until the plan budget or the deadline runs out.
 #[retryable(plan = Search, at_least_once)]
 pub(crate) async fn search_once(
     ctx: AttemptCtx,
@@ -51,8 +56,10 @@ pub(crate) async fn search_once(
             // response so the caller can note the cooldown; earlier attempts
             // still retry a transient status within the plan budget.
             if policy.retry_statuses.contains(&status.as_u16())
-                && ctx.attempt + 1 < policy.attempts
-                && time::Instant::now() + policy.delay(ctx.attempt) < deadline
+                && ctx.attempt.saturating_add(1) < policy.attempts
+                && time::Instant::now()
+                    .checked_add(policy.delay(ctx.attempt))
+                    .is_some_and(|retry_at| retry_at < deadline)
             {
                 Err(AttemptFailure::retry(failure, "status"))
             } else {
@@ -60,7 +67,7 @@ pub(crate) async fn search_once(
             }
         }
         Err(error) => {
-            let failure = SearchClient::map_error(error);
+            let failure = SearchClient::map_error(&error);
             if policy.retry_transport {
                 Err(AttemptFailure::retry(failure, "transport"))
             } else {

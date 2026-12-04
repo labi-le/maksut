@@ -13,7 +13,7 @@ fn probe(visibility: ToolVisibility) -> ToolSpec {
 
 fn payload_names(payload: Option<Value>) -> Vec<String> {
     payload
-        .and_then(|payload| payload.as_array().cloned())
+        .and_then(|value| value.as_array().cloned())
         .unwrap_or_default()
         .iter()
         .filter_map(|tool| {
@@ -24,9 +24,13 @@ fn payload_names(payload: Option<Value>) -> Vec<String> {
         .collect()
 }
 
+/// # Panics
+///
+/// Panics when a payload or visibility expectation drifts.
 #[test]
 fn builtin_visibility_matches_current_roles() {
     let registry = ToolRegistry::builtin();
+    assert_default_payload_lists(&registry);
     for name in [
         "web_search",
         "research",
@@ -71,102 +75,110 @@ fn builtin_visibility_matches_current_roles() {
     }
     assert!(registry.find("unknown_tool", true).is_none());
     assert!(registry.find("unknown_tool", false).is_none());
+}
 
+/// # Panics
+///
+/// Panics when a payload list drifts.
+fn assert_default_payload_lists(registry: &ToolRegistry) {
     assert_eq!(
         payload_names(registry.payload(false)),
         vec![
-            "web_search".to_string(),
-            "research".to_string(),
-            "research_status".to_string(),
-            "research_cancel".to_string(),
-            "read_url".to_string(),
-            "propose_feature".to_string(),
-            "feature_status".to_string(),
-            "inspect_code".to_string(),
-            "github_issue".to_string(),
-            "github_search".to_string(),
-            "chat_profile".to_string(),
-            "usage_stats".to_string(),
-            "find_stickers".to_string(),
-            "send_sticker".to_string(),
-            "chat_search".to_string(),
-            "send_chat_media".to_string(),
+            "web_search".to_owned(),
+            "research".to_owned(),
+            "research_status".to_owned(),
+            "research_cancel".to_owned(),
+            "read_url".to_owned(),
+            "propose_feature".to_owned(),
+            "feature_status".to_owned(),
+            "inspect_code".to_owned(),
+            "github_issue".to_owned(),
+            "github_search".to_owned(),
+            "chat_profile".to_owned(),
+            "usage_stats".to_owned(),
+            "find_stickers".to_owned(),
+            "send_sticker".to_owned(),
+            "chat_search".to_owned(),
+            "send_chat_media".to_owned(),
         ],
     );
     assert_eq!(
         payload_names(registry.payload(true)),
         vec![
-            "web_search".to_string(),
-            "research".to_string(),
-            "research_status".to_string(),
-            "research_cancel".to_string(),
-            "read_url".to_string(),
-            "propose_feature".to_string(),
-            "feature_status".to_string(),
-            "feature_confirmation".to_string(),
-            "inspect_code".to_string(),
-            "read_logs".to_string(),
-            "github_issue".to_string(),
-            "github_search".to_string(),
-            "github_comment".to_string(),
-            "remember_self".to_string(),
-            "chat_profile".to_string(),
-            "usage_stats".to_string(),
-            "find_stickers".to_string(),
-            "send_sticker".to_string(),
-            "chat_search".to_string(),
-            "send_chat_media".to_string(),
-            "chat_index".to_string(),
-            "chat_settings".to_string(),
+            "web_search".to_owned(),
+            "research".to_owned(),
+            "research_status".to_owned(),
+            "research_cancel".to_owned(),
+            "read_url".to_owned(),
+            "propose_feature".to_owned(),
+            "feature_status".to_owned(),
+            "feature_confirmation".to_owned(),
+            "inspect_code".to_owned(),
+            "read_logs".to_owned(),
+            "github_issue".to_owned(),
+            "github_search".to_owned(),
+            "github_comment".to_owned(),
+            "remember_self".to_owned(),
+            "chat_profile".to_owned(),
+            "usage_stats".to_owned(),
+            "find_stickers".to_owned(),
+            "send_sticker".to_owned(),
+            "chat_search".to_owned(),
+            "send_chat_media".to_owned(),
+            "chat_index".to_owned(),
+            "chat_settings".to_owned(),
         ],
     );
     assert_eq!(
         payload_names(registry.payload_for(false, false)),
         vec![
-            "web_search".to_string(),
-            "research".to_string(),
-            "research_status".to_string(),
-            "research_cancel".to_string(),
-            "read_url".to_string(),
-            "propose_feature".to_string(),
-            "inspect_code".to_string(),
-            "github_issue".to_string(),
-            "github_search".to_string(),
-            "chat_profile".to_string(),
-            "usage_stats".to_string(),
-            "find_stickers".to_string(),
-            "send_sticker".to_string(),
-            "chat_search".to_string(),
-            "send_chat_media".to_string(),
+            "web_search".to_owned(),
+            "research".to_owned(),
+            "research_status".to_owned(),
+            "research_cancel".to_owned(),
+            "read_url".to_owned(),
+            "propose_feature".to_owned(),
+            "inspect_code".to_owned(),
+            "github_issue".to_owned(),
+            "github_search".to_owned(),
+            "chat_profile".to_owned(),
+            "usage_stats".to_owned(),
+            "find_stickers".to_owned(),
+            "send_sticker".to_owned(),
+            "chat_search".to_owned(),
+            "send_chat_media".to_owned(),
         ],
     );
     assert_eq!(
         payload_names(registry.payload_for(true, false)),
         vec![
-            "web_search".to_string(),
-            "research".to_string(),
-            "research_status".to_string(),
-            "research_cancel".to_string(),
-            "read_url".to_string(),
-            "propose_feature".to_string(),
-            "inspect_code".to_string(),
-            "read_logs".to_string(),
-            "github_issue".to_string(),
-            "github_search".to_string(),
-            "github_comment".to_string(),
-            "remember_self".to_string(),
-            "chat_profile".to_string(),
-            "usage_stats".to_string(),
-            "find_stickers".to_string(),
-            "send_sticker".to_string(),
-            "chat_search".to_string(),
-            "send_chat_media".to_string(),
-            "chat_index".to_string(),
-            "chat_settings".to_string(),
+            "web_search".to_owned(),
+            "research".to_owned(),
+            "research_status".to_owned(),
+            "research_cancel".to_owned(),
+            "read_url".to_owned(),
+            "propose_feature".to_owned(),
+            "inspect_code".to_owned(),
+            "read_logs".to_owned(),
+            "github_issue".to_owned(),
+            "github_search".to_owned(),
+            "github_comment".to_owned(),
+            "remember_self".to_owned(),
+            "chat_profile".to_owned(),
+            "usage_stats".to_owned(),
+            "find_stickers".to_owned(),
+            "send_sticker".to_owned(),
+            "chat_search".to_owned(),
+            "send_chat_media".to_owned(),
+            "chat_index".to_owned(),
+            "chat_settings".to_owned(),
         ],
     );
 }
 
+/// # Panics
+///
+/// Panics when an assertion fails.
 #[test]
 fn research_mode_hides_side_effect_tools() {
     let registry = ToolRegistry::builtin();
@@ -178,16 +190,16 @@ fn research_mode_hides_side_effect_tools() {
             ..ToolMode::default()
         })),
         vec![
-            "web_search".to_string(),
-            "research".to_string(),
-            "research_status".to_string(),
-            "read_url".to_string(),
-            "inspect_code".to_string(),
-            "github_issue".to_string(),
-            "github_search".to_string(),
-            "chat_profile".to_string(),
-            "usage_stats".to_string(),
-            "chat_search".to_string(),
+            "web_search".to_owned(),
+            "research".to_owned(),
+            "research_status".to_owned(),
+            "read_url".to_owned(),
+            "inspect_code".to_owned(),
+            "github_issue".to_owned(),
+            "github_search".to_owned(),
+            "chat_profile".to_owned(),
+            "usage_stats".to_owned(),
+            "chat_search".to_owned(),
         ],
     );
     assert_eq!(
@@ -199,18 +211,18 @@ fn research_mode_hides_side_effect_tools() {
             ..ToolMode::default()
         })),
         vec![
-            "web_search".to_string(),
-            "research".to_string(),
-            "research_status".to_string(),
-            "read_url".to_string(),
-            "inspect_code".to_string(),
-            "github_issue".to_string(),
-            "github_search".to_string(),
-            "chat_profile".to_string(),
-            "usage_stats".to_string(),
-            "find_stickers".to_string(),
-            "send_sticker".to_string(),
-            "chat_search".to_string(),
+            "web_search".to_owned(),
+            "research".to_owned(),
+            "research_status".to_owned(),
+            "read_url".to_owned(),
+            "inspect_code".to_owned(),
+            "github_issue".to_owned(),
+            "github_search".to_owned(),
+            "chat_profile".to_owned(),
+            "usage_stats".to_owned(),
+            "find_stickers".to_owned(),
+            "send_sticker".to_owned(),
+            "chat_search".to_owned(),
         ],
     );
     assert_eq!(
@@ -222,21 +234,24 @@ fn research_mode_hides_side_effect_tools() {
             ..ToolMode::default()
         })),
         vec![
-            "web_search".to_string(),
-            "research".to_string(),
-            "research_status".to_string(),
-            "read_url".to_string(),
-            "propose_feature".to_string(),
-            "inspect_code".to_string(),
-            "github_issue".to_string(),
-            "github_search".to_string(),
-            "chat_profile".to_string(),
-            "usage_stats".to_string(),
-            "chat_search".to_string(),
+            "web_search".to_owned(),
+            "research".to_owned(),
+            "research_status".to_owned(),
+            "read_url".to_owned(),
+            "propose_feature".to_owned(),
+            "inspect_code".to_owned(),
+            "github_issue".to_owned(),
+            "github_search".to_owned(),
+            "chat_profile".to_owned(),
+            "usage_stats".to_owned(),
+            "chat_search".to_owned(),
         ],
     );
 }
 
+/// # Panics
+///
+/// Panics when an assertion fails.
 #[test]
 fn builtin_names_match_their_kinds_and_visibility() {
     let registry = ToolRegistry::builtin();
@@ -317,39 +332,57 @@ fn builtin_names_match_their_kinds_and_visibility() {
     }
 }
 
+/// # Panics
+///
+/// Panics when an assertion fails.
 #[test]
 fn public_tool_is_visible_to_owner_and_non_owner() {
     let registry = ToolRegistry::builtin().with(probe(ToolVisibility::All));
     for owner in [false, true] {
         assert!(registry.find("visibility_probe", owner).is_some());
-        assert!(payload_names(registry.payload(owner))
-            .iter()
-            .any(|name| name == "visibility_probe"));
+        assert!(
+            payload_names(registry.payload(owner))
+                .iter()
+                .any(|name| name == "visibility_probe")
+        );
     }
 }
 
+/// # Panics
+///
+/// Panics when an assertion fails.
 #[test]
 fn owner_only_probe_is_hidden_from_non_owner() {
     let registry = ToolRegistry::builtin().with(probe(ToolVisibility::Owner));
     assert!(registry.find("visibility_probe", false).is_none());
-    assert!(!payload_names(registry.payload(false))
-        .iter()
-        .any(|name| name == "visibility_probe"));
+    assert!(
+        !payload_names(registry.payload(false))
+            .iter()
+            .any(|name| name == "visibility_probe")
+    );
     assert!(registry.find("visibility_probe", true).is_some());
-    assert!(payload_names(registry.payload(true))
-        .iter()
-        .any(|name| name == "visibility_probe"));
+    assert!(
+        payload_names(registry.payload(true))
+            .iter()
+            .any(|name| name == "visibility_probe")
+    );
 }
 
+/// # Panics
+///
+/// Panics when an assertion fails.
 #[test]
 fn empty_registry_omits_tools_payload() {
     let registry = ToolRegistry::default();
     assert!(registry.payload(false).is_none());
     assert!(registry.payload(true).is_none());
-    assert!(registry.names(false).is_empty());
-    assert!(registry.names(true).is_empty());
+    assert_eq!(registry.names(false), Vec::<&'static str>::new());
+    assert_eq!(registry.names(true), Vec::<&'static str>::new());
 }
 
+/// # Panics
+///
+/// Panics when an assertion fails.
 #[test]
 fn duplicate_tool_name_replaces_previous_spec() {
     let registry = ToolRegistry::builtin()
@@ -362,7 +395,9 @@ fn duplicate_tool_name_replaces_previous_spec() {
             .count(),
         1,
     );
-    assert!(!payload_names(registry.payload(false))
-        .iter()
-        .any(|name| name == "visibility_probe"));
+    assert!(
+        !payload_names(registry.payload(false))
+            .iter()
+            .any(|name| name == "visibility_probe")
+    );
 }

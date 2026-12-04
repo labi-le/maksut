@@ -6,10 +6,16 @@
 //! and secret messages never reach the model. Retrieval lives in
 //! [`crate::chat_search`].
 
+#![expect(
+    clippy::float_arithmetic,
+    reason = "embedding vectors are approximate floating-point data"
+)]
+
 use crate::qdrant::QdrantClient;
 use crate::*;
 use serde_json::json;
 
+/// Whether a non-empty embedding model is configured.
 pub(crate) fn enabled() -> bool {
     !config().memory.embedding_model.trim().is_empty()
 }
@@ -26,34 +32,41 @@ pub(crate) fn unit_vector(vector: Vec<f32>) -> Option<Vec<f32>> {
     Some(vector.into_iter().map(|value| value / norm).collect())
 }
 
-/// Parses the `data` array of an embeddings response. Vectors keep request
-/// order except where a provider-supplied `index` says otherwise; every vector
-/// must match `memory.embedding_dim` when that is set, so a model or provider
-/// swap cannot silently store incompatible dimensions.
+/// Parses the `data` array of an embeddings response.
+///
+/// Vectors keep request order except where a provider-supplied `index` says
+/// otherwise; every vector must match `memory.embedding_dim` when that is set,
+/// so a model or provider swap cannot silently store incompatible dimensions.
+///
+/// # Errors
+///
+/// Returns an error when the body is not JSON, the count or a dimension does not
+/// match, or the provider sends a malformed vector.
 fn parse_embeddings(bytes: &[u8], expected: usize) -> Result<Vec<Vec<f32>>, String> {
-    let value: Value = serde_json::from_slice(bytes).map_err(|_| "embeddings json".to_string())?;
+    let value: Value =
+        serde_json::from_slice(bytes).map_err(|error| format!("embeddings json: {error}"))?;
     let data = value
         .get("data")
         .and_then(Value::as_array)
-        .ok_or_else(|| "embeddings data".to_string())?;
+        .ok_or_else(|| "embeddings data".to_owned())?;
     if data.len() != expected {
         return Err("embeddings count mismatch".into());
     }
     let dim = config().memory.embedding_dim;
     let mut vectors = vec![Vec::new(); expected];
     for (position, item) in data.iter().enumerate() {
-        let index = item
-            .get("index")
-            .and_then(Value::as_u64)
-            .map(|index| index as usize)
-            .unwrap_or(position);
+        let index = match item.get("index").and_then(Value::as_u64) {
+            Some(index) => usize::try_from(index)
+                .map_err(|error| format!("embeddings index out of range: {error}"))?,
+            None => position,
+        };
         let slot = vectors
             .get_mut(index)
-            .ok_or_else(|| "embeddings index out of range".to_string())?;
+            .ok_or_else(|| "embeddings index out of range".to_owned())?;
         let raw = item
             .get("embedding")
             .and_then(Value::as_array)
-            .ok_or_else(|| "embeddings vector".to_string())?;
+            .ok_or_else(|| "embeddings vector".to_owned())?;
         if raw.len() > 8192 {
             return Err("embeddings dimension out of range".into());
         }
@@ -61,11 +74,10 @@ fn parse_embeddings(bytes: &[u8], expected: usize) -> Result<Vec<Vec<f32>>, Stri
             return Err(format!("embeddings dimension {} != {dim}", raw.len()));
         }
         let mut vector = Vec::with_capacity(raw.len());
-        for value in raw {
-            let value = value
-                .as_f64()
-                .ok_or_else(|| "embeddings value".to_string())?;
-            vector.push(value as f32);
+        for raw_value in raw {
+            let component: f32 = serde_json::from_value(raw_value.clone())
+                .map_err(|error| format!("embeddings value: {error}"))?;
+            vector.push(component);
         }
         *slot = vector;
     }
@@ -75,12 +87,18 @@ fn parse_embeddings(bytes: &[u8], expected: usize) -> Result<Vec<Vec<f32>>, Stri
     Ok(vectors)
 }
 
-/// One OpenAI-compatible `/embeddings` call under the shared LLM retry policy:
-/// transport errors and `config().retry.llm.retry_statuses` get exponential
+/// One OpenAI-compatible `/embeddings` call under the shared LLM retry policy.
+///
+/// Transport errors and `config().retry.llm.retry_statuses` get exponential
 /// backoff until `attempts` or the deadline runs out. The response body is
 /// capped by `memory.embedding_max_response_bytes`, separately from
 /// `llm.max_response_bytes`, because a batch of vectors is far larger than a
 /// completion.
+///
+/// # Errors
+///
+/// Returns an error when embeddings are disabled, the configured URL is
+/// invalid, or the provider call fails.
 pub(crate) async fn embed_texts(
     chat: &ChatConfig,
     inputs: &[String],
@@ -96,14 +114,17 @@ pub(crate) async fn embed_texts(
     let mut url = if configured.is_empty() {
         chat.base_url.clone()
     } else {
-        Url::parse(configured).map_err(|_| "embeddings url".to_string())?
+        Url::parse(configured).map_err(|error| format!("embeddings url: {error}"))?
     };
     url.set_path(&format!("{}/embeddings", url.path().trim_end_matches('/')));
     let payload = json!({"model": model, "input": inputs}).to_string();
     let attempts = config().retry.llm.attempts;
     let max_bytes = config().memory.embedding_max_response_bytes;
     let deadline = time::Instant::now()
-        + Duration::from_secs(config().llm.request_timeout_secs).saturating_mul(attempts);
+        .checked_add(
+            Duration::from_secs(config().llm.request_timeout_secs).saturating_mul(attempts),
+        )
+        .unwrap_or_else(time::Instant::now);
     embedding_once(deadline, chat, &url, &payload, inputs.len(), max_bytes)
         .await
         .map_err(|failure| failure.error)
@@ -112,13 +133,14 @@ pub(crate) async fn embed_texts(
 #[retryable(plan = Llm, at_least_once)]
 async fn embedding_once(
     ctx: AttemptCtx,
-    _deadline: time::Instant,
+    deadline: time::Instant,
     chat: &ChatConfig,
     url: &Url,
     payload: &str,
     inputs_len: usize,
     max_bytes: usize,
 ) -> Result<Vec<Vec<f32>>, AttemptFailure<String>> {
+    let _: time::Instant = deadline;
     let policy = &config().retry.llm;
     let budget = ctx.deadline;
     let remaining = budget.saturating_duration_since(time::Instant::now());
@@ -160,22 +182,19 @@ async fn embedding_once(
             AttemptFailure::stop(failure, "status")
         });
     }
-    let remaining = budget.saturating_duration_since(time::Instant::now());
-    if remaining.is_zero() {
+    let body_remaining = budget.saturating_duration_since(time::Instant::now());
+    if body_remaining.is_zero() {
         return Err(AttemptFailure::stop(
             "embeddings timeout".into(),
             "deadline",
         ));
     }
-    let bytes = match time::timeout(remaining, response.bytes()).await {
-        Ok(Ok(bytes)) => bytes,
-        Ok(Err(_)) | Err(_) => {
-            return Err(if policy.retry_transport {
-                AttemptFailure::retry("embeddings transport".into(), "body")
-            } else {
-                AttemptFailure::stop("embeddings transport".into(), "body")
-            });
-        }
+    let Ok(Ok(bytes)) = time::timeout(body_remaining, response.bytes()).await else {
+        return Err(if policy.retry_transport {
+            AttemptFailure::retry("embeddings transport".into(), "body")
+        } else {
+            AttemptFailure::stop("embeddings transport".into(), "body")
+        });
     };
     if bytes.len() > max_bytes {
         return Err(AttemptFailure::stop(
@@ -187,22 +206,30 @@ async fn embedding_once(
 }
 
 /// Indexes unflagged messages directly into Qdrant through `qdrant_index::sync_chat_points`.
+///
+/// # Errors
+///
+/// Returns the embeddings, Qdrant, or database error from the sync.
 pub(crate) async fn index_pending(
     chat: &ChatConfig,
     pool: &SqlitePool,
     client: &QdrantClient,
 ) -> Result<usize, String> {
-    crate::qdrant_index::sync_chat_points(chat, pool, client).await
+    qdrant_index::sync_chat_points(chat, pool, client).await
 }
 
 /// `(indexed, pending)` counts over unflagged non-empty messages for `model`
 /// relative to the Qdrant cursor stored in `memory_meta`.
+///
+/// # Errors
+///
+/// Returns the database error when a coverage query fails.
 pub(crate) async fn coverage(
     pool: &SqlitePool,
     client: Option<&QdrantClient>,
     model: &str,
 ) -> Result<(i64, i64), String> {
-    let cursor = crate::qdrant_index::chat_cursor_id(pool, client, model).await;
+    let cursor = qdrant_index::chat_cursor_id(pool, client, model).await;
     let indexed: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM chat_messages \
          WHERE flags = 0 AND trim(text) <> '' AND id <= ?",
@@ -210,7 +237,7 @@ pub(crate) async fn coverage(
     .bind(cursor)
     .fetch_one(pool)
     .await
-    .map_err(|_| "database".to_string())?;
+    .map_err(|error| format!("database: {error}"))?;
     let pending: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM chat_messages \
          WHERE flags = 0 AND trim(text) <> '' AND id > ?",
@@ -218,7 +245,7 @@ pub(crate) async fn coverage(
     .bind(cursor)
     .fetch_one(pool)
     .await
-    .map_err(|_| "database".to_string())?;
+    .map_err(|error| format!("database: {error}"))?;
     Ok((indexed, pending))
 }
 
@@ -226,14 +253,15 @@ pub(crate) async fn coverage(
 pub(crate) async fn reindex(chat: &ChatConfig, pool: &SqlitePool, passes: usize) -> String {
     let model = config().memory.embedding_model.trim().to_owned();
     if model.is_empty() {
-        return "поиск по истории выключен: memory.embedding_model пуст".to_string();
+        return "поиск по истории выключен: memory.embedding_model пуст".to_owned();
     }
     let Some(client) = QdrantClient::from_config() else {
-        return "векторный индекс выключен: memory.qdrant_url пуст".to_string();
+        return "векторный индекс выключен: memory.qdrant_url пуст".to_owned();
     };
     reindex_with(chat, pool, &client, passes).await
 }
 
+/// Reindexes into `client` for `passes` passes and returns the JSON coverage report.
 pub(crate) async fn reindex_with(
     chat: &ChatConfig,
     pool: &SqlitePool,
@@ -242,25 +270,24 @@ pub(crate) async fn reindex_with(
 ) -> String {
     let model = config().memory.embedding_model.trim().to_owned();
     if model.is_empty() {
-        return "поиск по истории выключен: memory.embedding_model пуст".to_string();
+        return "поиск по истории выключен: memory.embedding_model пуст".to_owned();
     }
-    let indexed =
-        match crate::qdrant_index::sync_chat_points_passes(chat, pool, client, passes).await {
-            Ok(count) => count,
-            Err((partial, reason)) => {
-                return json!({
-                    "note": "индексация остановлена",
-                    "indexed_now": partial,
-                    "error": reason,
-                    "model": model,
-                })
-                .to_string();
-            }
-        };
-    if let Some(garage) = crate::garage::GarageClient::from_config() {
-        let _ = crate::media_describe::backfill_blob_descriptions(chat, pool, &garage, 8).await;
+    let indexed = match qdrant_index::sync_chat_points_passes(chat, pool, client, passes).await {
+        Ok(count) => count,
+        Err((partial, reason)) => {
+            return json!({
+                "note": "индексация остановлена",
+                "indexed_now": partial,
+                "error": reason,
+                "model": model,
+            })
+            .to_string();
+        }
+    };
+    if let Some(garage) = garage::GarageClient::from_config() {
+        let _: usize = media_describe::backfill_blob_descriptions(chat, pool, &garage, 8).await;
     }
-    let _ = crate::media_describe::sync_media_points(chat, pool, client).await;
+    drop(media_describe::sync_media_points(chat, pool, client).await);
     match coverage(pool, Some(client), &model).await {
         Ok((done, pending)) => json!({
             "note": "отчёт по покрытию индекса",
@@ -282,63 +309,81 @@ pub(crate) async fn reindex_with(
 /// Background Qdrant backfill. Idempotent, bounded, and silent when embeddings
 /// or Qdrant are not configured; a failed batch leaves the cursor unchanged for
 /// the next tick.
-pub(crate) async fn chat_indexer(cfg: Arc<Settings>) {
+pub(crate) async fn chat_indexer(cfg: Arc<Settings>) -> ! {
     let mut auth_failed = false;
     loop {
-        if let Some(chat) = cfg.chat.as_ref() {
-            if enabled() && !auth_failed {
-                if let Some(client) = QdrantClient::from_config() {
-                    match index_pending(chat, &cfg.database, &client).await {
-                        Ok(0) => {}
-                        Ok(count) => tracing::debug!(count, "chat vectors indexed in qdrant"),
-                        Err(reason) => {
-                            if matches!(
-                                reason.as_str(),
-                                "embeddings HTTP 400"
-                                    | "embeddings HTTP 401"
-                                    | "embeddings HTTP 403"
-                                    | "embeddings HTTP 404"
-                            ) {
-                                auth_failed = true;
-                            }
-                            tracing::warn!("Qdrant chat index failed: {reason}");
-                        }
-                    }
-                    if !auth_failed {
-                        match crate::qdrant_index::sync_self_points(chat, &cfg.database, &client)
-                            .await
-                        {
-                            Ok(0) => {}
-                            Ok(count) => tracing::debug!(count, "self facts synced to qdrant"),
-                            Err(reason) => {
-                                tracing::warn!("Qdrant self memory sync failed: {reason}");
-                            }
-                        }
-                    }
-                    if let Some(garage) = cfg.garage.as_deref() {
-                        let count = crate::media_describe::backfill_blob_descriptions(
-                            chat,
-                            &cfg.database,
-                            garage,
-                            4,
-                        )
-                        .await;
-                        if count > 0 {
-                            tracing::debug!(count, "backfilled blob descriptions from garage");
-                        }
-                    }
-                    match crate::media_describe::sync_media_points(chat, &cfg.database, &client)
-                        .await
-                    {
-                        Ok(0) => {}
-                        Ok(count) => tracing::debug!(count, "media vectors indexed in qdrant"),
-                        Err(reason) => {
-                            tracing::warn!("Qdrant media index failed: {reason}");
-                        }
-                    }
-                }
-            }
-        }
+        auth_failed = index_tick(&cfg, auth_failed).await;
         time::sleep(Duration::from_secs(config().memory.embedding_interval_secs)).await;
+    }
+}
+
+/// One backfill pass; returns the updated authentication-failure latch.
+async fn index_tick(cfg: &Settings, auth_failed: bool) -> bool {
+    let Some(chat) = cfg.chat.as_ref() else {
+        return auth_failed;
+    };
+    if !enabled() || auth_failed {
+        return auth_failed;
+    }
+    let Some(client) = QdrantClient::from_config() else {
+        return auth_failed;
+    };
+    let auth_rejected = index_chat_pass(chat, cfg, &client).await;
+    if !auth_rejected {
+        sync_self_pass(chat, cfg, &client).await;
+    }
+    backfill_garage(chat, cfg).await;
+    sync_media_pass(chat, cfg, &client).await;
+    auth_rejected
+}
+
+/// Indexes pending chat messages; returns whether the provider rejected auth.
+async fn index_chat_pass(chat: &ChatConfig, cfg: &Settings, client: &QdrantClient) -> bool {
+    match index_pending(chat, &cfg.database, client).await {
+        Ok(0) => false,
+        Ok(count) => {
+            tracing::debug!(count, "chat vectors indexed in qdrant");
+            false
+        }
+        Err(reason) => {
+            let auth_failed = matches!(
+                reason.as_str(),
+                "embeddings HTTP 400"
+                    | "embeddings HTTP 401"
+                    | "embeddings HTTP 403"
+                    | "embeddings HTTP 404"
+            );
+            tracing::warn!("Qdrant chat index failed: {reason}");
+            auth_failed
+        }
+    }
+}
+
+/// Syncs self facts; a failure only warns until the next tick.
+async fn sync_self_pass(chat: &ChatConfig, cfg: &Settings, client: &QdrantClient) {
+    match qdrant_index::sync_self_points(chat, &cfg.database, client).await {
+        Ok(0) => {}
+        Ok(count) => tracing::debug!(count, "self facts synced to qdrant"),
+        Err(reason) => tracing::warn!("Qdrant self memory sync failed: {reason}"),
+    }
+}
+
+/// Backfills blob descriptions when garage is configured.
+async fn backfill_garage(chat: &ChatConfig, cfg: &Settings) {
+    if let Some(garage) = cfg.garage.as_deref() {
+        let count =
+            media_describe::backfill_blob_descriptions(chat, &cfg.database, garage, 4).await;
+        if count > 0 {
+            tracing::debug!(count, "backfilled blob descriptions from garage");
+        }
+    }
+}
+
+/// Syncs media vectors; a failure only warns until the next tick.
+async fn sync_media_pass(chat: &ChatConfig, cfg: &Settings, client: &QdrantClient) {
+    match media_describe::sync_media_points(chat, &cfg.database, client).await {
+        Ok(0) => {}
+        Ok(count) => tracing::debug!(count, "media vectors indexed in qdrant"),
+        Err(reason) => tracing::warn!("Qdrant media index failed: {reason}"),
     }
 }

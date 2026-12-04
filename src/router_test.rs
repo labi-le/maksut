@@ -1,9 +1,13 @@
-use crate::addressing::AddressKind;
+use crate::addressing::{
+    AddressKind, address_kind, addresses_other_participant, explicit_feature_request,
+};
+use crate::chat_style::is_stop_followup;
+use crate::jev::JevClient;
 use crate::prelude::*;
-use crate::router::{decide_rules, Decision, Router, RouterInput};
-use crate::test_support::{jev_stub, JevStub};
+use crate::router::{Decision, Router, RouterInput, decide_rules};
+use crate::test_support::{JevStub, jev_stub};
 use crate::{ChatConfig, ChatRouterSettings, ResolvedChatInput, RouterMode, SearchProvider};
-use std::sync::atomic::Ordering;
+use core::sync::atomic::Ordering;
 
 const OFF: ChatRouterSettings = ChatRouterSettings {
     mode: RouterMode::Off,
@@ -24,7 +28,7 @@ fn jev_at(min_confidence: f64) -> ChatRouterSettings {
     }
 }
 
-fn input<'a>(text: &'a str, address: AddressKind) -> RouterInput<'a> {
+fn input(text: &str, address: AddressKind) -> RouterInput<'_> {
     RouterInput {
         text,
         address,
@@ -36,13 +40,16 @@ fn input<'a>(text: &'a str, address: AddressKind) -> RouterInput<'a> {
     }
 }
 
-fn followup<'a>(text: &'a str) -> RouterInput<'a> {
+fn followup(text: &str) -> RouterInput<'_> {
     RouterInput {
         followup: true,
         ..input(text, AddressKind::None)
     }
 }
 
+/// # Panics
+///
+/// Panics when an assertion fails.
 #[test]
 fn explicit_address_always_replies() {
     assert_eq!(
@@ -55,6 +62,9 @@ fn explicit_address_always_replies() {
     );
 }
 
+/// # Panics
+///
+/// Panics when an assertion fails.
 #[test]
 fn stop_phrase_closes_the_window() {
     let mut stop = followup("хватит");
@@ -65,6 +75,9 @@ fn stop_phrase_closes_the_window() {
     assert_eq!(decide_rules(&addressed_stop), Decision::Silent);
 }
 
+/// # Panics
+///
+/// Panics when an assertion fails.
 #[test]
 fn name_forms_reply_only_with_content() {
     assert_eq!(
@@ -78,11 +91,11 @@ fn name_forms_reply_only_with_content() {
     for msg in ["максутик бегемотик", "максутика позови", "максутику привет"]
     {
         assert_eq!(
-            crate::addressing::address_kind(
+            address_kind(
                 &serde_json::from_value(serde_json::json!({
-                    "message_id": 1,
-                    "date": 1700000000,
-                    "chat": { "id": -1001, "type": "supergroup" },
+                    "message_id": 1_i32,
+                    "date": 1_700_000_000_i64,
+                    "chat": { "id": -1001_i64, "type": "supergroup" },
                     "text": msg
                 }))
                 .unwrap(),
@@ -94,11 +107,11 @@ fn name_forms_reply_only_with_content() {
         );
     }
     assert_eq!(
-        crate::addressing::address_kind(
+        address_kind(
             &serde_json::from_value(serde_json::json!({
-                "message_id": 1,
-                "date": 1700000000,
-                "chat": { "id": -1001, "type": "supergroup" },
+                "message_id": 1_i32,
+                "date": 1_700_000_000_i64,
+                "chat": { "id": -1001_i64, "type": "supergroup" },
                 "text": "максутик"
             }))
             .unwrap(),
@@ -108,6 +121,9 @@ fn name_forms_reply_only_with_content() {
         AddressKind::None
     );
 }
+/// # Panics
+///
+/// Panics when an assertion fails.
 #[test]
 fn unaddressed_question_stays_silent() {
     assert_eq!(
@@ -119,56 +135,36 @@ fn unaddressed_question_stays_silent() {
     );
 }
 
+/// # Panics
+///
+/// Panics when an assertion fails.
 #[test]
 fn followup_questions_and_requests_reply() {
-    assert_eq!(
-        decide_rules(&followup("а что там по ценам?")),
-        Decision::Reply
-    );
-    assert_eq!(
-        decide_rules(&followup("найди цены на видеокарты")),
-        Decision::Reply
-    );
-    assert_eq!(decide_rules(&followup("объясни почему")), Decision::Reply);
-    assert_eq!(
-        decide_rules(&followup("а скок у него окно")),
-        Decision::Reply
-    );
-    assert_eq!(
-        decide_rules(&followup("на че ему отвечать")),
-        Decision::Reply
-    );
-    assert_eq!(decide_rules(&followup("предложи чем")), Decision::Reply);
-    assert_eq!(
-        decide_rules(&followup("а если из эротики")),
-        Decision::Reply
-    );
-    assert_eq!(
-        decide_rules(&followup("а не хочешь себе возможность смотреть ишью и тд")),
-        Decision::Reply
-    );
-    assert_eq!(
-        decide_rules(&followup("а не лучше это в тулы вынести")),
-        Decision::Reply
-    );
-    assert_eq!(decide_rules(&followup("извинись")), Decision::Reply);
-    assert_eq!(decide_rules(&followup("удали вот это")), Decision::Reply);
-    assert_eq!(decide_rules(&followup("оформи заявку")), Decision::Reply);
-    assert_eq!(decide_rules(&followup("але")), Decision::Reply);
-    assert_eq!(decide_rules(&followup("што думаешь")), Decision::Reply);
-    assert_eq!(
-        decide_rules(&followup(
-            "и эту https://amnezia.org/ru/blog/amneziawg-3-1-is-here"
-        )),
-        Decision::Reply
-    );
-    assert_eq!(
-        decide_rules(&followup("проресерчи сколько у лунтика ушей")),
-        Decision::Reply
-    );
-    assert_eq!(decide_rules(&followup("загугли это")), Decision::Reply);
-    assert_eq!(decide_rules(&followup("изучай ебать")), Decision::Reply);
-    assert_eq!(decide_rules(&followup("а другой любимый")), Decision::Reply);
+    for phrase in [
+        "а что там по ценам?",
+        "найди цены на видеокарты",
+        "объясни почему",
+        "а скок у него окно",
+        "на че ему отвечать",
+        "предложи чем",
+        "а если из эротики",
+        "а не хочешь себе возможность смотреть ишью и тд",
+        "а не лучше это в тулы вынести",
+        "извинись",
+        "удали вот это",
+        "оформи заявку",
+        "але",
+        "што думаешь",
+        "и эту https://amnezia.org/ru/blog/amneziawg-3-1-is-here",
+        "проресерчи сколько у лунтика ушей",
+        "загугли это",
+        "изучай ебать",
+        "а другой любимый",
+        "а мышление",
+        "и память",
+    ] {
+        assert_eq!(decide_rules(&followup(phrase)), Decision::Reply, "{phrase}");
+    }
     assert_eq!(
         decide_rules(&followup(
             "cравни с Радиатор для SSD M.2 ID-Cooling ZERO M05"
@@ -176,61 +172,59 @@ fn followup_questions_and_requests_reply() {
         Decision::Reply,
         "Latin 'c' typo in 'cравни' must still trigger a reply"
     );
-    assert_eq!(decide_rules(&followup("а мышление")), Decision::Reply);
-    assert_eq!(decide_rules(&followup("и память")), Decision::Reply);
-    assert_eq!(decide_rules(&followup("по факту")), Decision::Silent);
-    assert_eq!(decide_rules(&followup("понял тебя")), Decision::Silent);
-    assert_eq!(decide_rules(&followup("понятно")), Decision::Silent);
-    assert_eq!(decide_rules(&followup("понятно?")), Decision::Silent);
-    assert_eq!(decide_rules(&followup("ладно")), Decision::Silent);
-    assert_eq!(decide_rules(&followup("принял")), Decision::Silent);
-    assert_eq!(decide_rules(&followup("Всё верно.")), Decision::Silent);
-    assert_eq!(decide_rules(&followup("логично")), Decision::Silent);
-    assert_eq!(
-        decide_rules(&followup("влудик когда уже ты выпустишь анаконду")),
-        Decision::Wait
-    );
-    assert_eq!(decide_rules(&followup("денис сделай")), Decision::Wait);
-    assert_eq!(decide_rules(&followup("анрюх когда релиз")), Decision::Wait);
-    assert_eq!(
-        decide_rules(&followup("что это значит вадик")),
-        Decision::Wait
-    );
+}
+
+/// # Panics
+///
+/// Panics when an assertion fails.
+#[test]
+fn followup_remarks_and_stop_phrases_stay_silent() {
+    for phrase in [
+        "по факту",
+        "понял тебя",
+        "понятно",
+        "понятно?",
+        "ладно",
+        "принял",
+        "Всё верно.",
+        "логично",
+        "благодарю, удаляюсь работать",
+        "спасибо, ты - лучший",
+        "Не в бровь, а в глаз",
+    ] {
+        assert_eq!(
+            decide_rules(&followup(phrase)),
+            Decision::Silent,
+            "{phrase}"
+        );
+    }
+    for phrase in [
+        "влудик когда уже ты выпустишь анаконду",
+        "денис сделай",
+        "анрюх когда релиз",
+        "что это значит вадик",
+        "ему не понравился",
+        "тут создаются тикеты",
+    ] {
+        assert_eq!(decide_rules(&followup(phrase)), Decision::Wait, "{phrase}");
+    }
     assert_eq!(
         decide_rules(&followup("он тут главные экспериментатор с ии")),
         Decision::Wait,
         "third-person statement starting with 'он' without question or bot name must stay Wait"
     );
-    assert_eq!(decide_rules(&followup("ему не понравился")), Decision::Wait);
     assert_eq!(
         decide_rules(&followup("твоя мама андрей")),
         Decision::Wait,
         "second-person statement about another participant must not be treated as addressing that participant"
     );
     assert!(
-        !crate::addressing::addresses_other_participant("твоя мама андрей", false),
+        !addresses_other_participant("твоя мама андрей", false),
         "second-person statement without vocative comma before trailing name addresses the current interlocutor"
     );
     assert!(
-        crate::addressing::addresses_other_participant("ты где, андрей?", true),
+        addresses_other_participant("ты где, андрей?", true),
         "vocative comma before trailing name still addresses that participant"
-    );
-    assert_eq!(
-        decide_rules(&followup("благодарю, удаляюсь работать")),
-        Decision::Silent
-    );
-    assert_eq!(
-        decide_rules(&followup("спасибо, ты - лучший")),
-        Decision::Silent
-    );
-    assert_eq!(
-        decide_rules(&followup("Не в бровь, а в глаз")),
-        Decision::Silent
-    );
-    assert_eq!(
-        decide_rules(&followup("тут создаются тикеты")),
-        Decision::Wait,
-        "third-person plural reflexive verb must not be treated as a request verb"
     );
     let mut dot_reply = followup(".");
     dot_reply.reply_context = Some("(в ответ Александр: «[вложение]»)");
@@ -239,31 +233,34 @@ fn followup_questions_and_requests_reply() {
         Decision::Silent,
         "punctuation-only reply in followup must return Silent before reply_context check"
     );
-    assert!(crate::addressing::explicit_feature_request(
-        "оформляй хотелку в ишью"
-    ));
-    assert!(crate::addressing::explicit_feature_request(
-        "создай тикет на эту задачу"
-    ));
-    assert!(crate::chat_style::is_stop_followup("молчи"));
-    assert!(crate::chat_style::is_stop_followup("тише"));
-    assert!(crate::chat_style::is_stop_followup("оффнись"));
-    assert!(crate::chat_style::is_stop_followup("ебало завали"));
-    assert!(crate::chat_style::is_stop_followup("очко закрой свое да"));
-    assert!(crate::chat_style::is_stop_followup("рот закрой"));
-    assert!(crate::chat_style::is_stop_followup(
-        "бля он по приколу на рандом сообщения отвечает?"
-    ));
-    assert!(crate::chat_style::is_stop_followup(
-        "я думал только если к нему обратится"
-    ));
-    assert!(!crate::chat_style::is_stop_followup("почему ты молчишь?"));
-    assert!(!crate::chat_style::is_stop_followup("почему молчит"));
-    assert!(!crate::chat_style::is_stop_followup("сделай потише"));
-    assert!(crate::chat_style::is_stop_followup("не пизди"));
-    assert!(!crate::chat_style::is_stop_followup("а ты не пиздишь"));
+    assert!(explicit_feature_request("оформляй хотелку в ишью"));
+    assert!(explicit_feature_request("создай тикет на эту задачу"));
+    for phrase in [
+        "молчи",
+        "тише",
+        "оффнись",
+        "ебало завали",
+        "очко закрой свое да",
+        "рот закрой",
+        "бля он по приколу на рандом сообщения отвечает?",
+        "я думал только если к нему обратится",
+        "не пизди",
+    ] {
+        assert!(is_stop_followup(phrase), "{phrase}");
+    }
+    for phrase in [
+        "почему ты молчишь?",
+        "почему молчит",
+        "сделай потише",
+        "а ты не пиздишь",
+    ] {
+        assert!(!is_stop_followup(phrase), "{phrase}");
+    }
 }
 
+/// # Panics
+///
+/// Panics when an assertion fails.
 #[test]
 fn followup_reactions_and_plain_remarks_do_not_pay_for_a_model() {
     for reaction in [
@@ -293,6 +290,9 @@ fn followup_reactions_and_plain_remarks_do_not_pay_for_a_model() {
     assert_eq!(decide_rules(&followup("   ")), Decision::Silent);
 }
 
+/// # Panics
+///
+/// Panics when an assertion fails.
 #[tokio::test]
 async fn off_mode_never_changes_the_historical_answer() {
     let router = Router::new(None, None);
@@ -306,11 +306,7 @@ async fn off_mode_never_changes_the_historical_answer() {
 
 fn choice_body(choice: &str, confidence: f64) -> String {
     let probability = |name: &str| {
-        if name == choice {
-            confidence
-        } else {
-            0.05
-        }
+        if name == choice { confidence } else { 0.05_f64 }
     };
     format!(
         r#"{{"model":"jev-latest","answers":{{"action":{{"type":"choice","choice":"{choice}","confidence":{confidence},"probabilities":{{"reply":{},"sticker":{},"wait":{},"silent":{}}}}}}},"usage":{{"input_tokens":10,"output_tokens":1}}}}"#,
@@ -321,10 +317,13 @@ fn choice_body(choice: &str, confidence: f64) -> String {
     )
 }
 
+/// # Panics
+///
+/// Panics when the Jev client cannot be built.
 fn jev_router(stub: &JevStub, timeout: Duration) -> Router {
     Router::new(
         Some(
-            crate::jev::JevClient::new(
+            JevClient::new(
                 stub.url.clone(),
                 "test-key".into(),
                 "jev-latest".into(),
@@ -337,6 +336,9 @@ fn jev_router(stub: &JevStub, timeout: Duration) -> Router {
     )
 }
 
+/// # Panics
+///
+/// Panics when an assertion fails.
 #[tokio::test]
 async fn jev_choices_map_to_decisions_and_send_state() {
     let ambient = input("а что думаешь про новые видеокарты?", AddressKind::None);
@@ -366,8 +368,12 @@ async fn jev_choices_map_to_decisions_and_send_state() {
     assert!(body.contains("\"silent\""));
     assert!(body.contains("сообщение: вот это поворот"));
     assert!(body.contains("контекст ответа:"));
+    drop(bodies);
 }
 
+/// # Panics
+///
+/// Panics when an assertion fails.
 #[tokio::test]
 async fn explicit_question_skips_jev_while_emotional_remark_can_pick_sticker() {
     let stub = jev_stub("200 OK", choice_body("silent", 0.99), Duration::ZERO).await;
@@ -478,6 +484,9 @@ async fn explicit_question_skips_jev_while_emotional_remark_can_pick_sticker() {
     );
 }
 
+/// # Panics
+///
+/// Panics when an assertion fails.
 #[tokio::test]
 async fn jev_failures_fall_back_to_the_rules_table() {
     // A plain followup remark: rules say Wait, so a Reply here would prove the
@@ -494,18 +503,21 @@ async fn jev_failures_fall_back_to_the_rules_table() {
     assert_eq!(router.decide(JEV, &remark).await, Decision::Wait);
 
     let failing = jev_stub("500 Internal Server Error", "{}".into(), Duration::ZERO).await;
-    let router = jev_router(&failing, Duration::from_secs(2));
-    assert_eq!(router.decide(JEV, &remark).await, Decision::Wait);
+    let failing_router = jev_router(&failing, Duration::from_secs(2));
+    assert_eq!(failing_router.decide(JEV, &remark).await, Decision::Wait);
 
     let malformed = jev_stub("200 OK", "not json".into(), Duration::ZERO).await;
-    let router = jev_router(&malformed, Duration::from_secs(2));
-    assert_eq!(router.decide(JEV, &remark).await, Decision::Wait);
+    let malformed_router = jev_router(&malformed, Duration::from_secs(2));
+    assert_eq!(malformed_router.decide(JEV, &remark).await, Decision::Wait);
 
     let unsure = jev_stub("200 OK", choice_body("reply", 0.2), Duration::ZERO).await;
-    let router = jev_router(&unsure, Duration::from_secs(2));
-    assert_eq!(router.decide(JEV, &remark).await, Decision::Wait);
+    let unsure_router = jev_router(&unsure, Duration::from_secs(2));
+    assert_eq!(unsure_router.decide(JEV, &remark).await, Decision::Wait);
 }
 
+/// # Panics
+///
+/// Panics when an assertion fails.
 #[tokio::test]
 async fn reply_without_text_is_silent() {
     let stub = jev_stub("200 OK", choice_body("reply", 0.99), Duration::ZERO).await;
@@ -522,6 +534,9 @@ async fn reply_without_text_is_silent() {
     assert_eq!(stub.requests.load(Ordering::SeqCst), 0);
 }
 
+/// # Panics
+///
+/// Panics when an assertion fails.
 #[tokio::test]
 async fn saturated_jev_slots_fall_back_to_rules() {
     let stub = jev_stub("200 OK", choice_body("reply", 0.99), Duration::ZERO).await;
@@ -529,7 +544,7 @@ async fn saturated_jev_slots_fall_back_to_rules() {
     let held = Arc::clone(&slots).acquire_owned().await.unwrap();
     let router = Router::new(
         Some(
-            crate::jev::JevClient::new(
+            JevClient::new(
                 stub.url.clone(),
                 "test-key".into(),
                 "jev-latest".into(),
@@ -546,6 +561,9 @@ async fn saturated_jev_slots_fall_back_to_rules() {
     drop(held);
 }
 
+/// # Panics
+///
+/// Panics when an assertion fails.
 #[tokio::test]
 async fn off_mode_still_answers_empty_prompts() {
     let router = Router::new(None, None);
@@ -559,8 +577,52 @@ async fn off_mode_still_answers_empty_prompts() {
     );
 }
 
+/// Builds one routed turn for the fixture chat.
+fn resolved_input(
+    prompt: &str,
+    followup: bool,
+    address: AddressKind,
+    reply_context: Option<&str>,
+) -> ResolvedChatInput {
+    ResolvedChatInput {
+        prompt: prompt.into(),
+        followup,
+        address,
+        pending_media: None,
+        warn_missing_image: false,
+        reply_context: reply_context.map(str::to_owned),
+    }
+}
+
+/// Builds a synthetic Telegram message for the fixture chat.
+///
+/// # Panics
+///
+/// Panics when the JSON does not decode as a message.
+fn routed_message(
+    message_id: i32,
+    date: i64,
+    chat_id: i64,
+    from: Option<(i64, &str)>,
+    text: &str,
+) -> Message {
+    let mut value = serde_json::json!({
+        "message_id": message_id,
+        "date": date,
+        "chat": { "id": chat_id, "type": "supergroup" },
+        "text": text,
+    });
+    if let Some((id, name)) = from {
+        value["from"] = serde_json::json!({"id": id, "is_bot": false, "first_name": name});
+    }
+    serde_json::from_value(value).expect("test message")
+}
+
+/// # Panics
+///
+/// Panics when an assertion fails.
 #[tokio::test]
-async fn gate_closes_the_window_on_an_addressed_stop_phrase() {
+async fn gate_preserves_the_window_for_other_speakers() {
     let chat = ChatConfig::new(
         Url::parse("http://127.0.0.1:9/v1").unwrap(),
         "test-key".into(),
@@ -571,26 +633,16 @@ async fn gate_closes_the_window_on_an_addressed_stop_phrase() {
     );
     let chat_id = ChatId(7);
     chat.note_reply(chat_id, Some(UserId(1))).await;
-    assert!(chat.followup_active(chat_id).await);
     let stub = jev_stub("200 OK", choice_body("sticker", 0.99), Duration::ZERO).await;
     let jrouter = jev_router(&stub, Duration::from_secs(2));
-    let router = Router::new(None, None);
-    let other_msg: Message = serde_json::from_value(serde_json::json!({
-        "message_id": 2,
-        "date": 1700000001,
-        "chat": { "id": 7, "type": "supergroup" },
-        "from": { "id": 28, "is_bot": false, "first_name": "Вадик" },
-        "text": "да просто выебываюсь"
-    }))
-    .unwrap();
-    let other_followup = ResolvedChatInput {
-        prompt: "да просто выебываюсь".into(),
-        followup: true,
-        address: AddressKind::None,
-        pending_media: None,
-        warn_missing_image: false,
-        reply_context: None,
-    };
+    let other_msg = routed_message(
+        2,
+        1_700_000_001_i64,
+        7,
+        Some((28, "Вадик")),
+        "да просто выебываюсь",
+    );
+    let other_followup = resolved_input("да просто выебываюсь", true, AddressKind::None, None);
     assert_eq!(
         jrouter.gate(JEV, &chat, &other_msg, &other_followup).await,
         Decision::Wait,
@@ -601,40 +653,25 @@ async fn gate_closes_the_window_on_an_addressed_stop_phrase() {
         chat.followup_active(chat_id).await,
         "plain remark from another participant keeps user 1's followup window open"
     );
-    let peer_reply_followup = ResolvedChatInput {
-        prompt: "крышу срезал нахуй".into(),
-        followup: true,
-        address: AddressKind::None,
-        pending_media: None,
-        warn_missing_image: false,
-        reply_context: Some("(в ответ Даня: «или ты что-то сделал?»)".into()),
-    };
+    let reply_context = Some("(в ответ Даня: «или ты что-то сделал?»)");
+    let peer_reply = resolved_input("крышу срезал нахуй", true, AddressKind::None, reply_context);
     assert_eq!(
-        jrouter
-            .gate(JEV, &chat, &other_msg, &peer_reply_followup)
-            .await,
+        jrouter.gate(JEV, &chat, &other_msg, &peer_reply).await,
         Decision::Wait
     );
     assert!(
         chat.followup_active(chat_id).await,
         "cross-speaker reply to another human must keep the active speaker's followup window open"
     );
-    let active_speaker_peer_reply = ResolvedChatInput {
-        prompt: "крышу срезал нахуй".into(),
-        followup: true,
-        address: AddressKind::None,
-        pending_media: None,
-        warn_missing_image: false,
-        reply_context: Some("(в ответ Даня: «или ты что-то сделал?»)".into()),
-    };
-    let owner_peer_msg: Message = serde_json::from_value(serde_json::json!({
-        "message_id": 20,
-        "date": 1700000001,
-        "chat": { "id": 7, "type": "supergroup" },
-        "from": { "id": 1, "is_bot": false, "first_name": "Денис" },
-        "text": "крышу срезал нахуй"
-    }))
-    .unwrap();
+    let owner_peer_msg = routed_message(
+        20,
+        1_700_000_001_i64,
+        7,
+        Some((1, "Денис")),
+        "крышу срезал нахуй",
+    );
+    let active_speaker_peer_reply =
+        resolved_input("крышу срезал нахуй", true, AddressKind::None, reply_context);
     assert_eq!(
         jrouter
             .gate(JEV, &chat, &owner_peer_msg, &active_speaker_peer_reply)
@@ -646,56 +683,56 @@ async fn gate_closes_the_window_on_an_addressed_stop_phrase() {
         "active speaker's unaddressed reply to another human must close the followup window"
     );
     chat.note_reply(chat_id, Some(UserId(1))).await;
-    let other_stop_followup = ResolvedChatInput {
-        prompt: "ебало завали".into(),
-        followup: true,
-        address: AddressKind::None,
-        pending_media: None,
-        warn_missing_image: false,
-        reply_context: None,
-    };
+    let other_stop = resolved_input("ебало завали", true, AddressKind::None, None);
     assert_eq!(
-        jrouter
-            .gate(JEV, &chat, &other_msg, &other_stop_followup)
-            .await,
+        jrouter.gate(JEV, &chat, &other_msg, &other_stop).await,
         Decision::Silent
     );
     assert!(
         !chat.followup_active(chat_id).await,
         "cross-speaker stop phrase must return Silent and close the followup window"
     );
+}
+
+/// # Panics
+///
+/// Panics when an assertion fails.
+#[tokio::test]
+async fn gate_tracks_the_active_speaker() {
+    let chat = ChatConfig::new(
+        Url::parse("http://127.0.0.1:9/v1").unwrap(),
+        "test-key".into(),
+        "test-model".into(),
+        Url::parse("http://127.0.0.1:9/search").unwrap(),
+        SearchProvider::DuckDuckGo,
+        None,
+    );
+    let chat_id = ChatId(7);
     chat.note_reply(chat_id, Some(UserId(1))).await;
-    let second_person_about_peer = ResolvedChatInput {
-        prompt: "твоя мама андрей".into(),
-        followup: true,
-        address: AddressKind::None,
-        pending_media: None,
-        warn_missing_image: false,
-        reply_context: None,
-    };
-    let owner_msg: Message = serde_json::from_value(serde_json::json!({
-        "message_id": 3,
-        "date": 1700000002,
-        "chat": { "id": 7, "type": "supergroup" },
-        "from": { "id": 1, "is_bot": false, "first_name": "Денис" },
-        "text": "твоя мама андрей"
-    }))
-    .unwrap();
-    let _ = jrouter
-        .gate(JEV, &chat, &owner_msg, &second_person_about_peer)
-        .await;
+    let stub = jev_stub("200 OK", choice_body("sticker", 0.99), Duration::ZERO).await;
+    let jrouter = jev_router(&stub, Duration::from_secs(2));
+    let router = Router::new(None, None);
+    let other_msg = routed_message(
+        2,
+        1_700_000_001_i64,
+        7,
+        Some((28, "Вадик")),
+        "да просто выебываюсь",
+    );
+    let owner_msg = routed_message(
+        3,
+        1_700_000_002_i64,
+        7,
+        Some((1, "Денис")),
+        "твоя мама андрей",
+    );
+    let second_person = resolved_input("твоя мама андрей", true, AddressKind::None, None);
+    let _: Decision = jrouter.gate(JEV, &chat, &owner_msg, &second_person).await;
     assert!(
         chat.followup_active(chat_id).await,
         "second-person remark mentioning another participant must keep the speaker's followup window active"
     );
-    let cross_reaction = ResolvedChatInput {
-        prompt: "спасибо".into(),
-        followup: true,
-        address: AddressKind::None,
-        pending_media: None,
-        warn_missing_image: false,
-        reply_context: None,
-    };
+    let cross_reaction = resolved_input("спасибо", true, AddressKind::None, None);
     assert_eq!(
         jrouter.gate(JEV, &chat, &other_msg, &cross_reaction).await,
         Decision::Wait,
@@ -705,29 +742,13 @@ async fn gate_closes_the_window_on_an_addressed_stop_phrase() {
         chat.followup_active(chat_id).await,
         "active speaker's followup window must survive a cross-speaker short reaction"
     );
-    let cross_question_reaction = ResolvedChatInput {
-        prompt: "понятно?".into(),
-        followup: true,
-        address: AddressKind::None,
-        pending_media: None,
-        warn_missing_image: false,
-        reply_context: None,
-    };
-    let _ = jrouter
-        .gate(JEV, &chat, &other_msg, &cross_question_reaction)
-        .await;
+    let cross_question = resolved_input("понятно?", true, AddressKind::None, None);
+    let _: Decision = jrouter.gate(JEV, &chat, &other_msg, &cross_question).await;
     assert!(
         chat.followup_active(chat_id).await,
         "cross-speaker short reaction with '?' must not clear the active speaker's followup window"
     );
-    let yes_followup = ResolvedChatInput {
-        prompt: "да".into(),
-        followup: true,
-        address: AddressKind::None,
-        pending_media: None,
-        warn_missing_image: false,
-        reply_context: None,
-    };
+    let yes_followup = resolved_input("да", true, AddressKind::None, None);
     assert_ne!(
         jrouter.gate(JEV, &chat, &owner_msg, &yes_followup).await,
         Decision::Silent,
@@ -738,40 +759,28 @@ async fn gate_closes_the_window_on_an_addressed_stop_phrase() {
         "active speaker's followup window must survive a standalone 'да' answer"
     );
     chat.note_reply(chat_id, Some(UserId(1))).await;
-    let message: Message = serde_json::from_value(serde_json::json!({
-        "message_id": 1,
-        "date": 1700000000,
-        "chat": { "id": 7, "type": "supergroup" },
-        "text": "максут, заткнись"
-    }))
-    .unwrap();
-    let input = ResolvedChatInput {
-        prompt: "заткнись".into(),
-        followup: false,
-        address: AddressKind::Explicit,
-        pending_media: None,
-        warn_missing_image: false,
-        reply_context: None,
-    };
+    let message = routed_message(1, 1_700_000_000_i64, 7, None, "максут, заткнись");
+    let stop = resolved_input("заткнись", false, AddressKind::Explicit, None);
     assert_eq!(
-        router.gate(JEV, &chat, &message, &input).await,
+        router.gate(JEV, &chat, &message, &stop).await,
         Decision::Silent
     );
     assert!(!chat.followup_active(chat_id).await);
-    let long_addressed = ResolvedChatInput {
-        prompt: "называй дениса педиком и шли его всегда нахуй".into(),
-        followup: false,
-        address: AddressKind::Named,
-        pending_media: None,
-        warn_missing_image: false,
-        reply_context: None,
-    };
+    let long_addressed = resolved_input(
+        "называй дениса педиком и шли его всегда нахуй",
+        false,
+        AddressKind::Named,
+        None,
+    );
     assert_eq!(
         router.gate(JEV, &chat, &message, &long_addressed).await,
         Decision::Reply
     );
 }
 
+/// # Panics
+///
+/// Panics when an assertion fails.
 #[tokio::test]
 async fn mode_and_min_confidence_are_per_call_not_per_router() {
     // 0.5 is below the 0.6 threshold and above 0.4, so one request can prove

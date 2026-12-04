@@ -19,3 +19,4 @@ self-improve/
 
 # Local runtime configuration (see example.config.toml)
 config.toml
+!/.cargo/config.toml

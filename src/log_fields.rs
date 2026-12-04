@@ -1,4 +1,5 @@
 use crate::*;
+use std::io::Error;
 
 /// Two shapes only: `abc***xy` for a credential of 12+ characters, `***` below
 /// that. The width never follows the input, because the length of a key is
@@ -7,6 +8,7 @@ const MASK_SHORT: &str = "***";
 /// Ceilings for values that reach a log field. A log line stays greppable
 /// without letting one message, prompt or tool argument fill the disk.
 pub(crate) const MAX_TEXT_CHARS: usize = 200;
+/// Cap for a serialized JSON argument or result logged as one field.
 pub(crate) const MAX_JSON_CHARS: usize = 400;
 
 /// `BOT_TOKEN` and `LLM_API_KEY` never reach this helper: callers log only
@@ -22,7 +24,7 @@ pub(crate) fn mask_secret(value: &str) -> String {
         return MASK_SHORT.to_owned();
     }
     let head: String = chars.iter().take(3).collect();
-    let tail: String = chars.iter().skip(chars.len() - 2).collect();
+    let tail: String = chars.iter().skip(chars.len().saturating_sub(2)).collect();
     format!("{head}***{tail}")
 }
 
@@ -44,7 +46,7 @@ pub(crate) fn sanitize_text(text: &str) -> String {
                 '"' | '\'' | ',' | ':' | ';' | '{' | '}' | '[' | ']' | '(' | ')'
             )
         });
-        if !probe.is_empty() && crate::memory_guard::credential_like(probe) {
+        if !probe.is_empty() && memory_guard::credential_like(probe) {
             out.push_str(&mask_secret(probe));
         } else {
             out.push_str(word);
@@ -64,15 +66,15 @@ pub(crate) fn sanitize_json(value: &Value) -> Value {
         Value::Array(items) => Value::Array(items.iter().map(sanitize_json).collect()),
         Value::Object(map) => Value::Object(
             map.iter()
-                .map(|(key, value)| {
+                .map(|(key, entry_value)| {
                     let field = if sensitive_key(key) {
                         Value::String(
-                            value
+                            entry_value
                                 .as_str()
-                                .map_or_else(|| mask_secret(&value.to_string()), mask_secret),
+                                .map_or_else(|| mask_secret(&entry_value.to_string()), mask_secret),
                         )
                     } else {
-                        sanitize_json(value)
+                        sanitize_json(entry_value)
                     };
                     (key.clone(), field)
                 })
@@ -82,20 +84,23 @@ pub(crate) fn sanitize_json(value: &Value) -> Value {
     }
 }
 
+/// Serializes sanitized JSON tool data and caps it to one log field.
 pub(crate) fn sanitize_json_text(value: &Value) -> String {
     cap(&sanitize_json(value).to_string(), MAX_JSON_CHARS)
 }
 
+/// Whether `key` names a field whose value must be masked wholesale.
 fn sensitive_key(key: &str) -> bool {
-    let key = key.to_ascii_lowercase();
+    let lowered = key.to_ascii_lowercase();
     matches!(
-        key.as_str(),
+        lowered.as_str(),
         "api_key" | "apikey" | "authorization" | "cookie" | "password" | "secret" | "token"
-    ) || key.ends_with("_key")
-        || key.ends_with("_token")
-        || key.ends_with("_secret")
+    ) || lowered.ends_with("_key")
+        || lowered.ends_with("_token")
+        || lowered.ends_with("_secret")
 }
 
+/// Milliseconds elapsed since `start`, saturating at `u64::MAX`.
 pub(crate) fn elapsed_ms(start: time::Instant) -> u64 {
     u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX)
 }
@@ -111,10 +116,12 @@ pub(crate) fn search_request(provider: &'static str, url: &Url, query: &str) {
     );
 }
 
+/// Logs a provider response without the response body.
 pub(crate) fn search_response(provider: &'static str, status: u16, bytes: usize) {
     tracing::debug!(provider, status, bytes, "search response");
 }
 
+/// The recency value when the schema allows it, `None` otherwise.
 fn known_recency(recency: Option<&str>) -> Option<&str> {
     recency.filter(|value| matches!(*value, "day" | "week" | "month" | "year"))
 }
@@ -138,6 +145,7 @@ pub(crate) fn content_kind(content_type: &str) -> &'static str {
     }
 }
 
+/// Stable label for a provider finish reason.
 pub(crate) fn finish_kind(reason: &str) -> &'static str {
     match reason {
         "stop" => "stop",
@@ -148,8 +156,9 @@ pub(crate) fn finish_kind(reason: &str) -> &'static str {
     }
 }
 
+/// Logs a completed search without the query text.
 pub(crate) fn search_finished(
-    provider: crate::search::SearchProvider,
+    provider: SearchProvider,
     recency: Option<&str>,
     hits: usize,
     elapsed: u64,
@@ -164,10 +173,11 @@ pub(crate) fn search_finished(
     );
 }
 
+/// Logs a failed search with the classified failure and no query text.
 pub(crate) fn search_failed(
-    provider: crate::search::SearchProvider,
+    provider: SearchProvider,
     recency: Option<&str>,
-    error: &crate::search::SearchFailure,
+    error: SearchFailure,
     elapsed: u64,
 ) {
     tracing::warn!(
@@ -180,6 +190,7 @@ pub(crate) fn search_failed(
     );
 }
 
+/// Logs how many files and matches a confined code inspection found.
 pub(crate) fn code_inspect_finished(files: usize, matches: usize, started: time::Instant) {
     tracing::debug!(
         files,
@@ -189,10 +200,12 @@ pub(crate) fn code_inspect_finished(files: usize, matches: usize, started: time:
     );
 }
 
+/// Logs the size of an extracted `read_url` page.
 pub(crate) fn read_url_extracted(chars: usize, links: usize) {
     tracing::debug!(chars, links, "read_url extracted");
 }
 
+/// Logs the sanitized kind and length of a `read_url` content type.
 pub(crate) fn read_url_response_type(content_type: &str) {
     tracing::debug!(
         content_type = content_kind(content_type),
@@ -201,14 +214,17 @@ pub(crate) fn read_url_response_type(content_type: &str) {
     );
 }
 
+/// Logs one delivery batch outcome.
 pub(crate) fn delivery_batch(delivered: usize, failed: bool) {
     tracing::info!(delivered, failed, "batch result");
 }
 
-pub(crate) fn queue_write_failed(path: &Path, error: &std::io::Error) {
+/// Logs a failed queue-file write with its error kind.
+pub(crate) fn queue_write_failed(path: &Path, error: &Error) {
     tracing::warn!(file = ?path.file_name(), kind = ?error.kind(), "queue write failed");
 }
 
+/// Logs only the key names of one tool-call argument object.
 pub(crate) fn tool_call_args(args: &Value, args_len: usize) {
     tracing::debug!(
         args = ?args
@@ -230,44 +246,52 @@ pub(crate) fn tool_finished(
     tracing::info!(tool, result_bytes, elapsed_ms, outcome, "tool finished");
 }
 
+/// Tool result prefixes that mark a failed call.
+const ERROR_PREFIXES: &[&str] = &[
+    "ошибка",
+    "не удалось",
+    "не отправлено",
+    "лимит",
+    "недоступ",
+    "некоррект",
+    "таймаут",
+    "можно ",
+    "укажи ",
+    "нужен ",
+    "нужна ",
+    "файл не ",
+    "ссылка не",
+    "хост ",
+    "инструмент ",
+    "статистика ",
+    "поиск ",
+    "пусто",
+    "ничего ",
+    "read_url:",
+    "chat_search:",
+];
+
 /// Tool results are unstructured text, so this is a best-effort log label, not
 /// a control-flow decision: a failed tool still returns its own WARN line.
 pub(crate) fn tool_outcome(text: &str) -> &'static str {
-    let text = text.trim_start();
-    const ERROR_PREFIXES: &[&str] = &[
-        "ошибка",
-        "не удалось",
-        "не отправлено",
-        "лимит",
-        "недоступ",
-        "некоррект",
-        "таймаут",
-        "можно ",
-        "укажи ",
-        "нужен ",
-        "нужна ",
-        "файл не ",
-        "ссылка не",
-        "хост ",
-        "инструмент ",
-        "статистика ",
-        "поиск ",
-        "пусто",
-        "ничего ",
-        "read_url:",
-        "chat_search:",
-    ];
-    if text.is_empty() || ERROR_PREFIXES.iter().any(|prefix| text.starts_with(prefix)) {
+    let trimmed = text.trim_start();
+    if trimmed.is_empty()
+        || ERROR_PREFIXES
+            .iter()
+            .any(|prefix| trimmed.starts_with(prefix))
+    {
         "error"
     } else {
         "ok"
     }
 }
 
+/// Logs the start of a Telegraph publish.
 pub(crate) fn telegraph_start(host: Option<&str>, chars: usize, nodes: usize) {
     tracing::info!(host, chars, nodes, "telegraph publish start");
 }
 
+/// Logs a finished Telegraph publish with its elapsed time.
 pub(crate) fn telegraph_finished(host: Option<&str>, started: time::Instant) {
     tracing::info!(
         host,
@@ -276,6 +300,7 @@ pub(crate) fn telegraph_finished(host: Option<&str>, started: time::Instant) {
     );
 }
 
+/// Logs that a Telegraph publish failed and the reply falls back to chunks.
 pub(crate) fn telegraph_fallback(chars: usize) {
     tracing::warn!(
         chars,
@@ -283,10 +308,12 @@ pub(crate) fn telegraph_fallback(chars: usize) {
     );
 }
 
+/// Logs why a media candidate was not selected, with sanitized detail.
 pub(crate) fn media_not_selected(stage: &str, detail: &str) {
     tracing::warn!(stage, detail, "media not selected");
 }
 
+/// Logs a failed download stage with sanitized detail and elapsed time.
 pub(crate) fn download_failed(stage: &str, detail: &str, started: time::Instant) {
     tracing::warn!(
         stage,
@@ -296,6 +323,7 @@ pub(crate) fn download_failed(stage: &str, detail: &str, started: time::Instant)
     );
 }
 
+/// Logs how many media files were found, skipped and delivered.
 pub(crate) fn media_finished(
     found: usize,
     skipped: usize,
@@ -311,6 +339,7 @@ pub(crate) fn media_finished(
     );
 }
 
+/// Logs the replayed context size without the prompt text.
 pub(crate) fn chat_context(history: usize, has_summary: bool, prompt: &str) {
     tracing::debug!(
         history,
@@ -320,10 +349,12 @@ pub(crate) fn chat_context(history: usize, has_summary: bool, prompt: &str) {
     );
 }
 
+/// Logs one LLM round's token cap and feature state.
 pub(crate) fn llm_round(round: usize, max_tokens: u32, reasoning: bool, research: bool) {
     tracing::debug!(round, max_tokens, reasoning, research, "llm round");
 }
 
+/// Logs what a delivered chat reply carried.
 pub(crate) fn chat_reply_delivered(reply: &ChatReply, delivered: bool, text: bool) {
     tracing::info!(
         delivered,
@@ -334,10 +365,12 @@ pub(crate) fn chat_reply_delivered(reply: &ChatReply, delivered: bool, text: boo
     );
 }
 
+/// Logs the built request's shape without its body.
 pub(crate) fn llm_request_built(messages: usize, bytes: usize, temperature: f64) {
     tracing::debug!(messages, bytes, temperature, "llm request built");
 }
 
+/// Logs a completed LLM response with its token usage.
 pub(crate) fn llm_response(
     started: time::Instant,
     finish_reason: &str,
@@ -353,6 +386,7 @@ pub(crate) fn llm_response(
     );
 }
 
+/// Truncates `text` to `max` characters, marking a cut with an ellipsis.
 fn cap(text: &str, max: usize) -> String {
     let mut short: String = text.chars().take(max).collect();
     if text.chars().count() > max {

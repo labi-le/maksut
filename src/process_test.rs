@@ -1,6 +1,10 @@
 use crate::test_support::*;
 use crate::*;
 
+/// # Panics
+///
+/// Panics when a fixture directory or URL cannot be created, or when an
+/// assertion about the selected files fails.
 #[cfg(unix)]
 #[tokio::test]
 async fn downloads_only_finished_files_on_partial_failure() {
@@ -40,6 +44,10 @@ exit 9
     }
 }
 
+/// # Panics
+///
+/// Panics when a fixture directory or URL cannot be created, or when the
+/// exit-code classification diverges from the expectation.
 #[cfg(unix)]
 #[tokio::test]
 async fn max_downloads_exit_code_with_ten_finished_files_is_not_failure() {
@@ -78,6 +86,10 @@ exit 101
     assert_eq!(result.selection.skipped, 0);
 }
 
+/// # Panics
+///
+/// Panics when a fixture directory or URL cannot be created, the descendant
+/// never writes its file, or the timeout expires.
 #[cfg(target_os = "linux")]
 #[tokio::test]
 async fn completed_download_does_not_kill_remaining_group_members() {
@@ -116,6 +128,10 @@ exit 0
         }).await.expect("a normally completed process must not kill its descendant");
 }
 
+/// # Panics
+///
+/// Panics when a fixture cannot be created, a pid file cannot be read, or a
+/// descendant survives its timeout or cancellation.
 #[cfg(target_os = "linux")]
 #[tokio::test]
 async fn timeout_and_cancellation_stop_download_descendants() {
@@ -171,16 +187,20 @@ wait
     })
     .await
     .unwrap();
-    let pid: i32 = fs::read_to_string(cancelled_work.path().join("descendant.pid"))
+    let cancelled_pid: i32 = fs::read_to_string(cancelled_work.path().join("descendant.pid"))
         .unwrap()
         .trim()
         .parse()
         .unwrap();
     task.abort();
     assert!(matches!(task.await, Err(error) if error.is_cancelled()));
-    assert_descendant_stopped(pid).await;
+    assert_descendant_stopped(cancelled_pid).await;
 }
 
+/// # Panics
+///
+/// Panics when a fixture directory or URL cannot be created, or when the disk
+/// cap stops reporting the expected selection.
 #[cfg(unix)]
 #[tokio::test]
 async fn disk_limit_stops_download_without_exposing_incomplete_file() {

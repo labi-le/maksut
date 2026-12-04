@@ -1,50 +1,77 @@
 use crate::prelude::*;
+use crate::prompts::{COMMUNICATION_GUIDE, FEATURE_TITLE_PROMPT, SYSTEM_PROMPT};
 use crate::retry::{AttemptCtx, AttemptFailure, Category};
 use crate::retryable;
 use crate::search::{SearchClient, SearchProvider};
-use crate::{llm_request_built, llm_response};
 use crate::{
     CompleteError, Completion, CompletionRequest, LlmSettings, ReasoningJudge, ReasoningMode,
-    ResearchRegistry, TitleResult, ToolRegistry, Usage, COMMUNICATION_GUIDE, FEATURE_TITLE_PROMPT,
-    SYSTEM_PROMPT,
+    ResearchRegistry, TitleResult, ToolRegistry, Usage,
 };
+use crate::{llm_request_built, llm_response};
 use serde_json::json;
 use tokio::sync::{Mutex, OwnedSemaphorePermit};
 
+use crate::attachment_image::{AttachmentFetcher, HttpAttachmentFetcher};
+use crate::chat_profile::ProfileCache;
 use crate::chat_urls::RecentUrls;
+use std::sync::Mutex as StdMutex;
 
+/// Last bot activity in one chat and the user who spoke to it.
 type ActiveFollowup = (time::Instant, Option<UserId>);
+
+/// A self-improvement proposal awaiting its generated issue title.
 #[derive(Clone)]
 pub(crate) struct FeatureProposal {
-    pub(crate) dir: std::path::PathBuf,
-    pub(crate) owner_id: UserId,
+    /// Directory holding the proposal's research documents.
+    pub dir: PathBuf,
+    /// User who owns the proposal.
+    pub owner_id: UserId,
 }
 
+/// Shared client state that serves every chat turn.
 #[derive(Clone)]
 pub(crate) struct ChatConfig {
-    pub(crate) base_url: Url,
-    pub(crate) system_prompt: Arc<str>,
-    pub(crate) api_key: String,
-    pub(crate) model: String,
-    pub(crate) search: Arc<SearchClient>,
-    pub(crate) tools: ToolRegistry,
-    pub(crate) http: reqwest::Client,
-    requests: Arc<Semaphore>,
-    last_reply: Arc<Mutex<HashMap<UserId, time::Instant>>>,
-    pub(crate) last_research: Arc<Mutex<HashMap<UserId, time::Instant>>>,
-    pub(crate) research_registry: Arc<ResearchRegistry>,
-    last_active: Arc<Mutex<HashMap<ChatId, ActiveFollowup>>>,
-    pub(crate) recent_urls: Arc<Mutex<HashMap<ChatId, RecentUrls>>>,
-    pub(crate) profile_cache: Arc<Mutex<crate::chat_profile::ProfileCache>>,
-    pub(crate) research_cooldown: Duration,
-    pub(crate) code_dir: PathBuf,
+    /// OpenAI-compatible base URL; requests append `/chat/completions`.
+    pub base_url: Url,
+    /// Rendered system prompt shared by all turns.
+    pub system_prompt: Arc<str>,
+    /// Bearer token for the LLM endpoint.
+    pub api_key: String,
+    /// Model name sent in every request body.
+    pub model: String,
+    /// Search backend behind the `web_search` tool.
+    pub search: Arc<SearchClient>,
+    /// Tools exposed to the model.
+    pub tools: ToolRegistry,
+    /// HTTP client used for LLM requests.
+    pub http: reqwest::Client,
+    /// Bounds the number of in-flight LLM requests.
+    pub requests: Arc<Semaphore>,
+    /// Last reply time per user, used to pace replies.
+    pub last_reply: Arc<Mutex<HashMap<UserId, time::Instant>>>,
+    /// Last research time per user, used to gate the research tool.
+    pub last_research: Arc<Mutex<HashMap<UserId, time::Instant>>>,
+    /// Research dossiers keyed by turn.
+    pub research_registry: Arc<ResearchRegistry>,
+    /// Last bot activity per chat, used to recognise follow-up turns.
+    pub last_active: Arc<Mutex<HashMap<ChatId, ActiveFollowup>>>,
+    /// Recently seen URLs per chat, used by `read_url`.
+    pub recent_urls: Arc<Mutex<HashMap<ChatId, RecentUrls>>>,
+    /// Sender profiles used for display names.
+    pub profile_cache: Arc<Mutex<ProfileCache>>,
+    /// Minimum delay between research runs for one user.
+    pub research_cooldown: Duration,
+    /// Root of the checked-out repository the agent may inspect.
+    pub code_dir: PathBuf,
     /// The one seam through which an attachment download leaves the process; a
     /// test swaps it so no case depends on a reachable host.
-    pub(crate) attachment_fetcher: Arc<dyn crate::attachment_image::AttachmentFetcher>,
-    judge: Arc<ReasoningJudge>,
+    pub attachment_fetcher: Arc<dyn AttachmentFetcher>,
+    /// Effort classifier applied to `auto` turns.
+    pub judge: Arc<ReasoningJudge>,
 }
 
 impl ChatConfig {
+    /// Builds the production client from the loaded settings.
     pub(crate) fn new(
         base_url: Url,
         api_key: String,
@@ -82,7 +109,7 @@ impl ChatConfig {
                 provider: search_provider,
                 tavily_key,
                 http: search_http,
-                engine_cooldowns: Arc::new(std::sync::Mutex::new(HashMap::new())),
+                engine_cooldowns: Arc::new(StdMutex::new(HashMap::new())),
             }),
             tools: ToolRegistry::builtin(),
             http,
@@ -92,10 +119,10 @@ impl ChatConfig {
             research_registry: Arc::new(ResearchRegistry::from_config()),
             last_active: Arc::new(Mutex::new(HashMap::new())),
             recent_urls: Arc::new(Mutex::new(HashMap::new())),
-            profile_cache: Arc::new(Mutex::new(crate::chat_profile::ProfileCache::default())),
+            profile_cache: Arc::new(Mutex::new(ProfileCache::default())),
             research_cooldown: Duration::from_secs(settings.research.cooldown_secs),
             code_dir: PathBuf::from(&settings.paths.code_dir),
-            attachment_fetcher: Arc::new(crate::attachment_image::HttpAttachmentFetcher),
+            attachment_fetcher: Arc::new(HttpAttachmentFetcher),
             judge,
         }
     }
@@ -117,11 +144,12 @@ impl ChatConfig {
     /// A cheap handle a turn can move into a spawned task: it carries only the
     /// mode, the client and the semaphore, never the tool registry or the pool.
     pub(crate) fn judge(&self) -> Arc<ReasoningJudge> {
-        self.judge.clone()
+        Arc::clone(&self.judge)
     }
 
+    /// Takes a permit for one in-flight LLM request; `None` when the pool closed.
     pub(crate) async fn acquire(&self) -> Option<OwnedSemaphorePermit> {
-        self.requests.clone().acquire_owned().await.ok()
+        Arc::clone(&self.requests).acquire_owned().await.ok()
     }
 
     /// Spaces replies of one user by `chat.cooldown_ms` instead of dropping a
@@ -141,7 +169,7 @@ impl ChatConfig {
                     if last.len() > max_entries {
                         last.retain(|_, previous| now.duration_since(*previous) < cooldown);
                     }
-                    last.insert(user_id, now);
+                    let _: Option<time::Instant> = last.insert(user_id, now);
                 }
                 wait
             };
@@ -152,6 +180,7 @@ impl ChatConfig {
         }
     }
 
+    /// Records that the bot just spoke in `chat_id`, keeping the active map bounded.
     pub(crate) async fn note_reply(&self, chat_id: ChatId, user_id: Option<UserId>) {
         let mut active = self.last_active.lock().await;
         let now = time::Instant::now();
@@ -159,27 +188,30 @@ impl ChatConfig {
         let limit = config().chat.max_active_chats;
         if active.len() >= limit && !active.contains_key(&chat_id) {
             active.retain(|_, (at, _)| now.duration_since(*at) < window);
-            if active.len() >= limit {
-                if let Some(oldest) = active
+            if active.len() >= limit
+                && let Some(oldest) = active
                     .iter()
                     .min_by_key(|(_, (at, _))| *at)
                     .map(|(chat, _)| *chat)
-                {
-                    active.remove(&oldest);
-                }
+            {
+                let _: Option<ActiveFollowup> = active.remove(&oldest);
             }
         }
-        active.insert(chat_id, (now, user_id));
-    }
-    pub(crate) async fn clear_followup(&self, chat_id: ChatId) {
-        let mut active = self.last_active.lock().await;
-        active.remove(&chat_id);
+        let _: Option<ActiveFollowup> = active.insert(chat_id, (now, user_id));
     }
 
+    /// Forgets the follow-up window for `chat_id`.
+    pub(crate) async fn clear_followup(&self, chat_id: ChatId) {
+        let mut active = self.last_active.lock().await;
+        let _: Option<ActiveFollowup> = active.remove(&chat_id);
+    }
+
+    /// Whether a reply in `chat_id` would still count as a follow-up.
     pub(crate) async fn followup_active(&self, chat_id: ChatId) -> bool {
         self.followup_speaker(chat_id).await.is_some()
     }
 
+    /// The speaker a live follow-up window belongs to, dropping the entry once it expires.
     pub(crate) async fn followup_speaker(&self, chat_id: ChatId) -> Option<Option<UserId>> {
         let mut active = self.last_active.lock().await;
         let now = time::Instant::now();
@@ -191,23 +223,28 @@ impl ChatConfig {
                 Some(speaker)
             }
             Some(_) => {
-                active.remove(&chat_id);
+                let _: Option<ActiveFollowup> = active.remove(&chat_id);
                 None
             }
             None => None,
         }
     }
 
-    fn endpoint(&self) -> Result<Url, String> {
+    /// Full URL of the chat-completions endpoint derived from `base_url`.
+    fn endpoint(&self) -> Url {
         let mut url = self.base_url.clone();
         url.set_path(&format!(
             "{}/chat/completions",
             url.path().trim_end_matches('/')
         ));
-        Ok(url)
+        url
     }
 
     /// One model call with no tools, for the internal title generator.
+    ///
+    /// # Errors
+    ///
+    /// Returns the request failure rendered with its debug form.
     async fn one_shot(
         &self,
         system: &str,
@@ -219,10 +256,10 @@ impl ChatConfig {
             json!({"role": "user", "content": user}),
         ];
         let mut req = CompletionRequest::new(&msgs, true, max_tokens).without_reasoning();
-        req.temperature = 0.2;
+        req.temperature = 0.2_f64;
         self.complete_with(&req, false, false)
             .await
-            .map_err(|_| "request".to_string())
+            .map_err(|error| format!("request: {error:?}"))
     }
 
     /// The GitHub issue title is written by the owner's approval, because the
@@ -242,7 +279,7 @@ impl ChatConfig {
                 return TitleResult {
                     title: Err(reason),
                     usage: None,
-                }
+                };
             }
         };
         let usage = completion.usage;
@@ -255,7 +292,7 @@ impl ChatConfig {
         let line = raw
             .lines()
             .map(str::trim)
-            .find(|l| !l.is_empty())
+            .find(|line_text| !line_text.is_empty())
             .unwrap_or("");
         if line.is_empty() {
             return TitleResult {
@@ -268,20 +305,28 @@ impl ChatConfig {
             .trim_end_matches(['.', '!', '?', ':', ';', ','])
             .trim();
         let mut short: String = title.chars().take(70).collect();
-        if title.chars().count() > 70 {
-            if let Some(cut) = short.rfind(' ') {
-                short.truncate(cut);
-            }
+        if title.chars().count() > 70
+            && let Some(cut) = short.rfind(' ')
+        {
+            short.truncate(cut);
         }
-        let short = short.trim().to_owned();
-        let title = if short.is_empty() {
+        let trimmed = short.trim().to_owned();
+        let final_title = if trimmed.is_empty() {
             Err("empty".to_owned())
         } else {
-            Ok(short)
+            Ok(trimmed)
         };
-        TitleResult { title, usage }
+        TitleResult {
+            title: final_title,
+            usage,
+        }
     }
 
+    /// Sends one request, retrying without tools and with reasoning when the host rejects them.
+    ///
+    /// # Errors
+    ///
+    /// Returns the transport, timeout, status or payload failure of the last attempt.
     pub(crate) async fn complete(
         &self,
         request: &CompletionRequest<'_>,
@@ -302,6 +347,11 @@ impl ChatConfig {
         }
     }
 
+    /// One model call with the requested tool and reasoning switches.
+    ///
+    /// # Errors
+    ///
+    /// Returns the transport, timeout, status or payload failure of the last attempt.
     #[tracing::instrument(skip_all, fields(model = %self.model, max_tokens = request.max_tokens, tools = with_tools, reasoning = with_reasoning))]
     pub(crate) async fn complete_with(
         &self,
@@ -311,7 +361,10 @@ impl ChatConfig {
     ) -> Result<Completion, CompleteError> {
         let per_attempt = Duration::from_secs(config().llm.request_timeout_secs);
         let attempts = config().retry.llm.attempts;
-        let deadline = time::Instant::now() + per_attempt.saturating_mul(attempts);
+        let now = time::Instant::now();
+        let deadline = now
+            .checked_add(per_attempt.saturating_mul(attempts))
+            .unwrap_or(now);
         let body = completion_body(self, request, with_tools, with_reasoning).to_string();
         llm_request_built(request.messages.len(), body.len(), request.temperature);
         completion_once(deadline, self, &body, with_reasoning, per_attempt)
@@ -319,11 +372,18 @@ impl ChatConfig {
             .map_err(|failure| failure.error)
     }
 
-    pub(crate) async fn web_search_with(&self, q: &str, rec: Option<&str>, lim: usize) -> String {
-        self.search.web_search_with(q, rec, lim).await
+    /// Runs the `web_search` tool against the configured providers.
+    pub(crate) async fn web_search_with(
+        &self,
+        query: &str,
+        recency: Option<&str>,
+        limit: usize,
+    ) -> String {
+        self.search.web_search_with(query, recency, limit).await
     }
 }
 
+/// Builds the JSON request body for one completion call.
 fn completion_body(
     chat: &ChatConfig,
     request: &CompletionRequest<'_>,
@@ -331,25 +391,27 @@ fn completion_body(
     with_reasoning: bool,
 ) -> Value {
     let mut body = serde_json::Map::new();
-    body.insert("model".to_owned(), json!(chat.model));
-    body.insert("messages".to_owned(), json!(request.messages));
-    body.insert("max_tokens".to_owned(), json!(request.max_tokens));
-    body.insert("temperature".to_owned(), json!(request.temperature));
+    drop(body.insert("model".to_owned(), json!(chat.model)));
+    drop(body.insert("messages".to_owned(), json!(request.messages)));
+    drop(body.insert("max_tokens".to_owned(), json!(request.max_tokens)));
+    drop(body.insert("temperature".to_owned(), json!(request.temperature)));
     let effort = match (&chat.judge.mode, with_reasoning) {
         (ReasoningMode::Fixed(effort), true) => Some(effort.as_str()),
         (ReasoningMode::Auto(policy), true) => Some(policy.resolve(request.effort).as_str()),
         _ => None,
     };
-    if let Some(effort) = effort {
-        body.insert("reasoning_effort".to_owned(), json!(effort));
-    } else if !with_reasoning && chat.judge.mode.is_configured() {
-        body.insert("reasoning_effort".to_owned(), json!("none"));
-    }
-    if with_tools {
-        if let Some(tools) = chat.tools.payload_for_mode(request.tool_mode()) {
-            body.insert("tools".to_owned(), tools);
-            body.insert("tool_choice".to_owned(), json!("auto"));
+    match effort {
+        Some(selected_effort) => {
+            drop(body.insert("reasoning_effort".to_owned(), json!(selected_effort)));
         }
+        None if !with_reasoning && chat.judge.mode.is_configured() => {
+            drop(body.insert("reasoning_effort".to_owned(), json!("none")));
+        }
+        None => {}
+    }
+    if with_tools && let Some(tools) = chat.tools.payload_for_mode(request.tool_mode()) {
+        drop(body.insert("tools".to_owned(), tools));
+        drop(body.insert("tool_choice".to_owned(), json!("auto")));
     }
     Value::Object(body)
 }
@@ -357,7 +419,7 @@ fn completion_body(
 #[retryable(plan = Llm, at_least_once)]
 async fn completion_once(
     ctx: AttemptCtx,
-    _deadline: time::Instant,
+    deadline: time::Instant,
     chat: &ChatConfig,
     body: &str,
     with_reasoning: bool,
@@ -366,10 +428,11 @@ async fn completion_once(
     let policy = &config().retry.llm;
     let max_bytes = config().llm.max_response_bytes;
     let started = time::Instant::now();
-    let endpoint = chat
-        .endpoint()
-        .map_err(|_| AttemptFailure::stop(CompleteError::Failed, "endpoint"))?;
-    let remaining = ctx.deadline.saturating_duration_since(time::Instant::now());
+    let endpoint = chat.endpoint();
+    let remaining = ctx
+        .deadline
+        .min(deadline)
+        .saturating_duration_since(time::Instant::now());
     if remaining.is_zero() {
         return Err(AttemptFailure::stop(CompleteError::Timeout, "deadline"));
     }
@@ -383,7 +446,11 @@ async fn completion_once(
     let response = match time::timeout(attempt_timeout, sent.send()).await {
         Ok(Ok(response)) => response,
         Ok(Err(err)) => {
-            tracing::warn!(attempt = ctx.attempt + 1, error = %err, "LLM transport error");
+            tracing::warn!(
+                attempt = ctx.attempt.saturating_add(1),
+                error = %err,
+                "LLM transport error"
+            );
             let failure = CompleteError::Failed;
             return Err(if policy.retry_transport {
                 AttemptFailure::retry(failure, "transport")
@@ -392,7 +459,10 @@ async fn completion_once(
             });
         }
         Err(_) => {
-            tracing::warn!(attempt = ctx.attempt + 1, "LLM request timed out");
+            tracing::warn!(
+                attempt = ctx.attempt.saturating_add(1),
+                "LLM request timed out"
+            );
             let failure = CompleteError::Timeout;
             return Err(if policy.retry_transport {
                 AttemptFailure::retry(failure, "timeout")
@@ -409,7 +479,7 @@ async fn completion_once(
     if !status.is_success() {
         tracing::warn!(
             status = status.as_u16(),
-            attempt = ctx.attempt + 1,
+            attempt = ctx.attempt.saturating_add(1),
             "LLM HTTP error"
         );
         let failure = CompleteError::Status(status.as_u16());
@@ -419,20 +489,21 @@ async fn completion_once(
             AttemptFailure::stop(failure, "status")
         });
     }
-    let remaining = ctx.deadline.saturating_duration_since(time::Instant::now());
-    if remaining.is_zero() {
+    let body_remaining = ctx
+        .deadline
+        .min(deadline)
+        .saturating_duration_since(time::Instant::now());
+    if body_remaining.is_zero() {
         return Err(AttemptFailure::stop(CompleteError::Timeout, "deadline"));
     }
-    let bytes = match time::timeout(remaining.min(per_attempt), response.bytes()).await {
-        Ok(Ok(bytes)) => bytes,
-        Ok(Err(_)) | Err(_) => {
-            let failure = CompleteError::Timeout;
-            return Err(if policy.retry_transport {
-                AttemptFailure::retry(failure, "body")
-            } else {
-                AttemptFailure::stop(failure, "body")
-            });
-        }
+    let Ok(Ok(bytes)) = time::timeout(body_remaining.min(per_attempt), response.bytes()).await
+    else {
+        let failure = CompleteError::Timeout;
+        return Err(if policy.retry_transport {
+            AttemptFailure::retry(failure, "body")
+        } else {
+            AttemptFailure::stop(failure, "body")
+        });
     };
     if bytes.len() > max_bytes {
         tracing::warn!(
@@ -442,12 +513,9 @@ async fn completion_once(
         );
         return Err(AttemptFailure::stop(CompleteError::Failed, "too_large"));
     }
-    let value: Value = match serde_json::from_slice(&bytes) {
-        Ok(value) => value,
-        Err(_) => {
-            tracing::warn!(bytes = bytes.len(), "LLM response is not JSON");
-            return Err(AttemptFailure::stop(CompleteError::Failed, "json"));
-        }
+    let Ok(value) = serde_json::from_slice::<Value>(&bytes) else {
+        tracing::warn!(bytes = bytes.len(), "LLM response is not JSON");
+        return Err(AttemptFailure::stop(CompleteError::Failed, "json"));
     };
     let usage = Usage::from_response(&value);
     let Some(mut msg) = value.pointer("/choices/0/message").cloned() else {
@@ -461,18 +529,19 @@ async fn completion_once(
     llm_response(
         started,
         finish_reason,
-        usage.map(|u| u.input_tokens as u64),
-        usage.map(|u| u.output_tokens as u64),
+        usage.map(|reported| u64::try_from(reported.input_tokens).unwrap_or_default()),
+        usage.map(|reported| u64::try_from(reported.output_tokens).unwrap_or_default()),
     );
-    if with_reasoning && chat.judge.mode.is_configured() {
-        if let (Some(obj), Some(fr)) = (
+    if with_reasoning
+        && chat.judge.mode.is_configured()
+        && let (Some(obj), Some(fr)) = (
             msg.as_object_mut(),
             value
                 .pointer("/choices/0/finish_reason")
                 .and_then(Value::as_str),
-        ) {
-            obj.insert("finish_reason".to_owned(), Value::String(fr.to_owned()));
-        }
+        )
+    {
+        drop(obj.insert("finish_reason".to_owned(), Value::String(fr.to_owned())));
     }
     Ok(Completion {
         message: msg,

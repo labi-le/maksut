@@ -2,6 +2,9 @@ use crate::feature_support::*;
 use crate::test_support::*;
 use crate::*;
 
+/// # Panics
+///
+/// Panics when a fixture is built or an assertion fails.
 #[tokio::test]
 async fn photo_stream_rejects_redirect_and_oversize_without_completed_file() {
     let dir = tempfile::tempdir().unwrap();
@@ -12,11 +15,15 @@ async fn photo_stream_rejects_redirect_and_oversize_without_completed_file() {
             .is_err()
     );
     let oversized = mock_photo_response("200 OK", b"123456789", false, "image/jpeg").await;
-    let _ = save_image_response(oversized, dir.path(), "oversized.jpg", 8, 8, Some("jpg")).await;
+    let _oversized: Result<(), FailureDiagnostic> =
+        save_image_response(oversized, dir.path(), "oversized.jpg", 8, 8, Some("jpg")).await;
     assert!(!dir.path().join("redirect.jpg").exists());
     assert!(!dir.path().join("oversized.jpg").exists());
 }
 
+/// # Panics
+///
+/// Panics when a fixture is built or an assertion fails.
 #[tokio::test]
 async fn image_cdn_html_is_never_persisted_as_photo_or_document() {
     for (source, name) in [("pinterest", "pin.jpg"), ("instagram", "post.webp")] {
@@ -38,44 +45,67 @@ async fn image_cdn_html_is_never_persisted_as_photo_or_document() {
         );
         assert!(!dir.path().join(name).exists());
         assert!(!manifest.exists());
-        assert!(select_media(dir.path(), &manifest, 100)
-            .unwrap()
-            .files
-            .is_empty());
+        assert!(
+            select_media(dir.path(), &manifest, 100)
+                .unwrap()
+                .files
+                .is_empty()
+        );
     }
 }
 
+/// # Panics
+///
+/// Panics when the fixture is built or an assertion fails.
 #[tokio::test]
 async fn features_photo_cdn_http_403_retains_access_rejection_without_body_secrets_or_final_file() {
     feature_photo_cdn_http_failure("403 Forbidden", "403").await;
 }
 
+/// # Panics
+///
+/// Panics when the fixture is built or an assertion fails.
 #[tokio::test]
 async fn features_photo_cdn_http_404_retains_missing_media_without_body_secrets_or_final_file() {
     feature_photo_cdn_http_failure("404 Not Found", "404").await;
 }
 
+/// # Panics
+///
+/// Panics when the fixture is built or an assertion fails.
 #[tokio::test]
 async fn features_photo_cdn_http_429_retains_rate_limit_without_body_secrets_or_final_file() {
     feature_photo_cdn_http_failure("429 Too Many Requests", "429").await;
 }
 
+/// # Panics
+///
+/// Panics when the fixture is built or an assertion fails.
 #[tokio::test]
-async fn features_photo_cdn_http_503_retains_unavailable_service_without_body_secrets_or_final_file(
-) {
+async fn features_photo_cdn_http_503_retains_unavailable_service_without_body_secrets_or_final_file()
+ {
     feature_photo_cdn_http_failure("503 Service Unavailable", "503").await;
 }
 
+/// # Panics
+///
+/// Panics when the fixture is built or an assertion fails.
 #[tokio::test]
 async fn features_photo_cdn_advertised_size_over_file_limit_is_an_error_without_artifacts() {
     feature_photo_cdn_size_failure(true, 8, 100).await;
 }
 
+/// # Panics
+///
+/// Panics when the fixture is built or an assertion fails.
 #[tokio::test]
 async fn features_photo_cdn_streamed_size_over_remaining_budget_is_an_error_without_artifacts() {
     feature_photo_cdn_size_failure(false, 100, 8).await;
 }
 
+/// # Panics
+///
+/// Panics when the fixture is built or an assertion fails.
 async fn feature_photo_cdn_http_failure(status: &'static str, code: &str) {
     let dir = tempfile::tempdir().unwrap();
     let body = b"CDN raw payload https://evil.invalid/?token=synthetic-secret-marker Cookie: synthetic-cookie-secret BOT_TOKEN=synthetic-bot-token";
@@ -110,6 +140,9 @@ async fn feature_photo_cdn_http_failure(status: &'static str, code: &str) {
     );
 }
 
+/// # Panics
+///
+/// Panics when the fixture is built or an assertion fails.
 async fn feature_photo_cdn_size_failure(with_length: bool, max_bytes: u64, total_remaining: u64) {
     let dir = tempfile::tempdir().unwrap();
     let response = mock_photo_response("200 OK", b"123456789", with_length, "image/jpeg").await;
@@ -136,6 +169,9 @@ async fn feature_photo_cdn_size_failure(with_length: bool, max_bytes: u64, total
     );
 }
 
+/// # Panics
+///
+/// Panics when a fixture address cannot be parsed or an assertion fails.
 #[test]
 fn retry_rotation_moves_only_the_first_pinned_address() {
     let first: SocketAddr = "192.0.2.1:443".parse().unwrap();

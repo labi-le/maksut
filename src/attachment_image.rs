@@ -1,50 +1,118 @@
-use crate::bounded_fetch::{FetchCategory, FetchError, Fetched};
+use crate::bounded_fetch::{FetchCategory, FetchError, Fetched, fetch_until};
+use crate::log_fields::content_kind;
 use crate::media::MediaKind;
 use crate::prelude::*;
 use crate::read_url::validate_url;
-use std::future::Future;
-use std::pin::Pin;
-use std::sync::atomic::{AtomicU64, Ordering};
+use crate::read_url_html::html_is_too_complex;
+use core::pin::Pin;
+use core::sync::atomic::{AtomicU64, Ordering};
+use std::io::Error;
+use tokio::fs;
 
+/// Accepted media type for both the page fetch and the image probe.
 const ACCEPT_ANY: &str = "*/*";
+/// Candidates accepted from one source before later probes are skipped.
 const MAX_CANDIDATES: usize = 3;
+/// `img[src]` fallbacks kept when the page exposes no metadata candidate.
 const MAX_IMAGE_FALLBACK: usize = 2;
+/// Node bound for each DOM selection, so hostile markup cannot force a full scan.
 const MAX_SCAN_NODES: usize = 256;
+/// Prefix inspected for an HTML signature when the server sends no usable type.
 const HTML_SNIFF_BYTES: usize = 512;
 
+/// Distinguishes concurrent attachments written within the same millisecond.
 static ATTACHMENT_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct PreparedAttachment {
-    pub(crate) path: PathBuf,
-    pub(crate) kind: MediaKind,
-    pub(crate) filename: String,
-    pub(crate) host: Option<String>,
-    /// Request path of the image that was actually accepted, without the query.
-    pub(crate) url_path: Option<String>,
-    pub(crate) bytes: u64,
+/// Where the accepted bytes came from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum AttachmentOrigin {
+    /// The URL itself served the image.
+    Direct,
+    /// The image was found inside an HTML page (`og:image` or `img[src]`), so
+    /// the bytes are the page's preview, not the file the URL named.
+    Page,
 }
 
+/// A stored image ready to be attached to a Telegram message.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct PreparedAttachment {
+    /// On-disk path of the saved image.
+    pub path: PathBuf,
+    /// Telegram media kind the image is sent as.
+    pub kind: MediaKind,
+    /// Generated file name, extension included.
+    pub filename: String,
+    /// Host that served the bytes, when the fetcher recorded one.
+    pub host: Option<String>,
+    /// Request path of the image that was actually accepted, without the query.
+    pub url_path: Option<String>,
+    /// Size of the saved image in bytes.
+    pub bytes: u64,
+    /// Whether the URL itself or a page preview supplied the bytes.
+    pub origin: AttachmentOrigin,
+}
+
+impl PreparedAttachment {
+    /// The name Telegram shows.
+    ///
+    /// A page preview must not borrow the requested
+    /// file's name: `wallpaper.jpg` from a GitHub blob page is a social card,
+    /// and naming it after the wallpaper makes the bot claim a delivery that
+    /// never happened.
+    pub(crate) fn display_name(&self, requested: &str) -> String {
+        match self.origin {
+            AttachmentOrigin::Direct => requested.to_owned(),
+            AttachmentOrigin::Page => {
+                let stem = requested
+                    .rsplit_once('.')
+                    .map_or(requested, |(stem, _)| stem)
+                    .trim();
+                let preview_stem = if stem.is_empty() { "image" } else { stem };
+                format!("preview-{preview_stem}.{}", self.extension())
+            }
+        }
+    }
+
+    /// File extension carried by the generated file name.
+    fn extension(&self) -> &str {
+        self.filename.rsplit('.').next().unwrap_or("jpg")
+    }
+}
+
+/// Why an attachment fetch failed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum AttachmentErrorKind {
+    /// The source could not be fetched or answered with an error status.
     Fetch,
+    /// The response was not an image and no image candidate could be found.
     NotImage,
+    /// The image or page exceeded the byte cap.
     TooLarge,
+    /// The accepted image could not be stored on disk.
     Io,
+    /// An HTML page exposed no image candidate.
     NoCandidate,
 }
 
+/// A failed attachment fetch with the context a reply needs.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct AttachmentError {
-    pub(crate) kind: AttachmentErrorKind,
-    pub(crate) host: Option<String>,
-    pub(crate) path: Option<String>,
-    pub(crate) status: Option<u16>,
-    pub(crate) content_kind: Option<&'static str>,
-    pub(crate) message: String,
+    /// Classifies the failure for the caller and the log fields.
+    pub kind: AttachmentErrorKind,
+    /// Host of the request that failed, when known.
+    pub host: Option<String>,
+    /// Request path of the failing request, when known.
+    pub path: Option<String>,
+    /// HTTP status reported by the source, when there was one.
+    pub status: Option<u16>,
+    /// Response content kind used for diagnostics.
+    pub content_kind: Option<&'static str>,
+    /// Source detail, already safe to show to the user.
+    pub message: String,
 }
 
 impl AttachmentError {
+    /// User-facing reason for the failure.
     pub(crate) fn user_reason(&self) -> String {
         match self.kind {
             AttachmentErrorKind::Fetch => match self.status {
@@ -61,7 +129,8 @@ impl AttachmentError {
         }
     }
 
-    pub(crate) fn category(&self) -> &'static str {
+    /// Stable category label for structured logging.
+    pub(crate) const fn category(&self) -> &'static str {
         match self.kind {
             AttachmentErrorKind::Fetch => "fetch",
             AttachmentErrorKind::NotImage => "not_image",
@@ -71,6 +140,7 @@ impl AttachmentError {
         }
     }
 
+    /// Maps a fetch failure onto the attachment error classes.
     fn from_fetch(error: FetchError) -> Self {
         let kind = match error.category {
             FetchCategory::TooLarge => AttachmentErrorKind::TooLarge,
@@ -90,6 +160,7 @@ impl AttachmentError {
         }
     }
 
+    /// Builds the "not an image" error from a successful-but-wrong response.
     fn not_image(
         host: Option<String>,
         path: Option<String>,
@@ -101,11 +172,12 @@ impl AttachmentError {
             host,
             path,
             status,
-            content_kind: Some(crate::log_fields::content_kind(content_type)),
+            content_kind: Some(content_kind(content_type)),
             message: String::new(),
         }
     }
 
+    /// Builds the error used when the attachment budget ran out.
     fn timeout() -> Self {
         Self {
             kind: AttachmentErrorKind::Fetch,
@@ -117,7 +189,8 @@ impl AttachmentError {
         }
     }
 
-    fn io(error: std::io::Error) -> Self {
+    /// Builds the error for a failed disk write.
+    fn io(error: &Error) -> Self {
         Self {
             kind: AttachmentErrorKind::Io,
             host: None,
@@ -129,15 +202,20 @@ impl AttachmentError {
     }
 }
 
+/// Image formats the sniffer recognises.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ImageFormat {
+    /// JPEG.
     Jpeg,
+    /// PNG.
     Png,
+    /// `WebP`.
     Webp,
 }
 
 impl ImageFormat {
-    fn extension(self) -> &'static str {
+    /// Extension used for the saved image.
+    const fn extension(self) -> &'static str {
         match self {
             Self::Jpeg => "jpg",
             Self::Png => "png",
@@ -162,6 +240,7 @@ pub(crate) fn sniff_image(bytes: &[u8]) -> Option<ImageFormat> {
     None
 }
 
+/// Whether a response is an HTML page rather than an image.
 pub(crate) fn looks_like_html(content_type: &str, bytes: &[u8]) -> bool {
     let mime = content_type
         .split(';')
@@ -181,9 +260,10 @@ pub(crate) fn looks_like_html(content_type: &str, bytes: &[u8]) -> bool {
         || trimmed.starts_with("<head")
 }
 
-/// Metadata first, then `image_src`, then a bounded `img[src]` fallback: a page
-/// with neither metadata nor a recognisable image URL yields nothing, because
-/// guessing further turns a page fetch into uncontrolled downloads.
+/// Metadata first, then `image_src`, then a bounded `img[src]` fallback.
+///
+/// A page with neither metadata nor a recognisable image URL yields nothing,
+/// because guessing further turns a page fetch into uncontrolled downloads.
 pub(crate) fn image_candidates(html: &str, base: &Url) -> Vec<Url> {
     // An attachment fetch may legally be much larger than a page read; parsing
     // tens of MiB of hostile markup is CPU work, so the reader's page bound
@@ -191,7 +271,7 @@ pub(crate) fn image_candidates(html: &str, base: &Url) -> Vec<Url> {
     if html.len() > config().read_url.max_bytes {
         return Vec::new();
     }
-    if crate::read_url_html::html_is_too_complex(html) {
+    if html_is_too_complex(html) {
         return Vec::new();
     }
     let document = dom_query::Document::from(html);
@@ -205,7 +285,7 @@ pub(crate) fn image_candidates(html: &str, base: &Url) -> Vec<Url> {
             .trim()
             .to_ascii_lowercase();
         let rank = match key.as_str() {
-            "og:image" | "og:image:url" | "og:image:secure_url" => 0u8,
+            "og:image" | "og:image:url" | "og:image:secure_url" => 0_u8,
             "twitter:image" | "twitter:image:src" => 1,
             _ => continue,
         };
@@ -232,10 +312,10 @@ pub(crate) fn image_candidates(html: &str, base: &Url) -> Vec<Url> {
         if !is_image_src {
             continue;
         }
-        if let Some(href) = node.attr("href") {
-            if let Some(url) = resolve_candidate(&href, base, max_chars) {
-                push_candidate(&mut candidates, url);
-            }
+        if let Some(href) = node.attr("href")
+            && let Some(url) = resolve_candidate(&href, base, max_chars)
+        {
+            push_candidate(&mut candidates, url);
         }
         if candidates.len() >= MAX_CANDIDATES {
             return candidates;
@@ -262,12 +342,13 @@ pub(crate) fn image_candidates(html: &str, base: &Url) -> Vec<Url> {
     candidates
 }
 
+/// Resolves one raw candidate against the page and rejects unsafe URLs.
 fn resolve_candidate(raw: &str, base: &Url, max_chars: usize) -> Option<Url> {
-    let raw = raw.trim();
-    if raw.is_empty() {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
         return None;
     }
-    let Ok(mut url) = base.join(raw) else {
+    let Ok(mut url) = base.join(trimmed) else {
         return None;
     };
     url.set_fragment(None);
@@ -282,45 +363,54 @@ fn resolve_candidate(raw: &str, base: &Url, max_chars: usize) -> Option<Url> {
     Some(url)
 }
 
+/// Whether a URL path ends in a known image extension.
 fn has_image_extension(path: &str) -> bool {
-    let path = path.to_ascii_lowercase();
+    let lowered = path.to_ascii_lowercase();
     [".jpg", ".jpeg", ".png", ".webp"]
         .iter()
-        .any(|extension| path.ends_with(extension))
+        .any(|extension| lowered.ends_with(extension))
 }
 
+/// Adds a candidate unless it is a duplicate or the list is already full.
 fn push_candidate(candidates: &mut Vec<Url>, url: Url) {
     if candidates.len() < MAX_CANDIDATES && !candidates.contains(&url) {
         candidates.push(url);
     }
 }
 
+/// Boundary that performs one bounded HTTP fetch for an attachment.
 pub(crate) trait AttachmentFetcher: Send + Sync {
-    fn fetch<'a>(
-        &'a self,
+    /// Fetches `url` under `cap` bytes and `deadline`.
+    fn fetch<'fetch>(
+        &'fetch self,
         url: Url,
         accept: &'static str,
         cap: usize,
         deadline: time::Instant,
-    ) -> Pin<Box<dyn Future<Output = Result<Fetched, FetchError>> + Send + 'a>>;
+    ) -> Pin<Box<dyn Future<Output = Result<Fetched, FetchError>> + Send + 'fetch>>;
 }
 
+/// Production fetcher backed by the shared bounded HTTP client.
 pub(crate) struct HttpAttachmentFetcher;
 
 impl AttachmentFetcher for HttpAttachmentFetcher {
-    fn fetch<'a>(
-        &'a self,
+    fn fetch<'fetch>(
+        &'fetch self,
         url: Url,
         accept: &'static str,
         cap: usize,
         deadline: time::Instant,
-    ) -> Pin<Box<dyn Future<Output = Result<Fetched, FetchError>> + Send + 'a>> {
-        Box::pin(async move {
-            crate::bounded_fetch::fetch_until(url, accept, None, cap, deadline).await
-        })
+    ) -> Pin<Box<dyn Future<Output = Result<Fetched, FetchError>> + Send + 'fetch>> {
+        Box::pin(async move { fetch_until(url, accept, None, cap, deadline).await })
     }
 }
 
+/// Fetches an image, following one HTML preview when the URL itself is a page.
+///
+/// # Errors
+///
+/// Returns `AttachmentError` when the fetch fails, the bytes are not an
+/// image, the page has no usable candidate, or the image cannot be stored.
 pub(crate) async fn prepare(
     fetcher: &dyn AttachmentFetcher,
     url: Url,
@@ -333,7 +423,7 @@ pub(crate) async fn prepare(
         .await
         .map_err(AttachmentError::from_fetch)?;
     if let Some(format) = sniff_image(&page.body) {
-        return save(&page, format, cap, dir).await;
+        return save(&page, format, cap, dir, AttachmentOrigin::Direct).await;
     }
     let page_host = page.host.clone();
     let page_path = page.path.clone();
@@ -379,15 +469,17 @@ pub(crate) async fn prepare(
             break;
         }
         match fetcher.fetch(candidate, ACCEPT_ANY, cap, deadline).await {
-            Ok(fetched) => match sniff_image(&fetched.body) {
-                Some(format) => return save(&fetched, format, cap, dir).await,
+            Ok(preview) => match sniff_image(&preview.body) {
+                Some(format) => {
+                    return save(&preview, format, cap, dir, AttachmentOrigin::Page).await;
+                }
                 None => {
                     last = Some(AttachmentError::not_image(
-                        fetched.host,
-                        fetched.path,
+                        preview.host,
+                        preview.path,
                         None,
-                        &fetched.content_type,
-                    ))
+                        &preview.content_type,
+                    ));
                 }
             },
             Err(error) => last = Some(AttachmentError::from_fetch(error)),
@@ -403,11 +495,18 @@ pub(crate) async fn prepare(
     }))
 }
 
+/// Stores an accepted image under a generated name.
+///
+/// # Errors
+///
+/// Returns `AttachmentError` when the image exceeds `cap` or the file cannot
+/// be written.
 async fn save(
     fetched: &Fetched,
     format: ImageFormat,
     cap: usize,
     dir: &Path,
+    origin: AttachmentOrigin,
 ) -> Result<PreparedAttachment, AttachmentError> {
     if fetched.body.len() > cap {
         return Err(AttachmentError {
@@ -419,14 +518,14 @@ async fn save(
             message: "ответ слишком большой".into(),
         });
     }
-    tokio::fs::create_dir_all(dir)
+    fs::create_dir_all(dir)
         .await
-        .map_err(AttachmentError::io)?;
+        .map_err(|error| AttachmentError::io(&error))?;
     let filename = attachment_filename(format);
     let path = dir.join(&filename);
-    if let Err(error) = tokio::fs::write(&path, &fetched.body).await {
-        let _ = tokio::fs::remove_file(&path).await;
-        return Err(AttachmentError::io(error));
+    if let Err(error) = fs::write(&path, &fetched.body).await {
+        let _removal: Result<(), Error> = fs::remove_file(&path).await;
+        return Err(AttachmentError::io(&error));
     }
     Ok(PreparedAttachment {
         path,
@@ -434,15 +533,16 @@ async fn save(
         filename,
         host: fetched.host.clone(),
         url_path: fetched.path.clone(),
-        bytes: fetched.body.len() as u64,
+        bytes: u64::try_from(fetched.body.len()).unwrap_or(u64::MAX),
+        origin,
     })
 }
 
+/// Generates a unique name that keeps the extension the sniffer selected.
 fn attachment_filename(format: ImageFormat) -> String {
     let millis = SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .map(|elapsed| elapsed.as_millis())
-        .unwrap_or(0);
+        .map_or(0, |elapsed| elapsed.as_millis());
     let sequence = ATTACHMENT_SEQUENCE.fetch_add(1, Ordering::Relaxed);
     format!("attach-{millis}-{sequence}.{}", format.extension())
 }

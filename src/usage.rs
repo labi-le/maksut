@@ -1,39 +1,66 @@
+#![expect(
+    clippy::float_arithmetic,
+    reason = "token prices are floating-point dollar rates"
+)]
+
 use crate::*;
 use serde_json::json;
+use sqlx::Row as _;
 use sqlx::sqlite::SqliteRow;
-use sqlx::Row;
 
+/// Usage kind for an ordinary chat completion.
 pub(crate) const KIND_CHAT: &str = "chat";
+/// Usage kind for a chat completion retried after a failure.
 pub(crate) const KIND_CHAT_RETRY: &str = "chat_retry";
+/// Usage kind for a status-repair completion.
 pub(crate) const KIND_STATUS_REPAIR: &str = "status_repair";
+/// Usage kind for a feature-title completion.
 pub(crate) const KIND_FEATURE_TITLE: &str = "feature_title";
+/// Usage kind for voice-to-text transcription.
 pub(crate) const KIND_VOICE_STT: &str = "voice_stt";
+/// Usage kind for media description.
 pub(crate) const KIND_MEDIA_DESCRIBE: &str = "media_describe";
 
+/// Seconds in one billing day.
 const SECONDS_PER_DAY: i64 = 86_400;
 
-/// Tokens the provider reported for one successful completion. `cached` and
-/// `reasoning` are subsets of input and output respectively; they exist for
-/// reporting and the cheaper cached-input price, never as extra billing.
+/// `i64::MAX` rounded to the nearest `f64`, which is exactly 2^63.
+const I64_MAX_F64: f64 = f64::from_bits(0x43E0_0000_0000_0000);
+
+/// Tokens the provider reported for one successful completion.
+///
+/// `cached` and `reasoning` are subsets of input and output respectively; they
+/// exist for reporting and the cheaper cached-input price, never as extra
+/// billing.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[expect(
+    clippy::struct_field_names,
+    reason = "field names must match provider usage JSON and SQL columns"
+)]
 pub(crate) struct Usage {
-    pub(crate) input_tokens: i64,
-    pub(crate) output_tokens: i64,
-    pub(crate) cached_tokens: i64,
-    pub(crate) reasoning_tokens: i64,
+    /// Prompt tokens billed at the input price.
+    pub input_tokens: i64,
+    /// Completion tokens billed at the output price.
+    pub output_tokens: i64,
+    /// Input tokens served from the provider's prompt cache.
+    pub cached_tokens: i64,
+    /// Output tokens spent on reasoning; already included in `output_tokens`.
+    pub reasoning_tokens: i64,
 }
 
 impl Usage {
-    /// Reads the OpenAI-compatible `/usage` block. Providers disagree on the
+    /// Reads the OpenAI-compatible `/usage` block.
+    ///
+    /// Providers disagree on the
     /// field names, and some send only totals, so both spellings and a
     /// `total_tokens` fallback are accepted. A response without any usage
     /// numbers returns `None` and is not billed.
     pub(crate) fn from_response(value: &Value) -> Option<Self> {
         let block = value.get("usage")?;
-        let input = int_field(block, &["prompt_tokens", "input_tokens"]);
-        let output = int_field(block, &["completion_tokens", "output_tokens"]);
-        let total = int_field(block, &["total_tokens"]);
-        let (input, output) = match (input, output, total) {
+        let prompt = int_field(block, &["prompt_tokens", "input_tokens"]);
+        let completion = int_field(block, &["completion_tokens", "output_tokens"]);
+        let reported_total = int_field(block, &["total_tokens"]);
+        let (input, output) = match (prompt, completion, reported_total) {
             (None, None, None) => return None,
             (Some(input), Some(output), _) => (input, output),
             (Some(input), None, Some(total)) => (input, total.saturating_sub(input)),
@@ -76,11 +103,13 @@ impl Usage {
     }
 }
 
+/// First parseable integer among `keys`.
 fn int_field(value: &Value, keys: &[&str]) -> Option<i64> {
     keys.iter()
         .find_map(|key| value.get(*key).and_then(Value::as_i64))
 }
 
+/// Non-negative integer at `key` inside any of `containers`, else zero.
 fn detail(block: &Value, containers: &[&str], key: &str) -> i64 {
     containers
         .iter()
@@ -97,30 +126,50 @@ fn detail(block: &Value, containers: &[&str], key: &str) -> i64 {
 /// `price_per_m` is USD per 1M tokens, so one token costs `price_per_m`
 /// micro-dollars by definition.
 fn micro_dollars(tokens: i64, price_per_m: f64) -> i64 {
-    if tokens <= 0 || !price_per_m.is_finite() || price_per_m <= 0.0 {
+    if tokens <= 0 || !price_per_m.is_finite() || price_per_m <= 0.0_f64 {
         return 0;
     }
-    let cost = tokens as f64 * price_per_m;
-    if cost >= i64::MAX as f64 {
+    let cost = f64_of_i64(tokens) * price_per_m;
+    if cost >= I64_MAX_F64 {
         i64::MAX
     } else {
-        cost.round() as i64
+        rounded_i64(cost).unwrap_or(i64::MAX)
     }
 }
 
+/// `f64` has no `From<i64>`; two `u32` halves reproduce an exact cast for a
+/// non-negative value.
+fn f64_of_i64(value: i64) -> f64 {
+    let magnitude = u64::try_from(value).unwrap_or_default();
+    let high = u32::try_from(magnitude >> 32_i32).unwrap_or_default();
+    let low = u32::try_from(magnitude & u64::from(u32::MAX)).unwrap_or_default();
+    f64::from(high).mul_add(4_294_967_296.0_f64, f64::from(low))
+}
+
+/// `f64` has no checked conversion into `i64`; fixed-point formatting keeps
+/// the digits and the parse rejects overflow.
+fn rounded_i64(value: f64) -> Option<i64> {
+    format!("{:.0}", value.round()).parse::<i64>().ok()
+}
+
+/// Formats micro-dollars as a dollar string with four decimals.
 pub(crate) fn format_cost(microdollars: i64) -> String {
-    format!("${:.4}", microdollars.max(0) as f64 / 1_000_000.0)
+    format!("${:.4}", f64_of_i64(microdollars.max(0)) / 1_000_000.0_f64)
 }
 
 /// Who pays for one model call. Owned so it can cross awaits in the approval
 /// handlers.
 pub(crate) struct UsageSite {
-    pub(crate) chat_id: ChatId,
-    pub(crate) user_id: UserId,
-    pub(crate) author_name: String,
+    /// Chat the call was made for.
+    pub chat_id: ChatId,
+    /// User billed for the call.
+    pub user_id: UserId,
+    /// Display name stored with the usage row.
+    pub author_name: String,
 }
 
 impl UsageSite {
+    /// Attributes the call to the sender of `message`.
     pub(crate) fn from_message(message: &Message, user_id: UserId) -> Self {
         Self {
             chat_id: message.chat.id,
@@ -133,7 +182,9 @@ impl UsageSite {
         }
     }
 
-    pub(crate) fn from_callback(query: &teloxide::types::CallbackQuery) -> Option<Self> {
+    /// Attributes the call to the user who pressed the button, when the
+    /// callback came from a chat message.
+    pub(crate) fn from_callback(query: &CallbackQuery) -> Option<Self> {
         let chat_id = query.message.as_ref().map(|message| message.chat().id)?;
         Some(Self {
             chat_id,
@@ -151,7 +202,7 @@ impl UsageSite {
         kind: &str,
         usage: Option<Usage>,
     ) {
-        let Some(usage) = usage else {
+        let Some(recorded) = usage else {
             return;
         };
         let result = sqlx::query(
@@ -159,15 +210,15 @@ impl UsageSite {
              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         )
         .bind(self.chat_id.0)
-        .bind(self.user_id.0 as i64)
+        .bind(i64::try_from(self.user_id.0).unwrap_or(i64::MAX))
         .bind(&self.author_name)
         .bind(model)
         .bind(kind)
-        .bind(usage.input_tokens)
-        .bind(usage.output_tokens)
-        .bind(usage.cached_tokens)
-        .bind(usage.reasoning_tokens)
-        .bind(usage.cost_microdollars())
+        .bind(recorded.input_tokens)
+        .bind(recorded.output_tokens)
+        .bind(recorded.cached_tokens)
+        .bind(recorded.reasoning_tokens)
+        .bind(recorded.cost_microdollars())
         .bind(unix_now())
         .execute(pool)
         .await;
@@ -177,13 +228,19 @@ impl UsageSite {
     }
 }
 
+/// Scope of one billing report.
 pub(crate) struct UsageQuery {
-    pub(crate) chat_id: i64,
-    pub(crate) days: i64,
-    pub(crate) user_id: Option<i64>,
-    pub(crate) all_chats: bool,
+    /// Chat to report on; ignored when `all_chats` is set.
+    pub chat_id: i64,
+    /// Requested window in days.
+    pub days: i64,
+    /// Restrict the report to one user when set.
+    pub user_id: Option<i64>,
+    /// Report every chat instead of one.
+    pub all_chats: bool,
 }
 
+/// Aggregate columns shared by the totals and grouped report queries.
 const AGGREGATE_COLUMNS: &str = "COUNT(*) AS requests, \
      COALESCE(SUM(input_tokens), 0) AS input_tokens, \
      COALESCE(SUM(output_tokens), 0) AS output_tokens, \
@@ -197,6 +254,10 @@ const REPORT_LIMIT: i64 = 20;
 
 /// Deterministic billing report for the model tool. Chat scope is enforced by
 /// the caller (`chat_tools`), which only forwards `all_chats` for the owner.
+///
+/// # Errors
+///
+/// Returns the database error when a report query fails.
 pub(crate) async fn report(pool: &SqlitePool, query: UsageQuery) -> Result<Value, sqlx::Error> {
     let retained = i64::try_from(config().usage.retention_days).unwrap_or(i64::MAX);
     // Rows older than retention are gone, so a wider window would label
@@ -210,6 +271,11 @@ pub(crate) async fn report(pool: &SqlitePool, query: UsageQuery) -> Result<Value
     }
 }
 
+/// Billing report scoped to one chat, grouped per user.
+///
+/// # Errors
+///
+/// Returns the database error when a report query fails.
 async fn report_one_chat(
     pool: &SqlitePool,
     chat_id: i64,
@@ -229,8 +295,8 @@ async fn report_one_chat(
     let mut totals_request = sqlx::query(sqlx::AssertSqlSafe(totals_sql))
         .bind(since)
         .bind(chat_id);
-    if let Some(user_id) = user_id {
-        totals_request = totals_request.bind(user_id);
+    if let Some(filter_user) = user_id {
+        totals_request = totals_request.bind(filter_user);
     }
     let totals = aggregate(&totals_request.fetch_one(pool).await?)?;
 
@@ -242,24 +308,24 @@ async fn report_one_chat(
     let mut request = sqlx::query(sqlx::AssertSqlSafe(sql))
         .bind(since)
         .bind(chat_id);
-    if let Some(user_id) = user_id {
-        request = request.bind(user_id);
+    if let Some(filter_user) = user_id {
+        request = request.bind(filter_user);
     }
     let mut rows = request.bind(REPORT_LIMIT + 1).fetch_all(pool).await?;
-    let truncated = rows.len() as i64 > REPORT_LIMIT;
-    rows.truncate(REPORT_LIMIT as usize);
+    let truncated = i64::try_from(rows.len()).unwrap_or(i64::MAX) > REPORT_LIMIT;
+    rows.truncate(usize::try_from(REPORT_LIMIT).unwrap_or(usize::MAX));
     let mut users = Vec::with_capacity(rows.len());
     for row in &rows {
         let aggregate = aggregate(row)?;
         let mut entry = serde_json::Map::new();
-        entry.insert(
+        drop(entry.insert(
             "user_id".to_owned(),
             json!(row.try_get::<i64, _>("user_id")?),
-        );
-        entry.insert(
+        ));
+        drop(entry.insert(
             "author_name".to_owned(),
             json!(row.try_get::<String, _>("author_name")?),
-        );
+        ));
         entry.extend(totals_fields(&aggregate));
         users.push(Value::Object(entry));
     }
@@ -273,6 +339,11 @@ async fn report_one_chat(
     }))
 }
 
+/// Billing report over every chat, grouped per chat.
+///
+/// # Errors
+///
+/// Returns the database error when a report query fails.
 async fn report_all_chats(
     pool: &SqlitePool,
     since: i64,
@@ -287,8 +358,8 @@ async fn report_all_chats(
     let totals_sql =
         format!("SELECT {AGGREGATE_COLUMNS} FROM llm_usage WHERE created_at >= ? {filter}");
     let mut totals_request = sqlx::query(sqlx::AssertSqlSafe(totals_sql)).bind(since);
-    if let Some(user_id) = user_id {
-        totals_request = totals_request.bind(user_id);
+    if let Some(filter_user) = user_id {
+        totals_request = totals_request.bind(filter_user);
     }
     let totals = aggregate(&totals_request.fetch_one(pool).await?)?;
 
@@ -298,20 +369,20 @@ async fn report_all_chats(
          GROUP BY chat_id ORDER BY cost_microdollars DESC, chat_id LIMIT ?"
     );
     let mut request = sqlx::query(sqlx::AssertSqlSafe(sql)).bind(since);
-    if let Some(user_id) = user_id {
-        request = request.bind(user_id);
+    if let Some(filter_user) = user_id {
+        request = request.bind(filter_user);
     }
     let mut rows = request.bind(REPORT_LIMIT + 1).fetch_all(pool).await?;
-    let truncated = rows.len() as i64 > REPORT_LIMIT;
-    rows.truncate(REPORT_LIMIT as usize);
+    let truncated = i64::try_from(rows.len()).unwrap_or(i64::MAX) > REPORT_LIMIT;
+    rows.truncate(usize::try_from(REPORT_LIMIT).unwrap_or(usize::MAX));
     let mut chats = Vec::with_capacity(rows.len());
     for row in &rows {
         let aggregate = aggregate(row)?;
         let mut entry = serde_json::Map::new();
-        entry.insert(
+        drop(entry.insert(
             "chat_id".to_owned(),
             json!(row.try_get::<i64, _>("chat_id")?),
-        );
+        ));
         entry.extend(totals_fields(&aggregate));
         chats.push(Value::Object(entry));
     }
@@ -325,16 +396,28 @@ async fn report_all_chats(
     }))
 }
 
+/// Aggregate counters for one report row or totals query.
 #[derive(Clone, Copy, Debug, Default)]
 struct Aggregate {
+    /// Number of billed calls.
     requests: i64,
+    /// Sum of input tokens.
     input_tokens: i64,
+    /// Sum of output tokens.
     output_tokens: i64,
+    /// Sum of cached input tokens.
     cached_tokens: i64,
+    /// Sum of reasoning tokens.
     reasoning_tokens: i64,
+    /// Sum of cost in micro-dollars.
     cost_microdollars: i64,
 }
 
+/// Reads the aggregate columns of `row`.
+///
+/// # Errors
+///
+/// Returns the database error when a column is missing or mistyped.
 fn aggregate(row: &SqliteRow) -> Result<Aggregate, sqlx::Error> {
     Ok(Aggregate {
         requests: row.try_get("requests")?,
@@ -346,25 +429,30 @@ fn aggregate(row: &SqliteRow) -> Result<Aggregate, sqlx::Error> {
     })
 }
 
+/// JSON fields shared by totals and grouped report entries.
 fn totals_fields(aggregate: &Aggregate) -> serde_json::Map<String, Value> {
     let mut fields = serde_json::Map::new();
-    fields.insert("requests".to_owned(), json!(aggregate.requests));
-    fields.insert("input_tokens".to_owned(), json!(aggregate.input_tokens));
-    fields.insert("output_tokens".to_owned(), json!(aggregate.output_tokens));
-    fields.insert("cached_tokens".to_owned(), json!(aggregate.cached_tokens));
-    fields.insert(
+    drop(fields.insert("requests".to_owned(), json!(aggregate.requests)));
+    drop(fields.insert("input_tokens".to_owned(), json!(aggregate.input_tokens)));
+    drop(fields.insert("output_tokens".to_owned(), json!(aggregate.output_tokens)));
+    drop(fields.insert("cached_tokens".to_owned(), json!(aggregate.cached_tokens)));
+    drop(fields.insert(
         "reasoning_tokens".to_owned(),
         json!(aggregate.reasoning_tokens),
-    );
-    fields.insert(
+    ));
+    drop(fields.insert(
         "cost_usd".to_owned(),
         json!(format_cost(aggregate.cost_microdollars)),
-    );
+    ));
     fields
 }
 
 /// Deletes rows older than `usage.retention_days`; called from the background
 /// compactor so the live SQLite volume stays bounded.
+///
+/// # Errors
+///
+/// Returns the database error when the delete fails.
 pub(crate) async fn prune(pool: &SqlitePool, now: i64) -> Result<u64, sqlx::Error> {
     let days = i64::try_from(config().usage.retention_days).unwrap_or(i64::MAX);
     let cutoff = now.saturating_sub(days.saturating_mul(SECONDS_PER_DAY));

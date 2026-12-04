@@ -1,17 +1,27 @@
-use crate::attachment_image::PreparedAttachment;
+use crate::attachment_image::{AttachmentOrigin, PreparedAttachment};
 use crate::bounded_fetch::{FetchCategory, FetchError, Fetched};
 use crate::feature_support::*;
-use crate::media::MediaKind;
 use crate::research_attachments::ResearchAttachment;
 use crate::test_support::*;
 use crate::*;
 
 #[cfg(unix)]
+use core::fmt::{Result as FmtResult, Write as _};
+use core::sync::atomic::{AtomicUsize, Ordering};
+use std::process::Command;
+use teloxide::types::User;
+use tokio::net::TcpListener;
+use tokio::sync::Mutex;
+
+#[cfg(unix)]
+/// # Panics
+///
+/// Panics when a fixture cannot be created or an assertion fails.
 #[tokio::test]
 async fn video_delivery_deletes_only_after_success_and_keeps_the_video_type() {
     let root = tempfile::tempdir().unwrap();
     let fixture = root.path().join("real.webm");
-    if std::process::Command::new("ffmpeg")
+    if Command::new("ffmpeg")
         .args([
             "-v",
             "error",
@@ -39,30 +49,32 @@ async fn video_delivery_deletes_only_after_success_and_keeps_the_video_type() {
     }
     let oversized = root.path().join("oversized.mkv");
     if fixture.exists() {
-        assert!(std::process::Command::new("ffmpeg")
-            .args([
-                "-v",
-                "error",
-                "-f",
-                "lavfi",
-                "-i",
-                "testsrc2=size=4000x100:rate=1",
-                "-f",
-                "lavfi",
-                "-i",
-                "sine=frequency=440:duration=1",
-                "-t",
-                "1",
-                "-c:v",
-                "mpeg4",
-                "-c:a",
-                "aac",
-                "-y"
-            ])
-            .arg(&oversized)
-            .status()
-            .unwrap()
-            .success());
+        assert!(
+            Command::new("ffmpeg")
+                .args([
+                    "-v",
+                    "error",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    "testsrc2=size=4000x100:rate=1",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    "sine=frequency=440:duration=1",
+                    "-t",
+                    "1",
+                    "-c:v",
+                    "mpeg4",
+                    "-c:a",
+                    "aac",
+                    "-y"
+                ])
+                .arg(&oversized)
+                .status()
+                .unwrap()
+                .success()
+        );
     }
     for (extension, contents, video_ok, delete_ok, expect_video, expect_delete) in [
         ("mp4", "video", true, true, true, true),
@@ -120,22 +132,22 @@ printf '%s\n' "$dir/finished.{extension}" > "$manifest"
         let mut cfg = fake_settings(scenario.path(), &script).await;
         cfg.max_media_bytes = 1_000_000;
         if !delete_ok {
-            set_group_enabled(&cfg.database, ChatId(-100123), true)
+            set_group_enabled(&cfg.database, ChatId(-100_123), true)
                 .await
                 .unwrap();
         }
         let (bot, records, server) = recording_bot(video_ok, delete_ok).await;
         let message = serde_json::from_value::<Message>(serde_json::json!({
-            "message_id": 73, "date": 1700000000,
-            "chat": {"id": if delete_ok { 1 } else { -100123 },
+            "message_id": 73_i32, "date": 1_700_000_000_i32,
+            "chat": {"id": if delete_ok { 1_i32 } else { -100_123_i32 },
                 "type": if delete_ok { "private" } else { "group" }},
-            "from": {"id": 1, "is_bot": false, "first_name": "Owner"},
+            "from": {"id": 1_i32, "is_bot": false, "first_name": "Owner"},
             "text": "https://youtu.be/abc?a=1&b=2"
         }))
         .unwrap();
         time::timeout(
             Duration::from_secs(15),
-            handle_message(bot, message, Arc::new(cfg)),
+            Box::pin(handle_message(bot, message, Arc::new(cfg))),
         )
         .await
         .expect("Bot API interaction stalled")
@@ -153,20 +165,26 @@ printf '%s\n' "$dir/finished.{extension}" > "$manifest"
                 .any(|(path, _)| api_method_is(path, "deleteMessage")),
             expect_delete
         );
-        assert!(!requests
-            .iter()
-            .any(|(path, _)| api_method_is(path, "sendDocument")));
-        if contents == "unsupported pair" {
-            assert!(requests
+        assert!(
+            !requests
                 .iter()
-                .any(|(path, body)| api_method_is(path, "sendMessage")
-                    && body.contains("Некоторые файлы пропущены")));
+                .any(|(path, _)| api_method_is(path, "sendDocument"))
+        );
+        if contents == "unsupported pair" {
+            assert!(
+                requests
+                    .iter()
+                    .any(|(path, body)| api_method_is(path, "sendMessage")
+                        && body.contains("Некоторые файлы пропущены"))
+            );
         }
         if contents == "oversized mkv" {
-            assert!(requests
-                .iter()
-                .any(|(path, body)| api_method_is(path, "sendMessage")
-                    && body.contains("Разрешение видео превышает допустимый предел")));
+            assert!(
+                requests
+                    .iter()
+                    .any(|(path, body)| api_method_is(path, "sendMessage")
+                        && body.contains("Разрешение видео превышает допустимый предел"))
+            );
         }
         if expect_video {
             let video = requests
@@ -213,11 +231,14 @@ printf '%s\n' "$dir/finished.{extension}" > "$manifest"
 }
 
 #[cfg(unix)]
+/// # Panics
+///
+/// Panics when a fixture cannot be created or an assertion fails.
 #[tokio::test]
 async fn metadata_caption_instagram_description_precedes_sender_code_and_preserves_query() {
     let root = tempfile::tempdir().unwrap();
     let url = "https://instagram.com/p/DdwhVt0RuIq/?stkn=one&next=two";
-    let (calls, probes) = metadata_caption_recorded_delivery(
+    let (calls, probes) = Box::pin(metadata_caption_recorded_delivery(
         root.path(),
         url,
         CaptionDelivery {
@@ -228,14 +249,16 @@ async fn metadata_caption_instagram_description_precedes_sender_code_and_preserv
             }),
             downloaded: (None, None),
             message_text: None,
-            sender: serde_json::json!({"id": 1, "is_bot": false, "first_name": "Kitty", "username": "cat_sender"}),
+            sender: serde_json::json!({"id": 1_i32, "is_bot": false, "first_name": "Kitty", "username": "cat_sender"}),
             video_ok: true,
         },
-    )
+    ))
     .await;
     assert_eq!(probes, 1, "Instagram should fetch post metadata only once");
-    assert_eq!(metadata_caption_from_video(&calls),
-            "Какой красивый котик &amp; &lt;милый&gt;\n<code>От Kitty</code>\n<a href=\"https://instagram.com/p/DdwhVt0RuIq/?stkn=one&amp;next=two\">Ссылка</a>");
+    assert_eq!(
+        metadata_caption_from_video(&calls),
+        "Какой красивый котик &amp; &lt;милый&gt;\n<code>От Kitty</code>\n<a href=\"https://instagram.com/p/DdwhVt0RuIq/?stkn=one&amp;next=two\">Ссылка</a>"
+    );
     let video_index = calls
         .iter()
         .position(|(path, _)| api_method_is(path, "sendVideo"))
@@ -248,70 +271,85 @@ async fn metadata_caption_instagram_description_precedes_sender_code_and_preserv
         video_index < delete_index,
         "the source cannot be deleted before video delivery"
     );
-    assert!(!calls
-        .iter()
-        .any(|(path, _)| api_method_is(path, "sendDocument")));
+    assert!(
+        !calls
+            .iter()
+            .any(|(path, _)| api_method_is(path, "sendDocument"))
+    );
 }
 
 #[cfg(unix)]
+/// # Panics
+///
+/// Panics when a fixture cannot be created or an assertion fails.
 #[tokio::test]
 async fn metadata_caption_youtube_uses_download_description_when_probe_has_no_metadata() {
     let root = tempfile::tempdir().unwrap();
-    let (calls, probes) = metadata_caption_recorded_delivery(
+    let (calls, probes) = Box::pin(metadata_caption_recorded_delivery(
         root.path(),
         "https://youtu.be/abc",
         CaptionDelivery {
             metadata: serde_json::json!({"formats": []}),
             downloaded: (None, Some("Видео & <кот>")),
             message_text: None,
-            sender: serde_json::json!({"id": 1, "is_bot": false, "first_name": "Kitty", "username": "cat_sender"}),
+            sender: serde_json::json!({"id": 1_i32, "is_bot": false, "first_name": "Kitty", "username": "cat_sender"}),
             video_ok: true,
         },
-    )
+    ))
     .await;
     assert_eq!(
         probes, 1,
         "YouTube format probe must not be repeated for the description"
     );
-    assert_eq!(metadata_caption_from_video(&calls),
-            "Видео &amp; &lt;кот&gt;\n<code>От Kitty</code>\n<a href=\"https://youtu.be/abc\">Ссылка</a>");
+    assert_eq!(
+        metadata_caption_from_video(&calls),
+        "Видео &amp; &lt;кот&gt;\n<code>От Kitty</code>\n<a href=\"https://youtu.be/abc\">Ссылка</a>"
+    );
 }
 
 #[cfg(unix)]
+/// # Panics
+///
+/// Panics when a fixture cannot be created or an assertion fails.
 #[tokio::test]
 async fn metadata_caption_keeps_post_title_before_description() {
     let root = tempfile::tempdir().unwrap();
-    let (calls, _) = metadata_caption_recorded_delivery(
+    let (calls, _) = Box::pin(metadata_caption_recorded_delivery(
         root.path(),
         "https://youtu.be/abc",
         CaptionDelivery {
             metadata: serde_json::json!({"formats": []}),
             downloaded: (Some("Заголовок & <ролик>"), Some("Описание")),
             message_text: None,
-            sender: serde_json::json!({"id": 1, "is_bot": false, "first_name": "Kitty"}),
+            sender: serde_json::json!({"id": 1_i32, "is_bot": false, "first_name": "Kitty"}),
             video_ok: true,
         },
-    )
+    ))
     .await;
-    assert_eq!(metadata_caption_from_video(&calls),
-            "Заголовок &amp; &lt;ролик&gt;\n\nОписание\n<code>От Kitty</code>\n<a href=\"https://youtu.be/abc\">Ссылка</a>");
+    assert_eq!(
+        metadata_caption_from_video(&calls),
+        "Заголовок &amp; &lt;ролик&gt;\n\nОписание\n<code>От Kitty</code>\n<a href=\"https://youtu.be/abc\">Ссылка</a>"
+    );
 }
 
 #[cfg(unix)]
+/// # Panics
+///
+/// Panics when a fixture cannot be created or an assertion fails.
 #[tokio::test]
 async fn metadata_caption_ignores_synthesized_placeholder_title() {
     let root = tempfile::tempdir().unwrap();
-    let (calls, _) = metadata_caption_recorded_delivery(
+    let (calls, _) = Box::pin(metadata_caption_recorded_delivery(
         root.path(),
         "https://youtu.be/abc",
         CaptionDelivery {
             metadata: serde_json::json!({"formats": []}),
             downloaded: (Some("Video by someone"), Some("Описание")),
             message_text: None,
-            sender: serde_json::json!({"id": 1, "is_bot": false, "first_name": "Kitty"}),
+            sender: serde_json::json!({"id": 1_i32, "is_bot": false, "first_name": "Kitty"}),
             video_ok: true,
         },
-    )
+    ))
     .await;
     assert_eq!(
         metadata_caption_from_video(&calls),
@@ -320,20 +358,23 @@ async fn metadata_caption_ignores_synthesized_placeholder_title() {
 }
 
 #[cfg(unix)]
+/// # Panics
+///
+/// Panics when a fixture cannot be created or an assertion fails.
 #[tokio::test]
 async fn metadata_caption_does_not_copy_the_sender_text() {
     let root = tempfile::tempdir().unwrap();
-    let (calls, _) = metadata_caption_recorded_delivery(
+    let (calls, _) = Box::pin(metadata_caption_recorded_delivery(
         root.path(),
         "https://youtu.be/abc",
         CaptionDelivery {
             metadata: serde_json::json!({"formats": []}),
             downloaded: (Some("Заголовок"), Some("Описание")),
             message_text: Some("девочка зажигает\nсмотрите до конца https://youtu.be/abc"),
-            sender: serde_json::json!({"id": 1, "is_bot": false, "first_name": "Вадик"}),
+            sender: serde_json::json!({"id": 1_i32, "is_bot": false, "first_name": "Вадик"}),
             video_ok: true,
         },
-    )
+    ))
     .await;
     assert_eq!(
         metadata_caption_from_video(&calls),
@@ -342,11 +383,14 @@ async fn metadata_caption_does_not_copy_the_sender_text() {
 }
 
 #[cfg(unix)]
+/// # Panics
+///
+/// Panics when a fixture cannot be created or an assertion fails.
 #[tokio::test]
 async fn metadata_caption_without_description_starts_with_escaped_name_in_code() {
     for description in [None, Some("")] {
         let root = tempfile::tempdir().unwrap();
-        let (calls, _) = metadata_caption_recorded_delivery(
+        let (calls, _) = Box::pin(metadata_caption_recorded_delivery(
             root.path(),
             "https://instagram.com/p/abc/",
             CaptionDelivery {
@@ -354,22 +398,27 @@ async fn metadata_caption_without_description_starts_with_escaped_name_in_code()
                     "description": description}),
                 downloaded: (None, None),
                 message_text: None,
-                sender: serde_json::json!({"id": 1, "is_bot": false, "first_name": "Alice & <Bob>"}),
+                sender: serde_json::json!({"id": 1_i32, "is_bot": false, "first_name": "Alice & <Bob>"}),
                 video_ok: true,
             },
-        )
+        ))
         .await;
-        assert_eq!(metadata_caption_from_video(&calls),
-                "<code>От Alice &amp; &lt;Bob&gt;</code>\n<a href=\"https://instagram.com/p/abc/\">Ссылка</a>");
+        assert_eq!(
+            metadata_caption_from_video(&calls),
+            "<code>От Alice &amp; &lt;Bob&gt;</code>\n<a href=\"https://instagram.com/p/abc/\">Ссылка</a>"
+        );
     }
 }
 
 #[cfg(unix)]
+/// # Panics
+///
+/// Panics when a fixture cannot be created or an assertion fails.
 #[tokio::test]
 async fn metadata_caption_long_html_and_emoji_remains_within_telegram_utf16_limit() {
     let root = tempfile::tempdir().unwrap();
     let description = "🐈 & <милый> ".repeat(180);
-    let (calls, _) = metadata_caption_recorded_delivery(
+    let (calls, _) = Box::pin(metadata_caption_recorded_delivery(
         root.path(),
         "https://instagram.com/p/abc/",
         CaptionDelivery {
@@ -377,10 +426,10 @@ async fn metadata_caption_long_html_and_emoji_remains_within_telegram_utf16_limi
                 "description": description}),
             downloaded: (None, None),
             message_text: None,
-            sender: serde_json::json!({"id": 1, "is_bot": false, "first_name": "Kitty", "username": "cat_sender"}),
+            sender: serde_json::json!({"id": 1_i32, "is_bot": false, "first_name": "Kitty", "username": "cat_sender"}),
             video_ok: true,
         },
-    )
+    ))
     .await;
     let caption = metadata_caption_from_video(&calls);
     let footer = "\n<code>От Kitty</code>\n<a href=\"https://instagram.com/p/abc/\">Ссылка</a>";
@@ -400,10 +449,13 @@ async fn metadata_caption_long_html_and_emoji_remains_within_telegram_utf16_limi
 }
 
 #[cfg(unix)]
+/// # Panics
+///
+/// Panics when a fixture cannot be created or an assertion fails.
 #[tokio::test]
 async fn metadata_caption_failed_video_upload_keeps_source_message() {
     let root = tempfile::tempdir().unwrap();
-    let (calls, _) = metadata_caption_recorded_delivery(
+    let (calls, _) = Box::pin(metadata_caption_recorded_delivery(
         root.path(),
         "https://instagram.com/p/abc/",
         CaptionDelivery {
@@ -411,14 +463,16 @@ async fn metadata_caption_failed_video_upload_keeps_source_message() {
                 "description": "Описание"}),
             downloaded: (None, None),
             message_text: None,
-            sender: serde_json::json!({"id": 1, "is_bot": false, "first_name": "Kitty", "username": "cat_sender"}),
+            sender: serde_json::json!({"id": 1_i32, "is_bot": false, "first_name": "Kitty", "username": "cat_sender"}),
             video_ok: false,
         },
-    )
+    ))
     .await;
-    assert!(calls
-        .iter()
-        .any(|(path, _)| api_method_is(path, "sendVideo")));
+    assert!(
+        calls
+            .iter()
+            .any(|(path, _)| api_method_is(path, "sendVideo"))
+    );
     assert!(
         !calls
             .iter()
@@ -427,20 +481,18 @@ async fn metadata_caption_failed_video_upload_keeps_source_message() {
     );
 }
 
+/// Writes playlist fixture files and returns their descriptions.
+///
+/// # Panics
+///
+/// Panics when a path is not valid UTF-8, a row cannot be serialized, or the
+/// fixture files cannot be written.
 #[cfg(unix)]
-#[tokio::test]
-async fn metadata_caption_large_playlist_keeps_last_video_description_after_64k_stdout() {
-    let root = tempfile::tempdir().unwrap();
-    let work = tempfile::tempdir_in(root.path()).unwrap();
-    let url = allowed_url("https://youtu.be/abc").unwrap();
-    let sender = serde_json::from_value::<teloxide::types::User>(serde_json::json!({
-        "id": 1, "is_bot": false, "first_name": "Kitty", "username": "cat_sender"
-    }))
-    .unwrap();
+fn large_playlist_fixture(root: &Path, work: &Path) -> Vec<String> {
     let descriptions: Vec<_> = (0..config().media.max_files)
         .map(|index| {
-            if index == config().media.max_files - 1 {
-                "Последний котик".to_string()
+            if index == config().media.max_files.saturating_sub(1) {
+                "Последний котик".to_owned()
             } else {
                 format!("Описание {index} {}", "x".repeat(8192))
             }
@@ -449,20 +501,38 @@ async fn metadata_caption_large_playlist_keeps_last_video_description_after_64k_
     let mut paths = String::new();
     let mut rows = String::new();
     for (index, description) in descriptions.iter().enumerate() {
-        let path = work.path().join(format!("finished-{index}.mp4"));
-        paths.push_str(&format!("{}\n", path.display()));
-        rows.push_str(&format!(
-            "{}\t\"\"\t{}\n",
+        let path = work.join(format!("finished-{index}.mp4"));
+        let _paths_written: FmtResult = writeln!(paths, "{}", path.display());
+        let _rows_written: FmtResult = writeln!(
+            rows,
+            "{}\t\"\"\t{}",
             serde_json::to_string(path.to_str().unwrap()).unwrap(),
             serde_json::to_string(description).unwrap()
-        ));
+        );
     }
     assert!(
         rows.len() > 64 * 1024,
         "fixture must exceed the former stdout cap"
     );
-    fs::write(root.path().join("paths"), paths).unwrap();
-    fs::write(root.path().join("rows"), rows).unwrap();
+    fs::write(root.join("paths"), paths).unwrap();
+    fs::write(root.join("rows"), rows).unwrap();
+    descriptions
+}
+
+/// # Panics
+///
+/// Panics when a fixture cannot be created or an assertion fails.
+#[cfg(unix)]
+#[tokio::test]
+async fn metadata_caption_large_playlist_keeps_last_video_description_after_64k_stdout() {
+    let root = tempfile::tempdir().unwrap();
+    let work = tempfile::tempdir_in(root.path()).unwrap();
+    let url = allowed_url("https://youtu.be/abc").unwrap();
+    let sender = serde_json::from_value::<User>(serde_json::json!({
+        "id": 1_i32, "is_bot": false, "first_name": "Kitty", "username": "cat_sender"
+    }))
+    .unwrap();
+    let descriptions = large_playlist_fixture(root.path(), work.path());
     let script = format!(
         r#"#!/bin/sh
 # CUSTOM_METADATA
@@ -523,8 +593,10 @@ cat '{0}/rows'
         first_caption.starts_with("Описание 0 "),
         "first video lost its description"
     );
-    assert!(first_caption
-        .ends_with("\n<code>От Kitty</code>\n<a href=\"https://youtu.be/abc\">Ссылка</a>"));
+    assert!(
+        first_caption
+            .ends_with("\n<code>От Kitty</code>\n<a href=\"https://youtu.be/abc\">Ссылка</a>")
+    );
 
     let last_path = &result.selection.files[config().media.max_files - 1].path;
     let last_description = result
@@ -543,6 +615,9 @@ cat '{0}/rows'
     );
 }
 
+/// # Panics
+///
+/// Panics when a fixture cannot be created or an assertion fails.
 #[tokio::test]
 async fn features_albums_preserve_contiguous_compatible_runs_order_and_per_item_captions() {
     let fixture = FeatureFixture::new(
@@ -552,7 +627,7 @@ async fn features_albums_preserve_contiguous_compatible_runs_order_and_per_item_
         "exit 0",
     )
     .await;
-    fixture.send(1, 1, "Alice & <Bob>", LINK).await;
+    Box::pin(fixture.send(1, 1, "Alice & <Bob>", LINK)).await;
     let requests = fixture.api.snapshot().await;
     let media: Vec<_> = requests
         .iter()
@@ -620,12 +695,17 @@ async fn features_albums_preserve_contiguous_compatible_runs_order_and_per_item_
         "deletemessage",
         "source is deleted only after all compatible groups and singletons succeed"
     );
-    assert!(!requests
-        .iter()
-        .any(|request| request.method == "sendmessage"));
+    assert!(
+        !requests
+            .iter()
+            .any(|request| request.method == "sendmessage")
+    );
     feature_silent(&requests);
 }
 
+/// # Panics
+///
+/// Panics when a fixture cannot be created or an assertion fails.
 #[tokio::test]
 async fn features_shared_caption_is_attached_once_per_album() {
     let fixture = FeatureFixture::new(&["jpg", "jpg", "jpg"], "exit 0").await;
@@ -633,14 +713,14 @@ async fn features_shared_caption_is_attached_once_per_album() {
     // attribution caption for every image; Telegram shows album captions per
     // item, so repeating it per image looks like a duplicated message.
     let mut script = feature_script(fixture.root.path(), &["jpg", "jpg", "jpg"], "exit 0");
-    for index in 0..3 {
+    for index in 0_i32..3_i32 {
         script = script.replace(
             &serde_json::to_string(&format!("Post {index} & <source>")).unwrap(),
             &serde_json::to_string("Общий текст").unwrap(),
         );
     }
     fs::write(&fixture.cfg.ytdlp_bin, script).unwrap();
-    fixture.send(1, 1, "Denis", LINK).await;
+    Box::pin(fixture.send(1, 1, "Denis", LINK)).await;
     let requests = fixture.api.snapshot().await;
     let media: Vec<_> = requests
         .iter()
@@ -668,12 +748,13 @@ async fn features_shared_caption_is_attached_once_per_album() {
     feature_silent(&requests);
 }
 
+/// # Panics
+///
+/// Panics when a fixture cannot be created or an assertion fails.
 #[tokio::test]
 async fn features_message_with_own_text_keeps_the_source_even_after_full_delivery() {
     let fixture = FeatureFixture::new(&["jpg"], "exit 0").await;
-    fixture
-        .send_text(1, 1, "Alice", &format!("смотрите какой котик {LINK}"))
-        .await;
+    Box::pin(fixture.send_text(1, 1, "Alice", &format!("смотрите какой котик {LINK}"))).await;
     let requests = fixture.api.snapshot().await;
     assert!(requests.iter().any(FeatureRequest::is_media));
     assert!(
@@ -684,18 +765,24 @@ async fn features_message_with_own_text_keeps_the_source_even_after_full_deliver
     );
 }
 
+/// # Panics
+///
+/// Panics when a fixture cannot be created or an assertion fails.
 #[tokio::test]
 async fn features_bare_link_message_is_still_deleted_after_full_delivery() {
     let fixture = FeatureFixture::new(&["jpg"], "exit 0").await;
-    fixture.send(1, 1, "Alice", LINK).await;
+    Box::pin(fixture.send(1, 1, "Alice", LINK)).await;
     let requests = fixture.api.snapshot().await;
     assert_eq!(requests.last().unwrap().method, "deletemessage");
 }
 
+/// # Panics
+///
+/// Panics when a fixture cannot be created or an assertion fails.
 #[tokio::test]
 async fn features_ten_photos_are_one_album_without_losing_the_last_item() {
     let fixture = FeatureFixture::new(&["jpg"; 10], "exit 0").await;
-    fixture.send(1, 1, "Owner", LINK).await;
+    Box::pin(fixture.send(1, 1, "Owner", LINK)).await;
     let requests = fixture.api.snapshot().await;
     let media: Vec<_> = requests
         .iter()
@@ -709,41 +796,78 @@ async fn features_ten_photos_are_one_album_without_losing_the_last_item() {
     assert_eq!(requests.last().unwrap().method, "deletemessage");
 }
 
+/// # Panics
+///
+/// Panics when a fixture cannot be created or an assertion fails.
 #[tokio::test]
 async fn features_album_rejection_or_network_ambiguity_never_retries_as_singles_or_caches() {
     let mut reasons = Vec::new();
     for (reply, cause, journal_cause) in [
-            (FeatureReply::reject(&format!("Bad Request: not enough rights to send photos https://evil.invalid/?token={SECRET} Cookie: {SECRET} BOT_TOKEN={SECRET}")),
-                &["прав", "rights"][..], &["rights", "forbidden", "blocked", "kicked"][..]),
-            (FeatureReply::reject("Bad Request: file is too big"),
-                &["размер", "слишком больш", "size"][..], &["size", "large", "big"][..]),
-            (FeatureReply::rate_limit(), &["17", "429", "част", "лимит", "подожд"][..],
-                &["429", "rate", "limit"][..]),
-            (FeatureReply::Disconnect, &["сет", "соедин", "связ", "network", "тайм", "врем"][..],
-                &["network", "timeout", "connection"][..]),
-            (FeatureReply::InvalidResponse, &["некоррект", "неверн", "ответ", "invalid response"][..],
-                &["invalid", "response", "json"][..]),
-        ] {
-            let fixture = FeatureFixture::new(&["jpg", "png"], "exit 0").await;
-            fixture.api.reject_next(reply).await;
-            fixture.send(1, 1, "Owner", LINK).await;
-            let requests = fixture.api.snapshot().await;
-            let media: Vec<_> = requests.iter().filter(|request| request.is_media()).collect();
-            assert_eq!(media.len(), 1, "an ambiguous album must never be resent as individual files");
-            assert_eq!(media[0].method, "sendmediagroup");
-            feature_retained(&requests);
-            let reason = feature_reason(&requests, cause);
-            assert!(!reasons.contains(&reason), "distinct Telegram failure causes must stay distinguishable");
-            reasons.push(reason);
-            feature_journal_is_safe(&fixture.cfg.database).await;
-            feature_journal_cause(&fixture.cfg.database, journal_cause).await;
-            let before = fixture.calls();
-            fixture.api.clear().await;
-            fixture.send(1, 1, "Owner", LINK).await;
-            assert_eq!(fixture.calls(), before + 1, "failed album must not populate the cache");
-        }
+        (
+            FeatureReply::reject(&format!(
+                "Bad Request: not enough rights to send photos https://evil.invalid/?token={SECRET} Cookie: {SECRET} BOT_TOKEN={SECRET}"
+            )),
+            &["прав", "rights"][..],
+            &["rights", "forbidden", "blocked", "kicked"][..],
+        ),
+        (
+            FeatureReply::reject("Bad Request: file is too big"),
+            &["размер", "слишком больш", "size"][..],
+            &["size", "large", "big"][..],
+        ),
+        (
+            FeatureReply::rate_limit(),
+            &["17", "429", "част", "лимит", "подожд"][..],
+            &["429", "rate", "limit"][..],
+        ),
+        (
+            FeatureReply::Disconnect,
+            &["сет", "соедин", "связ", "network", "тайм", "врем"][..],
+            &["network", "timeout", "connection"][..],
+        ),
+        (
+            FeatureReply::InvalidResponse,
+            &["некоррект", "неверн", "ответ", "invalid response"][..],
+            &["invalid", "response", "json"][..],
+        ),
+    ] {
+        let fixture = FeatureFixture::new(&["jpg", "png"], "exit 0").await;
+        fixture.api.reject_next(reply).await;
+        Box::pin(fixture.send(1, 1, "Owner", LINK)).await;
+        let requests = fixture.api.snapshot().await;
+        let media: Vec<_> = requests
+            .iter()
+            .filter(|request| request.is_media())
+            .collect();
+        assert_eq!(
+            media.len(),
+            1,
+            "an ambiguous album must never be resent as individual files"
+        );
+        assert_eq!(media[0].method, "sendmediagroup");
+        feature_retained(&requests);
+        let reason = feature_reason(&requests, cause);
+        assert!(
+            !reasons.contains(&reason),
+            "distinct Telegram failure causes must stay distinguishable"
+        );
+        reasons.push(reason);
+        feature_journal_is_safe(&fixture.cfg.database).await;
+        feature_journal_cause(&fixture.cfg.database, journal_cause).await;
+        let before = fixture.calls();
+        fixture.api.clear().await;
+        Box::pin(fixture.send(1, 1, "Owner", LINK)).await;
+        assert_eq!(
+            fixture.calls(),
+            before + 1,
+            "failed album must not populate the cache"
+        );
+    }
 }
 
+/// # Panics
+///
+/// Panics when a fixture cannot be created or an assertion fails.
 #[tokio::test]
 async fn features_incomplete_sources_skipped_files_and_partial_delivery_never_cache_or_delete() {
     for (extensions, tail, reject_second) in [
@@ -771,17 +895,17 @@ async fn features_incomplete_sources_skipped_files_and_partial_delivery_never_ca
                 ))
                 .await;
         }
-        fixture.send(1, 1, "Owner", LINK).await;
+        Box::pin(fixture.send(1, 1, "Owner", LINK)).await;
         let requests = fixture.api.snapshot().await;
         feature_retained(&requests);
         assert!(
-            requests.iter().any(|request| request.is_media()),
+            requests.iter().any(FeatureRequest::is_media),
             "finished source items should still deliver"
         );
         feature_silent(&requests);
         let calls = fixture.calls();
         fixture.api.clear().await;
-        fixture.send(1, 1, "Second try", LINK).await;
+        Box::pin(fixture.send(1, 1, "Second try", LINK)).await;
         assert_eq!(
             fixture.calls(),
             calls + 1,
@@ -790,6 +914,9 @@ async fn features_incomplete_sources_skipped_files_and_partial_delivery_never_ca
     }
 }
 
+/// # Panics
+///
+/// Panics when a fixture cannot be created or an assertion fails.
 #[tokio::test]
 async fn features_single_photo_and_audio_document_fallback_cache_the_actual_delivered_type() {
     for extension in ["jpg", "mp3"] {
@@ -800,7 +927,7 @@ async fn features_single_photo_and_audio_document_fallback_cache_the_actual_deli
                 "Bad Request: invalid media content type",
             ))
             .await;
-        fixture.send(1, 1, "Original", LINK).await;
+        Box::pin(fixture.send(1, 1, "Original", LINK)).await;
         let requests = fixture.api.snapshot().await;
         let media: Vec<_> = requests
             .iter()
@@ -814,49 +941,58 @@ async fn features_single_photo_and_audio_document_fallback_cache_the_actual_deli
         assert_eq!(media[1].method, "senddocument");
         assert_eq!(requests.last().unwrap().method, "deletemessage");
         feature_silent(&requests);
-        let (_, recent) = crate::memory::load_memory(&fixture.cfg.database, ChatId(1), 999)
+        let (_, recent) = load_memory(&fixture.cfg.database, ChatId(1), 999)
             .await
             .unwrap();
         assert!(
-            recent.iter().any(|m| m.role == "assistant"
-                && m.text
+            recent.iter().any(|message| message.role == "assistant"
+                && message
+                    .text
                     .contains("[отправил файл по ссылке https://www.youtube.com/playlist]")),
             "delivered media must be recorded in chat_messages so follow-up chat knows what was sent: {:?}",
-            recent.iter().map(|m| &m.text).collect::<Vec<_>>()
+            recent
+                .iter()
+                .map(|message| &message.text)
+                .collect::<Vec<_>>()
         );
         let calls = fixture.calls();
         fixture.api.clear().await;
-        fixture.send(1, 1, "Current", LINK).await;
+        Box::pin(fixture.send(1, 1, "Current", LINK)).await;
         assert_eq!(
             fixture.calls(),
             calls,
             "the document fallback response ID is reusable"
         );
-        let requests = fixture.api.snapshot().await;
-        let media: Vec<_> = requests
+        let cached_requests = fixture.api.snapshot().await;
+        let cached_media: Vec<_> = cached_requests
             .iter()
             .filter(|request| request.is_media())
             .collect();
-        assert_eq!(media.len(), 1);
+        assert_eq!(cached_media.len(), 1);
         assert_eq!(
-            media[0].method, "senddocument",
+            cached_media[0].method, "senddocument",
             "cached fallback ID must never be recast as photo/audio"
         );
-        assert!(media[0].uploads.is_empty());
-        assert_eq!(media[0].media()[0]["media"], "features-document-1");
-        assert!(media[0].media()[0]["caption"]
-            .as_str()
-            .unwrap()
-            .contains("<code>От Current</code>"));
-        feature_silent(&requests);
+        assert_eq!(cached_media[0].uploads, Vec::new());
+        assert_eq!(cached_media[0].media()[0]["media"], "features-document-1");
+        assert!(
+            cached_media[0].media()[0]["caption"]
+                .as_str()
+                .unwrap()
+                .contains("<code>От Current</code>")
+        );
+        feature_silent(&cached_requests);
     }
 }
 
+/// # Panics
+///
+/// Panics when a fixture cannot be created or an assertion fails.
 #[tokio::test]
 async fn features_single_video_retries_once_after_a_network_error() {
     let fixture = FeatureFixture::new(&["mp4"], "exit 0").await;
     fixture.api.reject_next(FeatureReply::Disconnect).await;
-    fixture.send(1, 1, "Original", LINK).await;
+    Box::pin(fixture.send(1, 1, "Original", LINK)).await;
     let requests = fixture.api.snapshot().await;
     let media: Vec<_> = requests
         .iter()
@@ -875,12 +1011,15 @@ async fn features_single_video_retries_once_after_a_network_error() {
     feature_silent(&requests);
 }
 
+/// # Panics
+///
+/// Panics when a fixture cannot be created or an assertion fails.
 #[tokio::test]
 async fn features_single_video_network_failure_falls_back_to_document() {
     let fixture = FeatureFixture::new(&["mp4"], "exit 0").await;
     fixture.api.reject_next(FeatureReply::Disconnect).await;
     fixture.api.reject_next(FeatureReply::Disconnect).await;
-    fixture.send(1, 1, "Original", LINK).await;
+    Box::pin(fixture.send(1, 1, "Original", LINK)).await;
     let requests = fixture.api.snapshot().await;
     let media: Vec<_> = requests
         .iter()
@@ -896,7 +1035,7 @@ async fn features_single_video_network_failure_falls_back_to_document() {
     );
     assert_eq!(requests.last().unwrap().method, "deletemessage");
     feature_silent(&requests);
-    let (_, recent) = crate::memory::load_memory(&fixture.cfg.database, ChatId(1), 999)
+    let (_, recent) = load_memory(&fixture.cfg.database, ChatId(1), 999)
         .await
         .unwrap();
     assert!(
@@ -908,32 +1047,35 @@ async fn features_single_video_network_failure_falls_back_to_document() {
     );
     let calls = fixture.calls();
     fixture.api.clear().await;
-    fixture.send(1, 1, "Current", LINK).await;
+    Box::pin(fixture.send(1, 1, "Current", LINK)).await;
     assert_eq!(
         fixture.calls(),
         calls,
         "the fallback document file_id must be reusable"
     );
-    let requests = fixture.api.snapshot().await;
-    let media: Vec<_> = requests
+    let cached_requests = fixture.api.snapshot().await;
+    let cached_media: Vec<_> = cached_requests
         .iter()
         .filter(|request| request.is_media())
         .collect();
-    assert_eq!(media.len(), 1);
+    assert_eq!(cached_media.len(), 1);
     assert_eq!(
-        media[0].method, "senddocument",
+        cached_media[0].method, "senddocument",
         "a cached fallback must never be recast as a video"
     );
-    assert!(media[0].uploads.is_empty());
+    assert_eq!(cached_media[0].uploads, Vec::new());
 }
 
+/// # Panics
+///
+/// Panics when a fixture cannot be created or an assertion fails.
 #[tokio::test]
 async fn features_cached_video_network_error_is_not_retried() {
     let fixture = FeatureFixture::new(&["mp4"], "exit 0").await;
-    fixture.send(1, 1, "First", LINK).await;
+    Box::pin(fixture.send(1, 1, "First", LINK)).await;
     fixture.api.clear().await;
     fixture.api.reject_next(FeatureReply::Disconnect).await;
-    fixture.send(1, 1, "Second", LINK).await;
+    Box::pin(fixture.send(1, 1, "Second", LINK)).await;
     let requests = fixture.api.snapshot().await;
     let media: Vec<_> = requests
         .iter()
@@ -949,11 +1091,14 @@ async fn features_cached_video_network_error_is_not_retried() {
     feature_retained(&requests);
 }
 
+/// # Panics
+///
+/// Panics when a fixture cannot be created or an assertion fails.
 #[tokio::test]
 async fn features_preparation_failures_are_excluded_before_album_selection_without_caching_subset()
 {
     let fixture = FeatureFixture::new(&["jpg", "webm", "png"], "exit 0").await;
-    fixture.send(1, 1, "Owner", LINK).await;
+    Box::pin(fixture.send(1, 1, "Owner", LINK)).await;
     let requests = fixture.api.snapshot().await;
     let media: Vec<_> = requests
         .iter()
@@ -973,7 +1118,7 @@ async fn features_preparation_failures_are_excluded_before_album_selection_witho
     feature_silent(&requests);
     let calls = fixture.calls();
     fixture.api.clear().await;
-    fixture.send(1, 1, "Owner", LINK).await;
+    Box::pin(fixture.send(1, 1, "Owner", LINK)).await;
     assert_eq!(
         fixture.calls(),
         calls + 1,
@@ -981,6 +1126,9 @@ async fn features_preparation_failures_are_excluded_before_album_selection_witho
     );
 }
 
+/// # Panics
+///
+/// Panics when a fixture cannot be created or an assertion fails.
 #[tokio::test]
 async fn telegram_bot_client_drops_idle_pooled_socket_after_idle_timeout() {
     assert!(
@@ -991,16 +1139,14 @@ async fn telegram_bot_client_drops_idle_pooled_socket_after_idle_timeout() {
         Duration::from_secs(config().telegram.tcp_keepalive_secs) <= Duration::from_secs(30),
         "TCP keepalive must probe Bot API sockets before proxy tunnels drop them"
     );
-    let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
-        .await
-        .unwrap();
+    let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
     let addr = listener.local_addr().unwrap();
-    let accepted = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let accepted = Arc::new(AtomicUsize::new(0));
     let counter = Arc::clone(&accepted);
     let server = tokio::spawn(async move {
         let (mut stream, _) = listener.accept().await.unwrap();
-        counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        let _ = read_bot_api_request(&mut stream).await;
+        let _: usize = counter.fetch_add(1, Ordering::SeqCst);
+        drop(read_bot_api_request(&mut stream).await);
         let body = r#"{"ok":true,"result":{"id":1,"is_bot":true,"first_name":"Maksut","username":"MyBot","can_join_groups":true,"can_read_all_group_messages":true,"supports_inline_queries":false,"can_connect_to_business":false,"has_main_web_app":false,"has_topics_enabled":false,"allows_users_to_create_topics":false}}"#;
         let reply = format!(
             "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: keep-alive\r\n\r\n{body}",
@@ -1013,20 +1159,18 @@ async fn telegram_bot_client_drops_idle_pooled_socket_after_idle_timeout() {
         .set_api_url(Url::parse(&format!("http://{addr}/")).unwrap());
     let me = bot.get_me().await.expect("get_me succeeds over Bot client");
     assert_eq!(me.user.username.as_deref(), Some("MyBot"));
-    assert_eq!(accepted.load(std::sync::atomic::Ordering::SeqCst), 1);
+    assert_eq!(accepted.load(Ordering::SeqCst), 1);
     server.abort();
-    let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
-        .await
-        .unwrap();
-    let addr = listener.local_addr().unwrap();
-    let attempts = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let counter = Arc::clone(&attempts);
-    let server = tokio::spawn(async move {
-        for attempt in 0..2 {
-            let (mut stream, _) = listener.accept().await.unwrap();
-            counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            let _ = read_bot_api_request(&mut stream).await;
-            if attempt == 0 {
+    let retry_listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+    let retry_addr = retry_listener.local_addr().unwrap();
+    let attempts = Arc::new(AtomicUsize::new(0));
+    let retry_counter = Arc::clone(&attempts);
+    let retry_server = tokio::spawn(async move {
+        for attempt in 0_i32..2_i32 {
+            let (mut stream, _) = retry_listener.accept().await.unwrap();
+            let _: usize = retry_counter.fetch_add(1, Ordering::SeqCst);
+            drop(read_bot_api_request(&mut stream).await);
+            if attempt == 0_i32 {
                 drop(stream);
                 continue;
             }
@@ -1038,17 +1182,20 @@ async fn telegram_bot_client_drops_idle_pooled_socket_after_idle_timeout() {
             stream.write_all(reply.as_bytes()).await.unwrap();
         }
     });
-    let bot = telegram_bot("123:test-token".into())
+    let retry_bot = telegram_bot("123:test-token".into())
         .expect("Bot client builds")
-        .set_api_url(Url::parse(&format!("http://{addr}/")).unwrap());
+        .set_api_url(Url::parse(&format!("http://{retry_addr}/")).unwrap());
     assert!(
-        crate::rich_message::send_quiet_message(&bot, ChatId(1), "warning").await,
+        rich_message::send_quiet_message(&retry_bot, ChatId(1), "warning").await,
         "send_quiet_message must retry once after a transient Bot API disconnect"
     );
-    assert_eq!(attempts.load(std::sync::atomic::Ordering::SeqCst), 2);
-    server.abort();
+    assert_eq!(attempts.load(Ordering::SeqCst), 2);
+    retry_server.abort();
 }
 
+/// # Panics
+///
+/// Panics when the test client cannot be built.
 #[cfg(unix)]
 fn timeout_bot(address: SocketAddr, timeout: Duration) -> Bot {
     let client = reqwest::Client::builder()
@@ -1061,27 +1208,22 @@ fn timeout_bot(address: SocketAddr, timeout: Duration) -> Bot {
 
 /// Accepts requests, records the method, and never answers, so every call ends
 /// in the client timeout.
+/// # Panics
+///
+/// Panics when the listener cannot bind.
 #[cfg(unix)]
-async fn hanging_telegram_api(
-    timeout: Duration,
-) -> (
-    Bot,
-    Arc<tokio::sync::Mutex<Vec<String>>>,
-    tokio::task::JoinHandle<()>,
-) {
-    let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
-        .await
-        .unwrap();
+async fn hanging_telegram_api(timeout: Duration) -> (Bot, Arc<Mutex<Vec<String>>>, JoinHandle<()>) {
+    let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
     let address = listener.local_addr().unwrap();
-    let methods = Arc::new(tokio::sync::Mutex::new(Vec::new()));
+    let methods = Arc::new(Mutex::new(Vec::new()));
     let record = Arc::clone(&methods);
     let server = tokio::spawn(async move {
         loop {
             let Ok((mut stream, _)) = listener.accept().await else {
                 return;
             };
-            let record = Arc::clone(&record);
-            tokio::spawn(async move {
+            let recorder = Arc::clone(&record);
+            drop(tokio::spawn(async move {
                 let (head, _) = read_bot_api_request(&mut stream).await;
                 let method = head
                     .split_whitespace()
@@ -1091,19 +1233,22 @@ async fn hanging_telegram_api(
                     .next()
                     .unwrap_or_default()
                     .to_ascii_lowercase();
-                record.lock().await.push(method);
+                recorder.lock().await.push(method);
                 time::sleep(Duration::from_secs(60)).await;
-            });
+            }));
         }
     });
     (timeout_bot(address, timeout), methods, server)
 }
 
 #[cfg(unix)]
+/// # Panics
+///
+/// Panics when a fixture cannot be created or an assertion fails.
 #[tokio::test]
 async fn delivery_timeout_is_not_retried() {
     let (bot, methods, server) = hanging_telegram_api(Duration::from_millis(300)).await;
-    assert!(!crate::rich_message::send_quiet_message(&bot, ChatId(1), "warning").await);
+    assert!(!rich_message::send_quiet_message(&bot, ChatId(1), "warning").await);
     assert_eq!(
         methods.lock().await.as_slice(),
         ["sendmessage"],
@@ -1113,21 +1258,22 @@ async fn delivery_timeout_is_not_retried() {
 }
 
 #[cfg(unix)]
+/// # Panics
+///
+/// Panics when a fixture cannot be created or an assertion fails.
 #[tokio::test]
 async fn delivery_retry_after_retries_once() {
-    let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
-        .await
-        .unwrap();
+    let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
     let address = listener.local_addr().unwrap();
-    let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let calls = Arc::new(AtomicUsize::new(0));
     let counter = Arc::clone(&calls);
     let server = tokio::spawn(async move {
         loop {
             let Ok((mut stream, _)) = listener.accept().await else {
                 return;
             };
-            let _ = read_bot_api_request(&mut stream).await;
-            let attempt = counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            drop(read_bot_api_request(&mut stream).await);
+            let attempt = counter.fetch_add(1, Ordering::SeqCst);
             let body = if attempt == 0 {
                 r#"{"ok":false,"error_code":429,"description":"Too Many Requests: retry after 1","parameters":{"retry_after":1}}"#
             } else {
@@ -1141,9 +1287,9 @@ async fn delivery_retry_after_retries_once() {
         }
     });
     let bot = timeout_bot(address, Duration::from_secs(5));
-    assert!(crate::rich_message::send_quiet_message(&bot, ChatId(1), "warning").await);
+    assert!(rich_message::send_quiet_message(&bot, ChatId(1), "warning").await);
     assert_eq!(
-        calls.load(std::sync::atomic::Ordering::SeqCst),
+        calls.load(Ordering::SeqCst),
         2,
         "a rate-limited send retries once after the pause"
     );
@@ -1151,6 +1297,9 @@ async fn delivery_retry_after_retries_once() {
 }
 
 #[cfg(unix)]
+/// # Panics
+///
+/// Panics when a fixture cannot be created or an assertion fails.
 #[tokio::test]
 async fn rich_response_loss_does_not_fall_back_to_plain_text() {
     let (bot, methods, server) = hanging_telegram_api(Duration::from_millis(300)).await;
@@ -1159,7 +1308,7 @@ async fn rich_response_loss_does_not_fall_back_to_plain_text() {
         proposed_feature: true,
         ..Default::default()
     };
-    let delivered = crate::rich_message::deliver_reply_text(
+    let delivered = rich_message::deliver_reply_text(
         &bot,
         ChatId(1),
         MessageId(7),
@@ -1179,13 +1328,16 @@ async fn rich_response_loss_does_not_fall_back_to_plain_text() {
 }
 
 #[cfg(unix)]
+/// # Panics
+///
+/// Panics when a fixture cannot be created or an assertion fails.
 #[tokio::test]
 async fn video_upload_timeout_does_not_fall_back_to_document() {
     let (bot, methods, server) = hanging_telegram_api(Duration::from_millis(300)).await;
-    let result = crate::delivery::send_single_media(
+    let result = send_single_media(
         &bot,
         ChatId(1),
-        InputFile::memory(vec![0u8; 32]),
+        InputFile::memory(vec![0_u8; 32]),
         MediaKind::Video,
         "caption",
         SendPolicy {
@@ -1205,14 +1357,17 @@ async fn video_upload_timeout_does_not_fall_back_to_document() {
     server.abort();
 }
 
+/// # Panics
+///
+/// Panics when an assertion fails.
 #[test]
 fn research_attachment_markup_is_rejected_before_upload() {
-    assert!(crate::attachment_send::reject_markup("text/html; charset=UTF-8").is_err());
-    assert!(crate::attachment_send::reject_markup("application/xhtml+xml").is_err());
-    assert!(crate::attachment_send::reject_markup("text/plain").is_err());
-    assert!(crate::attachment_send::reject_markup("application/x-bittorrent").is_ok());
-    assert!(crate::attachment_send::reject_markup("application/octet-stream").is_ok());
-    assert!(crate::attachment_send::reject_markup("").is_ok());
+    assert!(attachment_send::reject_markup("text/html; charset=UTF-8").is_err());
+    assert!(attachment_send::reject_markup("application/xhtml+xml").is_err());
+    assert!(attachment_send::reject_markup("text/plain").is_err());
+    attachment_send::reject_markup("application/x-bittorrent").unwrap();
+    attachment_send::reject_markup("application/octet-stream").unwrap();
+    attachment_send::reject_markup("").unwrap();
 }
 
 fn planned_attachment(url: &str, filename: &str) -> ResearchAttachment {
@@ -1232,11 +1387,14 @@ fn fetched_image(body: Vec<u8>, content_type: &str, host: &str, path: &str) -> F
     }
 }
 
+/// # Panics
+///
+/// Panics when a fixture cannot be created or an assertion fails.
 #[tokio::test]
 async fn prepared_attachment_resolves_without_the_network() {
     let root = tempfile::tempdir().unwrap();
     let path = root.path().join("attach-1-0-cat.jpg");
-    std::fs::write(&path, [0xFF, 0xD8, 0xFF]).unwrap();
+    fs::write(&path, [0xFF, 0xD8, 0xFF]).unwrap();
     let attachment = ResearchAttachment {
         url: "https://cdn.example.com/cat.jpg".to_owned(),
         filename: "cat.jpg".to_owned(),
@@ -1247,15 +1405,14 @@ async fn prepared_attachment_resolves_without_the_network() {
             host: Some("cdn.example.com".to_owned()),
             url_path: Some("/cat.jpg".to_owned()),
             bytes: 3,
+            origin: AttachmentOrigin::Direct,
         }),
     };
     // An exhausted mock fails every call, so a resolve that succeeds proves the
     // fetcher was never consulted.
     let fetcher = MockAttachmentFetcher::new();
     let resolved =
-        match crate::attachment_send::resolve_attachment(root.path(), 0, &attachment, &fetcher)
-            .await
-        {
+        match attachment_send::resolve_attachment(root.path(), 0, &attachment, &fetcher).await {
             Ok(resolved) => resolved,
             Err(failure) => panic!("prepared attachment hit the network: {}", failure.category),
         };
@@ -1269,6 +1426,110 @@ async fn prepared_attachment_resolves_without_the_network() {
     assert_eq!(resolved.source, "prepared");
 }
 
+/// # Panics
+///
+/// Panics when a fixture cannot be created or an assertion fails.
+#[tokio::test]
+async fn a_page_preview_resolves_with_the_preview_name() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("attach-1-0.png");
+    fs::write(&path, [0x89, b'P', b'N', b'G']).unwrap();
+    let attachment = ResearchAttachment {
+        url: "https://github.com/labi-le/nixos/blob/main/assets/wallpaper.jpg".to_owned(),
+        filename: "wallpaper.jpg".to_owned(),
+        prepared: Some(PreparedAttachment {
+            path: path.clone(),
+            kind: MediaKind::Photo,
+            filename: "attach-1-0.png".to_owned(),
+            host: Some("github.com".to_owned()),
+            url_path: Some("/preview.png".to_owned()),
+            bytes: 4,
+            origin: AttachmentOrigin::Page,
+        }),
+    };
+    let fetcher = MockAttachmentFetcher::new();
+    let resolved =
+        match attachment_send::resolve_attachment(root.path(), 0, &attachment, &fetcher).await {
+            Ok(resolved) => resolved,
+            Err(failure) => panic!("page preview failed to resolve: {}", failure.category),
+        };
+    assert_eq!(fetcher.calls(), 0);
+    assert_eq!(resolved.path, path);
+    assert_eq!(resolved.filename, "preview-wallpaper.png");
+}
+
+/// # Panics
+///
+/// Panics when an assertion fails.
+#[test]
+fn an_oversized_photo_is_delivered_as_a_document() {
+    use crate::attachment_send::delivery_kind;
+    assert_eq!(
+        delivery_kind(MediaKind::Photo, Some(10_000_001)),
+        MediaKind::Document
+    );
+    assert_eq!(
+        delivery_kind(MediaKind::Photo, Some(10_000_000)),
+        MediaKind::Photo
+    );
+    assert_eq!(delivery_kind(MediaKind::Photo, None), MediaKind::Photo);
+    assert_eq!(
+        delivery_kind(MediaKind::Video, Some(20_000_000)),
+        MediaKind::Video
+    );
+}
+
+/// # Panics
+///
+/// Panics when a fixture cannot be created or an assertion fails.
+#[tokio::test]
+async fn a_large_prepared_photo_is_uploaded_as_a_document() {
+    let api = FeatureApi::new().await;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("attach-photo.png");
+    fs::write(&path, ONE_PIXEL_PNG).unwrap();
+    let attachments = vec![ResearchAttachment {
+        url: "https://cdn.example.com/wallpaper.jpg".to_owned(),
+        filename: "wallpaper.jpg".to_owned(),
+        prepared: Some(PreparedAttachment {
+            path,
+            kind: MediaKind::Photo,
+            filename: "attach-photo.png".to_owned(),
+            host: Some("cdn.example.com".to_owned()),
+            url_path: Some("/wallpaper.jpg".to_owned()),
+            bytes: 10_000_001,
+            origin: AttachmentOrigin::Direct,
+        }),
+    }];
+    let fetcher = MockAttachmentFetcher::new();
+
+    let report = attachment_send::send(&api.bot, ChatId(1), &attachments, &fetcher).await;
+
+    assert_eq!((report.sent, report.failed), (1, 0));
+    let requests = api.requests.lock().await;
+    assert!(
+        !requests.iter().any(|request| request.method == "sendphoto"),
+        "a photo over the Bot API cap must not be uploaded as a photo"
+    );
+    let upload = requests
+        .iter()
+        .find(|request| request.method == "senddocument")
+        .expect("the oversized picture must be sent as a document");
+    let media = upload.media();
+    let bytes = upload
+        .upload(&media[0])
+        .expect("document upload bytes")
+        .to_vec();
+    drop(requests);
+    assert_eq!(
+        bytes, ONE_PIXEL_PNG,
+        "the document must carry the original bytes, not a downscale"
+    );
+}
+
+/// # Panics
+///
+/// Panics when a fixture cannot be created or an assertion fails.
 #[tokio::test]
 async fn unprepared_photo_is_fetched_into_a_temp_file() {
     let root = tempfile::tempdir().unwrap();
@@ -1282,9 +1543,7 @@ async fn unprepared_photo_is_fetched_into_a_temp_file() {
     )));
     let attachment = planned_attachment("https://cdn.example.com/cat.png?token=secret", "cat.png");
     let resolved =
-        match crate::attachment_send::resolve_attachment(root.path(), 0, &attachment, &fetcher)
-            .await
-        {
+        match attachment_send::resolve_attachment(root.path(), 0, &attachment, &fetcher).await {
             Ok(resolved) => resolved,
             Err(failure) => panic!("preparing a photo failed: {}", failure.category),
         };
@@ -1293,12 +1552,18 @@ async fn unprepared_photo_is_fetched_into_a_temp_file() {
     assert_eq!(resolved.filename, "cat.png");
     assert_eq!(resolved.kind, MediaKind::Photo);
     assert!(resolved.path.starts_with(root.path()));
-    assert_eq!(std::fs::read(&resolved.path).unwrap(), image);
+    assert_eq!(fs::read(&resolved.path).unwrap(), image);
     assert_eq!(resolved.host.as_deref(), Some("cdn.example.com"));
     assert_eq!(resolved.url_path.as_deref(), Some("/cat.png"));
-    assert_eq!(resolved.bytes, Some(image.len() as u64));
+    assert_eq!(
+        resolved.bytes,
+        Some(u64::try_from(image.len()).unwrap_or(u64::MAX))
+    );
 }
 
+/// # Panics
+///
+/// Panics when a fixture cannot be created or an assertion fails.
 #[tokio::test]
 async fn throttled_photo_fails_without_leaving_a_file() {
     let root = tempfile::tempdir().unwrap();
@@ -1311,29 +1576,29 @@ async fn throttled_photo_fails_without_leaving_a_file() {
         message: "слишком много запросов".to_owned(),
     }));
     let attachment = planned_attachment("https://cdn.example.com/cat.jpg", "cat.jpg");
-    let failure =
-        match crate::attachment_send::resolve_attachment(root.path(), 0, &attachment, &fetcher)
-            .await
-        {
-            Ok(_) => panic!("a throttled photo must not resolve to a file"),
-            Err(failure) => failure,
-        };
+    let result = attachment_send::resolve_attachment(root.path(), 0, &attachment, &fetcher).await;
+    let Err(failure) = result else {
+        panic!("a throttled photo must not resolve to a file");
+    };
     assert_eq!(fetcher.calls(), 1, "retry lives in bounded_fetch");
     assert_eq!(failure.stage, "fetch");
     assert_eq!(failure.category, "fetch");
     assert_eq!(failure.status, Some(429));
-    assert!(!failure.reason.is_empty());
-    assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 0);
+    assert_ne!(failure.reason, "");
+    assert_eq!(fs::read_dir(root.path()).unwrap().count(), 0);
 }
 
+/// # Panics
+///
+/// Panics when a fixture cannot be created or an assertion fails.
 #[tokio::test]
 async fn a_video_retry_must_fit_the_media_deadline() {
     let fixture = FeatureFixture::new(&["mp4"], "exit 0").await;
     fixture.api.reject_next(FeatureReply::Disconnect).await;
-    let result = crate::delivery::send_single_media(
+    let result = send_single_media(
         &fixture.api.bot,
         ChatId(1),
-        InputFile::memory(vec![0u8; 32]),
+        InputFile::memory(vec![0_u8; 32]),
         MediaKind::Video,
         "caption",
         SendPolicy {
@@ -1346,13 +1611,9 @@ async fn a_video_retry_must_fit_the_media_deadline() {
     .await;
     assert!(result.is_err());
     let requests = fixture.api.snapshot().await;
-    let media: Vec<_> = requests
-        .iter()
-        .filter(|request| request.is_media())
-        .collect();
+    let media_count = requests.iter().filter(|request| request.is_media()).count();
     assert_eq!(
-        media.len(),
-        1,
+        media_count, 1,
         "the 200 ms backoff cannot fit a 1 ms media deadline"
     );
 }

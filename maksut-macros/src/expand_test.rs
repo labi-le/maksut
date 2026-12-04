@@ -1,7 +1,7 @@
 //! Tests for `validate_signature`.
 
 use super::*;
-use syn::{parse_str, ItemFn};
+use syn::{ItemFn, parse_str};
 
 fn fn_of(source: &str) -> ItemFn {
     parse_str::<ItemFn>(source).unwrap()

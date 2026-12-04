@@ -28,6 +28,9 @@ fn apibay_body() -> String {
     .to_string()
 }
 
+/// # Panics
+///
+/// Panics when the fixture body does not parse.
 #[test]
 fn apibay_rows_become_hits() {
     let hits = parse_apibay(&apibay_body(), 5).unwrap();
@@ -45,16 +48,23 @@ fn apibay_rows_become_hits() {
     assert_eq!(hit.provider, "apibay");
 }
 
+/// # Panics
+///
+/// Panics when the fixture body does not parse.
 #[test]
 fn apibay_failure_and_empty_are_different_outcomes() {
-    assert!(parse_apibay("not json", 5).is_err());
-    assert!(parse_apibay("{}", 5).is_err());
-    assert!(parse_apibay("[]", 5).unwrap().is_empty());
+    drop(parse_apibay("not json", 5).unwrap_err());
+    drop(parse_apibay("{}", 5).unwrap_err());
+    let hits = parse_apibay("[]", 5).unwrap();
+    assert!(hits.is_empty(), "expected no hits, got {hits:?}");
 }
 
+/// # Panics
+///
+/// Panics when the fixture body does not parse.
 #[test]
 fn apibay_respects_the_row_limit() {
-    let rows: Vec<serde_json::Value> = (1..=5)
+    let rows: Vec<serde_json::Value> = (1_u32..=5_u32)
         .map(|id| {
             serde_json::json!({
                 "id": id.to_string(),
@@ -90,6 +100,9 @@ fn rutracker_html() -> &'static str {
     "#
 }
 
+/// # Panics
+///
+/// Panics when the fixture HTML yields no rows.
 #[test]
 fn rutracker_rows_carry_page_and_download_urls() {
     let hits = parse_rutracker(rutracker_html(), 5);
@@ -109,20 +122,29 @@ fn rutracker_rows_carry_page_and_download_urls() {
     assert_eq!(hits[1].seeds, 7);
 }
 
+/// # Panics
+///
+/// Panics when the fixture HTML yields no rows.
 #[test]
 fn rutracker_row_limit_is_enforced() {
     assert_eq!(parse_rutracker(rutracker_html(), 1).len(), 1);
 }
 
+/// # Panics
+///
+/// Panics when a size renders differently from the expected text.
 #[test]
 fn human_size_switches_units() {
     assert_eq!(human_size(512), "512 B");
     assert_eq!(human_size(1536), "1.5 KB");
-    assert_eq!(human_size(1048576), "1.0 MB");
-    assert_eq!(human_size(1468006400), "1.4 GB");
+    assert_eq!(human_size(0x0010_0000), "1.0 MB");
+    assert_eq!(human_size(1_468_006_400), "1.4 GB");
     assert_eq!(human_size(2 * 1024_u64.pow(4)), "2.0 TB");
 }
 
+/// # Panics
+///
+/// Panics when the intent gate classifies a question incorrectly.
 #[test]
 fn tracker_intent_gate_matches_release_words_only() {
     assert!(wants_torrents("найди фильм Дюна", &[]));
@@ -145,6 +167,9 @@ fn tracker_intent_gate_matches_release_words_only() {
     assert!(!wants_torrents("тигр в зоопарке", &[]));
 }
 
+/// # Panics
+///
+/// Panics when the cleaned title differs from the expected text.
 #[test]
 fn title_is_collapsed_and_capped() {
     assert_eq!(clean_title("  a \n b  "), "a b");
@@ -152,6 +177,9 @@ fn title_is_collapsed_and_capped() {
     assert!(clean_title(&long).chars().count() <= config().research.title_chars);
 }
 
+/// # Panics
+///
+/// Panics when the fixture HTML yields no rows.
 #[test]
 fn snippet_states_size_and_swarm() {
     let hit = parse_rutracker(rutracker_html(), 1).remove(0);

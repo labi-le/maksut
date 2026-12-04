@@ -1,18 +1,25 @@
-use crate::web_config::{effective, ConfigEditor, ConfigWriteError, EditKind, EditValue, EDITABLE};
+use crate::web_config::{ConfigEditor, ConfigWriteError, EDITABLE, EditKind, EditValue, effective};
 use crate::*;
+#[cfg(unix)]
+use rustix::process::geteuid;
 
 fn no_env(_name: &str) -> Option<String> {
     None
 }
 
 fn media_env(name: &str) -> Option<String> {
-    (name == "MAX_MEDIA_BYTES").then(|| "1000".to_string())
+    (name == "MAX_MEDIA_BYTES").then(|| "1000".to_owned())
 }
 
 fn editor(path: PathBuf) -> ConfigEditor {
     ConfigEditor::new(path, no_env, true)
 }
 
+/// Editing one key keeps comments and unrelated keys.
+///
+/// # Panics
+///
+/// Panics when a temp dir, file read, or assertion fails.
 #[tokio::test]
 async fn edit_preserves_comments_and_other_keys() {
     let dir = tempfile::tempdir().unwrap();
@@ -39,6 +46,11 @@ async fn edit_preserves_comments_and_other_keys() {
     );
 }
 
+/// A fresh file carries only the section that was edited.
+///
+/// # Panics
+///
+/// Panics when a temp dir, file read, or assertion fails.
 #[tokio::test]
 async fn creates_a_missing_file_with_only_the_edited_section() {
     let dir = tempfile::tempdir().unwrap();
@@ -56,6 +68,11 @@ async fn creates_a_missing_file_with_only_the_edited_section() {
     );
 }
 
+/// Unknown keys, missing keys, and wrong types are rejected without a write.
+///
+/// # Panics
+///
+/// Panics when a temp dir, file read, or assertion fails.
 #[tokio::test]
 async fn refuses_unknown_keys_and_wrong_types() {
     let dir = tempfile::tempdir().unwrap();
@@ -78,6 +95,11 @@ async fn refuses_unknown_keys_and_wrong_types() {
     );
 }
 
+/// A key shadowed by the environment is rejected as a user error.
+///
+/// # Panics
+///
+/// Panics when a temp dir, file read, or assertion fails.
 #[tokio::test]
 async fn refuses_a_key_that_the_environment_overrides() {
     let dir = tempfile::tempdir().unwrap();
@@ -100,6 +122,11 @@ async fn refuses_a_key_that_the_environment_overrides() {
     );
 }
 
+/// A candidate that startup would reject is refused and the file is unchanged.
+///
+/// # Panics
+///
+/// Panics when a temp dir, file read, or assertion fails.
 #[tokio::test]
 async fn refuses_a_value_that_fails_startup_validation() {
     let dir = tempfile::tempdir().unwrap();
@@ -119,6 +146,11 @@ async fn refuses_a_value_that_fails_startup_validation() {
     assert_eq!(fs::read_to_string(&path).unwrap(), original);
 }
 
+/// Every rewrite first keeps the previous file as `config.toml.bak`.
+///
+/// # Panics
+///
+/// Panics when a temp dir, file read, or assertion fails.
 #[tokio::test]
 async fn keeps_a_backup_of_the_previous_file() {
     let dir = tempfile::tempdir().unwrap();
@@ -135,10 +167,15 @@ async fn keeps_a_backup_of_the_previous_file() {
     );
 }
 
+/// A rewrite keeps the file's existing mode.
+///
+/// # Panics
+///
+/// Panics when a temp dir, file read, permission change, or assertion fails.
 #[cfg(unix)]
 #[tokio::test]
 async fn keeps_the_original_file_mode() {
-    use std::os::unix::fs::PermissionsExt;
+    use std::os::unix::fs::PermissionsExt as _;
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("config.toml");
     fs::write(&path, "[chat]\ntool_rounds = 8\n").unwrap();
@@ -151,6 +188,11 @@ async fn keeps_the_original_file_mode() {
     assert_eq!(mode, 0o600);
 }
 
+/// A missing explicit config path is an operator error, never a fresh file.
+///
+/// # Panics
+///
+/// Panics when a temp dir or assertion fails.
 #[tokio::test]
 async fn refuses_to_recreate_an_explicit_missing_config() {
     let dir = tempfile::tempdir().unwrap();
@@ -166,10 +208,15 @@ async fn refuses_to_recreate_an_explicit_missing_config() {
     );
 }
 
+/// A fresh config is created readable by its owner only.
+///
+/// # Panics
+///
+/// Panics when a temp dir, file read, or assertion fails.
 #[cfg(unix)]
 #[tokio::test]
 async fn creates_a_new_config_owner_readable_only() {
-    use std::os::unix::fs::PermissionsExt;
+    use std::os::unix::fs::PermissionsExt as _;
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("config.toml");
     editor(path.clone())
@@ -180,6 +227,11 @@ async fn creates_a_new_config_owner_readable_only() {
     assert_eq!(mode, 0o600, "a fresh config must never be world-readable");
 }
 
+/// Every editable key resolves to a value; a non-editable key does not.
+///
+/// # Panics
+///
+/// Panics when an editable key has no effective value.
 #[test]
 fn whitelist_entries_have_effective_values() {
     let config = Config::default();
@@ -193,6 +245,11 @@ fn whitelist_entries_have_effective_values() {
     assert!(effective(&config, "paths.database_url").is_none());
 }
 
+/// `describe` marks environment-shadowed keys and their variable.
+///
+/// # Panics
+///
+/// Panics when a temp dir or assertion fails.
 #[test]
 fn describe_marks_environment_shadowed_keys() {
     let dir = tempfile::tempdir().unwrap();
@@ -213,6 +270,11 @@ fn describe_marks_environment_shadowed_keys() {
     assert_eq!(chat.kind, EditKind::Int);
 }
 
+/// Web defaults validate, and each malformed public URL or bound is refused.
+///
+/// # Panics
+///
+/// Panics when a validation result differs from the expected one.
 #[test]
 fn web_section_defaults_and_validation() {
     let default = Config::default();
@@ -250,11 +312,16 @@ fn web_section_defaults_and_validation() {
     stale.web.auth_max_age_secs = 59;
     assert!(stale.validate().is_err());
 
-    let mut huge = default.clone();
+    let mut huge = default;
     huge.web.max_body_bytes = 2 * 1024 * 1024;
     assert!(huge.validate().is_err());
 }
 
+/// The example template documents the same web defaults as the code.
+///
+/// # Panics
+///
+/// Panics when the embedded template does not parse or a default differs.
 #[test]
 fn example_template_carries_the_web_defaults() {
     let parsed = Config::parse(include_str!("../example.config.toml")).unwrap();
@@ -263,13 +330,26 @@ fn example_template_carries_the_web_defaults() {
     assert_eq!(parsed.web.public_url, None);
 }
 
+/// A preview follows startup validation for both good and bad candidates.
+///
+/// # Panics
+///
+/// Panics when a candidate is accepted or rejected unexpectedly.
 #[test]
 fn preview_rejects_a_candidate_that_startup_would_reject() {
-    assert!(Config::preview("[chat]\nreply_max_chars = 0\n").is_err());
-    assert!(Config::preview("[web]\nlisten = \"nope\"\n").is_err());
-    assert!(Config::preview("[chat]\nreply_max_chars = 3900\n").is_ok());
+    let chat_error = Config::preview("[chat]\nreply_max_chars = 0\n").unwrap_err();
+    assert!(chat_error.contains("reply_max_chars"), "{chat_error}");
+    let web_error = Config::preview("[web]\nlisten = \"nope\"\n").unwrap_err();
+    assert!(web_error.contains("web.listen"), "{web_error}");
+    let loaded = Config::preview("[chat]\nreply_max_chars = 3900\n").unwrap();
+    assert_eq!(loaded.chat.reply_max_chars, 3900);
 }
 
+/// The editable-key whitelist has no duplicates.
+///
+/// # Panics
+///
+/// Panics when two entries share a key.
 #[test]
 fn every_editable_key_is_unique() {
     let mut keys: Vec<&str> = EDITABLE.iter().map(|entry| entry.key).collect();
@@ -279,12 +359,18 @@ fn every_editable_key_is_unique() {
     assert_eq!(keys.len(), before);
 }
 
+/// A write failure surfaces as an internal error, not a user error.
+///
+/// # Panics
+///
+/// Panics when a temp dir, permission change, or assertion fails; returns early
+/// when the test runs as root.
 #[cfg(unix)]
 #[tokio::test]
 async fn classifies_a_write_failure_as_internal() {
-    use std::os::unix::fs::PermissionsExt;
+    use std::os::unix::fs::PermissionsExt as _;
     // root ignores the directory mode, so the failure cannot be provoked.
-    if unsafe { libc::geteuid() } == 0 {
+    if geteuid().is_root() {
         return;
     }
     let dir = tempfile::tempdir().unwrap();

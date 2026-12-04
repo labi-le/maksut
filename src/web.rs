@@ -1,61 +1,66 @@
-//! HTTP surface for the owner-only Telegram Mini App: router, state, startup,
-//! and the `/settings` chat button. Parsing and signing live in
-//! `src/web_auth.rs`, the JSON endpoints in `src/web_api.rs`, the config file in
-//! `src/web_config.rs`, and the embedded page in `src/web_static.rs`.
+//! HTTP surface for the owner-only Telegram Mini App.
+//!
+//! Router, state, startup, and the `/settings` chat button live here; parsing
+//! and signing live in `src/web_auth.rs`, the JSON endpoints in `src/web_api.rs`,
+//! the config file in `src/web_config.rs`, and the page in `src/web_static.rs`.
 
 use crate::*;
+use axum::Router;
 use axum::extract::{DefaultBodyLimit, Request};
 use axum::http::StatusCode;
 use axum::middleware::{self, Next};
-use axum::response::{IntoResponse, Response};
+use axum::response::{IntoResponse as _, Response};
 use axum::routing::get;
-use axum::Router;
 use teloxide::types::{
     InlineKeyboardButton, InlineKeyboardButtonKind, InlineKeyboardMarkup, WebAppInfo,
 };
+use tokio::net::TcpListener;
+use tokio::sync::Mutex;
 
-/// Every endpoint answers from SQLite, one small file, or a memory write whose
-/// Qdrant mirror is bounded (`self_memory::SELF_INDEX_BUDGET`), so ten seconds
-/// is far past a healthy response and only bounds a wedged handler.
+/// Upper bound on one endpoint's work.
+///
+/// Every endpoint answers from SQLite, one small file, or a bounded memory
+/// write, so ten seconds only bounds a wedged handler.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 
+/// Shared state of the Mini App router.
 #[derive(Clone)]
 pub(crate) struct WebState {
-    pub(crate) settings: Arc<Settings>,
-    pub(crate) bot_token: Arc<str>,
+    /// Runtime settings.
+    pub settings: Arc<Settings>,
+    /// Telegram bot token used to verify init data.
+    pub bot_token: Arc<str>,
     /// Serializes `config.toml` rewrites so two tabs cannot interleave a
     /// backup and a rename.
-    pub(crate) config_lock: Arc<tokio::sync::Mutex<()>>,
+    pub config_lock: Arc<Mutex<()>>,
 }
 
+/// Builds the Mini App router with its middleware layers.
 pub(crate) fn router(state: WebState) -> Router {
     let limit = config().web.max_body_bytes;
     Router::new()
-        .route("/", get(crate::web_static::index))
-        .route("/app.js", get(crate::web_static::app_js))
-        .route("/style.css", get(crate::web_static::style_css))
+        .route("/", get(web_static::index))
+        .route("/app.js", get(web_static::app_js))
+        .route("/style.css", get(web_static::style_css))
         .route(
             "/favicon.ico",
-            get(|| async { StatusCode::NO_CONTENT.into_response() }),
+            get(async || StatusCode::NO_CONTENT.into_response()),
         )
-        .nest("/api", crate::web_api::router(state.clone()))
+        .nest("/api", web_api::router(state.clone()))
         .layer(middleware::from_fn(request_timeout))
         .layer(DefaultBodyLimit::max(limit))
         .with_state(state)
 }
 
+/// Bounds every request with [`REQUEST_TIMEOUT`].
 async fn request_timeout(request: Request, next: Next) -> Response {
-    match time::timeout(REQUEST_TIMEOUT, next.run(request)).await {
-        Ok(response) => response,
-        Err(_) => {
-            // Any peer that stalls a body reaches this arm, and every formatted
-            // event lands in the bounded ring behind `read_logs`: warn-level
-            // here would let an unauthenticated connection flush the owner's
-            // diagnostics.
+    time::timeout(REQUEST_TIMEOUT, next.run(request))
+        .await
+        .unwrap_or_else(|_| {
+            // Debug level keeps an unauthenticated stall out of the log ring.
             tracing::debug!(stage = "web-timeout", "mini app request timed out");
             (StatusCode::GATEWAY_TIMEOUT, "request timed out").into_response()
-        }
-    }
+        })
 }
 
 /// Starts the listener when `web.enabled`; a failure leaves the bot running
@@ -71,32 +76,30 @@ pub(crate) fn start(settings: Arc<Settings>, bot_token: String) {
     let state = WebState {
         settings,
         bot_token: Arc::from(bot_token),
-        config_lock: Arc::new(tokio::sync::Mutex::new(())),
+        config_lock: Arc::new(Mutex::new(())),
     };
     let app = router(state);
-    tokio::spawn(async move {
-        let listener = match tokio::net::TcpListener::bind(address).await {
-            Ok(listener) => listener,
-            Err(_) => {
-                tracing::error!(stage = "web-bind", address = %address, "unable to bind mini app listener");
-                return;
-            }
+    drop(tokio::spawn(async move {
+        let Ok(listener) = TcpListener::bind(address).await else {
+            tracing::error!(stage = "web-bind", address = %address, "unable to bind mini app listener");
+            return;
         };
         tracing::info!(address = %address, "mini app listening");
         if axum::serve(listener, app).await.is_err() {
             tracing::error!(stage = "web-serve", "mini app server stopped");
         }
-    });
+    }));
 }
 
-/// What `/settings` answers: the button, or the one line that says what to
-/// configure. Split out from the send so the decision is testable without a
-/// Bot API server.
+/// The `/settings` answer: a button or a configuration hint.
 pub(crate) enum SettingsReply {
+    /// Web App button to open the Mini App.
     Button(InlineKeyboardMarkup),
+    /// Hint shown when the Mini App cannot be opened.
     Text(&'static str),
 }
 
+/// Builds the `/settings` answer from the web config.
 pub(crate) fn settings_reply(web: &WebSettings) -> SettingsReply {
     if !web.enabled {
         return SettingsReply::Text(
@@ -147,17 +150,19 @@ pub(crate) async fn handle_settings_command(bot: &Bot, message: &Message, cfg: &
                 tracing::warn!(stage = "web-button", "unable to send web app button");
             }
         }
-        SettingsReply::Text(text) => send_text(bot, message, text).await,
+        SettingsReply::Text(notice) => send_text(bot, message, notice).await,
     }
     true
 }
 
+/// Sends the Mini App hint as a quiet reply.
 async fn send_text(bot: &Bot, message: &Message, text: &str) {
-    if !crate::rich_message::send_quiet_message(bot, message.chat.id, text).await {
+    if !rich_message::send_quiet_message(bot, message.chat.id, text).await {
         tracing::warn!(stage = "web-button", "unable to send mini app notice");
     }
 }
 
+/// Whether the message text is the `/settings` command.
 pub(crate) fn is_settings_command(text: &str, username: &str) -> bool {
     let Some(name) = text.split_whitespace().next() else {
         return false;

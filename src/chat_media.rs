@@ -1,15 +1,22 @@
+use crate::RouterMode;
+use crate::addressing::{AddressKind, address_kind};
+use crate::chat_style::{format_reply_context, resolve_addressed_chat};
 use crate::prelude::*;
 use crate::retry::{AttemptCtx, AttemptFailure, Category, RetryPolicy};
 use crate::retryable;
 use crate::telegram_file_retry::{
-    http_status, teloxide_fault, timeout, transport, TelegramFileFault,
+    TelegramFileFault, http_status, teloxide_fault, timeout, transport,
 };
-use crate::RouterMode;
+use std::sync::LazyLock;
+use tokio::sync::{Mutex, SemaphorePermit};
 
+/// Downloaded image bytes and their declared type.
 #[derive(Clone)]
 pub(crate) struct ChatImage {
-    pub(crate) bytes: Vec<u8>,
-    pub(crate) mime: String,
+    /// Raw image bytes.
+    pub bytes: Vec<u8>,
+    /// MIME type.
+    pub mime: String,
 }
 
 /// The image or sticker frame that best represents a message: the largest
@@ -18,7 +25,7 @@ pub(crate) fn message_image(message: &Message) -> Option<(FileId, String)> {
     if let Some(sizes) = message.photo() {
         let best = sizes
             .iter()
-            .max_by_key(|photo| u64::from(photo.width) * u64::from(photo.height))?;
+            .max_by_key(|photo| u64::from(photo.width).saturating_mul(u64::from(photo.height)))?;
         return Some((best.file.id.clone(), "image/jpeg".into()));
     }
     if let Some(sticker) = message.sticker() {
@@ -57,12 +64,13 @@ pub(crate) fn message_image(message: &Message) -> Option<(FileId, String)> {
     None
 }
 
-static IMAGE_SEMAPHORE: std::sync::LazyLock<tokio::sync::Semaphore> =
-    std::sync::LazyLock::new(|| tokio::sync::Semaphore::new(config().chat.image_concurrency));
+/// Bounds concurrent attachment downloads.
+static IMAGE_SEMAPHORE: LazyLock<Semaphore> =
+    LazyLock::new(|| Semaphore::new(config().chat.image_concurrency));
 
 /// One client for every attachment download: building a fresh one per photo
 /// message threw away the connection pool and its TLS setup.
-static IMAGE_CLIENT: std::sync::LazyLock<reqwest::Client> = std::sync::LazyLock::new(|| {
+static IMAGE_CLIENT: LazyLock<reqwest::Client> = LazyLock::new(|| {
     let cfg = config();
     reqwest::Client::builder()
         .connect_timeout(Duration::from_secs(cfg.telegram.connect_timeout_secs))
@@ -73,13 +81,16 @@ static IMAGE_CLIENT: std::sync::LazyLock<reqwest::Client> = std::sync::LazyLock:
         .build()
         .unwrap_or_else(|_| reqwest::Client::new())
 });
+/// An image file and its declared type.
 type PendingImage = (FileId, String);
+/// A remembered image with its age and author.
 type RecentImageEntry = (time::Instant, Option<UserId>, PendingImage);
 
-static RECENT_IMAGES: std::sync::LazyLock<
-    tokio::sync::Mutex<std::collections::HashMap<ChatId, RecentImageEntry>>,
-> = std::sync::LazyLock::new(|| tokio::sync::Mutex::new(std::collections::HashMap::new()));
+/// Bounded per-chat memory of the last image a message carried.
+static RECENT_IMAGES: LazyLock<Mutex<HashMap<ChatId, RecentImageEntry>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
 
+/// Remembers the image of a message that carried no text.
 async fn note_recent_image(chat_id: ChatId, author_id: Option<UserId>, img: &PendingImage) {
     let mut guard = RECENT_IMAGES.lock().await;
     let now = time::Instant::now();
@@ -94,12 +105,13 @@ async fn note_recent_image(chat_id: ChatId, author_id: Option<UserId>, img: &Pen
             else {
                 break;
             };
-            guard.remove(&oldest);
+            drop(guard.remove(&oldest));
         }
     }
-    guard.insert(chat_id, (now, author_id, img.clone()));
+    drop(guard.insert(chat_id, (now, author_id, img.clone())));
 }
 
+/// Takes the remembered image of a chat, dropping it when stale.
 pub(crate) async fn take_recent_image(chat_id: ChatId) -> Option<PendingImage> {
     let mut guard = RECENT_IMAGES.lock().await;
     let now = time::Instant::now();
@@ -107,12 +119,13 @@ pub(crate) async fn take_recent_image(chat_id: ChatId) -> Option<PendingImage> {
         .get(&chat_id)
         .is_some_and(|(at, _, _)| now.duration_since(*at) >= Duration::from_secs(300))
     {
-        guard.remove(&chat_id);
+        drop(guard.remove(&chat_id));
         return None;
     }
     guard.remove(&chat_id).map(|(_, _, img)| img)
 }
 
+/// Reads the remembered image of a chat without consuming it.
 async fn peek_recent_image(
     chat_id: ChatId,
     sender_id: Option<UserId>,
@@ -120,21 +133,25 @@ async fn peek_recent_image(
 ) -> Option<PendingImage> {
     let mut guard = RECENT_IMAGES.lock().await;
     let now = time::Instant::now();
-    match guard.get(&chat_id) {
-        Some((at, _, _)) if now.duration_since(*at) >= Duration::from_secs(300) => {
-            guard.remove(&chat_id);
-            None
-        }
-        Some((_, author_id, _)) if !addressed && author_id.is_some() && *author_id != sender_id => {
-            None
-        }
-        Some((_, _, img)) => Some(img.clone()),
-        None => None,
+    let ttl = Duration::from_secs(300);
+    if guard
+        .get(&chat_id)
+        .is_some_and(|(at, _, _)| now.duration_since(*at) >= ttl)
+    {
+        drop(guard.remove(&chat_id));
+        return None;
     }
+    let hidden = guard.get(&chat_id).is_some_and(|(_, author_id, _)| {
+        !addressed && author_id.is_some() && *author_id != sender_id
+    });
+    if hidden {
+        return None;
+    }
+    guard.get(&chat_id).map(|(_, _, img)| img.clone())
 }
 
+/// Whether a message text likely refers to the chat's last image.
 fn references_recent_image(text: &str, private: bool) -> bool {
-    let lower = text.to_lowercase();
     const STEMS: &[&str] = &["картинк", "фотк", "изображени", "пикч", "скриншот"];
     const PRIVATE_STEMS: &[&str] = &["перевед", "перевод"];
     const WORDS: &[&str] = &[
@@ -172,18 +189,19 @@ fn references_recent_image(text: &str, private: bool) -> bool {
         "держи еще раз",
         "держи ещё раз",
     ];
+    let lower = text.to_lowercase();
     let word_hit = lower
-        .split(|c: char| !c.is_alphanumeric())
-        .filter(|w| !w.is_empty())
-        .any(|w| {
-            WORDS.contains(&w)
-                || STEMS.iter().any(|s| w.starts_with(s))
-                || (private && PRIVATE_STEMS.iter().any(|s| w.starts_with(s)))
+        .split(|separator: char| !separator.is_alphanumeric())
+        .filter(|word| !word.is_empty())
+        .any(|word| {
+            WORDS.contains(&word)
+                || STEMS.iter().any(|stem| word.starts_with(stem))
+                || (private && PRIVATE_STEMS.iter().any(|stem| word.starts_with(stem)))
         });
-    let short_hit = SHORT.iter().any(|k| {
-        lower.match_indices(k).any(|(start, _)| {
+    let short_hit = SHORT.iter().any(|phrase| {
+        lower.match_indices(phrase).any(|(start, _)| {
             lower
-                .get(start + k.len()..)
+                .get(start.saturating_add(phrase.len())..)
                 .and_then(|rest| rest.chars().next())
                 .is_none_or(|ch| !ch.is_alphanumeric())
         })
@@ -191,13 +209,11 @@ fn references_recent_image(text: &str, private: bool) -> bool {
     word_hit || (lower.chars().count() <= 40 && short_hit)
 }
 
+/// Downloads the pending image, holding a permit only when bytes were read.
 pub(crate) async fn download_pending_image(
     bot: &Bot,
     pending: Option<&(FileId, String)>,
-) -> (
-    Option<ChatImage>,
-    Option<tokio::sync::SemaphorePermit<'static>>,
-) {
+) -> (Option<ChatImage>, Option<SemaphorePermit<'static>>) {
     let Some((file_id, mime)) = pending else {
         return (None, None);
     };
@@ -209,6 +225,7 @@ pub(crate) async fn download_pending_image(
     (img, held)
 }
 
+/// Downloads one image under the image byte cap.
 pub(crate) async fn download_image(bot: &Bot, file_id: &FileId, mime: &str) -> Option<ChatImage> {
     let bytes = download_file_bytes(bot, file_id, config().chat.image_max_bytes).await?;
     Some(ChatImage {
@@ -217,38 +234,44 @@ pub(crate) async fn download_image(bot: &Bot, file_id: &FileId, mime: &str) -> O
     })
 }
 
+/// Downloads a file of any kind under the semaphore and a byte cap.
 pub(crate) async fn download_raw_file(
     bot: &Bot,
     file_id: &FileId,
     max_bytes: u64,
 ) -> Option<Vec<u8>> {
-    let Ok(_permit) = IMAGE_SEMAPHORE.acquire().await else {
+    let Ok(permit) = IMAGE_SEMAPHORE.acquire().await else {
         return None;
     };
-    download_file_bytes(bot, file_id, max_bytes).await
+    let bytes = download_file_bytes(bot, file_id, max_bytes).await;
+    drop(permit);
+    bytes
 }
 
+/// Runs one download attempt chain with a 60-second deadline.
 async fn download_file_bytes(bot: &Bot, file_id: &FileId, max_bytes: u64) -> Option<Vec<u8>> {
-    let deadline = time::Instant::now() + Duration::from_secs(60);
-    match file_once(deadline, bot, file_id, max_bytes).await {
-        Ok(bytes) => Some(bytes),
-        Err(_) => {
-            tracing::warn!("Chat attachment download failed");
-            None
-        }
+    let deadline = time::Instant::now().checked_add(Duration::from_secs(60))?;
+    let result = file_once(deadline, bot, file_id, max_bytes).await;
+    if result.is_err() {
+        tracing::warn!("Chat attachment download failed");
     }
+    result.ok()
 }
 
 #[retryable(plan = TelegramFile, at_least_once)]
 async fn file_once(
     ctx: AttemptCtx,
-    _deadline: time::Instant,
+    deadline: time::Instant,
     bot: &Bot,
     file_id: &FileId,
     max_bytes: u64,
 ) -> Result<Vec<u8>, AttemptFailure<TelegramFileFault>> {
     let policy = &config().retry.telegram_file;
-    let remaining = ctx.deadline.saturating_duration_since(time::Instant::now());
+    // `ctx.deadline` is the window-capped form of `deadline`.
+    let remaining = ctx
+        .deadline
+        .min(deadline)
+        .saturating_duration_since(time::Instant::now());
     if remaining.is_zero() {
         return Err(AttemptFailure::stop(
             TelegramFileFault::Permanent,
@@ -274,6 +297,11 @@ async fn file_once(
     }
 }
 
+/// Fetches the file bytes in one HTTP stream.
+///
+/// # Errors
+///
+/// Fails with a permanent or transient fault from the file request or stream.
 async fn download_bytes_once(
     bot: &Bot,
     file_id: &FileId,
@@ -287,12 +315,14 @@ async fn download_bytes_once(
     let url = bot
         .api_url()
         .join(&format!("file/bot{}/{}", bot.token(), file.path))
-        .map_err(|_| TelegramFileFault::Permanent)?;
-    let mut response = IMAGE_CLIENT
-        .get(url)
-        .send()
-        .await
-        .map_err(|_| transport(policy))?;
+        .map_err(|error| {
+            tracing::debug!(%error, "chat file url is unusable");
+            TelegramFileFault::Permanent
+        })?;
+    let mut response = IMAGE_CLIENT.get(url).send().await.map_err(|error| {
+        tracing::debug!(%error, "chat attachment download request failed");
+        transport(policy)
+    })?;
     let status = response.status();
     if !status.is_success() {
         return Err(http_status(policy, status.as_u16()));
@@ -301,8 +331,12 @@ async fn download_bytes_once(
         return Err(TelegramFileFault::Permanent);
     }
     let mut bytes = Vec::new();
-    while let Some(chunk) = response.chunk().await.map_err(|_| transport(policy))? {
-        if bytes.len() as u64 + chunk.len() as u64 > max_bytes {
+    while let Some(chunk) = response.chunk().await.map_err(|error| {
+        tracing::debug!(%error, "chat attachment chunk read failed");
+        transport(policy)
+    })? {
+        let next_len = u64::try_from(bytes.len().saturating_add(chunk.len())).unwrap_or(u64::MAX);
+        if next_len > max_bytes {
             return Err(TelegramFileFault::Permanent);
         }
         bytes.extend_from_slice(&chunk);
@@ -312,15 +346,23 @@ async fn download_bytes_once(
         .ok_or(TelegramFileFault::Permanent)
 }
 
+/// Input resolved from one chat message.
 pub(crate) struct ResolvedChatInput {
-    pub(crate) prompt: String,
-    pub(crate) followup: bool,
-    pub(crate) address: crate::addressing::AddressKind,
-    pub(crate) pending_media: Option<(FileId, String)>,
-    pub(crate) warn_missing_image: bool,
-    pub(crate) reply_context: Option<String>,
+    /// Prompt text.
+    pub prompt: String,
+    /// Whether this continues an active chat.
+    pub followup: bool,
+    /// How the message addressed the bot.
+    pub address: AddressKind,
+    /// Image to describe with the prompt.
+    pub pending_media: Option<(FileId, String)>,
+    /// Whether a missing image warrants a warning.
+    pub warn_missing_image: bool,
+    /// Rendered reply context.
+    pub reply_context: Option<String>,
 }
 
+/// Whether the message itself carries a photo or image document.
 pub(crate) fn message_has_own_photo(message: &Message) -> bool {
     message.photo().is_some()
         || message
@@ -329,6 +371,7 @@ pub(crate) fn message_has_own_photo(message: &Message) -> bool {
             .is_some_and(|mime| mime.as_ref().starts_with("image/"))
 }
 
+/// Whether the message carries any downloadable attachment.
 pub(crate) fn message_has_attachment(message: &Message) -> bool {
     message.photo().is_some()
         || message.video().is_some()
@@ -339,6 +382,7 @@ pub(crate) fn message_has_attachment(message: &Message) -> bool {
         || message.video_note().is_some()
 }
 
+/// Resolves the prompt, addressing, and media of a chat message.
 pub(crate) async fn resolve_chat_input(
     message: &Message,
     text: &str,
@@ -355,10 +399,14 @@ pub(crate) async fn resolve_chat_input(
             || message.video().is_some()
             || message.animation().is_some()
             || message.video_note().is_some())
+        && let Some(img) = &current_media
     {
-        if let Some(img) = &current_media {
-            note_recent_image(message.chat.id, message.from.as_ref().map(|u| u.id), img).await;
-        }
+        note_recent_image(
+            message.chat.id,
+            message.from.as_ref().map(|user| user.id),
+            img,
+        )
+        .await;
     }
     let has_reply_photo = !reply_ignored
         && message
@@ -372,16 +420,12 @@ pub(crate) async fn resolve_chat_input(
     // The classifier repeats the name-form scan `resolve_addressed_chat` does
     // next; mode `off` never reads the result, so do not pay for it.
     let address = if router_mode == RouterMode::Off {
-        crate::addressing::AddressKind::None
+        AddressKind::None
     } else {
-        crate::addressing::address_kind(message, text, &cfg.bot_username)
+        address_kind(message, text, &cfg.bot_username)
     };
-    let (addressed, bare_sticker_reply) = crate::chat_style::resolve_addressed_chat(
-        message,
-        text,
-        &cfg.bot_username,
-        media.is_some(),
-    );
+    let (addressed, bare_sticker_reply) =
+        resolve_addressed_chat(message, text, &cfg.bot_username, media.is_some());
     let is_addressed = addressed.is_some();
     let (prompt, followup) = match addressed {
         Some(pair) => pair,
@@ -407,12 +451,12 @@ pub(crate) async fn resolve_chat_input(
     };
     let reply_context = message
         .reply_to_message()
-        .and_then(|reply| crate::chat_style::format_reply_context(reply, reply_ignored));
+        .and_then(|reply| format_reply_context(reply, reply_ignored));
     let direct_media = media.filter(|_| !followup || has_current_media || has_reply_photo);
     let pending_media = match direct_media {
         Some(img) => {
             if has_current_media && !own_text.trim().is_empty() {
-                let _ = take_recent_image(message.chat.id).await;
+                drop(take_recent_image(message.chat.id).await);
             }
             Some(img)
         }
@@ -425,7 +469,7 @@ pub(crate) async fn resolve_chat_input(
         {
             peek_recent_image(
                 message.chat.id,
-                message.from.as_ref().map(|u| u.id),
+                message.from.as_ref().map(|user| user.id),
                 is_addressed,
             )
             .await
@@ -443,9 +487,10 @@ pub(crate) async fn resolve_chat_input(
     })
 }
 
+/// Encodes bytes as standard base64 with padding.
 pub(crate) fn base64_encode(bytes: &[u8]) -> String {
     const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut encoded = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    let mut encoded = String::with_capacity(bytes.len().div_ceil(3).saturating_mul(4));
     for chunk in bytes.chunks(3) {
         let Some((first, rest)) = chunk.split_first() else {
             continue;
@@ -453,9 +498,9 @@ pub(crate) fn base64_encode(bytes: &[u8]) -> String {
         let second = rest.first().copied().unwrap_or(0);
         let third = rest.get(1).copied().unwrap_or(0);
         let quad = [
-            usize::from(first >> 2),
-            usize::from((first & 0x03) << 4 | second >> 4),
-            usize::from((second & 0x0f) << 2 | third >> 6),
+            usize::from(first >> 2_u8),
+            usize::from(((first & 0x03) << 4_u8) | (second >> 4_u8)),
+            usize::from(((second & 0x0f) << 2_u8) | (third >> 6_u8)),
             usize::from(third & 0x3f),
         ];
         for (index, padded) in quad

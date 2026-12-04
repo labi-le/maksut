@@ -1,7 +1,15 @@
 use crate::config_validate::{count, signed, usize_count};
-use crate::*;
+use crate::{
+    GarageSettings, MediaCacheSettings, MediaSettings, MemorySettings, ReadUrlSettings,
+    ResearchSettings, parse_http_endpoint,
+};
 
 impl ResearchSettings {
+    /// Checks research limits for ordering and bounds.
+    ///
+    /// # Errors
+    ///
+    /// Returns the first field that is out of range or inconsistently ordered.
     pub(crate) fn validate(&self) -> Result<(), String> {
         count("research.cooldown_secs", self.cooldown_secs, 0, 3600)?;
         usize_count("research.min_queries", self.min_queries, 1, 10)?;
@@ -54,6 +62,11 @@ impl ResearchSettings {
 }
 
 impl ReadUrlSettings {
+    /// Checks `read_url` limits for ordering and bounds.
+    ///
+    /// # Errors
+    ///
+    /// Returns the first field that is out of range or inconsistently ordered.
     pub(crate) fn validate(&self) -> Result<(), String> {
         usize_count("read_url.max_bytes", self.max_bytes, 1024, 16 * 1024 * 1024)?;
         usize_count("read_url.max_chars", self.max_chars, 100, 500_000)?;
@@ -100,6 +113,11 @@ impl ReadUrlSettings {
 }
 
 impl MediaSettings {
+    /// Checks media limits and the special signed `-1`/`0` values.
+    ///
+    /// # Errors
+    ///
+    /// Returns the first field that is out of range or an invalid sentinel.
     pub(crate) fn validate(&self) -> Result<(), String> {
         if self.max_bytes < -1 || (self.max_bytes > 0 && self.max_bytes < 1024) {
             return Err(
@@ -176,22 +194,27 @@ impl MediaSettings {
 }
 
 impl GarageSettings {
+    /// Checks the endpoint, bucket, region and size limits.
+    ///
+    /// # Errors
+    ///
+    /// Returns the first field that is malformed or out of range.
     pub(crate) fn validate(&self) -> Result<(), String> {
         if !self.endpoint.trim().is_empty() {
-            parse_http_endpoint(&self.endpoint, "garage.endpoint")?;
+            drop(parse_http_endpoint(&self.endpoint, "garage.endpoint")?);
         }
         // The bucket becomes the first path segment of every signed request.
         if self.bucket.is_empty()
             || self.bucket.len() > 63
-            || !self.bucket.chars().all(|c| {
-                c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '-' | '.' | '_')
+            || !self.bucket.chars().all(|ch| {
+                ch.is_ascii_lowercase() || ch.is_ascii_digit() || matches!(ch, '-' | '.' | '_')
             })
         {
             return Err("garage.bucket must be 1-63 characters of [a-z0-9._-]".into());
         }
         if self.region.is_empty()
             || self.region.len() > 64
-            || !self.region.chars().all(|c| c.is_ascii_graphic())
+            || !self.region.chars().all(|ch| ch.is_ascii_graphic())
             || self.region.contains('/')
         {
             return Err("garage.region must be 1-64 printable ASCII characters without '/'".into());
@@ -210,7 +233,23 @@ impl GarageSettings {
 }
 
 impl MemorySettings {
+    /// Checks memory retention, compaction, embedding and search limits.
+    ///
+    /// # Errors
+    ///
+    /// Returns the first field that is out of range or inconsistent.
     pub(crate) fn validate(&self) -> Result<(), String> {
+        self.validate_messages()?;
+        self.validate_embeddings()?;
+        self.validate_search()
+    }
+
+    /// Checks the message-retention and compaction limits.
+    ///
+    /// # Errors
+    ///
+    /// Returns the first field that is out of range or inconsistently ordered.
+    fn validate_messages(&self) -> Result<(), String> {
         signed("memory.ignore_secs", self.ignore_secs, 1, 2_592_000)?;
         usize_count(
             "memory.summary_max_chars",
@@ -261,9 +300,20 @@ impl MemorySettings {
             1,
             86_400,
         )?;
-        signed("memory.load_limit", self.load_limit, 1, 100_000)?;
+        signed("memory.load_limit", self.load_limit, 1, 100_000)
+    }
+
+    /// Checks the embedding endpoint and batch limits.
+    ///
+    /// # Errors
+    ///
+    /// Returns the first field that is malformed or out of range.
+    fn validate_embeddings(&self) -> Result<(), String> {
         if !self.embedding_url.trim().is_empty() {
-            parse_http_endpoint(&self.embedding_url, "memory.embedding_url")?;
+            drop(parse_http_endpoint(
+                &self.embedding_url,
+                "memory.embedding_url",
+            )?);
         }
         if self.embedding_model.chars().count() > 100 {
             return Err("memory.embedding_model must be at most 100 characters".into());
@@ -288,7 +338,15 @@ impl MemorySettings {
             self.embedding_interval_secs,
             10,
             86_400,
-        )?;
+        )
+    }
+
+    /// Checks the search and Qdrant limits.
+    ///
+    /// # Errors
+    ///
+    /// Returns the first field that is malformed or out of range.
+    fn validate_search(&self) -> Result<(), String> {
         signed("memory.search_scan_rows", self.search_scan_rows, 1, 20_000)?;
         usize_count("memory.search_limit", self.search_limit, 1, 20)?;
         if !self.search_min_score.is_finite() || !(0.0..=1.0).contains(&self.search_min_score) {
@@ -313,7 +371,7 @@ impl MemorySettings {
             50,
         )?;
         if !self.qdrant_url.trim().is_empty() {
-            parse_http_endpoint(&self.qdrant_url, "memory.qdrant_url")?;
+            drop(parse_http_endpoint(&self.qdrant_url, "memory.qdrant_url")?);
         }
         if self.qdrant_collection.trim().is_empty()
             || self.qdrant_collection.chars().count() > 128
@@ -343,6 +401,11 @@ impl MemorySettings {
 }
 
 impl MediaCacheSettings {
+    /// Checks the media-cache TTL and publication limits.
+    ///
+    /// # Errors
+    ///
+    /// Returns the first field that is out of range.
     pub(crate) fn validate(&self) -> Result<(), String> {
         signed("media_cache.ttl_seconds", self.ttl_seconds, 1, 2_592_000)?;
         signed(

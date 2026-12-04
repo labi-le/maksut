@@ -2,12 +2,16 @@ use crate::feature_support::FeatureApi;
 use crate::test_support::*;
 use crate::*;
 use serde_json::json;
-use std::collections::BTreeMap;
+extern crate alloc;
+use alloc::collections::BTreeMap;
 
+/// # Panics
+///
+/// Panics if the update JSON does not match the `Message` type.
 fn message(chat_id: i64, chat_type: &str, from: u64, text: &str) -> Message {
     serde_json::from_value(serde_json::json!({
         "message_id": 77,
-        "date": 1700000000,
+        "date": 1_700_000_000,
         "chat": {"id": chat_id, "type": chat_type},
         "from": {"id": from, "is_bot": false, "first_name": "Owner"},
         "text": text
@@ -16,8 +20,11 @@ fn message(chat_id: i64, chat_type: &str, from: u64, text: &str) -> Message {
 }
 
 fn tree(root: &Path) -> BTreeMap<String, Vec<u8>> {
+    /// # Panics
+    ///
+    /// Panics if an entry path is not under `root`.
     fn walk(root: &Path, current: &Path, out: &mut BTreeMap<String, Vec<u8>>) {
-        let Ok(entries) = std::fs::read_dir(current) else {
+        let Ok(entries) = fs::read_dir(current) else {
             return;
         };
         for entry in entries.filter_map(Result::ok) {
@@ -28,10 +35,13 @@ fn tree(root: &Path) -> BTreeMap<String, Vec<u8>> {
                 .to_string_lossy()
                 .into_owned();
             if path.is_dir() {
-                out.insert(format!("{relative}/"), Vec::new());
+                let _directory: Option<Vec<u8>> = out.insert(format!("{relative}/"), Vec::new());
                 walk(root, &path, out);
-            } else if let Ok(bytes) = std::fs::read(&path) {
-                out.insert(relative, bytes);
+            } else {
+                let Ok(bytes) = fs::read(&path) else {
+                    continue;
+                };
+                let _file: Option<Vec<u8>> = out.insert(relative, bytes);
             }
         }
     }
@@ -40,7 +50,10 @@ fn tree(root: &Path) -> BTreeMap<String, Vec<u8>> {
     out
 }
 
-fn callback(owner: u64, data: &str) -> teloxide::types::CallbackQuery {
+/// # Panics
+///
+/// Panics if the callback JSON does not match the `CallbackQuery` type.
+fn callback(owner: u64, data: &str) -> CallbackQuery {
     serde_json::from_value(serde_json::json!({
         "id": format!("callback-{owner}-{data}"),
         "from": {"id": owner, "is_bot": false, "first_name": "Owner"},
@@ -67,12 +80,15 @@ async fn callback_answers(api: &FeatureApi) -> Vec<String> {
 
 #[cfg(unix)]
 #[tokio::test]
+/// # Panics
+///
+/// Panics when an assertion or fixture unwrap in the test body fails.
 async fn only_owner_in_private_chat_can_queue_improvement() {
     let dir = tempfile::tempdir().unwrap();
     let cfg = fake_settings(dir.path(), "#!/bin/sh\n").await;
     let api = FeatureApi::new().await;
     assert!(
-        crate::self_improve::handle_improve(
+        self_improve::handle_improve(
             &api.bot,
             &message(10, "private", cfg.owner_id.0, "/improve сделай лучше"),
             &cfg,
@@ -81,20 +97,19 @@ async fn only_owner_in_private_chat_can_queue_improvement() {
         .await
     );
     let inbox = cfg.self_improve_dir.join("inbox");
-    let files: Vec<_> = std::fs::read_dir(&inbox)
+    let files: Vec<_> = fs::read_dir(&inbox)
         .unwrap()
         .filter_map(Result::ok)
         .collect();
     assert_eq!(files.len(), 1);
-    let value: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(files[0].path()).unwrap()).unwrap();
+    let value: Value = serde_json::from_slice(&fs::read(files[0].path()).unwrap()).unwrap();
     assert_eq!(value["requested_by"], cfg.owner_id.0);
     assert_eq!(value["goal"], "сделай лучше");
     assert_eq!(value["id"], "propose-1");
     assert_eq!(value["username"], "");
 
     assert!(
-        crate::self_improve::handle_improve(
+        self_improve::handle_improve(
             &api.bot,
             &message(10, "private", 2, "/improve злое"),
             &cfg,
@@ -103,12 +118,12 @@ async fn only_owner_in_private_chat_can_queue_improvement() {
         .await
     );
     assert_eq!(
-        std::fs::read_dir(&inbox).unwrap().count(),
+        fs::read_dir(&inbox).unwrap().count(),
         1,
         "non-owner is ignored"
     );
     assert!(
-        crate::self_improve::handle_improve(
+        self_improve::handle_improve(
             &api.bot,
             &message(-100, "group", cfg.owner_id.0, "/improve злое"),
             &cfg,
@@ -117,7 +132,7 @@ async fn only_owner_in_private_chat_can_queue_improvement() {
         .await
     );
     assert_eq!(
-        std::fs::read_dir(&inbox).unwrap().count(),
+        fs::read_dir(&inbox).unwrap().count(),
         1,
         "groups are ignored"
     );
@@ -125,6 +140,9 @@ async fn only_owner_in_private_chat_can_queue_improvement() {
 
 #[cfg(unix)]
 #[tokio::test]
+/// # Panics
+///
+/// Panics when an assertion or fixture unwrap in the test body fails.
 async fn improve_commands_apply_owner_decisions_without_goals() {
     let dir = tempfile::tempdir().unwrap();
     let cfg = fake_settings(dir.path(), "#!/bin/sh\n").await;
@@ -134,8 +152,8 @@ async fn improve_commands_apply_owner_decisions_without_goals() {
             &cfg.self_improve_dir,
             name,
             json!({
-                "id": id, "status": "proposed", "chat_id": 10, "requested_by": cfg.owner_id.0,
-                "goal": "x", "created_at": 1,
+                "id": id, "status": "proposed", "chat_id": 10_i64, "requested_by": cfg.owner_id.0,
+                "goal": "x", "created_at": 1_i64,
             }),
         );
     }
@@ -147,7 +165,7 @@ async fn improve_commands_apply_owner_decisions_without_goals() {
         "/improve status plan-1",
     ] {
         assert!(
-            crate::self_improve::handle_improve(
+            self_improve::handle_improve(
                 &api.bot,
                 &message(10, "private", cfg.owner_id.0, text),
                 &cfg,
@@ -156,21 +174,24 @@ async fn improve_commands_apply_owner_decisions_without_goals() {
             .await
         );
     }
-    assert!(cfg
-        .self_improve_dir
-        .join("approvals")
-        .join("plan-1.json")
-        .exists());
-    assert!(cfg
-        .self_improve_dir
-        .join("rejections")
-        .join("plan-2.json")
-        .exists());
-    assert!(!cfg
-        .self_improve_dir
-        .join("rejections")
-        .join("plan-1.json")
-        .exists());
+    assert!(
+        cfg.self_improve_dir
+            .join("approvals")
+            .join("plan-1.json")
+            .exists()
+    );
+    assert!(
+        cfg.self_improve_dir
+            .join("rejections")
+            .join("plan-2.json")
+            .exists()
+    );
+    assert!(
+        !cfg.self_improve_dir
+            .join("rejections")
+            .join("plan-1.json")
+            .exists()
+    );
     assert!(
         !cfg.self_improve_dir.join("inbox").exists(),
         "commands must not become goals"
@@ -197,7 +218,7 @@ async fn improve_commands_apply_owner_decisions_without_goals() {
         "{replies:?}"
     );
     assert!(
-        crate::self_improve::handle_improve(
+        self_improve::handle_improve(
             &api.bot,
             &message(10, "private", cfg.owner_id.0, "/improve off"),
             &cfg,
@@ -213,13 +234,16 @@ async fn improve_commands_apply_owner_decisions_without_goals() {
 }
 #[cfg(unix)]
 #[tokio::test]
+/// # Panics
+///
+/// Panics when an assertion or fixture unwrap in the test body fails.
 async fn improved_goal_is_bounded() {
     let dir = tempfile::tempdir().unwrap();
     let cfg = fake_settings(dir.path(), "#!/bin/sh\n").await;
     let api = FeatureApi::new().await;
     let text = format!("/improve {}", "x".repeat(2001));
     assert!(
-        crate::self_improve::handle_improve(
+        self_improve::handle_improve(
             &api.bot,
             &message(10, "private", cfg.owner_id.0, &text),
             &cfg,
@@ -229,7 +253,7 @@ async fn improved_goal_is_bounded() {
     );
     assert!(
         !cfg.self_improve_dir.join("inbox").exists()
-            || std::fs::read_dir(cfg.self_improve_dir.join("inbox"))
+            || fs::read_dir(cfg.self_improve_dir.join("inbox"))
                 .unwrap()
                 .count()
                 == 0
@@ -238,10 +262,13 @@ async fn improved_goal_is_bounded() {
 
 #[cfg(unix)]
 #[tokio::test]
+/// # Panics
+///
+/// Panics when an assertion or fixture unwrap in the test body fails.
 async fn queue_feature_creates_a_plan() {
     let dir = tempfile::tempdir().unwrap();
     let cfg = fake_settings(dir.path(), "#!/bin/sh\n").await;
-    let id = crate::self_improve::queue_feature_refined(crate::self_improve::RefineProposal {
+    let id = self_improve::queue_feature_refined(self_improve::RefineProposal {
         dir: &cfg.self_improve_dir,
         owner: cfg.owner_id,
         source_chat_id: 10,
@@ -253,30 +280,32 @@ async fn queue_feature_creates_a_plan() {
         refines: None,
     })
     .unwrap();
-    let files: Vec<_> = std::fs::read_dir(cfg.self_improve_dir.join("inbox"))
+    let files: Vec<_> = fs::read_dir(cfg.self_improve_dir.join("inbox"))
         .unwrap()
         .filter_map(Result::ok)
         .collect();
     assert_eq!(files.len(), 1);
-    let value: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(files[0].path()).unwrap()).unwrap();
+    let value: Value = serde_json::from_slice(&fs::read(files[0].path()).unwrap()).unwrap();
     assert_eq!(value["id"], id);
     assert_eq!(id, "propose-owner_tag");
     assert_eq!(value["username"], "owner_tag");
     assert_eq!(value["stage"], "plan");
     assert_eq!(value["requested_by"], cfg.owner_id.0);
-    assert_eq!(value["chat_id"], 10);
+    assert_eq!(value["chat_id"], 10_i64);
 }
 
 #[cfg(unix)]
 #[tokio::test]
+/// # Panics
+///
+/// Panics when an assertion or fixture unwrap in the test body fails.
 async fn repeat_proposals_from_one_author_get_a_numeric_suffix() {
     let dir = tempfile::tempdir().unwrap();
     let cfg = fake_settings(dir.path(), "#!/bin/sh\n").await;
     let mut ids = Vec::new();
     for goal in ["первая", "вторая", "третья"] {
         ids.push(
-            crate::self_improve::queue_feature_refined(crate::self_improve::RefineProposal {
+            self_improve::queue_feature_refined(self_improve::RefineProposal {
                 dir: &cfg.self_improve_dir,
                 owner: cfg.owner_id,
                 source_chat_id: 10,
@@ -298,7 +327,7 @@ async fn repeat_proposals_from_one_author_get_a_numeric_suffix() {
             "propose-owner_tag-3"
         ]
     );
-    let files = std::fs::read_dir(cfg.self_improve_dir.join("inbox"))
+    let files = fs::read_dir(cfg.self_improve_dir.join("inbox"))
         .unwrap()
         .filter_map(Result::ok)
         .count();
@@ -307,10 +336,13 @@ async fn repeat_proposals_from_one_author_get_a_numeric_suffix() {
 
 #[cfg(unix)]
 #[tokio::test]
+/// # Panics
+///
+/// Panics when an assertion or fixture unwrap in the test body fails.
 async fn proposer_without_a_username_uses_the_numeric_id() {
     let dir = tempfile::tempdir().unwrap();
     let cfg = fake_settings(dir.path(), "#!/bin/sh\n").await;
-    let id = crate::self_improve::queue_feature_refined(crate::self_improve::RefineProposal {
+    let id = self_improve::queue_feature_refined(self_improve::RefineProposal {
         dir: &cfg.self_improve_dir,
         owner: cfg.owner_id,
         source_chat_id: 10,
@@ -323,8 +355,8 @@ async fn proposer_without_a_username_uses_the_numeric_id() {
     })
     .unwrap();
     assert_eq!(id, "propose-2");
-    let value: serde_json::Value = serde_json::from_slice(
-        &std::fs::read(
+    let value: Value = serde_json::from_slice(
+        &fs::read(
             cfg.self_improve_dir
                 .join("inbox")
                 .join(format!("{id}.json")),
@@ -333,15 +365,18 @@ async fn proposer_without_a_username_uses_the_numeric_id() {
     )
     .unwrap();
     assert_eq!(value["username"], "");
-    assert_eq!(value["proposed_by"], 2);
+    assert_eq!(value["proposed_by"], 2_i64);
 }
 
 #[cfg(unix)]
 #[tokio::test]
+/// # Panics
+///
+/// Panics when an assertion or fixture unwrap in the test body fails.
 async fn anyone_can_propose_a_feature_but_only_the_owner_decides() {
     let dir = tempfile::tempdir().unwrap();
     let cfg = fake_settings(dir.path(), "#!/bin/sh\n").await;
-    crate::self_improve::queue_feature_refined(crate::self_improve::RefineProposal {
+    let _queued = self_improve::queue_feature_refined(self_improve::RefineProposal {
         dir: &cfg.self_improve_dir,
         owner: cfg.owner_id,
         source_chat_id: 10,
@@ -353,17 +388,16 @@ async fn anyone_can_propose_a_feature_but_only_the_owner_decides() {
         refines: None,
     })
     .unwrap();
-    let files: Vec<_> = std::fs::read_dir(cfg.self_improve_dir.join("inbox"))
+    let files: Vec<_> = fs::read_dir(cfg.self_improve_dir.join("inbox"))
         .unwrap()
         .filter_map(Result::ok)
         .collect();
     assert_eq!(files.len(), 1);
-    let value: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(files[0].path()).unwrap()).unwrap();
+    let value: Value = serde_json::from_slice(&fs::read(files[0].path()).unwrap()).unwrap();
     assert_eq!(value["requested_by"], cfg.owner_id.0);
-    assert_eq!(value["proposed_by"], 2);
+    assert_eq!(value["proposed_by"], 2_i64);
     assert_eq!(value["chat_id"], cfg.owner_id.0);
-    assert_eq!(value["source_chat_id"], 10);
+    assert_eq!(value["source_chat_id"], 10_i64);
 
     let api = FeatureApi::new().await;
     write_outbox(
@@ -371,12 +405,10 @@ async fn anyone_can_propose_a_feature_but_only_the_owner_decides() {
         "plan-1.json",
         json!({
             "id": "plan-1", "status": "proposed", "chat_id": cfg.owner_id.0,
-            "requested_by": cfg.owner_id.0, "proposed_by": 2, "goal": "x", "created_at": 1,
+            "requested_by": cfg.owner_id.0, "proposed_by": 2_i64, "goal": "x", "created_at": 1_i64,
         }),
     );
-    assert!(
-        crate::self_improve::handle_callback(&api.bot, &callback(2, "approve:plan-1"), &cfg).await
-    );
+    assert!(self_improve::handle_callback(&api.bot, &callback(2, "approve:plan-1"), &cfg).await);
     assert!(
         !cfg.self_improve_dir
             .join("approvals")
@@ -386,12 +418,8 @@ async fn anyone_can_propose_a_feature_but_only_the_owner_decides() {
     );
     assert_eq!(callback_answers(&api).await, vec!["только владелец решает"]);
     assert!(
-        crate::self_improve::handle_callback(
-            &api.bot,
-            &callback(cfg.owner_id.0, "approve:plan-1"),
-            &cfg
-        )
-        .await
+        self_improve::handle_callback(&api.bot, &callback(cfg.owner_id.0, "approve:plan-1"), &cfg)
+            .await
     );
     assert!(
         cfg.self_improve_dir
@@ -404,6 +432,9 @@ async fn anyone_can_propose_a_feature_but_only_the_owner_decides() {
 
 #[cfg(unix)]
 #[tokio::test]
+/// # Panics
+///
+/// Panics when an assertion or fixture unwrap in the test body fails.
 async fn owner_inline_buttons_approve_only_the_matching_task() {
     let dir = tempfile::tempdir().unwrap();
     let cfg = fake_settings(dir.path(), "#!/bin/sh\n").await;
@@ -413,32 +444,33 @@ async fn owner_inline_buttons_approve_only_the_matching_task() {
             &cfg.self_improve_dir,
             &format!("{id}.json"),
             json!({
-                "id": id, "status": "proposed", "chat_id": 10, "goal": "x", "created_at": 1,
+                "id": id, "status": "proposed", "chat_id": 10_i64, "goal": "x", "created_at": 1_i64,
             }),
         );
     }
     assert!(
-        crate::self_improve::handle_callback(
-            &api.bot,
-            &callback(cfg.owner_id.0, "approve:plan-1"),
-            &cfg
-        )
-        .await
+        self_improve::handle_callback(&api.bot, &callback(cfg.owner_id.0, "approve:plan-1"), &cfg)
+            .await
     );
-    assert!(cfg
-        .self_improve_dir
-        .join("approvals")
-        .join("plan-1.json")
-        .exists());
-    assert!(!cfg
-        .self_improve_dir
-        .join("approvals")
-        .join("plan-2.json")
-        .exists());
+    assert!(
+        cfg.self_improve_dir
+            .join("approvals")
+            .join("plan-1.json")
+            .exists()
+    );
+    assert!(
+        !cfg.self_improve_dir
+            .join("approvals")
+            .join("plan-2.json")
+            .exists()
+    );
 }
 
 #[cfg(unix)]
 #[tokio::test]
+/// # Panics
+///
+/// Panics when an assertion or fixture unwrap in the test body fails.
 async fn approve_asks_the_model_for_the_issue_title() {
     let dir = tempfile::tempdir().unwrap();
     let mut cfg = fake_settings(dir.path(), "#!/bin/sh\n").await;
@@ -459,13 +491,13 @@ async fn approve_asks_the_model_for_the_issue_title() {
         &cfg.self_improve_dir,
         "propose-bob.json",
         json!({
-            "id": "propose-bob", "status": "proposed", "chat_id": 10,
+            "id": "propose-bob", "status": "proposed", "chat_id": 10_i64,
             "requested_by": cfg.owner_id.0, "username": "bob",
-            "goal": "сделай кнопку отмены в меню заявок", "created_at": 1,
+            "goal": "сделай кнопку отмены в меню заявок", "created_at": 1_i64,
         }),
     );
     assert!(
-        crate::self_improve::handle_callback(
+        self_improve::handle_callback(
             &api.bot,
             &callback(cfg.owner_id.0, "approve:propose-bob"),
             &cfg,
@@ -473,7 +505,7 @@ async fn approve_asks_the_model_for_the_issue_title() {
         .await
     );
     let marker: Value = serde_json::from_slice(
-        &std::fs::read(
+        &fs::read(
             cfg.self_improve_dir
                 .join("approvals")
                 .join("propose-bob.json"),
@@ -490,6 +522,9 @@ async fn approve_asks_the_model_for_the_issue_title() {
 
 #[cfg(unix)]
 #[tokio::test]
+/// # Panics
+///
+/// Panics when an assertion or fixture unwrap in the test body fails.
 async fn inline_trash_rejects_the_proposed_task() {
     let dir = tempfile::tempdir().unwrap();
     let cfg = fake_settings(dir.path(), "#!/bin/sh\n").await;
@@ -498,26 +533,26 @@ async fn inline_trash_rejects_the_proposed_task() {
         &cfg.self_improve_dir,
         "plan-2.json",
         json!({
-            "id": "plan-2", "status": "proposed", "chat_id": 10, "goal": "x", "created_at": 1,
+            "id": "plan-2", "status": "proposed", "chat_id": 10_i64, "goal": "x", "created_at": 1_i64,
         }),
     );
     assert!(
-        crate::self_improve::handle_callback(
-            &api.bot,
-            &callback(cfg.owner_id.0, "reject:plan-2"),
-            &cfg
-        )
-        .await
+        self_improve::handle_callback(&api.bot, &callback(cfg.owner_id.0, "reject:plan-2"), &cfg)
+            .await
     );
-    assert!(cfg
-        .self_improve_dir
-        .join("rejections")
-        .join("plan-2.json")
-        .exists());
+    assert!(
+        cfg.self_improve_dir
+            .join("rejections")
+            .join("plan-2.json")
+            .exists()
+    );
 }
 
 #[cfg(unix)]
 #[tokio::test]
+/// # Panics
+///
+/// Panics when an assertion or fixture unwrap in the test body fails.
 async fn double_callback_writes_one_marker_and_answers_already_decided() {
     let dir = tempfile::tempdir().unwrap();
     let cfg = fake_settings(dir.path(), "#!/bin/sh\n").await;
@@ -526,37 +561,26 @@ async fn double_callback_writes_one_marker_and_answers_already_decided() {
         &cfg.self_improve_dir,
         "plan-3.json",
         json!({
-            "id": "plan-3", "status": "proposed", "chat_id": 10, "goal": "x", "created_at": 1,
+            "id": "plan-3", "status": "proposed", "chat_id": 10_i64, "goal": "x", "created_at": 1_i64,
         }),
     );
     assert!(
-        crate::self_improve::handle_callback(
-            &api.bot,
-            &callback(cfg.owner_id.0, "approve:plan-3"),
-            &cfg
-        )
-        .await
+        self_improve::handle_callback(&api.bot, &callback(cfg.owner_id.0, "approve:plan-3"), &cfg)
+            .await
     );
     let marker = cfg.self_improve_dir.join("approvals").join("plan-3.json");
-    let first = std::fs::read(&marker).unwrap();
+    let first = fs::read(&marker).unwrap();
     assert!(
-        crate::self_improve::handle_callback(
-            &api.bot,
-            &callback(cfg.owner_id.0, "reject:plan-3"),
-            &cfg
-        )
-        .await
+        self_improve::handle_callback(&api.bot, &callback(cfg.owner_id.0, "reject:plan-3"), &cfg)
+            .await
     );
-    assert_eq!(
-        std::fs::read(&marker).unwrap(),
-        first,
-        "the first decision wins"
+    assert_eq!(fs::read(&marker).unwrap(), first, "the first decision wins");
+    assert!(
+        !cfg.self_improve_dir
+            .join("rejections")
+            .join("plan-3.json")
+            .exists()
     );
-    assert!(!cfg
-        .self_improve_dir
-        .join("rejections")
-        .join("plan-3.json")
-        .exists());
     let answers = callback_answers(&api).await;
     assert_eq!(
         answers.last().map(String::as_str),
@@ -567,6 +591,9 @@ async fn double_callback_writes_one_marker_and_answers_already_decided() {
 
 #[cfg(unix)]
 #[tokio::test]
+/// # Panics
+///
+/// Panics when an assertion or fixture unwrap in the test body fails.
 async fn non_owner_callback_and_expired_task_write_nothing() {
     let dir = tempfile::tempdir().unwrap();
     let cfg = fake_settings(dir.path(), "#!/bin/sh\n").await;
@@ -575,30 +602,26 @@ async fn non_owner_callback_and_expired_task_write_nothing() {
         &cfg.self_improve_dir,
         "plan-4.json",
         json!({
-            "id": "plan-4", "status": "planned", "chat_id": 10, "goal": "x", "created_at": 1,
+            "id": "plan-4", "status": "planned", "chat_id": 10_i64, "goal": "x", "created_at": 1_i64,
         }),
     );
+    assert!(self_improve::handle_callback(&api.bot, &callback(2, "approve:plan-4"), &cfg).await);
     assert!(
-        crate::self_improve::handle_callback(&api.bot, &callback(2, "approve:plan-4"), &cfg).await
+        self_improve::handle_callback(&api.bot, &callback(cfg.owner_id.0, "approve:missing"), &cfg)
+            .await
     );
     assert!(
-        crate::self_improve::handle_callback(
-            &api.bot,
-            &callback(cfg.owner_id.0, "approve:missing"),
-            &cfg
-        )
-        .await
+        !cfg.self_improve_dir
+            .join("approvals")
+            .join("plan-4.json")
+            .exists()
     );
-    assert!(!cfg
-        .self_improve_dir
-        .join("approvals")
-        .join("plan-4.json")
-        .exists());
-    assert!(!cfg
-        .self_improve_dir
-        .join("approvals")
-        .join("missing.json")
-        .exists());
+    assert!(
+        !cfg.self_improve_dir
+            .join("approvals")
+            .join("missing.json")
+            .exists()
+    );
     let answers = callback_answers(&api).await;
     assert_eq!(answers[0], "только владелец решает");
     assert_eq!(answers[1], "задача уже неактуальна");
@@ -606,6 +629,9 @@ async fn non_owner_callback_and_expired_task_write_nothing() {
 
 #[cfg(unix)]
 #[tokio::test]
+/// # Panics
+///
+/// Panics when an assertion or fixture unwrap in the test body fails.
 async fn status_snapshot_returns_only_whitelisted_fields_and_bounds() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
@@ -615,7 +641,7 @@ async fn status_snapshot_returns_only_whitelisted_fields_and_bounds() {
         json!({
             "id": "plan-1",
             "status": "proposed",
-            "requested_by": 1,
+            "requested_by": 1_i64,
             "goal": "г".repeat(3000),
             "summary": "с".repeat(700),
             "spec": "SECRET SPEC",
@@ -626,12 +652,12 @@ async fn status_snapshot_returns_only_whitelisted_fields_and_bounds() {
             "log": "/home/owner/log",
             "diff_stat": "1 file changed",
             "tests": "SECRET TESTS",
-            "files": (0..30).map(|index| format!("src/{index}.rs")).collect::<Vec<_>>(),
+            "files": (0_i64..30_i64).map(|index| format!("src/{index}.rs")).collect::<Vec<_>>(),
             "issue_url": "https://evil.example/issue",
-            "created_at": 1,
+            "created_at": 1_i64,
         }),
     );
-    let value = crate::self_improve::status_snapshot(root, UserId(1), Some("plan-1"));
+    let value = self_improve::status_snapshot(root, UserId(1), Some("plan-1"));
     let text = value.to_string();
     assert!(text.chars().count() <= 6000, "{}", text.chars().count());
     for secret in [
@@ -657,6 +683,9 @@ async fn status_snapshot_returns_only_whitelisted_fields_and_bounds() {
 
 #[cfg(unix)]
 #[tokio::test]
+/// # Panics
+///
+/// Panics when an assertion or fixture unwrap in the test body fails.
 async fn status_snapshot_filters_owner_and_validates_ids() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
@@ -664,15 +693,15 @@ async fn status_snapshot_filters_owner_and_validates_ids() {
         root,
         "foreign.json",
         json!({
-            "id": "foreign", "status": "planned", "requested_by": 2, "chat_id": 1, "goal": "x", "created_at": 1,
+            "id": "foreign", "status": "planned", "requested_by": 2_i64, "chat_id": 1_i64, "goal": "x", "created_at": 1_i64,
         }),
     );
     assert_eq!(
-        crate::self_improve::status_snapshot(root, UserId(1), Some("foreign"))["error"],
+        self_improve::status_snapshot(root, UserId(1), Some("foreign"))["error"],
         "не найдено"
     );
     assert_eq!(
-        crate::self_improve::status_snapshot(root, UserId(2), Some("foreign"))["tasks"][0]["id"],
+        self_improve::status_snapshot(root, UserId(2), Some("foreign"))["tasks"][0]["id"],
         "foreign"
     );
 
@@ -680,23 +709,26 @@ async fn status_snapshot_filters_owner_and_validates_ids() {
         root,
         "mine.json",
         json!({
-            "id": "mine", "status": "proposed", "requested_by": 1, "goal": "x", "created_at": 1,
+            "id": "mine", "status": "proposed", "requested_by": 1_i64, "goal": "x", "created_at": 1_i64,
         }),
     );
     let long = "a".repeat(81);
     for id in ["../x", "/etc/passwd", long.as_str()] {
-        let value = crate::self_improve::status_snapshot(root, UserId(1), Some(id));
+        let value = self_improve::status_snapshot(root, UserId(1), Some(id));
         assert_eq!(value["error"], "не найдено", "{id}");
-        assert!(value["tasks"].as_array().unwrap().is_empty());
+        assert_eq!(value["tasks"], json!([]));
     }
     assert_eq!(
-        crate::self_improve::status_snapshot(root, UserId(1), Some("mine"))["tasks"][0]["id"],
+        self_improve::status_snapshot(root, UserId(1), Some("mine"))["tasks"][0]["id"],
         "mine"
     );
 }
 
 #[cfg(unix)]
 #[test]
+/// # Panics
+///
+/// Panics when an assertion or fixture unwrap in the test body fails.
 fn status_overview_active_carries_already_decided() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
@@ -704,19 +736,22 @@ fn status_overview_active_carries_already_decided() {
         root,
         "plan-1.json",
         json!({
-            "id": "plan-1", "status": "proposed", "requested_by": 1,
-            "goal": "x", "created_at": 1,
+            "id": "plan-1", "status": "proposed", "requested_by": 1_i64,
+            "goal": "x", "created_at": 1_i64,
         }),
     );
-    std::fs::create_dir_all(root.join("approvals")).unwrap();
-    std::fs::write(root.join("approvals").join("plan-1.json"), b"{}").unwrap();
-    let overview = crate::self_improve::status_overview(root, UserId(1));
+    fs::create_dir_all(root.join("approvals")).unwrap();
+    fs::write(root.join("approvals").join("plan-1.json"), b"{}").unwrap();
+    let overview = self_improve::status_overview(root, UserId(1));
     let active = overview["active"].as_array().unwrap();
     assert_eq!(active[0]["already_decided"], "approve");
 }
 
 #[cfg(unix)]
 #[test]
+/// # Panics
+///
+/// Panics when an assertion or fixture unwrap in the test body fails.
 fn priority_orders_queue_tasks() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
@@ -724,50 +759,53 @@ fn priority_orders_queue_tasks() {
         root,
         "low.json",
         json!({
-            "id": "low", "status": "planned", "requested_by": 1,
-            "goal": "low", "created_at": 2, "priority": 0,
+            "id": "low", "status": "planned", "requested_by": 1_i64,
+            "goal": "low", "created_at": 2_i64, "priority": 0_i64,
         }),
     );
     write_outbox(
         root,
         "high.json",
         json!({
-            "id": "high", "status": "planned", "requested_by": 1,
-            "goal": "high", "created_at": 1, "priority": 10,
+            "id": "high", "status": "planned", "requested_by": 1_i64,
+            "goal": "high", "created_at": 1_i64, "priority": 10_i64,
         }),
     );
-    let snapshot = crate::self_improve::status_snapshot(root, UserId(1), None);
+    let snapshot = self_improve::status_snapshot(root, UserId(1), None);
     let tasks = snapshot["tasks"].as_array().unwrap();
     assert_eq!(tasks[0]["id"], "high");
-    assert_eq!(tasks[0]["priority"], 10);
+    assert_eq!(tasks[0]["priority"], 10_i64);
 }
 
 #[cfg(unix)]
 #[tokio::test]
+/// # Panics
+///
+/// Panics when an assertion or fixture unwrap in the test body fails.
 async fn status_overview_reports_failed_and_active_tasks() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
     for (id, status, created) in [
-        ("deployed", "deployed", 1),
-        ("failed", "failed", 2),
-        ("rejected", "rejected", 3),
-        ("active", "proposed", 4),
+        ("deployed", "deployed", 1_i64),
+        ("failed", "failed", 2_i64),
+        ("rejected", "rejected", 3_i64),
+        ("active", "proposed", 4_i64),
     ] {
         write_outbox(
             root,
             &format!("{id}.json"),
             json!({
-                "id": id, "status": status, "requested_by": 1,
+                "id": id, "status": status, "requested_by": 1_i64,
                 "goal": format!("goal {id}"), "created_at": created,
             }),
         );
     }
-    let overview = crate::self_improve::status_overview(root, UserId(1));
-    assert_eq!(overview["total"], 4);
-    assert_eq!(overview["counts"]["deployed"], 1);
-    assert_eq!(overview["counts"]["failed"], 1);
-    assert_eq!(overview["counts"]["rejected"], 1);
-    assert_eq!(overview["counts"]["proposed"], 1);
+    let overview = self_improve::status_overview(root, UserId(1));
+    assert_eq!(overview["total"], 4_i64);
+    assert_eq!(overview["counts"]["deployed"], 1_i64);
+    assert_eq!(overview["counts"]["failed"], 1_i64);
+    assert_eq!(overview["counts"]["rejected"], 1_i64);
+    assert_eq!(overview["counts"]["proposed"], 1_i64);
     let active = overview["active"].as_array().unwrap();
     assert_eq!(active.len(), 1);
     assert_eq!(active[0]["id"], "active");
@@ -777,7 +815,7 @@ async fn status_overview_reports_failed_and_active_tasks() {
         root,
         "queued.json",
         json!({
-            "id": "queued", "requested_by": 1, "goal": "queued goal", "created_at": 5,
+            "id": "queued", "requested_by": 1_i64, "goal": "queued goal", "created_at": 5_i64,
         }),
     );
     write_outbox(
@@ -785,20 +823,25 @@ async fn status_overview_reports_failed_and_active_tasks() {
         "legacy-rejected.json",
         json!({
             "id": "legacy-rejected", "status": "rejected", "goal": "old rejected",
-            "chat_id": 0, "source_chat_id": 0, "proposed_by": 0, "created_at": 6,
+            "chat_id": 0_i64, "source_chat_id": 0_i64, "proposed_by": 0_i64, "created_at": 6_i64,
         }),
     );
-    let overview = crate::self_improve::status_overview(root, UserId(1));
-    let active = overview["active"].as_array().unwrap();
-    assert!(active
-        .iter()
-        .any(|task| task["id"] == "queued" && task["status"] == "queued"));
-    assert_eq!(overview["counts"]["queued"], 1);
-    assert_eq!(overview["counts"]["rejected"], 2);
+    let overview_after = self_improve::status_overview(root, UserId(1));
+    let active_after = overview_after["active"].as_array().unwrap();
+    assert!(
+        active_after
+            .iter()
+            .any(|task| task["id"] == "queued" && task["status"] == "queued")
+    );
+    assert_eq!(overview_after["counts"]["queued"], 1_i64);
+    assert_eq!(overview_after["counts"]["rejected"], 2_i64);
 }
 
 #[cfg(unix)]
 #[tokio::test]
+/// # Panics
+///
+/// Panics when an assertion or fixture unwrap in the test body fails.
 async fn status_snapshot_for_non_owner_shows_only_own_requests() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
@@ -806,37 +849,39 @@ async fn status_snapshot_for_non_owner_shows_only_own_requests() {
         root,
         "owner.json",
         json!({
-            "id": "owner", "status": "deployed", "requested_by": 1,
-            "proposed_by": 1, "goal": "owner goal", "created_at": 1,
+            "id": "owner", "status": "deployed", "requested_by": 1_i64,
+            "proposed_by": 1_i64, "goal": "owner goal", "created_at": 1_i64,
         }),
     );
     write_outbox(
         root,
         "mine.json",
         json!({
-            "id": "mine", "status": "proposed", "requested_by": 1,
-            "proposed_by": 2, "goal": "my goal", "created_at": 2,
+            "id": "mine", "status": "proposed", "requested_by": 1_i64,
+            "proposed_by": 2_i64, "goal": "my goal", "created_at": 2_i64,
         }),
     );
-    let mine = crate::self_improve::status_snapshot_for(root, UserId(1), UserId(2), None);
+    let mine = self_improve::status_snapshot_for(root, UserId(1), UserId(2), None);
     assert_eq!(mine["scope"], "your_requests");
     let tasks = mine["tasks"].as_array().unwrap();
     assert_eq!(tasks.len(), 1);
     assert_eq!(tasks[0]["id"], "mine");
     assert!(!mine.to_string().contains("owner goal"));
 
-    let owner = crate::self_improve::status_snapshot_for(root, UserId(1), UserId(1), None);
+    let owner = self_improve::status_snapshot_for(root, UserId(1), UserId(1), None);
     assert_eq!(owner["tasks"].as_array().unwrap().len(), 2);
 
-    let foreign =
-        crate::self_improve::status_snapshot_for(root, UserId(1), UserId(2), Some("owner"));
+    let foreign = self_improve::status_snapshot_for(root, UserId(1), UserId(2), Some("owner"));
     assert_eq!(foreign["error"], "не найдено");
-    let own = crate::self_improve::status_snapshot_for(root, UserId(1), UserId(2), Some("mine"));
+    let own = self_improve::status_snapshot_for(root, UserId(1), UserId(2), Some("mine"));
     assert_eq!(own["tasks"][0]["id"], "mine");
 }
 
 #[cfg(unix)]
 #[tokio::test]
+/// # Panics
+///
+/// Panics when an assertion or fixture unwrap in the test body fails.
 async fn status_snapshot_for_non_owner_without_requests_reports_no_owner_access() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
@@ -844,22 +889,27 @@ async fn status_snapshot_for_non_owner_without_requests_reports_no_owner_access(
         root,
         "owner.json",
         json!({
-            "id": "owner", "status": "deployed", "requested_by": 1,
-            "proposed_by": 1, "goal": "owner goal", "created_at": 1,
+            "id": "owner", "status": "deployed", "requested_by": 1_i64,
+            "proposed_by": 1_i64, "goal": "owner goal", "created_at": 1_i64,
         }),
     );
-    let value = crate::self_improve::status_snapshot_for(root, UserId(1), UserId(2), None);
+    let value = self_improve::status_snapshot_for(root, UserId(1), UserId(2), None);
     assert_eq!(value["scope"], "your_requests");
-    assert!(value["tasks"].as_array().unwrap().is_empty());
-    assert!(value["error"]
-        .as_str()
-        .unwrap()
-        .contains("очередь владельца недоступна"));
+    assert_eq!(value["tasks"], json!([]));
+    assert!(
+        value["error"]
+            .as_str()
+            .unwrap()
+            .contains("очередь владельца недоступна")
+    );
     assert!(!value.to_string().contains("owner goal"));
 }
 
 #[cfg(unix)]
 #[tokio::test]
+/// # Panics
+///
+/// Panics when an assertion or fixture unwrap in the test body fails.
 async fn status_snapshot_covers_queued_planned_proposed_failed_deployed_rejected() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
@@ -876,10 +926,10 @@ async fn status_snapshot_covers_queued_planned_proposed_failed_deployed_rejected
             root,
             &format!("{status}.json"),
             json!({
-                "id": status, "status": status, "requested_by": 1, "goal": "x", "created_at": index as i64 + 1,
+                "id": status, "status": status, "requested_by": 1_i64, "goal": "x", "created_at": i64::try_from(index).unwrap_or(i64::MAX) + 1,
             }),
         );
-        let value = crate::self_improve::status_snapshot(root, UserId(1), Some(status));
+        let value = self_improve::status_snapshot(root, UserId(1), Some(status));
         let task = &value["tasks"][0];
         assert_eq!(task["status"], status);
         assert_eq!(task["decision"], decision, "{status}");
@@ -889,10 +939,10 @@ async fn status_snapshot_covers_queued_planned_proposed_failed_deployed_rejected
         root,
         "queued.json",
         json!({
-            "id": "queued", "requested_by": 1, "goal": "x", "created_at": 100,
+            "id": "queued", "requested_by": 1_i64, "goal": "x", "created_at": 100_i64,
         }),
     );
-    let value = crate::self_improve::status_snapshot(root, UserId(1), Some("queued"));
+    let value = self_improve::status_snapshot(root, UserId(1), Some("queued"));
     let queued = &value["tasks"][0];
     assert_eq!(queued["status"], "queued");
     assert!(queued["decision"].is_null());
@@ -900,6 +950,9 @@ async fn status_snapshot_covers_queued_planned_proposed_failed_deployed_rejected
 
 #[cfg(unix)]
 #[tokio::test]
+/// # Panics
+///
+/// Panics when an assertion or fixture unwrap in the test body fails.
 async fn status_snapshot_and_confirmation_do_not_mutate_queue() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
@@ -907,27 +960,34 @@ async fn status_snapshot_and_confirmation_do_not_mutate_queue() {
         root,
         "plan-1.json",
         json!({
-            "id": "plan-1", "status": "planned", "requested_by": 1, "goal": "x", "created_at": 1,
+            "id": "plan-1", "status": "planned", "requested_by": 1_i64, "goal": "x", "created_at": 1_i64,
         }),
     );
     write_inbox(
         root,
         "plan-2.json",
         json!({
-            "id": "plan-2", "requested_by": 1, "goal": "y", "created_at": 2,
+            "id": "plan-2", "requested_by": 1_i64, "goal": "y", "created_at": 2_i64,
         }),
     );
-    std::fs::create_dir_all(root.join("rejections")).unwrap();
-    std::fs::write(root.join("rejections").join("old.json"), b"reject").unwrap();
+    fs::create_dir_all(root.join("rejections")).unwrap();
+    fs::write(root.join("rejections").join("old.json"), b"reject").unwrap();
     let before = tree(root);
-    let _ = crate::self_improve::status_snapshot(root, UserId(1), None);
-    let _ = crate::self_improve::status_snapshot(root, UserId(1), Some("plan-1"));
-    let _ = crate::self_improve::pending_confirmation(root, UserId(1));
+    drop(self_improve::status_snapshot(root, UserId(1), None));
+    drop(self_improve::status_snapshot(
+        root,
+        UserId(1),
+        Some("plan-1"),
+    ));
+    drop(self_improve::pending_confirmation(root, UserId(1)));
     assert_eq!(tree(root), before);
 }
 
 #[cfg(unix)]
 #[test]
+/// # Panics
+///
+/// Panics when an assertion or fixture unwrap in the test body fails.
 fn issue_gate_confirmation_clears_after_approval() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
@@ -935,26 +995,29 @@ fn issue_gate_confirmation_clears_after_approval() {
         root,
         "plan-1.json",
         json!({
-            "id": "plan-1", "status": "proposed", "requested_by": 1, "goal": "x", "created_at": 1,
+            "id": "plan-1", "status": "proposed", "requested_by": 1_i64, "goal": "x", "created_at": 1_i64,
         }),
     );
-    let value = crate::self_improve::pending_confirmation(root, UserId(1));
+    let value = self_improve::pending_confirmation(root, UserId(1));
     assert!(value["tasks"][0]["already_decided"].is_null());
     assert_eq!(value["tasks"][0]["decision"], "issue");
     assert_eq!(
-        crate::self_improve::newest_pending_decision(&value).map(|pending| pending.gate),
-        Some(crate::self_improve::DecisionGate::Issue),
+        self_improve::newest_pending_decision(&value).map(|pending| pending.gate),
+        Some(self_improve::DecisionGate::Issue),
     );
 
-    std::fs::create_dir_all(root.join("approvals")).unwrap();
-    std::fs::write(root.join("approvals").join("plan-1.json"), b"{}").unwrap();
-    let value = crate::self_improve::pending_confirmation(root, UserId(1));
-    assert_eq!(value["tasks"][0]["already_decided"], "approve");
-    assert!(crate::self_improve::newest_pending_decision(&value).is_none());
+    fs::create_dir_all(root.join("approvals")).unwrap();
+    fs::write(root.join("approvals").join("plan-1.json"), b"{}").unwrap();
+    let decided_value = self_improve::pending_confirmation(root, UserId(1));
+    assert_eq!(decided_value["tasks"][0]["already_decided"], "approve");
+    assert!(self_improve::newest_pending_decision(&decided_value).is_none());
 }
 
 #[cfg(unix)]
 #[tokio::test]
+/// # Panics
+///
+/// Panics when an assertion or fixture unwrap in the test body fails.
 async fn confirmation_reports_existing_marker_as_already_decided() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
@@ -962,27 +1025,30 @@ async fn confirmation_reports_existing_marker_as_already_decided() {
         root,
         "plan-1.json",
         json!({
-            "id": "plan-1", "status": "proposed", "requested_by": 1, "goal": "x", "created_at": 1,
+            "id": "plan-1", "status": "proposed", "requested_by": 1_i64, "goal": "x", "created_at": 1_i64,
         }),
     );
-    std::fs::create_dir_all(root.join("approvals")).unwrap();
-    std::fs::write(root.join("approvals").join("plan-1.json"), b"{}").unwrap();
-    let value = crate::self_improve::pending_confirmation(root, UserId(1));
+    fs::create_dir_all(root.join("approvals")).unwrap();
+    fs::write(root.join("approvals").join("plan-1.json"), b"{}").unwrap();
+    let value = self_improve::pending_confirmation(root, UserId(1));
     assert_eq!(value["tasks"][0]["already_decided"], "approve");
     assert_eq!(value["tasks"][0]["decision"], "issue");
     assert!(
-        crate::self_improve::newest_pending_decision(&value).is_none(),
+        self_improve::newest_pending_decision(&value).is_none(),
         "decided tasks get no buttons"
     );
 
-    std::fs::create_dir_all(root.join("rejections")).unwrap();
-    std::fs::write(root.join("rejections").join("plan-1.json"), b"reject").unwrap();
-    let value = crate::self_improve::pending_confirmation(root, UserId(1));
-    assert_eq!(value["tasks"][0]["already_decided"], "reject");
+    fs::create_dir_all(root.join("rejections")).unwrap();
+    fs::write(root.join("rejections").join("plan-1.json"), b"reject").unwrap();
+    let rejected_value = self_improve::pending_confirmation(root, UserId(1));
+    assert_eq!(rejected_value["tasks"][0]["already_decided"], "reject");
 }
 
 #[cfg(unix)]
 #[tokio::test]
+/// # Panics
+///
+/// Panics when an assertion or fixture unwrap in the test body fails.
 async fn propose_feature_refines_links_parent_without_rejection() {
     let dir = tempfile::tempdir().unwrap();
     let cfg = fake_settings(dir.path(), "#!/bin/sh\n").await;
@@ -991,10 +1057,10 @@ async fn propose_feature_refines_links_parent_without_rejection() {
         "plan-1.json",
         json!({
             "id": "plan-1", "status": "proposed", "requested_by": cfg.owner_id.0,
-            "goal": "сделай кнопку", "spec": "старая спека", "review": "старое ревью", "created_at": 1,
+            "goal": "сделай кнопку", "spec": "старая спека", "review": "старое ревью", "created_at": 1_i64,
         }),
     );
-    let id = crate::self_improve::queue_feature_refined(crate::self_improve::RefineProposal {
+    let id = self_improve::queue_feature_refined(self_improve::RefineProposal {
         dir: &cfg.self_improve_dir,
         owner: cfg.owner_id,
         source_chat_id: 10,
@@ -1007,7 +1073,7 @@ async fn propose_feature_refines_links_parent_without_rejection() {
     })
     .unwrap();
     let value: Value = serde_json::from_slice(
-        &std::fs::read(
+        &fs::read(
             cfg.self_improve_dir
                 .join("inbox")
                 .join(format!("{id}.json")),
@@ -1019,28 +1085,30 @@ async fn propose_feature_refines_links_parent_without_rejection() {
     assert_eq!(value["feedback"], "добавь кнопку отмены");
     assert_eq!(value["previous_spec"], "старая спека");
     assert_eq!(value["previous_review"], "старое ревью");
-    assert!(!cfg
-        .self_improve_dir
-        .join("rejections")
-        .join("plan-1.json")
-        .exists());
-    assert!(!cfg
-        .self_improve_dir
-        .join("approvals")
-        .join("plan-1.json")
-        .exists());
-    let overview = crate::self_improve::status_overview(&cfg.self_improve_dir, cfg.owner_id);
+    assert!(
+        !cfg.self_improve_dir
+            .join("rejections")
+            .join("plan-1.json")
+            .exists()
+    );
+    assert!(
+        !cfg.self_improve_dir
+            .join("approvals")
+            .join("plan-1.json")
+            .exists()
+    );
+    let overview = self_improve::status_overview(&cfg.self_improve_dir, cfg.owner_id);
     let active = overview["active"].as_array().unwrap();
     assert!(
-        !active.iter().any(|t| t["id"] == "plan-1"),
+        !active.iter().any(|task| task["id"] == "plan-1"),
         "superseded parent plan-1 must not remain active in status_overview: {overview}"
     );
     assert!(
-        active.iter().any(|t| t["id"] == id),
+        active.iter().any(|task| task["id"] == id),
         "refined child must be active in status_overview: {overview}"
     );
     assert!(
-        !crate::self_improve::has_pending_decision(&cfg.self_improve_dir, cfg.owner_id),
+        !self_improve::has_pending_decision(&cfg.self_improve_dir, cfg.owner_id),
         "superseded proposed parent must not count as a pending decision while child is still in inbox"
     );
     write_outbox(
@@ -1048,31 +1116,34 @@ async fn propose_feature_refines_links_parent_without_rejection() {
         "rejected-1.json",
         json!({
             "id": "rejected-1", "status": "rejected", "requested_by": cfg.owner_id.0,
-            "goal": "интегрировать mcp ленты", "created_at": 2,
+            "goal": "интегрировать mcp ленты", "created_at": 2_i64,
         }),
     );
-    let recreated =
-        crate::self_improve::queue_feature_refined(crate::self_improve::RefineProposal {
-            dir: &cfg.self_improve_dir,
-            owner: cfg.owner_id,
-            source_chat_id: 10,
-            proposed_by: cfg.owner_id,
-            proposer: "Owner",
-            username: Some("owner_tag"),
-            message_id: 78,
-            goal: "интегрировать mcp ленты и оплату",
-            refines: Some("rejected-1"),
-        })
-        .unwrap();
-    assert!(cfg
-        .self_improve_dir
-        .join("inbox")
-        .join(format!("{recreated}.json"))
-        .exists());
+    let recreated = self_improve::queue_feature_refined(self_improve::RefineProposal {
+        dir: &cfg.self_improve_dir,
+        owner: cfg.owner_id,
+        source_chat_id: 10,
+        proposed_by: cfg.owner_id,
+        proposer: "Owner",
+        username: Some("owner_tag"),
+        message_id: 78,
+        goal: "интегрировать mcp ленты и оплату",
+        refines: Some("rejected-1"),
+    })
+    .unwrap();
+    assert!(
+        cfg.self_improve_dir
+            .join("inbox")
+            .join(format!("{recreated}.json"))
+            .exists()
+    );
 }
 
 #[cfg(unix)]
 #[tokio::test]
+/// # Panics
+///
+/// Panics when an assertion or fixture unwrap in the test body fails.
 async fn propose_feature_refines_rejects_non_owner_and_invalid_parent() {
     let dir = tempfile::tempdir().unwrap();
     let cfg = fake_settings(dir.path(), "#!/bin/sh\n").await;
@@ -1081,7 +1152,7 @@ async fn propose_feature_refines_rejects_non_owner_and_invalid_parent() {
         "plan-1.json",
         json!({
             "id": "plan-1", "status": "proposed", "requested_by": cfg.owner_id.0,
-            "goal": "x", "created_at": 1,
+            "goal": "x", "created_at": 1_i64,
         }),
     );
     write_outbox(
@@ -1089,38 +1160,36 @@ async fn propose_feature_refines_rejects_non_owner_and_invalid_parent() {
         "done.json",
         json!({
             "id": "done", "status": "deployed", "requested_by": cfg.owner_id.0,
-            "goal": "x", "created_at": 2,
+            "goal": "x", "created_at": 2_i64,
         }),
     );
-    let non_owner =
-        crate::self_improve::queue_feature_refined(crate::self_improve::RefineProposal {
-            dir: &cfg.self_improve_dir,
-            owner: cfg.owner_id,
-            source_chat_id: 10,
-            proposed_by: UserId(2),
-            proposer: "tester",
-            username: Some("tester_tag"),
-            message_id: 77,
-            goal: "поправь",
-            refines: Some("plan-1"),
-        });
+    let non_owner = self_improve::queue_feature_refined(self_improve::RefineProposal {
+        dir: &cfg.self_improve_dir,
+        owner: cfg.owner_id,
+        source_chat_id: 10,
+        proposed_by: UserId(2),
+        proposer: "tester",
+        username: Some("tester_tag"),
+        message_id: 77,
+        goal: "поправь",
+        refines: Some("plan-1"),
+    });
     assert_eq!(
         non_owner.unwrap_err(),
         "дорабатывать план может только владелец"
     );
     for parent in ["missing", "../x", "done"] {
-        let result =
-            crate::self_improve::queue_feature_refined(crate::self_improve::RefineProposal {
-                dir: &cfg.self_improve_dir,
-                owner: cfg.owner_id,
-                source_chat_id: 10,
-                proposed_by: cfg.owner_id,
-                proposer: "Owner",
-                username: Some("owner_tag"),
-                message_id: 77,
-                goal: "поправь",
-                refines: Some(parent),
-            });
+        let result = self_improve::queue_feature_refined(self_improve::RefineProposal {
+            dir: &cfg.self_improve_dir,
+            owner: cfg.owner_id,
+            source_chat_id: 10,
+            proposed_by: cfg.owner_id,
+            proposer: "Owner",
+            username: Some("owner_tag"),
+            message_id: 77,
+            goal: "поправь",
+            refines: Some(parent),
+        });
         assert!(result.is_err(), "{parent}");
     }
     assert!(!cfg.self_improve_dir.join("inbox").exists());
@@ -1131,6 +1200,9 @@ const OTHER_PLAN: &str = "plan-1793269900-1002045081420-214341";
 
 #[cfg(unix)]
 #[tokio::test]
+/// # Panics
+///
+/// Panics when an assertion or fixture unwrap in the test body fails.
 async fn displayed_short_ids_resolve_to_the_same_task() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
@@ -1138,11 +1210,11 @@ async fn displayed_short_ids_resolve_to_the_same_task() {
         root,
         &format!("{RUNNING_PLAN}.json"),
         json!({
-            "id": RUNNING_PLAN, "status": "proposed", "requested_by": 1, "goal": "x", "created_at": 1,
+            "id": RUNNING_PLAN, "status": "proposed", "requested_by": 1_i64, "goal": "x", "created_at": 1_i64,
         }),
     );
     for token in ["214534", "#214534", "34", RUNNING_PLAN] {
-        let value = crate::self_improve::status_snapshot(root, UserId(1), Some(token));
+        let value = self_improve::status_snapshot(root, UserId(1), Some(token));
         assert_eq!(value["tasks"][0]["id"], RUNNING_PLAN, "{token}: {value}");
         assert!(value["error"].is_null(), "{token}: {value}");
     }
@@ -1150,6 +1222,9 @@ async fn displayed_short_ids_resolve_to_the_same_task() {
 
 #[cfg(unix)]
 #[tokio::test]
+/// # Panics
+///
+/// Panics when an assertion or fixture unwrap in the test body fails.
 async fn status_command_accepts_the_displayed_short_id() {
     let dir = tempfile::tempdir().unwrap();
     let cfg = fake_settings(dir.path(), "#!/bin/sh\n").await;
@@ -1159,12 +1234,12 @@ async fn status_command_accepts_the_displayed_short_id() {
         &format!("{RUNNING_PLAN}.json"),
         json!({
             "id": RUNNING_PLAN, "status": "proposed", "requested_by": cfg.owner_id.0,
-            "goal": "делается", "created_at": 1,
+            "goal": "делается", "created_at": 1_i64,
         }),
     );
     let text = "/improve status #34";
     assert!(
-        crate::self_improve::handle_improve(
+        self_improve::handle_improve(
             &api.bot,
             &message(10, "private", cfg.owner_id.0, text),
             &cfg,
@@ -1193,6 +1268,9 @@ async fn status_command_accepts_the_displayed_short_id() {
 
 #[cfg(unix)]
 #[tokio::test]
+/// # Panics
+///
+/// Panics when an assertion or fixture unwrap in the test body fails.
 async fn exact_displayed_id_wins_over_a_longer_partial_match() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
@@ -1201,22 +1279,25 @@ async fn exact_displayed_id_wins_over_a_longer_partial_match() {
         root,
         &format!("{RUNNING_PLAN}.json"),
         json!({
-            "id": RUNNING_PLAN, "status": "proposed", "requested_by": 1, "goal": "x", "created_at": 1,
+            "id": RUNNING_PLAN, "status": "proposed", "requested_by": 1_i64, "goal": "x", "created_at": 1_i64,
         }),
     );
     write_outbox(
         root,
         &format!("{longer}.json"),
         json!({
-            "id": longer, "status": "planned", "requested_by": 1, "goal": "y", "created_at": 2,
+            "id": longer, "status": "planned", "requested_by": 1_i64, "goal": "y", "created_at": 2_i64,
         }),
     );
-    let value = crate::self_improve::status_snapshot(root, UserId(1), Some("214534"));
+    let value = self_improve::status_snapshot(root, UserId(1), Some("214534"));
     assert_eq!(value["tasks"][0]["id"], RUNNING_PLAN, "{value}");
 }
 
 #[cfg(unix)]
 #[tokio::test]
+/// # Panics
+///
+/// Panics when an assertion or fixture unwrap in the test body fails.
 async fn ambiguous_partial_id_is_reported_instead_of_missing() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
@@ -1224,17 +1305,17 @@ async fn ambiguous_partial_id_is_reported_instead_of_missing() {
         root,
         &format!("{RUNNING_PLAN}.json"),
         json!({
-            "id": RUNNING_PLAN, "status": "proposed", "requested_by": 1, "goal": "x", "created_at": 1,
+            "id": RUNNING_PLAN, "status": "proposed", "requested_by": 1_i64, "goal": "x", "created_at": 1_i64,
         }),
     );
     write_outbox(
         root,
         &format!("{OTHER_PLAN}.json"),
         json!({
-            "id": OTHER_PLAN, "status": "planned", "requested_by": 1, "goal": "y", "created_at": 2,
+            "id": OTHER_PLAN, "status": "planned", "requested_by": 1_i64, "goal": "y", "created_at": 2_i64,
         }),
     );
-    let value = crate::self_improve::status_snapshot(root, UserId(1), Some("214"));
+    let value = self_improve::status_snapshot(root, UserId(1), Some("214"));
     assert!(value["tasks"].as_array().unwrap().is_empty(), "{value}");
     let error = value["error"].as_str().unwrap();
     assert!(error.contains("неоднозначно"), "{error}");
@@ -1246,20 +1327,23 @@ async fn ambiguous_partial_id_is_reported_instead_of_missing() {
 
 #[cfg(unix)]
 #[tokio::test]
+/// # Panics
+///
+/// Panics when an assertion or fixture unwrap in the test body fails.
 async fn partial_id_lookup_never_leaks_the_owner_queue() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
-    for (id, created) in [(RUNNING_PLAN, 1), (OTHER_PLAN, 2)] {
+    for (id, created) in [(RUNNING_PLAN, 1_i64), (OTHER_PLAN, 2_i64)] {
         write_outbox(
             root,
             &format!("{id}.json"),
             json!({
-                "id": id, "status": "proposed", "requested_by": 1,
-                "proposed_by": 1, "goal": "owner goal", "created_at": created,
+                "id": id, "status": "proposed", "requested_by": 1_i64,
+                "proposed_by": 1_i64, "goal": "owner goal", "created_at": created,
             }),
         );
     }
-    let value = crate::self_improve::status_snapshot_for(root, UserId(1), UserId(2), Some("214"));
+    let value = self_improve::status_snapshot_for(root, UserId(1), UserId(2), Some("214"));
     assert_eq!(value["error"], "не найдено", "{value}");
     assert_eq!(value["scope"], "your_requests");
     assert!(!value.to_string().contains("owner goal"));
@@ -1267,6 +1351,9 @@ async fn partial_id_lookup_never_leaks_the_owner_queue() {
 
 #[cfg(unix)]
 #[tokio::test]
+/// # Panics
+///
+/// Panics when an assertion or fixture unwrap in the test body fails.
 async fn every_listed_queue_task_is_found_by_its_displayed_id() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
@@ -1274,30 +1361,33 @@ async fn every_listed_queue_task_is_found_by_its_displayed_id() {
         root,
         &format!("{RUNNING_PLAN}.json"),
         json!({
-            "id": RUNNING_PLAN, "status": "proposed", "requested_by": 1, "goal": "делается", "created_at": 2,
+            "id": RUNNING_PLAN, "status": "proposed", "requested_by": 1_i64, "goal": "делается", "created_at": 2_i64,
         }),
     );
     write_inbox(
         root,
         "plan-1793269800-1002045081420-214541.json",
         json!({
-            "id": "plan-1793269800-1002045081420-214541", "requested_by": 1,
-            "goal": "в очереди", "created_at": 1,
+            "id": "plan-1793269800-1002045081420-214541", "requested_by": 1_i64,
+            "goal": "в очереди", "created_at": 1_i64,
         }),
     );
-    let overview = crate::self_improve::status_overview(root, UserId(1));
+    let overview = self_improve::status_overview(root, UserId(1));
     let active = overview["active"].as_array().unwrap();
     assert_eq!(active.len(), 2, "{overview}");
     for task in active {
         let full = task["id"].as_str().unwrap();
-        let shown = crate::self_improve::short_task_id(full);
-        let value = crate::self_improve::status_snapshot(root, UserId(1), Some(shown));
+        let shown = self_improve::short_task_id(full);
+        let value = self_improve::status_snapshot(root, UserId(1), Some(shown));
         assert_eq!(value["tasks"][0]["id"], full, "{shown}: {value}");
     }
 }
 
 #[cfg(unix)]
 #[tokio::test]
+/// # Panics
+///
+/// Panics when an assertion or fixture unwrap in the test body fails.
 async fn cancel_command_removes_every_listed_task_in_one_reply() {
     let dir = tempfile::tempdir().unwrap();
     let cfg = fake_settings(dir.path(), "#!/bin/sh\n").await;
@@ -1306,7 +1396,7 @@ async fn cancel_command_removes_every_listed_task_in_one_reply() {
     let planned_b = "plan-1793269940-1002045081420-214786";
     let queued = "plan-1793269920-1002045081420-214534";
     let running = "plan-1793269900-1002045081420-214541";
-    for (id, created) in [(planned_a, 1), (planned_b, 2)] {
+    for (id, created) in [(planned_a, 1_i64), (planned_b, 2_i64)] {
         write_outbox(
             &cfg.self_improve_dir,
             &format!("{id}.json"),
@@ -1321,19 +1411,19 @@ async fn cancel_command_removes_every_listed_task_in_one_reply() {
         &format!("{running}.json"),
         json!({
             "id": running, "status": "issue_created", "requested_by": cfg.owner_id.0,
-            "goal": "y", "created_at": 3,
+            "goal": "y", "created_at": 3_i64,
         }),
     );
     write_inbox(
         &cfg.self_improve_dir,
         &format!("{queued}.json"),
         json!({
-            "id": queued, "requested_by": cfg.owner_id.0, "goal": "z", "created_at": 4,
+            "id": queued, "requested_by": cfg.owner_id.0, "goal": "z", "created_at": 4_i64,
         }),
     );
     let text = "отмени #214937 #214786 #214534 #214541";
     assert!(
-        crate::self_improve::handle_owner_text(
+        self_improve::handle_owner_text(
             &api.bot,
             &message(10, "private", cfg.owner_id.0, text),
             &cfg,
@@ -1350,11 +1440,12 @@ async fn cancel_command_removes_every_listed_task_in_one_reply() {
             "{id}"
         );
     }
-    assert!(!cfg
-        .self_improve_dir
-        .join("inbox")
-        .join(format!("{queued}.json"))
-        .exists());
+    assert!(
+        !cfg.self_improve_dir
+            .join("inbox")
+            .join(format!("{queued}.json"))
+            .exists()
+    );
     assert!(
         cfg.self_improve_dir
             .join("outbox")
@@ -1388,6 +1479,9 @@ async fn cancel_command_removes_every_listed_task_in_one_reply() {
 
 #[cfg(unix)]
 #[tokio::test]
+/// # Panics
+///
+/// Panics when an assertion or fixture unwrap in the test body fails.
 async fn cancel_command_reports_unknown_ids_without_stopping() {
     let dir = tempfile::tempdir().unwrap();
     let cfg = fake_settings(dir.path(), "#!/bin/sh\n").await;
@@ -1398,12 +1492,12 @@ async fn cancel_command_reports_unknown_ids_without_stopping() {
         &format!("{planned}.json"),
         json!({
             "id": planned, "status": "proposed", "requested_by": cfg.owner_id.0,
-            "goal": "x", "created_at": 1,
+            "goal": "x", "created_at": 1_i64,
         }),
     );
     let text = "отмени #111111 #214937";
     assert!(
-        crate::self_improve::handle_owner_text(
+        self_improve::handle_owner_text(
             &api.bot,
             &message(10, "private", cfg.owner_id.0, text),
             &cfg,
@@ -1411,11 +1505,12 @@ async fn cancel_command_reports_unknown_ids_without_stopping() {
         )
         .await
     );
-    assert!(cfg
-        .self_improve_dir
-        .join("rejections")
-        .join(format!("{planned}.json"))
-        .exists());
+    assert!(
+        cfg.self_improve_dir
+            .join("rejections")
+            .join(format!("{planned}.json"))
+            .exists()
+    );
     let replies: Vec<String> = api
         .snapshot()
         .await
@@ -1433,51 +1528,54 @@ async fn cancel_command_reports_unknown_ids_without_stopping() {
     assert!(replies[0].contains("Не нашёл: #111111"), "{replies:?}");
     assert!(replies[0].contains("Отменил 1: #214937"), "{replies:?}");
 
-    let text = "отмени #214937";
+    let non_owner_text = "отмени #214937";
     assert!(
-        !crate::self_improve::handle_owner_text(
+        !self_improve::handle_owner_text(
             &api.bot,
-            &message(10, "private", 2, text),
+            &message(10, "private", 2, non_owner_text),
             &cfg,
-            text,
+            non_owner_text,
         )
         .await,
         "only the owner cancels"
     );
-    let replies = api
+    let non_owner_replies = api
         .snapshot()
         .await
         .into_iter()
         .filter(|request| request.method == "sendmessage")
         .count();
-    assert_eq!(replies, 1, "a non-owner cancel sends nothing");
+    assert_eq!(non_owner_replies, 1, "a non-owner cancel sends nothing");
 }
 
 #[test]
+/// # Panics
+///
+/// Panics when an assertion or fixture unwrap in the test body fails.
 fn planned_notification_names_the_proposer_and_links_the_issue() {
     let value = json!({
         "id": "plan-1",
         "status": "issue_created",
         "goal": "добавь кнопку",
         "issue_url": "https://github.com/labi-le/maksut/issues/1",
-        "requested_by": 1,
-        "proposed_by": 2,
+        "requested_by": 1_i64,
+        "proposed_by": 2_i64,
         "proposed_by_name": "bob",
     });
-    let text = crate::self_improve::notification_text(&value).unwrap();
+    let text = self_improve::notification_text(&value).unwrap();
     assert!(text.contains("предложил: bob"));
     assert!(text.contains("issue создана"));
     assert!(text.contains("https://github.com/labi-le/maksut/issues/1"));
-    assert!(crate::self_improve::notification_markup(&value).is_none());
+    assert!(self_improve::notification_markup(&value).is_none());
     let multiline = json!({
         "id": "propose-crudoshlepa-29",
         "status": "issue_created",
         "goal": "первая строка заголовка\nвторая строка с длинным ТЗ\nтретья строка",
         "issue_url": "https://github.com/labi-le/maksut/issues/123",
-        "requested_by": 1,
-        "proposed_by": 1,
+        "requested_by": 1_i64,
+        "proposed_by": 1_i64,
     });
-    let compact = crate::self_improve::notification_text(&multiline).unwrap();
+    let compact = self_improve::notification_text(&multiline).unwrap();
     assert!(
         compact.contains("цель: первая строка заголовка…")
             && !compact.contains("вторая строка с длинным ТЗ"),
@@ -1486,21 +1584,24 @@ fn planned_notification_names_the_proposer_and_links_the_issue() {
 }
 
 #[test]
+/// # Panics
+///
+/// Panics when an assertion or fixture unwrap in the test body fails.
 fn researched_notification_includes_research_text_and_plan_buttons() {
     let value = json!({
         "id": "plan-0",
         "status": "proposed",
         "goal": "добавь голосование",
-        "requested_by": 1,
-        "proposed_by": 2,
+        "requested_by": 1_i64,
+        "proposed_by": 2_i64,
         "proposed_by_name": "bob",
     });
-    let text = crate::self_improve::notification_text(&value).unwrap();
+    let text = self_improve::notification_text(&value).unwrap();
     assert!(text.contains("хотелка #plan-0"));
     assert!(text.contains("предложил: bob"));
     assert!(text.contains("создаём issue или в помойку?"));
     assert!(!text.contains("[обрезано]"));
-    let markup = crate::self_improve::notification_markup(&value).unwrap();
+    let markup = self_improve::notification_markup(&value).unwrap();
     let labels = serde_json::to_string(&markup).unwrap();
     assert!(labels.contains("В issue"));
     assert!(labels.contains("В помойку"));
@@ -1511,30 +1612,33 @@ fn researched_notification_includes_research_text_and_plan_buttons() {
         "id": "plan-emoji",
         "status": "proposed",
         "goal": "🔥".repeat(2000),
-        "requested_by": 1,
-        "proposed_by": 2,
+        "requested_by": 1_i64,
+        "proposed_by": 2_i64,
         "proposed_by_name": "bob",
     });
-    let capped = crate::self_improve::notification_text(&oversized).unwrap();
+    let capped = self_improve::notification_text(&oversized).unwrap();
     assert!(
         capped.encode_utf16().count() < 3900,
         "notification must fit one Telegram message in UTF-16: {}",
         capped.encode_utf16().count()
     );
     assert!(capped.contains("[обрезано]"));
-    assert_eq!(crate::chat_text::split_message(&capped).len(), 1);
-    assert!(crate::self_improve::notification_markup(&oversized).is_some());
+    assert_eq!(split_message(&capped).len(), 1);
+    assert!(self_improve::notification_markup(&oversized).is_some());
 }
 
 #[test]
+/// # Panics
+///
+/// Panics when an assertion or fixture unwrap in the test body fails.
 fn proposed_notification_has_deploy_buttons() {
     let value = json!({
         "id": "plan-2",
         "status": "proposed",
         "goal": "добавь кнопку",
-        "requested_by": 1,
+        "requested_by": 1_i64,
     });
-    let markup = crate::self_improve::notification_markup(&value).unwrap();
+    let markup = self_improve::notification_markup(&value).unwrap();
     let labels = serde_json::to_string(&markup).unwrap();
     assert!(labels.contains("В issue"));
     assert!(labels.contains("В помойку"));
@@ -1543,45 +1647,50 @@ fn proposed_notification_has_deploy_buttons() {
 }
 
 #[test]
+/// # Panics
+///
+/// Panics when an assertion or fixture unwrap in the test body fails.
 fn notification_ignores_non_terminal_states() {
     for status in ["queued", "unknown"] {
         let value = json!({"id": "plan-1", "status": status});
-        assert!(crate::self_improve::notification_text(&value).is_none());
-        assert!(crate::self_improve::notification_markup(&value).is_none());
+        assert!(self_improve::notification_text(&value).is_none());
+        assert!(self_improve::notification_markup(&value).is_none());
     }
 }
 
 #[test]
+/// # Panics
+///
+/// Panics when an assertion or fixture unwrap in the test body fails.
 fn owner_command_collects_every_id() {
-    let command =
-        crate::self_improve::parse_owner_command("отмени #214937 #214786 214779").unwrap();
-    assert_eq!(command.action, crate::self_improve::OwnerAction::Cancel);
+    let command = self_improve::parse_owner_command("отмени #214937 #214786 214779").unwrap();
+    assert_eq!(command.action, self_improve::OwnerAction::Cancel);
     assert_eq!(command.targets, vec!["214937", "214786", "214779"]);
 
-    let priority = crate::self_improve::parse_owner_command("приоритет #plan-3 7").unwrap();
-    assert_eq!(
-        priority.action,
-        crate::self_improve::OwnerAction::PrioritySet(7)
-    );
+    let priority = self_improve::parse_owner_command("приоритет #plan-3 7").unwrap();
+    assert_eq!(priority.action, self_improve::OwnerAction::PrioritySet(7));
     assert_eq!(priority.targets, vec!["plan-3"]);
 
-    let approve = crate::self_improve::parse_owner_command("одобри #plan-5.").unwrap();
+    let approve = self_improve::parse_owner_command("одобри #plan-5.").unwrap();
     assert_eq!(approve.targets, vec!["plan-5"]);
-    assert!(crate::self_improve::parse_owner_command("отмени").is_none());
+    assert!(self_improve::parse_owner_command("отмени").is_none());
 }
 
 #[test]
+/// # Panics
+///
+/// Panics when an assertion or fixture unwrap in the test body fails.
 fn owner_command_keeps_the_typed_case_but_matches_ignoring_it() {
-    use crate::improve_commands::{lookup_in_tasks, TaskIdMatch};
+    use crate::improve_commands::{TaskIdMatch, lookup_in_tasks};
 
     let full_id = "plan-1793567438-1002045081420-214537";
     let typed = "PLAN-1793567438-1002045081420-214537";
-    let command = crate::self_improve::parse_owner_command(&format!("одобри #{typed}")).unwrap();
+    let command = self_improve::parse_owner_command(&format!("одобри #{typed}")).unwrap();
     assert_eq!(command.targets, vec![typed]);
 
     let tasks = vec![(
-        0i64,
-        full_id.to_string(),
+        0_i64,
+        full_id.to_owned(),
         json!({"status": "proposed"}),
         false,
     )];
@@ -1593,17 +1702,23 @@ fn owner_command_keeps_the_typed_case_but_matches_ignoring_it() {
 }
 
 #[test]
+/// # Panics
+///
+/// Panics when an assertion or fixture unwrap in the test body fails.
 fn decision_markup_rejects_ids_that_cannot_fit() {
-    let issue = |id: String| crate::self_improve::PendingDecision {
+    let issue = |id: String| self_improve::PendingDecision {
         id,
-        gate: crate::self_improve::DecisionGate::Issue,
+        gate: self_improve::DecisionGate::Issue,
     };
-    assert!(crate::self_improve::decision_markup(&issue("a".repeat(80))).is_none());
-    assert!(crate::self_improve::decision_markup(&issue("bad/id".into())).is_none());
-    assert!(crate::self_improve::decision_markup(&issue("plan-1".into())).is_some());
+    assert!(self_improve::decision_markup(&issue("a".repeat(80))).is_none());
+    assert!(self_improve::decision_markup(&issue("bad/id".into())).is_none());
+    assert!(self_improve::decision_markup(&issue("plan-1".into())).is_some());
 }
 
 #[test]
+/// # Panics
+///
+/// Panics when an assertion or fixture unwrap in the test body fails.
 fn short_id_extracts_tail_segment() {
     use crate::self_improve::short_task_id;
 
@@ -1614,11 +1729,17 @@ fn short_id_extracts_tail_segment() {
 }
 
 #[test]
+/// # Panics
+///
+/// Panics when an assertion or fixture unwrap in the test body fails.
 fn parse_owner_command_handles_all_russian_and_slash_variants() {
     use crate::self_improve::OwnerAction;
 
-    fn command(text: &str) -> crate::self_improve::OwnerCommand {
-        crate::self_improve::parse_owner_command(text).unwrap()
+    /// # Panics
+    ///
+    /// Panics when `parse_owner_command` returns `None`.
+    fn command(text: &str) -> self_improve::OwnerCommand {
+        self_improve::parse_owner_command(text).unwrap()
     }
 
     let addressed = command("максут одобри: #plan-7");
@@ -1642,10 +1763,13 @@ fn parse_owner_command_handles_all_russian_and_slash_variants() {
     assert_eq!(bare.action, OwnerAction::PrioritySet(0));
     assert_eq!(bare.targets, vec!["plan-9"]);
 
-    assert!(crate::self_improve::parse_owner_command("/improve").is_none());
+    assert!(self_improve::parse_owner_command("/improve").is_none());
 }
 
 #[test]
+/// # Panics
+///
+/// Panics when an assertion or fixture unwrap in the test body fails.
 fn redact_secret_masks_tokens_and_env_secrets() {
     use crate::self_improve::redact_secret;
 
@@ -1656,10 +1780,13 @@ fn redact_secret_masks_tokens_and_env_secrets() {
 }
 
 #[test]
+/// # Panics
+///
+/// Panics when an assertion or fixture unwrap in the test body fails.
 fn bound_result_truncates_oversized_fields_under_cap() {
-    use crate::self_improve::bound_result;
+    use crate::improve_views::bound_result;
 
-    let tasks: Vec<Value> = (0..30)
+    let tasks: Vec<Value> = (0_i64..30_i64)
         .map(|index| {
             json!({
                 "id": format!("plan-{index}"),
@@ -1686,6 +1813,9 @@ fn bound_result_truncates_oversized_fields_under_cap() {
 
 #[cfg(unix)]
 #[test]
+/// # Panics
+///
+/// Panics when an assertion or fixture unwrap in the test body fails.
 fn status_snapshot_for_hides_other_users_tasks_from_non_owner() {
     let owner = UserId(1);
     let viewer = UserId(2);
@@ -1695,11 +1825,11 @@ fn status_snapshot_for_hides_other_users_tasks_from_non_owner() {
         root,
         "owner.json",
         json!({
-            "id": "owner", "status": "planned", "requested_by": 1,
-            "goal": "закрытая цель владельца", "created_at": 1,
+            "id": "owner", "status": "planned", "requested_by": 1_i64,
+            "goal": "закрытая цель владельца", "created_at": 1_i64,
         }),
     );
-    let value = crate::self_improve::status_snapshot_for(root, owner, viewer, Some("owner"));
+    let value = self_improve::status_snapshot_for(root, owner, viewer, Some("owner"));
     assert_eq!(value["tasks"], json!([]), "{value}");
     assert_eq!(value["error"], json!("не найдено"), "{value}");
     assert!(!value.to_string().contains("закрытая цель"), "{value}");

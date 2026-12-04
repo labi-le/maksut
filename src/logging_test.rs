@@ -1,11 +1,11 @@
 use crate::logging::*;
 
-fn query<'a>(
-    level: Option<&'a str>,
-    target: Option<&'a str>,
-    grep: Option<&'a str>,
+fn query<'text>(
+    level: Option<&'text str>,
+    target: Option<&'text str>,
+    grep: Option<&'text str>,
     limit: usize,
-) -> LogQuery<'a> {
+) -> LogQuery<'text> {
     LogQuery {
         level,
         target,
@@ -26,9 +26,12 @@ fn texts(ring: &LogRing, query: &LogQuery<'_>) -> Vec<String> {
 }
 
 #[test]
+/// # Panics
+///
+/// Panics when an assertion in the test body fails.
 fn ring_drops_the_oldest_lines_at_the_line_cap() {
     let mut ring = LogRing::new(3, 1 << 20);
-    for index in 0..5 {
+    for index in 0_i32..5_i32 {
         push(
             &mut ring,
             tracing::Level::INFO,
@@ -43,6 +46,9 @@ fn ring_drops_the_oldest_lines_at_the_line_cap() {
 }
 
 #[test]
+/// # Panics
+///
+/// Panics when an assertion in the test body fails.
 fn ring_drops_the_oldest_lines_at_the_byte_cap() {
     let mut ring = LogRing::new(100, 300);
     push(&mut ring, tracing::Level::INFO, "t", &"a".repeat(100));
@@ -50,11 +56,14 @@ fn ring_drops_the_oldest_lines_at_the_byte_cap() {
     push(&mut ring, tracing::Level::INFO, "t", &"c".repeat(100));
     assert_eq!(ring.len(), 2);
     let kept = texts(&ring, &query(None, None, None, 10));
-    assert!(kept[0].starts_with('b'), "{:?}", kept);
-    assert!(kept[1].starts_with('c'), "{:?}", kept);
+    assert!(kept[0].starts_with('b'), "{kept:?}");
+    assert!(kept[1].starts_with('c'), "{kept:?}");
 }
 
 #[test]
+/// # Panics
+///
+/// Panics when an assertion in the test body fails.
 fn query_applies_level_target_and_grep_filters() {
     let mut ring = LogRing::new(100, 1 << 20);
     push(
@@ -104,9 +113,12 @@ fn query_applies_level_target_and_grep_filters() {
 }
 
 #[test]
+/// # Panics
+///
+/// Panics when an assertion in the test body fails.
 fn query_returns_the_newest_matches_in_chronological_order() {
     let mut ring = LogRing::new(100, 1 << 20);
-    for index in 0..4 {
+    for index in 0_i32..4_i32 {
         push(
             &mut ring,
             tracing::Level::INFO,
@@ -121,9 +133,12 @@ fn query_returns_the_newest_matches_in_chronological_order() {
 }
 
 #[test]
+/// # Panics
+///
+/// Panics when an assertion in the test body fails.
 fn query_clamps_the_limit_to_the_hard_maximum() {
     let mut ring = LogRing::new(500, 1 << 20);
-    for index in 0..250 {
+    for index in 0_i32..250_i32 {
         push(
             &mut ring,
             tracing::Level::INFO,
@@ -138,25 +153,30 @@ fn query_clamps_the_limit_to_the_hard_maximum() {
 }
 
 #[test]
+/// # Panics
+///
+/// Panics when an assertion in the test body fails.
 fn the_tee_feeds_the_ring_and_the_tool_reads_it() {
     // The subscriber is process-global; this is the only test that installs it.
-    let _ = crate::logging::init();
+    drop(init());
     tracing::warn!(
         target: "maksut::read_url",
         "probe {} https://example.com/x?q=secret",
-        1,
+        1_i32,
     );
-    let answer =
-        crate::logging::read_logs(&query(Some("warn"), Some("read_url"), Some("probe"), 10));
+    let answer = read_logs(&query(Some("warn"), Some("read_url"), Some("probe"), 10));
     assert!(answer.contains("probe"), "{answer}");
     assert!(answer.contains("?[redacted]"), "{answer}");
     assert!(!answer.contains("q=secret"), "{answer}");
 }
 
 #[test]
+/// # Panics
+///
+/// Panics when an assertion in the test body fails.
 fn render_redacts_secrets_and_caps_the_answer() {
     let mut ring = LogRing::new(200, 1 << 20);
-    for index in 0..200 {
+    for index in 0_i32..200_i32 {
         push(
             &mut ring,
             tracing::Level::INFO,

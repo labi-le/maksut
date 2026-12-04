@@ -1,21 +1,31 @@
 use crate::*;
-use std::sync::atomic::{AtomicUsize, Ordering};
+extern crate alloc;
+use core::fmt::Write as _;
+use core::str::from_utf8;
+use core::sync::atomic::{AtomicUsize, Ordering};
+use std::process::Command;
+use std::sync::LazyLock;
 pub(crate) use tokio::io::AsyncWriteExt;
+use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::Mutex as TokioMutex;
+use url::form_urlencoded::Serializer;
 
-/// Builds a Telegram `initData` string. `signed_user` is the id inside the
-/// signed payload and `sent_user` the id actually sent, so a test can prove a
-/// tampered payload fails the signature instead of merely the owner check.
+/// Builds a Telegram `initData` string.
+///
+/// `signed_user` is the id inside the signed payload and `sent_user` the id
+/// actually sent, so a test can prove a tampered payload fails the signature
+/// instead of merely the owner check.
 pub(crate) fn signed_init_data_with(
     token: &str,
     signed_user: u64,
     sent_user: u64,
     auth_date: i64,
 ) -> String {
-    let signed_user = format!(r#"{{"id":{signed_user},"first_name":"Test"}}"#);
-    let sent_user = format!(r#"{{"id":{sent_user},"first_name":"Test"}}"#);
+    let signed_payload = format!(r#"{{"id":{signed_user},"first_name":"Test"}}"#);
+    let sent_payload = format!(r#"{{"id":{sent_user},"first_name":"Test"}}"#);
     let mut signed = [
-        ("auth_date".to_string(), auth_date.to_string()),
-        ("user".to_string(), signed_user),
+        ("auth_date".to_owned(), auth_date.to_string()),
+        ("user".to_owned(), signed_payload),
     ];
     signed.sort_by(|left, right| left.0.cmp(&right.0));
     let check = signed
@@ -23,18 +33,18 @@ pub(crate) fn signed_init_data_with(
         .map(|(key, value)| format!("{key}={value}"))
         .collect::<Vec<_>>()
         .join("\n");
-    let secret = crate::web_auth::hmac_sha256(b"WebAppData", token.as_bytes());
-    let digest = crate::web_auth::hmac_sha256(&secret, check.as_bytes());
-    let mut query = url::form_urlencoded::Serializer::new(String::new());
-    query.append_pair("auth_date", &auth_date.to_string());
-    query.append_pair("user", &sent_user);
-    query.append_pair(
-        "hash",
-        &digest
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect::<String>(),
-    );
+    let secret = web_auth::hmac_sha256(b"WebAppData", token.as_bytes());
+    let digest = web_auth::hmac_sha256(&secret, check.as_bytes());
+    let mut digest_hex = String::new();
+    for byte in &digest {
+        if write!(digest_hex, "{byte:02x}").is_err() {
+            break;
+        }
+    }
+    let mut query = Serializer::new(String::new());
+    let _: &mut Serializer<'_, String> = query.append_pair("auth_date", &auth_date.to_string());
+    let _: &mut Serializer<'_, String> = query.append_pair("user", &sent_payload);
+    let _: &mut Serializer<'_, String> = query.append_pair("hash", &digest_hex);
     query.finish()
 }
 
@@ -43,55 +53,62 @@ pub(crate) fn signed_init_data(token: &str, user_id: u64, auth_date: i64) -> Str
 }
 
 pub(crate) fn av_fixture() -> &'static Path {
-    static FILE: std::sync::LazyLock<tempfile::NamedTempFile> = std::sync::LazyLock::new(|| {
+    static FILE: LazyLock<tempfile::NamedTempFile> = LazyLock::new(|| {
         let file = tempfile::NamedTempFile::new().unwrap();
-        assert!(std::process::Command::new("ffmpeg")
-            .args([
-                "-nostdin",
-                "-v",
-                "error",
-                "-f",
-                "lavfi",
-                "-i",
-                "testsrc2=size=32x32:rate=5",
-                "-f",
-                "lavfi",
-                "-i",
-                "sine=frequency=440:duration=0.2",
-                "-t",
-                "0.2",
-                "-c:v",
-                "libx264",
-                "-threads:v",
-                "1",
-                "-pix_fmt",
-                "yuv420p",
-                "-c:a",
-                "aac",
-                "-f",
-                "mp4",
-                "-y",
-            ])
-            .arg(file.path())
-            .status()
-            .expect("ffmpeg fixture prerequisite")
-            .success());
+        assert!(
+            Command::new("ffmpeg")
+                .args([
+                    "-nostdin",
+                    "-v",
+                    "error",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    "testsrc2=size=32x32:rate=5",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    "sine=frequency=440:duration=0.2",
+                    "-t",
+                    "0.2",
+                    "-c:v",
+                    "libx264",
+                    "-threads:v",
+                    "1",
+                    "-pix_fmt",
+                    "yuv420p",
+                    "-c:a",
+                    "aac",
+                    "-f",
+                    "mp4",
+                    "-y",
+                ])
+                .arg(file.path())
+                .status()
+                .expect("ffmpeg fixture prerequisite")
+                .success()
+        );
         file
     });
     FILE.path()
 }
 
+/// Builds settings whose external tools are fake scripts.
+///
+/// # Panics
+///
+/// Panics when the fake executable or the SQLite database cannot be created.
 #[cfg(unix)]
 pub(crate) async fn fake_settings(root: &Path, script: &str) -> Settings {
-    use std::os::unix::fs::PermissionsExt;
+    use std::os::unix::fs::PermissionsExt as _;
     let fake = root.join("fake-dlp");
     let metadata = "for arg in \"$@\"; do\n  if [ \"$arg\" = --dump-single-json ]; then\n    printf '%s\\n' '{\"formats\":[{\"url\":\"https://example.org/video.mp4\"}]}'\n    exit 0\n  fi\ndone\n";
-    let script = if script.contains("CUSTOM_METADATA") {
-        script.to_string()
+    let script_contents = if script.contains("CUSTOM_METADATA") {
+        script.to_owned()
     } else {
         script.replacen("#!/bin/sh\n", &format!("#!/bin/sh\n{metadata}"), 1)
     };
-    fs::write(&fake, script).unwrap();
+    fs::write(&fake, script_contents).unwrap();
     fs::set_permissions(&fake, fs::Permissions::from_mode(0o700)).unwrap();
     let db = open_database(&format!("sqlite://{}", root.join("state.db").display()))
         .await
@@ -110,10 +127,10 @@ pub(crate) async fn fake_settings(root: &Path, script: &str) -> Settings {
         voice_base_url: Url::parse("http://127.0.0.1:9/").unwrap(),
         garage: None,
         router: Router::default(),
-        chat_locks: Arc::new(tokio::sync::Mutex::new(HashMap::new())),
+        chat_locks: Arc::new(TokioMutex::new(HashMap::new())),
         self_improve_dir: root.join("self-improve"),
         sticker_replies: StickerReplies::for_tests(),
-        sticker_catalog: Arc::new(RwLock::new(crate::stickers::StickerCatalog::default())),
+        sticker_catalog: Arc::new(RwLock::new(StickerCatalog::default())),
         max_media_bytes: 100,
         downloads: Arc::new(Semaphore::new(2)),
         user_rate_limits: Arc::new(RwLock::new(HashMap::new())),
@@ -129,6 +146,11 @@ pub(crate) fn cookie_refresh_jar(fresh: bool) -> &'static str {
     }
 }
 
+/// Builds a cookie-refresh fixture with a mounted jar and fake downloader.
+///
+/// # Panics
+///
+/// Panics when the fixture files or the database cannot be created.
 #[cfg(unix)]
 pub(crate) async fn cookie_refresh_fixture(root: &Path, always_fail: bool) -> (Settings, PathBuf) {
     let source = root.join("mounted-cookies.txt");
@@ -173,6 +195,11 @@ printf '%s\n' "$dir/finished.mp4" > "$manifest"
     (cfg, source)
 }
 
+/// Builds a fixture where the refreshed jar yields a partial download.
+///
+/// # Panics
+///
+/// Panics when the fixture files or the database cannot be created.
 #[cfg(unix)]
 pub(crate) async fn cookie_refresh_partial_fixture(
     root: &Path,
@@ -206,19 +233,23 @@ done
 printf 'attempt\n' >> '{}/attempts'
 [ -f "$cookie" ] || exit 22
 case "$(cat "$cookie")" in
-  *fresh-synthetic-marker*) {} ;;
+  *fresh-synthetic-marker*) {retry} ;;
   *) printf '%s\n' 'ERROR: [youtube] abc: Sign in to confirm you’re not a bot. Use --cookies.' >&2; exit 1 ;;
 esac
 exit 9
 "#,
-        root.display(),
-        retry
+        root.display()
     );
     let mut cfg = fake_settings(root, &script).await;
     cfg.cookies_file = Some(source.clone());
     (cfg, source)
 }
 
+/// Counts how many times the fake downloader was invoked.
+///
+/// # Panics
+///
+/// Panics when the attempts file is missing or unreadable.
 #[cfg(unix)]
 pub(crate) fn cookie_refresh_attempts(root: &Path) -> usize {
     fs::read_to_string(root.join("attempts"))
@@ -227,51 +258,56 @@ pub(crate) fn cookie_refresh_attempts(root: &Path) -> usize {
         .count()
 }
 
+/// Starts a fake cookie-refresh HTTP service and returns its call record.
+///
+/// # Panics
+///
+/// Panics when the listener cannot bind or a connection handler fails.
 #[cfg(unix)]
 pub(crate) async fn fake_cookie_service(
     source: PathBuf,
     status: u16,
 ) -> (
     Url,
-    std::sync::Arc<std::sync::atomic::AtomicUsize>,
-    std::sync::Arc<std::sync::Mutex<Vec<String>>>,
-    tokio::task::JoinHandle<()>,
+    Arc<AtomicUsize>,
+    Arc<Mutex<Vec<String>>>,
+    JoinHandle<()>,
 ) {
-    use std::sync::atomic::{AtomicUsize, Ordering};
-    use tokio::net::TcpListener;
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
-    let calls = std::sync::Arc::new(AtomicUsize::new(0));
-    let sources = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
-    let calls_task = calls.clone();
-    let sources_task = sources.clone();
+    let calls = Arc::new(AtomicUsize::new(0));
+    let sources = Arc::new(Mutex::new(Vec::new()));
+    let calls_task = Arc::clone(&calls);
+    let sources_task = Arc::clone(&sources);
     let task = tokio::spawn(async move {
         loop {
             let Ok((mut stream, _)) = listener.accept().await else {
                 break;
             };
-            let source = source.clone();
-            let calls = calls_task.clone();
-            let sources = sources_task.clone();
-            tokio::spawn(async move {
-                let mut buffer = vec![0u8; 8192];
+            let connection_source = source.clone();
+            let connection_calls = Arc::clone(&calls_task);
+            let connection_sources = Arc::clone(&sources_task);
+            drop(tokio::spawn(async move {
+                let mut buffer = vec![0_u8; 8192];
                 let size = stream.read(&mut buffer).await.unwrap_or(0);
                 let request = String::from_utf8_lossy(&buffer[..size]);
                 if !request.starts_with("POST /refresh") {
                     return;
                 }
-                calls.fetch_add(1, Ordering::SeqCst);
-                if let Some((_, body)) = request.split_once("\r\n\r\n") {
-                    if let Ok(value) = serde_json::from_str::<Value>(body.trim()) {
-                        if let Some(source) = value.get("source").and_then(Value::as_str) {
-                            sources.lock().unwrap().push(source.to_owned());
-                        }
-                    }
+                let _: usize = connection_calls.fetch_add(1, Ordering::SeqCst);
+                if let Some((_, body)) = request.split_once("\r\n\r\n")
+                    && let Ok(value) = serde_json::from_str::<Value>(body.trim())
+                    && let Some(source_text) = value.get("source").and_then(Value::as_str)
+                {
+                    connection_sources
+                        .lock()
+                        .unwrap()
+                        .push(source_text.to_owned());
                 }
                 if status == 200 {
-                    let replacement = source.with_extension("new");
+                    let replacement = connection_source.with_extension("new");
                     fs::write(&replacement, cookie_refresh_jar(true)).unwrap();
-                    fs::rename(&replacement, &source).unwrap();
+                    fs::rename(&replacement, &connection_source).unwrap();
                 }
                 let body = if status == 200 {
                     r#"{"ok":true,"host":"pc","cookies":1}"#
@@ -279,11 +315,16 @@ pub(crate) async fn fake_cookie_service(
                     r#"{"ok":false}"#
                 };
                 let response = format!(
-                    "HTTP/1.1 {status} {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-                    if status == 200 { "OK" } else { "Service Unavailable" },
-                    body.len(), body);
-                let _ = stream.write_all(response.as_bytes()).await;
-            });
+                    "HTTP/1.1 {status} {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    if status == 200 {
+                        "OK"
+                    } else {
+                        "Service Unavailable"
+                    },
+                    body.len(),
+                );
+                drop(stream.write_all(response.as_bytes()).await);
+            }));
         }
     });
     (
@@ -294,6 +335,11 @@ pub(crate) async fn fake_cookie_service(
     )
 }
 
+/// Builds a fixture for the invalid-cookie warning regression.
+///
+/// # Panics
+///
+/// Panics when the fixture files or the database cannot be created.
 #[cfg(unix)]
 pub(crate) async fn cookie_warning_regression_fixture(
     root: &Path,
@@ -347,29 +393,34 @@ printf '%s\n' "$dir/finished.mp4" > "$manifest"
     (cfg, source)
 }
 
+/// Serves one scripted HTTP photo response.
+///
+/// # Panics
+///
+/// Panics when the listener cannot bind or the response cannot be written.
 pub(crate) async fn mock_photo_response(
     status: &'static str,
     body: &'static [u8],
     with_length: bool,
     content_type: &'static str,
 ) -> reqwest::Response {
-    let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
-        .await
-        .unwrap();
+    let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
     let address = listener.local_addr().unwrap();
-    tokio::spawn(async move {
+    drop(tokio::spawn(async move {
         let (mut stream, _) = listener.accept().await.unwrap();
-        let mut request = [0u8; 1024];
-        let _ = stream.read(&mut request).await.unwrap();
+        let mut request = [0_u8; 1024];
+        let _: usize = stream.read(&mut request).await.unwrap();
         let length = if with_length {
             format!("Content-Length: {}\r\n", body.len())
         } else {
             String::new()
         };
-        let headers = format!("HTTP/1.1 {status}\r\n{length}Content-Type: {content_type}\r\nLocation: http://127.0.0.1/private\r\nConnection: close\r\n\r\n");
+        let headers = format!(
+            "HTTP/1.1 {status}\r\n{length}Content-Type: {content_type}\r\nLocation: http://127.0.0.1/private\r\nConnection: close\r\n\r\n"
+        );
         stream.write_all(headers.as_bytes()).await.unwrap();
-        let _ = stream.write_all(body).await;
-    });
+        drop(stream.write_all(body).await);
+    }));
     reqwest::Client::builder()
         .redirect(Policy::none())
         .build()
@@ -384,29 +435,24 @@ pub(crate) async fn mock_photo_response(
 pub(crate) async fn recording_bot(
     video_ok: bool,
     delete_ok: bool,
-) -> (
-    Bot,
-    Arc<tokio::sync::Mutex<Vec<(String, String)>>>,
-    tokio::task::JoinHandle<()>,
-) {
+) -> (Bot, Arc<TokioMutex<Vec<(String, String)>>>, JoinHandle<()>) {
     recording_bot_with_rich(video_ok, delete_ok, true).await
 }
 
 #[cfg(unix)]
+/// Starts a fake Bot API server with toggleable rich and delete replies.
+///
+/// # Panics
+///
+/// Panics when the listener cannot bind or a request is malformed.
 pub(crate) async fn recording_bot_with_rich(
     video_ok: bool,
     delete_ok: bool,
     rich_ok: bool,
-) -> (
-    Bot,
-    Arc<tokio::sync::Mutex<Vec<(String, String)>>>,
-    tokio::task::JoinHandle<()>,
-) {
-    let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
-        .await
-        .unwrap();
+) -> (Bot, Arc<TokioMutex<Vec<(String, String)>>>, JoinHandle<()>) {
+    let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
     let address = listener.local_addr().unwrap();
-    let requests = Arc::new(tokio::sync::Mutex::new(Vec::new()));
+    let requests = Arc::new(TokioMutex::new(Vec::new()));
     let records = Arc::clone(&requests);
     let server = tokio::spawn(async move {
         loop {
@@ -417,7 +463,7 @@ pub(crate) async fn recording_bot_with_rich(
                 .nth(1)
                 .expect("Bot API request path")
                 .to_owned();
-            let body = String::from_utf8_lossy(&body).into_owned();
+            let body_text = String::from_utf8_lossy(&body).into_owned();
             let response = if (api_method_is(&path, "sendVideo") && !video_ok)
                 || (api_method_is(&path, "deleteMessage") && !delete_ok)
                 || (api_method_is(&path, "sendRichMessage") && !rich_ok)
@@ -428,7 +474,7 @@ pub(crate) async fn recording_bot_with_rich(
             {
                 r#"{"ok":true,"result":true}"#
             } else if api_method_is(&path, "getChatMember") {
-                if serde_json::from_str::<Value>(&body)
+                if serde_json::from_str::<Value>(&body_text)
                     .ok()
                     .and_then(|request| request["user_id"].as_u64())
                     == Some(2)
@@ -440,9 +486,11 @@ pub(crate) async fn recording_bot_with_rich(
             } else {
                 r#"{"ok":true,"result":{"message_id":99,"date":1700000000,"chat":{"id":1,"type":"private"}}}"#
             };
-            records.lock().await.push((path.clone(), body));
-            let headers = format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                response.len());
+            records.lock().await.push((path.clone(), body_text));
+            let headers = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                response.len()
+            );
             stream.write_all(headers.as_bytes()).await.unwrap();
             stream.write_all(response.as_bytes()).await.unwrap();
         }
@@ -458,11 +506,15 @@ const FIXTURE_REQUEST_LIMIT: usize = 8 * 1024 * 1024;
 
 /// Teloxide streams multipart uploads chunked, so every Bot API fixture decodes the
 /// head and body through this one bounded parser.
-pub(crate) async fn read_bot_api_request(stream: &mut tokio::net::TcpStream) -> (String, Vec<u8>) {
+///
+/// # Panics
+///
+/// Panics when the stream errors or the request framing is malformed.
+pub(crate) async fn read_bot_api_request(stream: &mut TcpStream) -> (String, Vec<u8>) {
     let mut bytes = Vec::new();
     let header_end = loop {
         if let Some(end) = test_find(&bytes, b"\r\n\r\n") {
-            break end + 4;
+            break end.saturating_add(4);
         }
         read_fixture_bytes(stream, &mut bytes, "Bot API request").await;
     };
@@ -485,16 +537,21 @@ pub(crate) async fn read_bot_api_request(stream: &mut tokio::net::TcpStream) -> 
                 .expect("numeric Bot API body length")
         });
         assert!(length <= FIXTURE_REQUEST_LIMIT, "bounded Bot API body");
-        while bytes.len() < header_end + length {
+        while bytes.len() < header_end.saturating_add(length) {
             read_fixture_bytes(stream, &mut bytes, "Bot API body").await;
         }
-        bytes[header_end..header_end + length].to_vec()
+        bytes[header_end..header_end.saturating_add(length)].to_vec()
     };
     (head, body)
 }
 
-async fn read_fixture_bytes(stream: &mut tokio::net::TcpStream, bytes: &mut Vec<u8>, stage: &str) {
-    let mut chunk = [0u8; 4096];
+/// Reads more bytes into the buffer, failing on a short or oversized request.
+///
+/// # Panics
+///
+/// Panics when the stream errors, closes early, or exceeds the fixture limit.
+async fn read_fixture_bytes(stream: &mut TcpStream, bytes: &mut Vec<u8>, stage: &str) {
+    let mut chunk = [0_u8; 4096];
     let count = stream.read(&mut chunk).await.unwrap();
     assert_ne!(count, 0, "incomplete {stage}");
     bytes.extend_from_slice(&chunk[..count]);
@@ -504,8 +561,13 @@ async fn read_fixture_bytes(stream: &mut tokio::net::TcpStream, bytes: &mut Vec<
     );
 }
 
+/// Decodes a chunked request body after the given cursor.
+///
+/// # Panics
+///
+/// Panics when the stream errors or the chunk framing is malformed.
 async fn read_chunked_body(
-    stream: &mut tokio::net::TcpStream,
+    stream: &mut TcpStream,
     bytes: &mut Vec<u8>,
     mut cursor: usize,
 ) -> Vec<u8> {
@@ -513,40 +575,44 @@ async fn read_chunked_body(
     loop {
         let line_end = loop {
             if let Some(end) = test_find(&bytes[cursor..], b"\r\n") {
-                break cursor + end;
+                break cursor.saturating_add(end);
             }
             read_fixture_bytes(stream, bytes, "HTTP chunk header").await;
         };
-        let size = std::str::from_utf8(&bytes[cursor..line_end])
+        let size = from_utf8(&bytes[cursor..line_end])
             .expect("ASCII HTTP chunk size")
             .split(';')
             .next()
             .expect("HTTP chunk size")
             .trim();
-        let size = usize::from_str_radix(size, 16).expect("hexadecimal HTTP chunk size");
-        assert!(size <= FIXTURE_REQUEST_LIMIT, "bounded HTTP chunk size");
-        cursor = line_end + 2;
-        if size == 0 {
+        let chunk_size = usize::from_str_radix(size, 16).expect("hexadecimal HTTP chunk size");
+        assert!(
+            chunk_size <= FIXTURE_REQUEST_LIMIT,
+            "bounded HTTP chunk size"
+        );
+        cursor = line_end.saturating_add(2);
+        if chunk_size == 0 {
             // Trailers, not a raw-body terminator, follow the last chunk.
             loop {
                 let end = loop {
                     if let Some(end) = test_find(&bytes[cursor..], b"\r\n") {
-                        break cursor + end;
+                        break cursor.saturating_add(end);
                     }
                     read_fixture_bytes(stream, bytes, "HTTP chunk trailer").await;
                 };
                 if end == cursor {
                     return body;
                 }
-                cursor = end + 2;
+                cursor = end.saturating_add(2);
             }
         }
-        while bytes.len() < cursor + size + 2 {
+        let chunk_end = cursor.saturating_add(chunk_size);
+        while bytes.len() < chunk_end.saturating_add(2) {
             read_fixture_bytes(stream, bytes, "HTTP chunk payload").await;
         }
-        body.extend_from_slice(&bytes[cursor..cursor + size]);
-        assert_eq!(&bytes[cursor + size..cursor + size + 2], b"\r\n");
-        cursor += size + 2;
+        body.extend_from_slice(&bytes[cursor..chunk_end]);
+        assert_eq!(&bytes[chunk_end..chunk_end.saturating_add(2)], b"\r\n");
+        cursor = chunk_end.saturating_add(2);
     }
 }
 
@@ -557,10 +623,15 @@ pub(crate) fn api_method_is(path: &str, method: &str) -> bool {
         .is_some_and(|actual| actual.eq_ignore_ascii_case(method))
 }
 
+/// Waits until the descendant pid is gone or a zombie, then panics otherwise.
+///
+/// # Panics
+///
+/// Panics when the process is still running after one second.
 #[cfg(target_os = "linux")]
 pub(crate) async fn assert_descendant_stopped(pid: i32) {
     // A reparented child can briefly remain as a zombie awaiting init; allow signal delivery.
-    for _ in 0..100 {
+    for _ in 0_usize..100_usize {
         let state = fs::read_to_string(format!("/proc/{pid}/stat")).unwrap_or_default();
         if state.is_empty() || state.split_whitespace().nth(2) == Some("Z") {
             return;
@@ -570,15 +641,21 @@ pub(crate) async fn assert_descendant_stopped(pid: i32) {
     panic!("descendant {pid} still running");
 }
 
+/// Inputs for one metadata-caption delivery fixture.
 #[cfg(unix)]
-pub(crate) struct CaptionDelivery<'a> {
-    pub(crate) metadata: Value,
-    pub(crate) downloaded: (Option<&'a str>, Option<&'a str>),
-    pub(crate) message_text: Option<&'a str>,
-    pub(crate) sender: Value,
-    pub(crate) video_ok: bool,
+pub(crate) struct CaptionDelivery<'src> {
+    pub metadata: Value,
+    pub downloaded: (Option<&'src str>, Option<&'src str>),
+    pub message_text: Option<&'src str>,
+    pub sender: Value,
+    pub video_ok: bool,
 }
 
+/// Runs one metadata-caption delivery fixture and returns its Bot API calls.
+///
+/// # Panics
+///
+/// Panics when fixture setup fails or the delivery exceeds its deadline.
 #[cfg(unix)]
 pub(crate) async fn metadata_caption_recorded_delivery(
     root: &Path,
@@ -598,7 +675,7 @@ pub(crate) async fn metadata_caption_recorded_delivery(
 for arg in "$@"; do
   if [ "$arg" = --dump-single-json ]; then
 printf 'probe\n' >> '{}/probes'
-printf '%s\n' '{}'
+printf '%s\n' '{metadata}'
 exit 0
   fi
 done
@@ -614,7 +691,6 @@ printf '%s\n' "$dir/finished.mp4" > "$manifest"
 printf '"%s"\t%s\t%s\n' "$dir/finished.mp4" '{}' '{}'
 "#,
         root.display(),
-        metadata,
         av_fixture().display(),
         serde_json::to_string(downloaded_title.unwrap_or("")).unwrap(),
         serde_json::to_string(&downloaded_description).unwrap()
@@ -623,15 +699,15 @@ printf '"%s"\t%s\t%s\n' "$dir/finished.mp4" '{}' '{}'
     settings.max_media_bytes = 1_000_000;
     let (bot, records, server) = recording_bot(video_ok, true).await;
     let message = serde_json::from_value::<Message>(serde_json::json!({
-        "message_id": 73, "date": 1700000000,
-        "chat": {"id": 1, "type": "private"},
+        "message_id": 73_i64, "date": 1_700_000_000_i64,
+        "chat": {"id": 1_i64, "type": "private"},
         "from": sender, "text": message_text.unwrap_or(url)
     }))
     .unwrap();
-    time::timeout(
+    Box::pin(time::timeout(
         Duration::from_secs(10),
         handle_message(bot, message, Arc::new(settings)),
-    )
+    ))
     .await
     .expect("metadata caption delivery stalled")
     .unwrap();
@@ -644,6 +720,11 @@ printf '"%s"\t%s\t%s\n' "$dir/finished.mp4" '{}' '{}'
     (captured, probes)
 }
 
+/// Extracts the multipart caption from a Bot API upload body.
+///
+/// # Panics
+///
+/// Panics when the caption field is absent.
 #[cfg(unix)]
 pub(crate) fn metadata_caption_from_upload(body: &str) -> &str {
     body.split("name=\"caption\"")
@@ -657,6 +738,11 @@ pub(crate) fn metadata_caption_from_upload(body: &str) -> &str {
         .expect("caption text")
 }
 
+/// Extracts the caption from the recorded `sendVideo` upload.
+///
+/// # Panics
+///
+/// Panics when no `sendVideo` request was recorded.
 #[cfg(unix)]
 pub(crate) fn metadata_caption_from_video(calls: &[(String, String)]) -> &str {
     let body = &calls
@@ -673,36 +759,49 @@ pub(crate) fn test_find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
         .position(|window| window == needle)
 }
 
+/// A valid 1×1 PNG: image tests can feed real bytes to ffmpeg without a large
+/// fixture.
+pub(crate) const ONE_PIXEL_PNG: &[u8] = &[
+    0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, b'I', b'H', b'D', b'R',
+    0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0x1F, 0x15, 0xC4,
+    0x89, 0x00, 0x00, 0x00, 0x0D, b'I', b'D', b'A', b'T', 0x78, 0xDA, 0x63, 0xFC, 0xCF, 0xC0, 0x50,
+    0x0F, 0x00, 0x04, 0x85, 0x01, 0x80, 0x84, 0xA9, 0x8C, 0x21, 0x00, 0x00, 0x00, 0x00, b'I', b'E',
+    b'N', b'D', 0xAE, 0x42, 0x60, 0x82,
+];
+
 pub(crate) struct MockServer {
-    pub(crate) url: Url,
-    pub(crate) requests: Arc<std::sync::Mutex<Vec<String>>>,
-    pub(crate) task: tokio::task::JoinHandle<()>,
+    pub url: Url,
+    pub requests: Arc<Mutex<Vec<String>>>,
+    pub task: JoinHandle<()>,
 }
 
 /// Minimal OpenAI-compatible endpoint: one queued response per request.
 pub(crate) async fn mock_server(responses: Vec<String>) -> MockServer {
-    let responses = responses.into_iter().map(|body| (200, body)).collect();
-    mock_server_with_statuses(responses).await
+    let statuses = responses.into_iter().map(|body| (200, body)).collect();
+    mock_server_with_statuses(statuses).await
 }
 
 /// Same endpoint with explicit status codes, for retry paths.
+///
+/// # Panics
+///
+/// Panics when the listener cannot bind or a request cannot be read.
 pub(crate) async fn mock_server_with_statuses(responses: Vec<(u16, String)>) -> MockServer {
-    use tokio::net::TcpListener;
     let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
     let address = listener.local_addr().unwrap();
-    let requests = Arc::new(std::sync::Mutex::new(Vec::new()));
-    let captured = requests.clone();
-    let queue = Arc::new(std::sync::Mutex::new(responses));
+    let requests = Arc::new(Mutex::new(Vec::new()));
+    let captured = Arc::clone(&requests);
+    let queue = Arc::new(Mutex::new(responses));
     let task = tokio::spawn(async move {
         loop {
             let Ok((mut stream, _)) = listener.accept().await else {
                 break;
             };
-            let captured = captured.clone();
-            let queue = queue.clone();
-            tokio::spawn(async move {
+            let connection_captured = Arc::clone(&captured);
+            let connection_queue = Arc::clone(&queue);
+            drop(tokio::spawn(async move {
                 let mut buffer = Vec::new();
-                let mut chunk = [0u8; 4096];
+                let mut chunk = [0_u8; 4096];
                 loop {
                     let read = stream.read(&mut chunk).await.unwrap_or(0);
                     if read == 0 {
@@ -719,26 +818,32 @@ pub(crate) async fn mock_server_with_statuses(responses: Vec<(u16, String)>) -> 
                                     .map(|value| value.trim().parse::<usize>().unwrap_or(0))
                             })
                             .unwrap_or(0);
-                        if buffer.len() >= head_end + 4 + length {
+                        if buffer.len() >= head_end.saturating_add(4).saturating_add(length) {
                             break;
                         }
                     }
                 }
-                captured
+                connection_captured
                     .lock()
                     .unwrap()
                     .push(String::from_utf8_lossy(&buffer).into_owned());
-                let (status, body) = queue.lock().unwrap().drain(..1).next().unwrap_or_else(|| {
-                    (
-                        200,
-                        r#"{"choices":[{"message":{"role":"assistant","content":""}}]}"#.into(),
-                    )
-                });
+                let (status, body) = connection_queue
+                    .lock()
+                    .unwrap()
+                    .drain(..1)
+                    .next()
+                    .unwrap_or_else(|| {
+                        (
+                            200,
+                            r#"{"choices":[{"message":{"role":"assistant","content":""}}]}"#.into(),
+                        )
+                    });
                 let response = format!(
-                    "HTTP/1.1 {status} Status\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-                    body.len(), body);
-                let _ = stream.write_all(response.as_bytes()).await;
-            });
+                    "HTTP/1.1 {status} Status\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len(),
+                );
+                drop(stream.write_all(response.as_bytes()).await);
+            }));
         }
     });
     MockServer {
@@ -750,6 +855,10 @@ pub(crate) async fn mock_server_with_statuses(responses: Vec<(u16, String)>) -> 
 
 /// Chat config that never reaches the network, for tests that only exercise
 /// SQLite-side storage.
+///
+/// # Panics
+///
+/// Panics when the loopback URL cannot be parsed.
 pub(crate) fn offline_chat() -> ChatConfig {
     let url = Url::parse("http://127.0.0.1:9/").unwrap();
     ChatConfig::new(
@@ -767,6 +876,11 @@ pub(crate) fn body_of(request: &str) -> Value {
     serde_json::from_str(body).unwrap_or(Value::Null)
 }
 
+/// Downloads through the configured policy and returns the failure reason.
+///
+/// # Errors
+///
+/// Returns the download failure reason when the fetch or conversion fails.
 pub(crate) async fn download(
     url: &Url,
     cfg: &Settings,
@@ -810,7 +924,7 @@ impl StickerCatalog {
                         set_name: (*set_name).to_owned(),
                         set_title: (*set_title).to_owned(),
                         emoji: (*emoji).to_owned(),
-                        index: offset as u32 + 1,
+                        index: u32::try_from(offset.saturating_add(1)).unwrap_or(u32::MAX),
                         description: (*description).to_owned(),
                     },
                 )
@@ -863,6 +977,11 @@ pub(crate) fn empty_parameters() -> Value {
     serde_json::json!({"type": "object", "properties": {}})
 }
 
+/// Creates a temporary SQLite database for a test.
+///
+/// # Panics
+///
+/// Panics when the temporary directory or the database cannot be created.
 pub(crate) async fn test_pool() -> (tempfile::TempDir, SqlitePool) {
     let dir = tempfile::tempdir().unwrap();
     let pool = open_database(&format!(
@@ -875,25 +994,33 @@ pub(crate) async fn test_pool() -> (tempfile::TempDir, SqlitePool) {
 }
 
 pub(crate) fn write_outbox(root: &Path, name: &str, value: Value) {
-    write_json(root.join("outbox"), name, value);
+    write_json(&root.join("outbox"), name, value);
 }
 
 pub(crate) fn write_inbox(root: &Path, name: &str, value: Value) {
-    write_json(root.join("inbox"), name, value);
+    write_json(&root.join("inbox"), name, value);
 }
 
-fn write_json(dir: PathBuf, name: &str, value: Value) {
-    std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join(name), value.to_string()).unwrap();
+/// Writes a JSON value under `dir`, creating the directory.
+///
+/// # Panics
+///
+/// Panics when the directory or the file cannot be written.
+fn write_json(dir: &Path, name: &str, value: Value) {
+    fs::create_dir_all(dir).unwrap();
+    fs::write(dir.join(name), value.to_string()).unwrap();
+    drop(value);
 }
 
 pub(crate) fn tool_response(name: &str, arguments: Value) -> String {
+    let arguments_text = arguments.to_string();
+    drop(arguments);
     serde_json::json!({"choices": [{"message": {
         "role": "assistant",
         "content": null,
         "tool_calls": [{"id": "call_1", "type": "function", "function": {
             "name": name,
-            "arguments": arguments.to_string(),
+            "arguments": arguments_text,
         }}],
     }}]})
     .to_string()
@@ -979,13 +1106,13 @@ macro_rules! chat_reply_with_proposal {
 pub(crate) use chat_reply;
 pub(crate) use chat_reply_with_proposal;
 
-/// One-shot TypeSafe System One stub shared by the router and reasoning tests:
+/// One-shot `TypeSafe` System One stub shared by the router and reasoning tests:
 /// records every request body and answers with a fixed status and body.
 pub(crate) struct JevStub {
-    pub(crate) url: Url,
-    pub(crate) requests: Arc<AtomicUsize>,
-    pub(crate) bodies: Arc<std::sync::Mutex<Vec<String>>>,
-    task: tokio::task::JoinHandle<()>,
+    pub url: Url,
+    pub requests: Arc<AtomicUsize>,
+    pub bodies: Arc<Mutex<Vec<String>>>,
+    pub task: JoinHandle<()>,
 }
 
 impl Drop for JevStub {
@@ -994,14 +1121,19 @@ impl Drop for JevStub {
     }
 }
 
+/// Starts a System One stub that records request bodies.
+///
+/// # Panics
+///
+/// Panics when the listener cannot bind or a request cannot be read.
 pub(crate) async fn jev_stub(status: &'static str, body: String, delay: Duration) -> JevStub {
-    let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+    let listener = TcpListener::bind(("127.0.0.1", 0))
         .await
         .expect("bind stub");
     let address = listener.local_addr().expect("stub address");
     let url = Url::parse(&format!("http://{address}/v1/systemone")).expect("stub url");
     let requests = Arc::new(AtomicUsize::new(0));
-    let bodies = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let bodies = Arc::new(Mutex::new(Vec::new()));
     let captured_requests = Arc::clone(&requests);
     let captured_bodies = Arc::clone(&bodies);
     let task = tokio::spawn(async move {
@@ -1009,12 +1141,12 @@ pub(crate) async fn jev_stub(status: &'static str, body: String, delay: Duration
             let Ok((mut stream, _)) = listener.accept().await else {
                 break;
             };
-            captured_requests.fetch_add(1, Ordering::SeqCst);
-            let body = body.clone();
-            let bodies = Arc::clone(&captured_bodies);
-            tokio::spawn(async move {
+            let _: usize = captured_requests.fetch_add(1, Ordering::SeqCst);
+            let response_body = body.clone();
+            let connection_bodies = Arc::clone(&captured_bodies);
+            drop(tokio::spawn(async move {
                 let mut buffer = Vec::new();
-                let mut chunk = [0u8; 4096];
+                let mut chunk = [0_u8; 4096];
                 loop {
                     let read = stream.read(&mut chunk).await.unwrap_or(0);
                     if read == 0 {
@@ -1031,10 +1163,10 @@ pub(crate) async fn jev_stub(status: &'static str, body: String, delay: Duration
                                     .map(|value| value.trim().parse::<usize>().unwrap_or(0))
                             })
                             .unwrap_or(0);
-                        if buffer.len() >= head_end + 4 + length {
-                            let start = head_end + 4;
-                            let end = (start + length).min(buffer.len());
-                            bodies
+                        if buffer.len() >= head_end.saturating_add(4).saturating_add(length) {
+                            let start = head_end.saturating_add(4);
+                            let end = start.saturating_add(length).min(buffer.len());
+                            connection_bodies
                                 .lock()
                                 .unwrap()
                                 .push(String::from_utf8_lossy(&buffer[start..end]).to_string());
@@ -1046,12 +1178,12 @@ pub(crate) async fn jev_stub(status: &'static str, body: String, delay: Duration
                     time::sleep(delay).await;
                 }
                 let response = format!(
-                    "HTTP/1.1 {status}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
-                    body.len()
+                    "HTTP/1.1 {status}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{response_body}",
+                    response_body.len()
                 );
-                let _ = stream.write_all(response.as_bytes()).await;
-                let _ = stream.flush().await;
-            });
+                drop(stream.write_all(response.as_bytes()).await);
+                drop(stream.flush().await);
+            }));
         }
     });
     JevStub {
@@ -1062,16 +1194,17 @@ pub(crate) async fn jev_stub(status: &'static str, body: String, delay: Duration
     }
 }
 
+use self::alloc::collections::VecDeque;
 use crate::attachment_image::AttachmentFetcher;
 use crate::bounded_fetch::{FetchCategory, FetchError, Fetched};
-use std::collections::VecDeque;
-use std::future::Future;
-use std::pin::Pin;
+use core::pin::Pin;
 use std::sync::Mutex;
 
-/// Replays a scripted response per `fetch` call, so an image-attachment test
-/// states the page, the redirect the detector had to follow, and the failure in
-/// the exact order they occur. An exhausted queue fails rather than hangs.
+/// Replays a scripted response per `fetch` call.
+///
+/// An image-attachment test states the page, the redirect the detector had to
+/// follow, and the failure in the exact order they occur; an exhausted queue
+/// fails rather than hangs.
 pub(crate) struct MockAttachmentFetcher {
     responses: Mutex<VecDeque<Result<Fetched, FetchError>>>,
     calls: AtomicUsize,
@@ -1097,7 +1230,9 @@ impl MockAttachmentFetcher {
         }
     }
 
-    /// How many times the seam was entered: a case that expects a scripted body
+    /// How many times the seam was entered.
+    ///
+    /// A case that expects a scripted body
     /// also asserts the request count, so an accidental network path shows up as
     /// a skipped call rather than a silently passing assertion.
     pub(crate) fn calls(&self) -> usize {
@@ -1106,16 +1241,16 @@ impl MockAttachmentFetcher {
 }
 
 impl AttachmentFetcher for MockAttachmentFetcher {
-    fn fetch<'a>(
-        &'a self,
+    fn fetch<'borrow>(
+        &'borrow self,
         _url: Url,
         _accept: &'static str,
         _cap: usize,
         _deadline: time::Instant,
-    ) -> Pin<Box<dyn Future<Output = Result<Fetched, FetchError>> + Send + 'a>> {
+    ) -> Pin<Box<dyn Future<Output = Result<Fetched, FetchError>> + Send + 'borrow>> {
         // Take the scripted response outside the future: the guard must not
         // live across the await inside it.
-        self.calls.fetch_add(1, Ordering::Relaxed);
+        let _: usize = self.calls.fetch_add(1, Ordering::Relaxed);
         let response = self
             .responses
             .lock()

@@ -1,7 +1,7 @@
 use crate::jev::JevClient;
-use crate::test_support::{jev_stub, JevStub};
+use crate::test_support::{JevStub, jev_stub};
 use crate::*;
-use std::sync::atomic::Ordering;
+use core::sync::atomic::Ordering;
 
 fn policy() -> ReasoningPolicy {
     ReasoningPolicy {
@@ -16,6 +16,9 @@ fn effort_body(choice: &str, confidence: f64) -> String {
     )
 }
 
+/// # Panics
+///
+/// Panics when the stub configuration is rejected by [`JevClient::new`].
 fn classifier(stub: &JevStub, timeout: Duration) -> JevClient {
     JevClient::new(
         stub.url.clone(),
@@ -39,6 +42,9 @@ fn judge(
     }
 }
 
+/// # Panics
+///
+/// Panics when any assertion in the test fails.
 #[test]
 fn tiers_parse_case_insensitively_and_strictly() {
     assert_eq!(Effort::parse(" high "), Some(Effort::High));
@@ -48,6 +54,9 @@ fn tiers_parse_case_insensitively_and_strictly() {
     assert_eq!(Effort::High.as_str(), "high");
 }
 
+/// # Panics
+///
+/// Panics when any assertion in the test fails.
 #[test]
 fn policy_clamps_to_the_floor_and_the_ceiling() {
     let policy = policy();
@@ -63,6 +72,9 @@ fn policy_clamps_to_the_floor_and_the_ceiling() {
     assert_eq!(capped.resolve(None), Effort::Medium);
 }
 
+/// # Panics
+///
+/// Panics when any assertion in the test fails.
 #[test]
 fn reasoning_mode_maps_settings() {
     let shipped = LlmSettings::default();
@@ -103,6 +115,9 @@ fn reasoning_mode_maps_settings() {
     ));
 }
 
+/// # Panics
+///
+/// Panics when any assertion in the test fails.
 #[test]
 fn top_level_effort_is_validated_at_startup() {
     for good in [
@@ -133,9 +148,12 @@ fn top_level_effort_is_validated_at_startup() {
     }
 }
 
+/// # Panics
+///
+/// Panics when any assertion in the test fails.
 #[test]
 fn shipped_mapping_is_valid_and_rejects_bad_tiers() {
-    assert!(ReasoningSettings::default().validate().is_ok());
+    assert_eq!(ReasoningSettings::default().validate(), Ok(()));
     for broken in [
         ReasoningSettings {
             default: "slow".into(),
@@ -170,6 +188,9 @@ fn shipped_mapping_is_valid_and_rejects_bad_tiers() {
     }
 }
 
+/// # Panics
+///
+/// Panics when any assertion in the test fails.
 #[test]
 fn default_above_max_is_rejected() {
     let error = ReasoningSettings {
@@ -185,6 +206,9 @@ fn default_above_max_is_rejected() {
     );
 }
 
+/// # Panics
+///
+/// Panics when any assertion in the test fails.
 #[tokio::test]
 async fn classifier_reads_the_effort_answer_and_sends_the_ladder() {
     let stub = jev_stub("200 OK", effort_body("high", 0.9), Duration::ZERO).await;
@@ -206,8 +230,12 @@ async fn classifier_reads_the_effort_answer_and_sends_the_ladder() {
         body.contains("\"state\":\"объясни, почему это падает\""),
         "{body}"
     );
+    drop(bodies);
 }
 
+/// # Panics
+///
+/// Panics when any assertion in the test fails.
 #[tokio::test]
 async fn classifier_rejects_unsure_and_unknown_answers() {
     let unsure = jev_stub("200 OK", effort_body("high", 0.2), Duration::ZERO).await;
@@ -215,10 +243,13 @@ async fn classifier_rejects_unsure_and_unknown_answers() {
     assert_eq!(classify(&client, "привет", 0.6).await, None);
 
     let unknown = jev_stub("200 OK", effort_body("max", 0.99), Duration::ZERO).await;
-    let client = classifier(&unknown, Duration::from_secs(2));
-    assert_eq!(classify(&client, "привет", 0.6).await, None);
+    let unknown_client = classifier(&unknown, Duration::from_secs(2));
+    assert_eq!(classify(&unknown_client, "привет", 0.6).await, None);
 }
 
+/// # Panics
+///
+/// Panics when any assertion in the test fails.
 #[tokio::test]
 async fn classifier_failures_and_timeouts_fall_back_to_the_default() {
     let failing = jev_stub("500 Internal Server Error", "{}".into(), Duration::ZERO).await;
@@ -236,26 +267,29 @@ async fn classifier_failures_and_timeouts_fall_back_to_the_default() {
         Duration::from_millis(300),
     )
     .await;
-    let client = classifier(&slow, Duration::from_millis(50));
+    let slow_client = classifier(&slow, Duration::from_millis(50));
     assert_eq!(
-        judge(ReasoningMode::Auto(policy()), Some(client), None)
+        judge(ReasoningMode::Auto(policy()), Some(slow_client), None)
             .resolve("объясни")
             .await,
         Some(Effort::Low)
     );
 }
 
+/// # Panics
+///
+/// Panics when any assertion in the test fails.
 #[tokio::test]
 async fn busy_classifier_slots_skip_the_request() {
     let stub = jev_stub("200 OK", effort_body("high", 0.9), Duration::ZERO).await;
     let client = classifier(&stub, Duration::from_secs(2));
     let slots = Arc::new(Semaphore::new(1));
-    let held = slots.clone().try_acquire_owned().unwrap();
+    let held = Arc::clone(&slots).try_acquire_owned().unwrap();
     assert_eq!(
         judge(
             ReasoningMode::Auto(policy()),
             Some(client.clone()),
-            Some(slots.clone())
+            Some(Arc::clone(&slots))
         )
         .resolve("объясни")
         .await,
@@ -271,6 +305,9 @@ async fn busy_classifier_slots_skip_the_request() {
     );
 }
 
+/// # Panics
+///
+/// Panics when any assertion in the test fails.
 #[tokio::test]
 async fn a_pinned_ceiling_skips_the_classifier_request() {
     let stub = jev_stub("200 OK", effort_body("high", 0.9), Duration::ZERO).await;
@@ -288,6 +325,9 @@ async fn a_pinned_ceiling_skips_the_classifier_request() {
     assert_eq!(stub.requests.load(Ordering::SeqCst), 0);
 }
 
+/// # Panics
+///
+/// Panics when any assertion in the test fails.
 #[tokio::test]
 async fn fixed_and_off_modes_do_not_classify() {
     assert_eq!(
@@ -309,6 +349,9 @@ async fn fixed_and_off_modes_do_not_classify() {
     );
 }
 
+/// # Panics
+///
+/// Panics when any assertion in the test fails.
 #[test]
 fn judge_skips_turns_that_never_reach_the_model() {
     let client = JevClient::new(
@@ -341,6 +384,9 @@ fn judge_skips_turns_that_never_reach_the_model() {
     );
 }
 
+/// # Panics
+///
+/// Panics when any assertion in the test fails.
 #[tokio::test]
 async fn judge_state_carries_the_replied_message() {
     let stub = jev_stub("200 OK", effort_body("high", 0.9), Duration::ZERO).await;
@@ -354,6 +400,7 @@ async fn judge_state_carries_the_replied_message() {
         body.contains(r#""state":"почему?\nконтекст ответа: fn main() { panic!() }""#),
         "{body}"
     );
+    drop(bodies);
     assert_eq!(judge_state("почему?", None), "почему?");
     let long = "я".repeat(5_000);
     let bounded = judge_state(&long, Some(&long));
@@ -364,6 +411,9 @@ async fn judge_state_carries_the_replied_message() {
     );
 }
 
+/// # Panics
+///
+/// Panics when any assertion in the test fails.
 #[tokio::test]
 async fn an_attached_classifier_reaches_the_chat_config() {
     let stub = jev_stub("200 OK", effort_body("high", 0.9), Duration::ZERO).await;

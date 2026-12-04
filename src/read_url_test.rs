@@ -1,8 +1,14 @@
 use crate::prelude::*;
 use crate::read_url::*;
+use crate::read_url_html::{fallback_text, strip_chrome};
+use crate::read_url_sites::UrlSelector;
 use crate::retry::RetryDecision;
 use crate::test_support::mock_server_with_statuses;
+use core::fmt::Write as _;
 
+/// # Panics
+///
+/// Panics when a retry decision assertion fails.
 #[test]
 fn retry_transport_flag_gates_transport_failures() {
     assert_eq!(
@@ -17,6 +23,9 @@ fn retry_transport_flag_gates_transport_failures() {
     }
 }
 
+/// # Panics
+///
+/// Panics when a URL parse or validation assertion fails.
 #[test]
 fn validates_only_public_http_urls() {
     for raw in [
@@ -33,13 +42,22 @@ fn validates_only_public_http_urls() {
         let url = Url::parse(raw).unwrap();
         assert!(validate_url(&url).is_err(), "{raw} must be rejected");
     }
-    assert!(validate_url(&Url::parse("https://example.com/article").unwrap()).is_ok());
-    assert!(validate_url(&Url::parse("http://example.com/article").unwrap()).is_ok());
+    assert!(matches!(
+        validate_url(&Url::parse("https://example.com/article").unwrap()),
+        Ok(())
+    ));
+    assert!(matches!(
+        validate_url(&Url::parse("http://example.com/article").unwrap()),
+        Ok(())
+    ));
 }
 
+/// # Panics
+///
+/// Panics when extraction or an assertion fails.
 #[test]
 fn extracts_article_and_skips_chrome() {
-    let html = r#"
+    let html = "
         <html><head><title>Заголовок статьи</title>
         <style>body { color: red }</style></head>
         <body>
@@ -52,7 +70,7 @@ fn extracts_article_and_skips_chrome() {
           </article>
           <footer>подвал</footer>
         </body></html>
-    "#;
+    ";
     let (title, text) = extract_html_with_links(
         html,
         &Url::parse("https://example.com/article").unwrap(),
@@ -60,16 +78,19 @@ fn extracts_article_and_skips_chrome() {
     )
     .unwrap();
     assert_eq!(title.as_deref(), Some("Заголовок статьи"));
-    let text = normalize_text(&text);
-    assert!(text.contains("Первый"), "{text}");
-    assert!(text.contains("абзац"), "{text}");
-    assert!(text.contains("статьи."), "{text}");
-    assert!(text.contains("Второй абзац."), "{text}");
-    assert!(!text.contains("меню сайта"), "{text}");
-    assert!(!text.contains("подвал"), "{text}");
-    assert!(!text.contains("alert"), "{text}");
+    let normalized = normalize_text(&text);
+    assert!(normalized.contains("Первый"), "{normalized}");
+    assert!(normalized.contains("абзац"), "{normalized}");
+    assert!(normalized.contains("статьи."), "{normalized}");
+    assert!(normalized.contains("Второй абзац."), "{normalized}");
+    assert!(!normalized.contains("меню сайта"), "{normalized}");
+    assert!(!normalized.contains("подвал"), "{normalized}");
+    assert!(!normalized.contains("alert"), "{normalized}");
 }
 
+/// # Panics
+///
+/// Panics when rendering or an assertion fails.
 #[test]
 fn renders_text_with_a_limit() {
     let body = b"hello\n\n\nworld";
@@ -83,6 +104,9 @@ fn renders_text_with_a_limit() {
     assert!(page.text.contains("world"));
 }
 
+/// # Panics
+///
+/// Panics when the network fetch or an assertion fails.
 #[tokio::test]
 #[ignore = "network smoke test"]
 async fn live_fetch_example_page() {
@@ -90,6 +114,9 @@ async fn live_fetch_example_page() {
     assert!(page.text.contains("Example Domain"), "{}", page.text);
 }
 
+/// # Panics
+///
+/// Panics when the network fetch or an assertion fails.
 #[tokio::test]
 #[ignore = "network smoke test"]
 async fn live_fetch_article_page() {
@@ -100,6 +127,9 @@ async fn live_fetch_article_page() {
     assert!(page.text.chars().count() <= config().read_url.max_chars + 200);
 }
 
+/// # Panics
+///
+/// Panics when the fallback text or an assertion fails.
 #[test]
 fn fallback_drops_scripts_and_preserves_spacing() {
     let document = strip_chrome(dom_query::Document::from(
@@ -111,6 +141,9 @@ fn fallback_drops_scripts_and_preserves_spacing() {
     assert!(!text.contains(".x"), "{text}");
 }
 
+/// # Panics
+///
+/// Panics when the title cap or an assertion fails.
 #[test]
 fn oversized_titles_are_capped_and_sanitized() {
     let raw = format!("{}\n\u{0007}{}", "a".repeat(5_000), "b".repeat(5_000));
@@ -119,6 +152,9 @@ fn oversized_titles_are_capped_and_sanitized() {
     assert!(!title.chars().any(char::is_control));
 }
 
+/// # Panics
+///
+/// Panics when extraction or an assertion fails.
 #[test]
 fn tiny_pages_fall_back_to_body_text() {
     let html = "<html><head><title>Tiny</title></head><body><p>hello</p></body></html>";
@@ -132,6 +168,9 @@ fn tiny_pages_fall_back_to_body_text() {
     assert!(text.contains("hello"), "{text}");
 }
 
+/// # Panics
+///
+/// Panics when decoding or an assertion fails.
 #[test]
 fn decodes_declared_non_utf8_charsets() {
     let (bytes, _, _) = encoding_rs::WINDOWS_1251.encode("привет");
@@ -141,6 +180,9 @@ fn decodes_declared_non_utf8_charsets() {
     );
 }
 
+/// # Panics
+///
+/// Panics when a prompt URL assertion fails.
 #[test]
 fn only_urls_from_the_prompt_are_allowed() {
     let prompt = "прочитай https://example.com/article?x=1 и всё";
@@ -172,6 +214,9 @@ fn only_urls_from_the_prompt_are_allowed() {
     ));
 }
 
+/// # Panics
+///
+/// Panics when the nesting guard or an assertion fails.
 #[test]
 fn deeply_nested_html_does_not_overflow() {
     let html = format!(
@@ -189,6 +234,9 @@ fn deeply_nested_html_does_not_overflow() {
     ));
 }
 
+/// # Panics
+///
+/// Panics when truncation or an assertion fails.
 #[test]
 fn truncation_does_not_split_utf8() {
     let (text, truncated) = truncate_chars("привет", 2);
@@ -196,9 +244,12 @@ fn truncation_does_not_split_utf8() {
     assert!(truncated);
 }
 
+/// # Panics
+///
+/// Panics when rendering or an assertion fails.
 #[test]
 fn table_layout_with_sidebar_stub_preserves_main_body_and_links() {
-    let items = (1..=20)
+    let items = (1_i32..=20_i32)
         .map(|i| {
             format!("<li><a href=\"/node/{i}\">Новость номер {i} про разработку и книги</a></li>")
         })
@@ -222,17 +273,22 @@ fn table_layout_with_sidebar_stub_preserves_main_body_and_links() {
         "{}",
         page.text
     );
-    assert!(page
-        .links
-        .contains(&Url::parse("http://stolyarov.info/node/1").unwrap()));
+    assert!(
+        page.links
+            .contains(&Url::parse("http://stolyarov.info/node/1").unwrap())
+    );
 }
 
+/// # Panics
+///
+/// Panics when rendering or an assertion fails.
 #[test]
 fn render_page_caps_links_and_stays_within_max_chars() {
-    let body = (0..200)
-        .map(|i| format!("https://example.com/item/{i} "))
-        .collect::<String>()
-        + &"слово ".repeat(6000);
+    let mut body = String::new();
+    for i in 0_i32..200_i32 {
+        write!(body, "https://example.com/item/{i} ").unwrap();
+    }
+    body.push_str(&"слово ".repeat(6000));
     let long_url = Url::parse(&format!("https://example.com/{}", "a".repeat(25_000))).unwrap();
     let long_kind = format!("text/plain{}", "x".repeat(25_000));
     let page = render_page(&long_url, &long_kind, body.as_bytes()).unwrap();
@@ -248,6 +304,9 @@ fn render_page_caps_links_and_stays_within_max_chars() {
     );
 }
 
+/// # Panics
+///
+/// Panics when RSS or HTML rendering assertions fail.
 #[test]
 fn xml_rss_extracts_links_and_html_footer_includes_anchor_labels() {
     let rss = r#"<?xml version="1.0" encoding="UTF-8"?>
@@ -306,11 +365,14 @@ fn xml_rss_extracts_links_and_html_footer_includes_anchor_labels() {
         !html_page
             .links
             .iter()
-            .any(|u| u.as_str().ends_with("pixel.gif")),
+            .any(|link| link.as_str().ends_with("pixel.gif")),
         "non-attachable img src extensions must not pollute discovered links"
     );
 }
 
+/// # Panics
+///
+/// Panics when a selector or render assertion fails.
 #[test]
 fn url_selectors_slice_and_raw_render_cached_pages() {
     let (base, sel) = split_url_selector("https://example.com/doc:2-3");
@@ -364,6 +426,9 @@ fn url_selectors_slice_and_raw_render_cached_pages() {
     ));
 }
 
+/// # Panics
+///
+/// Panics when a rewrite or renderer assertion fails.
 #[test]
 fn special_site_rewrites_and_json_renderers_format_cleanly() {
     let gh = Url::parse("https://github.com/labi-le/maksut/blob/main/src/main.rs").unwrap();
@@ -411,11 +476,16 @@ fn special_site_rewrites_and_json_renderers_format_cleanly() {
         "{}",
         krate_page.text
     );
-    assert!(krate_page
-        .links
-        .contains(&Url::parse("https://github.com/teloxide/teloxide").unwrap()));
+    assert!(
+        krate_page
+            .links
+            .contains(&Url::parse("https://github.com/teloxide/teloxide").unwrap())
+    );
 }
 
+/// # Panics
+///
+/// Panics when a rewrite or extraction assertion fails.
 #[test]
 fn telegram_channel_post_rewrite_and_extractor_isolate_target_post_media() {
     let post_url = Url::parse("https://t.me/cheatsheetsvalka/203").unwrap();
@@ -476,15 +546,21 @@ fn telegram_channel_post_rewrite_and_extractor_isolate_target_post_media() {
     assert!(!slice_203.contains("0:13"), "{slice_203}");
 }
 
+/// # Panics
+///
+/// Panics when the client builder fails.
 fn direct_client(_url: &Url) -> reqwest::Client {
     reqwest::Client::builder()
         .no_proxy()
-        .redirect(reqwest::redirect::Policy::none())
+        .redirect(Policy::none())
         .timeout(Duration::from_secs(10))
         .build()
         .unwrap()
 }
 
+/// # Panics
+///
+/// Panics when the mock server setup or an assertion fails.
 #[tokio::test]
 async fn read_once_retries_a_429_then_succeeds() {
     let server = mock_server_with_statuses(vec![
@@ -497,7 +573,7 @@ async fn read_once_retries_a_429_then_succeeds() {
         time::Instant::now() + Duration::from_secs(5),
         &server.url,
         &client,
-        &crate::read_url::READ_URL_ACCEPT,
+        &READ_URL_ACCEPT,
     )
     .await;
     assert!(page.is_ok(), "{:?}", page.err());
@@ -506,6 +582,9 @@ async fn read_once_retries_a_429_then_succeeds() {
     server.task.abort();
 }
 
+/// # Panics
+///
+/// Panics when the mock server setup or an assertion fails.
 #[tokio::test]
 async fn read_once_returns_the_last_error_when_the_budget_is_exhausted() {
     let server = mock_server_with_statuses(vec![
@@ -518,7 +597,7 @@ async fn read_once_returns_the_last_error_when_the_budget_is_exhausted() {
         time::Instant::now() + Duration::from_secs(5),
         &server.url,
         &client,
-        &crate::read_url::READ_URL_ACCEPT,
+        &READ_URL_ACCEPT,
     )
     .await;
     let failure = result.expect_err("429s must exhaust the budget");
@@ -530,8 +609,12 @@ async fn read_once_returns_the_last_error_when_the_budget_is_exhausted() {
     server.task.abort();
 }
 
+/// # Panics
+///
+/// Panics when binding the listener, a redirect assertion, or `panic!` fails.
 #[tokio::test]
 async fn read_once_follows_a_redirect_to_a_fresh_budget() {
+    use tokio::io::AsyncWriteExt;
     use tokio::net::TcpListener;
     let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
     let address = listener.local_addr().unwrap();
@@ -540,9 +623,9 @@ async fn read_once_follows_a_redirect_to_a_fresh_budget() {
             let Ok((mut stream, _)) = listener.accept().await else {
                 break;
             };
-            let _ = tokio::io::AsyncReadExt::read(&mut stream, &mut [0u8; 1024]).await;
+            drop(AsyncReadExt::read(&mut stream, &mut [0_u8; 1024]).await);
             let response = "HTTP/1.1 302 Found\r\nContent-Length: 0\r\nConnection: close\r\nLocation: http://example.com/final\r\n\r\n";
-            let _ = tokio::io::AsyncWriteExt::write_all(&mut stream, response.as_bytes()).await;
+            drop(AsyncWriteExt::write_all(&mut stream, response.as_bytes()).await);
         }
     });
     let url = Url::parse(&format!("http://{address}/start")).unwrap();
@@ -551,7 +634,7 @@ async fn read_once_follows_a_redirect_to_a_fresh_budget() {
         time::Instant::now() + Duration::from_secs(5),
         &url,
         &client,
-        &crate::read_url::READ_URL_ACCEPT,
+        &READ_URL_ACCEPT,
     )
     .await;
     let hop = page.unwrap();

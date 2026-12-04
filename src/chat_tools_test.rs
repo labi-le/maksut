@@ -5,6 +5,10 @@ use serde_json::json;
 /// `ToolRegistry::find` hides `read_logs` from non-owners, but the dispatcher is
 /// also callable with a substituted spec; the branch must not read the ring for
 /// a non-owner even then.
+///
+/// # Panics
+///
+/// Panics when the response is not the refusal or the call counter differs.
 #[tokio::test]
 async fn read_logs_rejects_a_non_owner_even_with_a_substituted_spec() {
     let (_dir, pool) = test_pool().await;

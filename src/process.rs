@@ -1,14 +1,29 @@
 use crate::*;
+use core::str;
+#[cfg(unix)]
+use rustix::process::{Pid, Signal, kill_process_group};
+use std::io::{Error, Result};
+use std::process::ExitStatus;
+use tokio::io::Take;
+use tokio::process::{Child, ChildStdout};
+use tokio::runtime::Handle;
 
+/// A spawned media tool with its process group and stdio capture tasks.
 pub(crate) struct DownloadProcess {
-    child: Option<tokio::process::Child>,
+    /// Child handle; taken when the leader is reaped.
+    child: Option<Child>,
+    /// Process group id signalled by [`DownloadProcess::stop`] on Unix.
     #[cfg(unix)]
     group: i32,
-    pub(crate) reaped: bool,
-    pub(crate) stderr: Option<tokio::task::JoinHandle<Vec<u8>>>,
-    pub(crate) stdout: Option<tokio::task::JoinHandle<Vec<(PathBuf, String)>>>,
+    /// Whether the leader has been waited on.
+    reaped: bool,
+    /// Capture task for the bounded stderr tail.
+    stderr: Option<JoinHandle<Vec<u8>>>,
+    /// Capture task for the parsed stdout records.
+    stdout: Option<JoinHandle<Vec<(PathBuf, String)>>>,
 }
 
+/// Classify yt-dlp stderr into a short failure label.
 pub(crate) fn stderr_detail(text: &str) -> &'static str {
     // Precedence matters more than any single needle. A concrete transport,
     // format, size, or limit failure outranks yt-dlp's soft cookie hint,
@@ -95,27 +110,32 @@ pub(crate) fn stderr_detail(text: &str) -> &'static str {
 }
 
 impl DownloadProcess {
-    pub(crate) fn new(mut child: tokio::process::Child) -> std::io::Result<Self> {
+    /// Wrap a spawned child and start capturing its stderr.
+    ///
+    /// # Errors
+    ///
+    /// Returns an I/O error when the child has no process id or it does not
+    /// fit in an `i32`.
+    pub(crate) fn new(mut child: Child) -> Result<Self> {
         #[cfg(unix)]
-        let group = match child.id() {
-            Some(pid) => {
-                tracing::debug!(pid, "download process started");
-                pid as i32
-            }
-            None => {
+        let group = {
+            let Some(pid) = child.id() else {
                 tracing::warn!("spawned child has no process id");
-                return Err(std::io::Error::other("spawned child has no process id"));
-            }
+                return Err(Error::other("spawned child has no process id"));
+            };
+            tracing::debug!(pid, "download process started");
+            i32::try_from(pid)
+                .map_err(|error| Error::other(format!("process id out of range: {error}")))?
         };
         let stderr = child.stderr.take().map(|mut pipe| {
             tokio::spawn(async move {
                 let mut captured = Vec::new();
-                let mut buffer = [0u8; 1024];
+                let mut buffer = [0_u8; 1024];
                 while let Ok(size) = pipe.read(&mut buffer).await {
                     if size == 0 {
                         break;
                     }
-                    let keep = size.min(4096usize.saturating_sub(captured.len()));
+                    let keep = size.min(4096_usize.saturating_sub(captured.len()));
                     captured.extend_from_slice(buffer.get(..keep).unwrap_or_default());
                 }
                 captured
@@ -131,17 +151,20 @@ impl DownloadProcess {
         })
     }
 
-    pub(crate) fn take_stdout(
-        &mut self,
-        limit: u64,
-    ) -> std::io::Result<tokio::io::Take<tokio::process::ChildStdout>> {
+    /// Take the child's piped stdout, bounded to `limit` bytes.
+    ///
+    /// # Errors
+    ///
+    /// Returns an I/O error when stdout was not piped.
+    pub(crate) fn take_stdout(&mut self, limit: u64) -> Result<Take<ChildStdout>> {
         self.child
             .as_mut()
             .and_then(|child| child.stdout.take())
             .map(|pipe| pipe.take(limit))
-            .ok_or_else(|| std::io::Error::other("spawned child has no piped stdout"))
+            .ok_or_else(|| Error::other("spawned child has no piped stdout"))
     }
 
+    /// Start the task that parses tab-separated stdout records.
     pub(crate) fn capture_stdout(&mut self) {
         self.stdout = self
             .child
@@ -153,27 +176,28 @@ impl DownloadProcess {
                     let mut records = Vec::new();
                     let mut line = Vec::new();
                     let mut overlong = false;
-                    let mut buffer = [0u8; 1024];
-                    let finish_line = |line: &mut Vec<u8>, records: &mut Vec<(PathBuf, String)>| {
-                        if let Ok(text) = std::str::from_utf8(line) {
-                            if let Some((path, rest)) = text.split_once('\t') {
-                                if let Some((title, description)) = rest.split_once('\t') {
-                                    if let (Ok(path), Ok(title), Ok(description)) = (
-                                        serde_json::from_str::<String>(path),
-                                        serde_json::from_str::<String>(title),
-                                        serde_json::from_str::<String>(description),
-                                    ) {
-                                        if let Some(body) =
-                                            caption_text(Some(&title), Some(&description))
-                                        {
-                                            records.push((PathBuf::from(path), body));
-                                        }
-                                    }
-                                }
+                    let mut buffer = [0_u8; 1024];
+                    let finish_line =
+                        |raw_line: &mut Vec<u8>, collected: &mut Vec<(PathBuf, String)>| {
+                            if let Ok(text) = str::from_utf8(raw_line)
+                                && let Some((raw_path, rest)) = text.split_once('\t')
+                                && let Some((raw_title, raw_description)) = rest.split_once('\t')
+                                && let (
+                                    Ok(decoded_path),
+                                    Ok(decoded_title),
+                                    Ok(decoded_description),
+                                ) = (
+                                    serde_json::from_str::<String>(raw_path),
+                                    serde_json::from_str::<String>(raw_title),
+                                    serde_json::from_str::<String>(raw_description),
+                                )
+                                && let Some(body) =
+                                    caption_text(Some(&decoded_title), Some(&decoded_description))
+                            {
+                                collected.push((PathBuf::from(decoded_path), body));
                             }
-                        }
-                        line.clear();
-                    };
+                            raw_line.clear();
+                        };
                     while let Ok(size) = pipe.read(&mut buffer).await {
                         if size == 0 {
                             break;
@@ -189,7 +213,7 @@ impl DownloadProcess {
                                 segment
                             };
                             if records.len() < config().media.max_files && !overlong {
-                                if line.len() + content.len() <= MAX_RECORD_BYTES {
+                                if line.len().saturating_add(content.len()) <= MAX_RECORD_BYTES {
                                     line.extend_from_slice(content);
                                 } else {
                                     line.clear();
@@ -213,6 +237,7 @@ impl DownloadProcess {
             });
     }
 
+    /// Collect the parsed stdout records within a one-second bound.
     pub(crate) async fn stdout_records(
         &mut self,
         deadline: time::Instant,
@@ -220,43 +245,57 @@ impl DownloadProcess {
         let Some(mut task) = self.stdout.take() else {
             return Vec::new();
         };
-        match time::timeout_at(
-            deadline.min(time::Instant::now() + Duration::from_secs(1)),
-            &mut task,
-        )
-        .await
-        {
-            Ok(Ok(records)) => records,
-            _ => {
-                task.abort();
-                Vec::new()
-            }
+        let bound = time::Instant::now()
+            .checked_add(Duration::from_secs(1))
+            .unwrap_or(deadline);
+        if let Ok(Ok(records)) = time::timeout_at(deadline.min(bound), &mut task).await {
+            records
+        } else {
+            task.abort();
+            Vec::new()
         }
     }
 
-    pub(crate) fn stop(&mut self) {
+    /// Kill the child's process group unless the leader was already reaped.
+    #[cfg(unix)]
+    pub(crate) fn stop(&self) {
         // A reaped leader no longer pins its PID/PGID; signalling it could hit another group.
         if self.reaped {
             return;
         }
         tracing::debug!("process stopped");
-        #[cfg(unix)]
-        // yt-dlp owns a new process group; ffmpeg and other children inherit it.
-        unsafe {
-            libc::kill(-self.group, libc::SIGKILL);
+        let Some(group) = Pid::from_raw(self.group) else {
+            return;
+        };
+        if let Err(error) = kill_process_group(group, Signal::KILL) {
+            tracing::debug!(%error, "process group kill failed");
         }
-        #[cfg(not(unix))]
+    }
+
+    /// Kill the child unless the leader was already reaped.
+    #[cfg(not(unix))]
+    pub(crate) fn stop(&mut self) {
+        if self.reaped {
+            return;
+        }
+        tracing::debug!("process stopped");
         if let Some(child) = &mut self.child {
             let _ = child.start_kill();
         }
     }
 
-    pub(crate) async fn wait(&mut self) -> std::io::Result<std::process::ExitStatus> {
+    /// Wait for the leader and record that it was reaped.
+    ///
+    /// # Errors
+    ///
+    /// Returns an I/O error when the child cannot be waited on or was already
+    /// reaped.
+    pub(crate) async fn wait(&mut self) -> Result<ExitStatus> {
         let started = time::Instant::now();
         let child = self
             .child
             .as_mut()
-            .ok_or_else(|| std::io::Error::other("child process already reaped"))?;
+            .ok_or_else(|| Error::other("child process already reaped"))?;
         let status = child.wait().await?;
         self.reaped = true;
         tracing::debug!(
@@ -267,23 +306,19 @@ impl DownloadProcess {
         Ok(status)
     }
 
+    /// Classify the captured stderr within a one-second bound.
     pub(crate) async fn stderr_label(&mut self, deadline: time::Instant) -> &'static str {
         let Some(mut task) = self.stderr.take() else {
             return "Download failed";
         };
-        let bytes = match time::timeout_at(
-            deadline.min(time::Instant::now() + Duration::from_secs(1)),
-            &mut task,
-        )
-        .await
-        {
-            Ok(Ok(bytes)) => bytes,
-            _ => {
-                task.abort();
-                return "Download failed";
-            }
+        let bound = time::Instant::now()
+            .checked_add(Duration::from_secs(1))
+            .unwrap_or(deadline);
+        let Ok(Ok(bytes)) = time::timeout_at(deadline.min(bound), &mut task).await else {
+            task.abort();
+            return "Download failed";
         };
-        let text = std::str::from_utf8(&bytes).unwrap_or("");
+        let text = str::from_utf8(&bytes).unwrap_or("");
         let label = stderr_detail(text);
         tracing::trace!(bytes = bytes.len(), "stderr captured");
         tracing::debug!(label, "stderr classified");
@@ -301,12 +336,12 @@ impl Drop for DownloadProcess {
         }
         if !self.reaped {
             self.stop();
-            if let Some(mut child) = self.child.take() {
-                if let Ok(runtime) = tokio::runtime::Handle::try_current() {
-                    runtime.spawn(async move {
-                        let _ = child.wait().await;
-                    });
-                }
+            if let Some(mut child) = self.child.take()
+                && let Ok(runtime) = Handle::try_current()
+            {
+                let _handle: JoinHandle<()> = runtime.spawn(async move {
+                    drop(child.wait().await);
+                });
                 // Without a runtime, kill_on_drop still kills the leader.
             }
         }

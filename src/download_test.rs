@@ -1,8 +1,12 @@
 use crate::feature_support::*;
 use crate::test_support::*;
 use crate::*;
+use core::sync::atomic::Ordering;
 
 #[cfg(unix)]
+/// # Panics
+///
+/// Panics when a fixture cannot be created or an assertion fails.
 #[tokio::test]
 async fn image_only_metadata_produces_photo_and_mixed_video_stays_complete() {
     let root = tempfile::tempdir().unwrap();
@@ -68,14 +72,19 @@ exit 9
         let selected = select_media(dir.path(), &manifest, 100).unwrap();
         assert_eq!(selected.files.len(), if video_expected { 2 } else { 1 });
         assert_eq!(selected.files.last().unwrap().kind, MediaKind::Photo);
-        assert!(!selected
-            .files
-            .iter()
-            .any(|file| file.path.ends_with("unfinished.mp4.part")));
+        assert!(
+            !selected
+                .files
+                .iter()
+                .any(|file| file.path.ends_with("unfinished.mp4.part"))
+        );
     }
 }
 
 #[cfg(unix)]
+/// # Panics
+///
+/// Panics when a fixture cannot be created or an assertion fails.
 #[tokio::test]
 async fn metadata_auth_refresh_retries_pinterest_and_instagram_once() {
     for (label, link, expected_source) in [
@@ -123,11 +132,7 @@ printf '%s\n' '{{"entries":[]}}'
         .expect("metadata refresh stalled")
         .unwrap();
         server.abort();
-        assert_eq!(
-            calls.load(std::sync::atomic::Ordering::SeqCst),
-            1,
-            "{label}"
-        );
+        assert_eq!(calls.load(Ordering::SeqCst), 1, "{label}");
         assert_eq!(
             sources
                 .lock()
@@ -152,6 +157,9 @@ printf '%s\n' '{{"entries":[]}}'
 }
 
 #[cfg(unix)]
+/// # Panics
+///
+/// Panics when a fixture cannot be created or an assertion fails.
 #[tokio::test]
 async fn tiktok_metadata_refresh_retries_after_cookies_unavailable() {
     let root = tempfile::tempdir().unwrap();
@@ -162,7 +170,7 @@ async fn tiktok_metadata_refresh_retries_after_cookies_unavailable() {
     let (url, calls, sources, server) = fake_cookie_service(source, 200).await;
     cfg.cookie_refresh_url = Some(url);
     let work = tempfile::tempdir_in(root.path()).unwrap();
-    let failure = match time::timeout(
+    let result = time::timeout(
         Duration::from_secs(4),
         download_with_timeout(
             &allowed_url("https://www.tiktok.com/@user/photo/123").unwrap(),
@@ -172,13 +180,12 @@ async fn tiktok_metadata_refresh_retries_after_cookies_unavailable() {
         ),
     )
     .await
-    .expect("tiktok metadata refresh stalled")
-    {
-        Ok(_) => panic!("tiktok metadata must fail when the refreshed jar lacks TikTok cookies"),
-        Err(failure) => failure,
+    .expect("tiktok metadata refresh stalled");
+    let Err(failure) = result else {
+        panic!("tiktok metadata must fail when the refreshed jar lacks TikTok cookies");
     };
     server.abort();
-    assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
     assert_eq!(
         sources
             .lock()
@@ -189,20 +196,27 @@ async fn tiktok_metadata_refresh_retries_after_cookies_unavailable() {
         ["tiktok"]
     );
     assert_eq!(failure.diagnostic.detail, "Cookies unavailable");
-    assert!(failure
-        .events
-        .iter()
-        .any(|event| event.stage == "refresh" && event.detail == "Acknowledged"));
-    assert!(failure
-        .events
-        .iter()
-        .any(|event| event.stage == "photo-page" && event.detail == "Cookies unavailable"));
+    assert!(
+        failure
+            .events
+            .iter()
+            .any(|event| event.stage == "refresh" && event.detail == "Acknowledged")
+    );
+    assert!(
+        failure
+            .events
+            .iter()
+            .any(|event| event.stage == "photo-page" && event.detail == "Cookies unavailable")
+    );
 }
 
 #[cfg(unix)]
+/// # Panics
+///
+/// Panics when a fixture cannot be created or an assertion fails.
 #[tokio::test]
 async fn twitter_photo_auth_refresh_retries_helper_without_repeating_video() {
-    use std::os::unix::fs::PermissionsExt;
+    use std::os::unix::fs::PermissionsExt as _;
     let root = tempfile::tempdir().unwrap();
     let source = root.path().join("mounted-cookies.txt");
     fs::write(&source, cookie_refresh_jar(false)).unwrap();
@@ -273,7 +287,7 @@ esac
         1,
         "the completed video must not be downloaded twice"
     );
-    assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
     assert_eq!(
         sources
             .lock()
@@ -291,9 +305,12 @@ esac
 }
 
 #[cfg(unix)]
+/// # Panics
+///
+/// Panics when a fixture cannot be created or an assertion fails.
 #[tokio::test]
 async fn twitter_photo_failed_retry_keeps_authentication_diagnostic() {
-    use std::os::unix::fs::PermissionsExt;
+    use std::os::unix::fs::PermissionsExt as _;
     let root = tempfile::tempdir().unwrap();
     let source = root.path().join("mounted-cookies.txt");
     fs::write(&source, cookie_refresh_jar(false)).unwrap();
@@ -303,10 +320,10 @@ async fn twitter_photo_failed_retry_keeps_authentication_diagnostic() {
     fs::write(
         &helper,
         format!(
-            r#"#!/bin/sh
+            r"#!/bin/sh
 printf 'helper\n' >> '{}/helper-attempts'
 exit 3
-"#,
+",
             root.path().display()
         ),
     )
@@ -329,7 +346,7 @@ exit 3
     .expect("failed twitter photo refresh stalled")
     .unwrap();
     server.abort();
-    assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
     assert_eq!(
         fs::read_to_string(root.path().join("helper-attempts"))
             .unwrap()
@@ -346,17 +363,24 @@ exit 3
             .map(|diagnostic| (diagnostic.stage, diagnostic.detail)),
         Some(("metadata", "Authentication required"))
     );
-    assert!(result
-        .events
-        .iter()
-        .any(|event| event.stage == "refresh" && event.detail == "Acknowledged"));
-    assert!(result
-        .events
-        .iter()
-        .any(|event| event.stage == "metadata" && event.detail == "Authentication required"));
+    assert!(
+        result
+            .events
+            .iter()
+            .any(|event| event.stage == "refresh" && event.detail == "Acknowledged")
+    );
+    assert!(
+        result
+            .events
+            .iter()
+            .any(|event| event.stage == "metadata" && event.detail == "Authentication required")
+    );
 }
 
 #[cfg(unix)]
+/// # Panics
+///
+/// Panics when a fixture cannot be created or an assertion fails.
 #[tokio::test]
 async fn features_aggregate_storage_budget_is_a_silent_skip_journaled_separately_from_size() {
     let root = tempfile::tempdir().unwrap();
@@ -368,12 +392,12 @@ sleep 60
     settings.max_media_bytes = 100;
     let cfg = Arc::new(settings);
     let (bot, calls, server) = recording_bot(true, true).await;
-    let message = serde_json::from_value(serde_json::json!({"message_id": 7, "date": 1700000000,
-            "chat": {"id": 1, "type": "private"}, "from": {"id": 1, "is_bot": false, "first_name": "Owner"},
+    let message = serde_json::from_value(serde_json::json!({"message_id": 7_i64, "date": 1_700_000_000_i64,
+            "chat": {"id": 1_i64, "type": "private"}, "from": {"id": 1_i64, "is_bot": false, "first_name": "Owner"},
             "text": "https://www.youtube.com/playlist?list=quota"})).unwrap();
     time::timeout(
         Duration::from_secs(3),
-        handle_message(bot, message, Arc::clone(&cfg)),
+        Box::pin(handle_message(bot, message, Arc::clone(&cfg))),
     )
     .await
     .unwrap()
@@ -383,28 +407,31 @@ sleep 60
         .await
         .unwrap();
     assert_eq!(detail, "Temporary storage limit");
-    let calls = calls.lock().await;
+    let locked_calls = calls.lock().await;
+    let silent = locked_calls
+        .iter()
+        .all(|(path, _)| !api_method_is(path, "sendMessage"));
+    let deleted = locked_calls
+        .iter()
+        .any(|(path, _)| api_method_is(path, "deleteMessage"));
+    drop(locked_calls);
     assert!(
-        calls
-            .iter()
-            .all(|(path, _)| !api_method_is(path, "sendMessage")),
+        silent,
         "the aggregate storage limit must stay silent in the chat"
     );
-    assert!(
-        !calls
-            .iter()
-            .any(|(path, _)| api_method_is(path, "deleteMessage")),
-        "no source deletion after a quota skip"
-    );
+    assert!(!deleted, "no source deletion after a quota skip");
     server.abort();
 }
 
+/// # Panics
+///
+/// Panics when a fixture cannot be created or an assertion fails.
 #[tokio::test]
 async fn features_auth_retry_timeout_overrides_auth_for_user_while_preserving_auth_provenance() {
     let root = tempfile::tempdir().unwrap();
     let cookies = root.path().join("mounted-cookies.txt");
     fs::write(&cookies, cookie_refresh_jar(false)).unwrap();
-    fs::write(root.path().join("oversized-fixture.mp4"), [0u8; 1025]).unwrap();
+    fs::write(root.path().join("oversized-fixture.mp4"), [0_u8; 1025]).unwrap();
     let script = format!(
         r#"#!/bin/sh
 # CUSTOM_METADATA
@@ -459,7 +486,7 @@ esac
     .unwrap();
     server.abort();
     assert_eq!(
-        calls.load(std::sync::atomic::Ordering::SeqCst),
+        calls.load(Ordering::SeqCst),
         1,
         "the fresh cookie request must be acknowledged"
     );
@@ -479,7 +506,10 @@ esac
         format!("{}\n", work.path().join("finished.mp4").display())
     );
     assert!(
-        disk_usage(work.path()).unwrap() < cfg.max_media_bytes * config().media.max_files as u64,
+        disk_usage(work.path()).unwrap()
+            < cfg
+                .max_media_bytes
+                .saturating_mul(u64::try_from(config().media.max_files).unwrap_or(u64::MAX)),
         "the retry must time out, not hit the aggregate disk limit first"
     );
     assert!(!result.process_ok);
@@ -496,17 +526,21 @@ esac
         .diagnostic
         .expect("the original authentication diagnostic must remain");
     assert_eq!(original.detail, "Authentication required");
-    assert!(result
-        .events
-        .iter()
-        .any(|event| event.stage == "refresh" && event.detail == "Acknowledged"));
+    assert!(
+        result
+            .events
+            .iter()
+            .any(|event| event.stage == "refresh" && event.detail == "Acknowledged")
+    );
     assert!(
         result.events.iter().any(|event| event.detail == "Timeout"),
         "the real retry timeout must remain in the diagnostic event stream"
     );
     let user_diagnostic = source_user_diagnostic(original, &result.events);
-    assert_eq!(user_diagnostic.detail, "Timeout",
-            "the user's latest actionable retry failure is timeout, not the original authentication cause");
+    assert_eq!(
+        user_diagnostic.detail, "Timeout",
+        "the user's latest actionable retry failure is timeout, not the original authentication cause"
+    );
     let reason =
         user_errors::diagnostic_message(user_diagnostic, cfg.max_media_bytes).to_lowercase();
     assert!(
@@ -521,6 +555,9 @@ esac
     );
 }
 
+/// # Panics
+///
+/// Panics when a fixture cannot be created or an assertion fails.
 #[tokio::test]
 async fn features_latest_actionable_failure_after_cookie_retry_reaches_the_user_safely() {
     let root = tempfile::tempdir().unwrap();
@@ -533,20 +570,35 @@ async fn features_latest_actionable_failure_after_cookie_retry_reaches_the_user_
         cfg: Arc::new(cfg),
         api: FeatureApi::new().await,
     };
-    fixture.send(1, 1, "Owner", "https://youtu.be/abc").await;
+    Box::pin(fixture.send(1, 1, "Owner", "https://youtu.be/abc")).await;
     server.abort();
     assert_eq!(
-        calls.load(std::sync::atomic::Ordering::SeqCst),
+        calls.load(Ordering::SeqCst),
         1,
         "retry fixture must acknowledge the requested cookies"
     );
     let requests = fixture.api.snapshot().await;
     feature_retained(&requests);
-    feature_reason(&requests, &["403", "отказ", "запрет"]);
+    drop(feature_reason(&requests, &["403", "отказ", "запрет"]));
     feature_journal_is_safe(&fixture.cfg.database).await;
     assert_eq!(
         cookie_refresh_attempts(fixture.root.path()),
         2,
         "last actionable error must survive the permitted auth retry, not trigger another download"
     );
+}
+
+/// A cleanup failure reports a static reason, never the OS error text.
+///
+/// # Panics
+///
+/// Panics when the fixture directory cannot be created.
+#[tokio::test]
+async fn failed_attempt_cleanup_hides_the_os_error() {
+    let dir = tempfile::tempdir().unwrap();
+    let missing = dir.path().join("absent");
+
+    let error = clear_failed_attempt(&missing).await.unwrap_err();
+
+    assert_eq!(error, "Ошибка очистки загрузки");
 }

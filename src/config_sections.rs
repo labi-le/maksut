@@ -1,117 +1,192 @@
 use crate::*;
+use serde::de::Error as DeError;
 
 #[derive(Clone, Debug, serde::Deserialize)]
 #[serde(default, deny_unknown_fields)]
+/// Runtime logging level and the in-process line ring exposed by `read_logs`.
 pub(crate) struct LogSettings {
     /// trace, debug, info, warn, error or off.
-    pub(crate) level: String,
+    pub level: String,
     /// Newest formatted lines kept in the in-process ring behind `read_logs`.
-    pub(crate) ring_lines: usize,
+    pub ring_lines: usize,
     /// Hard byte cap for that ring; a few multi-line events can exhaust it.
-    pub(crate) ring_max_bytes: usize,
+    pub ring_max_bytes: usize,
 }
 
 #[derive(Clone, Debug, serde::Deserialize)]
 #[serde(default, deny_unknown_fields)]
+/// Filesystem locations for persistent state, downloads, and helper binaries.
 pub(crate) struct PathSettings {
-    pub(crate) database_url: String,
-    pub(crate) download_dir: String,
-    pub(crate) ytdlp_bin: String,
-    pub(crate) python_bin: String,
-    pub(crate) twitter_helper: String,
-    pub(crate) code_dir: String,
-    pub(crate) self_improve_dir: String,
-    pub(crate) cookies_file: Option<String>,
-    /// Separate jar for rutracker: the TikTok jar is rewritten by the refresh
+    /// Connection string of the `SQLite` database.
+    pub database_url: String,
+    /// Scratch directory for media before it is delivered to Telegram.
+    pub download_dir: String,
+    /// `yt-dlp` executable, by name on `PATH` or absolute.
+    pub ytdlp_bin: String,
+    /// Python interpreter that runs the Twitter helper script.
+    pub python_bin: String,
+    /// Script that turns a tweet into image URLs.
+    pub twitter_helper: String,
+    /// Root directory `inspect_code` may read from.
+    pub code_dir: String,
+    /// Directory the self-improvement pipeline reads plans from and writes to.
+    pub self_improve_dir: String,
+    /// Netscape cookie jar shared by the media downloaders.
+    pub cookies_file: Option<String>,
+    /// Separate jar for rutracker: the `TikTok` jar is rewritten by the refresh
     /// service and must not carry unrelated tracker sessions.
-    pub(crate) rutracker_cookies_file: Option<String>,
-    pub(crate) cookie_refresh_url: Option<String>,
-    pub(crate) sticker_sets_file: String,
-    pub(crate) sticker_descriptions_file: String,
+    pub rutracker_cookies_file: Option<String>,
+    /// Service that rewrites the `TikTok` cookie jar; unset disables refresh.
+    pub cookie_refresh_url: Option<String>,
+    /// List of sticker-set names to index.
+    pub sticker_sets_file: String,
+    /// JSON cache of sticker descriptions produced by the vision model.
+    pub sticker_descriptions_file: String,
 }
 
 #[derive(Clone, Debug, serde::Deserialize)]
 #[serde(default, deny_unknown_fields)]
+/// Telegram transport timeouts and the Bot API upload ceiling.
 pub(crate) struct TelegramSettings {
-    pub(crate) connect_timeout_secs: u64,
-    pub(crate) request_timeout_secs: u64,
-    pub(crate) pool_idle_timeout_secs: u64,
-    pub(crate) tcp_keepalive_secs: u64,
+    /// TCP connect timeout.
+    pub connect_timeout_secs: u64,
+    /// Deadline for a complete Telegram request.
+    pub request_timeout_secs: u64,
+    /// Idle lifetime of a pooled HTTP connection.
+    pub pool_idle_timeout_secs: u64,
+    /// TCP keepalive interval.
+    pub tcp_keepalive_secs: u64,
     /// Telegram rejects uploads above 50 MB; a positive `media.max_bytes` is
     /// clamped to it at runtime.
-    pub(crate) file_limit_bytes: u64,
+    pub file_limit_bytes: u64,
 }
 
 #[derive(Clone, Debug, serde::Deserialize)]
 #[serde(default, deny_unknown_fields)]
+/// Per-reply budgets, pacing, and cache sizes for chat handling.
 pub(crate) struct ChatSettings {
-    pub(crate) tool_rounds: usize,
-    pub(crate) max_tokens: u32,
-    pub(crate) status_max_tokens: u32,
-    pub(crate) research_max_tokens: u32,
-    pub(crate) feature_title_max_tokens: u32,
-    pub(crate) typing_keepalive_secs: u64,
-    pub(crate) cooldown_ms: u64,
-    pub(crate) followup_window_secs: u64,
-    pub(crate) reply_max_chars: usize,
-    pub(crate) rich_messages: bool,
-    pub(crate) rich_max_chars: usize,
-    pub(crate) research_body_chars: usize,
-    pub(crate) research_sources_chars: usize,
-    pub(crate) research_max_chars: usize,
-    pub(crate) concurrency: usize,
-    pub(crate) max_active_chats: usize,
-    pub(crate) max_pace_entries: usize,
-    pub(crate) max_chat_locks: usize,
-    pub(crate) max_user_rate_limits: usize,
-    pub(crate) discovered_url_ttl_secs: u64,
-    pub(crate) discovered_urls_per_chat: usize,
-    pub(crate) profile_cache_ttl_secs: u64,
-    pub(crate) profile_cache_max_entries: usize,
-    pub(crate) image_max_bytes: u64,
-    pub(crate) image_concurrency: usize,
-    pub(crate) image_timeout_secs: u64,
-    pub(crate) read_url_calls_per_reply: usize,
-    pub(crate) inspect_code_calls_per_reply: usize,
-    pub(crate) chat_profile_calls_per_reply: usize,
-    pub(crate) read_logs_calls_per_reply: usize,
-    pub(crate) remember_self_calls_per_reply: usize,
-    pub(crate) search_calls_per_reply: usize,
-    pub(crate) research_calls_per_reply: usize,
-    pub(crate) chat_search_calls_per_reply: usize,
-    pub(crate) usage_stats_calls_per_reply: usize,
-    pub(crate) research_status_calls_per_reply: usize,
-    pub(crate) research_cancel_calls_per_reply: usize,
-    pub(crate) github_calls_per_reply: usize,
-    pub(crate) github_comment_calls_per_reply: usize,
-    pub(crate) send_chat_media_calls_per_reply: usize,
+    /// Model/tool round trips allowed in one reply.
+    pub tool_rounds: usize,
+    /// Token budget for a normal reply.
+    pub max_tokens: u32,
+    /// Token budget for a short status line.
+    pub status_max_tokens: u32,
+    /// Token budget for a research reply.
+    pub research_max_tokens: u32,
+    /// Token budget for naming an improvement feature.
+    pub feature_title_max_tokens: u32,
+    /// Interval between `typing` refresh calls.
+    pub typing_keepalive_secs: u64,
+    /// Minimum delay between two replies in one chat.
+    pub cooldown_ms: u64,
+    /// How long after a reply the bot keeps listening for a follow-up.
+    pub followup_window_secs: u64,
+    /// Character cap for one Telegram message.
+    pub reply_max_chars: usize,
+    /// Whether entity-based rich formatting is enabled.
+    pub rich_messages: bool,
+    /// Character cap for a rich-formatted message.
+    pub rich_max_chars: usize,
+    /// Characters taken by a research answer body.
+    pub research_body_chars: usize,
+    /// Characters reserved for the research source list.
+    pub research_sources_chars: usize,
+    /// Total character cap for a research answer.
+    pub research_max_chars: usize,
+    /// Chats handled concurrently.
+    pub concurrency: usize,
+    /// Active-chat entries tracked before eviction.
+    pub max_active_chats: usize,
+    /// Per-chat pacing entries kept before eviction.
+    pub max_pace_entries: usize,
+    /// Per-chat locks kept before eviction.
+    pub max_chat_locks: usize,
+    /// Per-user rate-limit buckets kept before eviction.
+    pub max_user_rate_limits: usize,
+    /// Lifetime of a URL discovered in a chat.
+    pub discovered_url_ttl_secs: u64,
+    /// Discovered URLs retained per chat.
+    pub discovered_urls_per_chat: usize,
+    /// Lifetime of a cached chat profile.
+    pub profile_cache_ttl_secs: u64,
+    /// Cached chat profiles kept before eviction.
+    pub profile_cache_max_entries: usize,
+    /// Byte cap for one downloaded image.
+    pub image_max_bytes: u64,
+    /// Concurrent image downloads.
+    pub image_concurrency: usize,
+    /// Timeout for one image download.
+    pub image_timeout_secs: u64,
+    /// `read_url` calls allowed per reply.
+    pub read_url_calls_per_reply: usize,
+    /// `inspect_code` calls allowed per reply.
+    pub inspect_code_calls_per_reply: usize,
+    /// `chat_profile` calls allowed per reply.
+    pub chat_profile_calls_per_reply: usize,
+    /// `read_logs` calls allowed per reply.
+    pub read_logs_calls_per_reply: usize,
+    /// `remember_self` calls allowed per reply.
+    pub remember_self_calls_per_reply: usize,
+    /// `search` calls allowed per reply.
+    pub search_calls_per_reply: usize,
+    /// `research` calls allowed per reply.
+    pub research_calls_per_reply: usize,
+    /// `chat_search` calls allowed per reply.
+    pub chat_search_calls_per_reply: usize,
+    /// `usage_stats` calls allowed per reply.
+    pub usage_stats_calls_per_reply: usize,
+    /// `research_status` calls allowed per reply.
+    pub research_status_calls_per_reply: usize,
+    /// `research_cancel` calls allowed per reply.
+    pub research_cancel_calls_per_reply: usize,
+    /// GitHub read calls allowed per reply.
+    pub github_calls_per_reply: usize,
+    /// GitHub comment calls allowed per reply.
+    pub github_comment_calls_per_reply: usize,
+    /// `send_chat_media` calls allowed per reply.
+    pub send_chat_media_calls_per_reply: usize,
 }
 
-/// The GitHub tools talk to exactly one repository. `repo` and `api_base` are
-/// operator settings, never model input: a model-chosen `owner/repo` would turn
-/// the tool into an arbitrary outbound request and chat-memory exfiltration
-/// channel.
+/// The GitHub tools talk to exactly one repository.
+///
+/// `repo` and `api_base` are operator settings, never model input: a
+/// model-chosen `owner/repo` would turn the tool into an arbitrary outbound
+/// request and chat-memory exfiltration channel.
 #[derive(Clone, Debug, serde::Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub(crate) struct GithubSettings {
-    pub(crate) repo: String,
-    pub(crate) api_base: String,
-    pub(crate) timeout_secs: u64,
-    pub(crate) max_response_bytes: usize,
-    pub(crate) cache_ttl_secs: u64,
+    /// `owner/name` slug of the single repository the tools act on.
+    pub repo: String,
+    /// GitHub API base URL, overridable to route through a proxy.
+    pub api_base: String,
+    /// Timeout for one GitHub API request.
+    pub timeout_secs: u64,
+    /// Byte cap for one GitHub response.
+    pub max_response_bytes: usize,
+    /// Lifetime of a cached GitHub read.
+    pub cache_ttl_secs: u64,
 }
 
+/// Speech-to-text endpoint and limits for voice messages.
 #[derive(Clone, Debug, serde::Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub(crate) struct VoiceSettings {
-    pub(crate) enabled: bool,
-    pub(crate) base_url: String,
-    pub(crate) model: String,
-    pub(crate) timeout_secs: u64,
-    pub(crate) max_bytes: u64,
-    pub(crate) max_duration_secs: u64,
-    pub(crate) max_transcript_chars: usize,
-    pub(crate) concurrency: usize,
+    /// Whether voice transcription is available.
+    pub enabled: bool,
+    /// Base URL of the OpenAI-compatible ASR service.
+    pub base_url: String,
+    /// Model name sent to the ASR service.
+    pub model: String,
+    /// Timeout for one transcription.
+    pub timeout_secs: u64,
+    /// Byte cap for an uploaded voice file.
+    pub max_bytes: u64,
+    /// Duration cap in seconds for a voice message.
+    pub max_duration_secs: u64,
+    /// Character cap for a stored transcript.
+    pub max_transcript_chars: usize,
+    /// Concurrent transcriptions.
+    pub concurrency: usize,
 }
 
 /// The tiny classifier behind `llm.reasoning_effort = "auto"`: one bounded
@@ -119,38 +194,56 @@ pub(crate) struct VoiceSettings {
 #[derive(Clone, Debug, serde::Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub(crate) struct ReasoningSettings {
-    pub(crate) model: String,
-    pub(crate) url: String,
-    pub(crate) timeout_ms: u64,
-    pub(crate) max_response_bytes: usize,
-    pub(crate) min_confidence: f64,
-    pub(crate) concurrency: usize,
-    pub(crate) default: String,
-    pub(crate) max: String,
+    /// Judge model name.
+    pub model: String,
+    /// Endpoint of the system-one judge.
+    pub url: String,
+    /// Timeout in milliseconds for one judge call.
+    pub timeout_ms: u64,
+    /// Byte cap for one judge response.
+    pub max_response_bytes: usize,
+    /// Minimum selection probability accepted.
+    pub min_confidence: f64,
+    /// Concurrent judge calls.
+    pub concurrency: usize,
+    /// Effort level used when the judge is unavailable.
+    pub default: String,
+    /// Effort level selected for the hardest turns.
+    pub max: String,
 }
 
+/// Primary chat model endpoint and request limits.
 #[derive(Clone, Debug, serde::Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub(crate) struct LlmSettings {
-    pub(crate) base_url: String,
-    pub(crate) model: String,
-    pub(crate) reasoning_effort: Option<String>,
-    pub(crate) reasoning: ReasoningSettings,
-    pub(crate) request_timeout_secs: u64,
-    pub(crate) max_response_bytes: usize,
+    /// OpenAI-compatible base URL.
+    pub base_url: String,
+    /// Model identifier requested from the endpoint.
+    pub model: String,
+    /// Reasoning-effort override; `auto` delegates to the judge.
+    pub reasoning_effort: Option<String>,
+    /// Judge settings used when effort is `auto`.
+    pub reasoning: ReasoningSettings,
+    /// Timeout for one completion request.
+    pub request_timeout_secs: u64,
+    /// Byte cap for one completion response.
+    pub max_response_bytes: usize,
 }
 
 /// Where the pre-model reply decision comes from. `off` keeps the historical
-/// behavior, and `jev` asks the TypeSafe System One API with a deterministic
+/// behavior, and `jev` asks the `TypeSafe` System One API with a deterministic
 /// fallback.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum RouterMode {
+    /// Rules table only; no model call.
     #[default]
     Off,
+    /// Ask System One, falling back to the rules table.
     Jev,
 }
 
 impl RouterMode {
+    /// Parses a configured mode name, returning `None` for an unknown one.
     pub(crate) fn from_name(name: &str) -> Option<Self> {
         Some(match name {
             "off" => Self::Off,
@@ -159,7 +252,8 @@ impl RouterMode {
         })
     }
 
-    pub(crate) fn names() -> &'static [&'static str] {
+    /// Every accepted mode name, in display order.
+    pub(crate) const fn names() -> &'static [&'static str] {
         &["off", "jev"]
     }
 
@@ -173,157 +267,256 @@ impl RouterMode {
 }
 
 impl<'de> serde::Deserialize<'de> for RouterMode {
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
         let raw = <String as serde::Deserialize>::deserialize(deserializer)?;
-        Self::from_name(&raw).ok_or_else(|| {
-            serde::de::Error::custom(format!("must be one of {}", Self::names().join(", ")))
-        })
+        Self::from_name(&raw)
+            .ok_or_else(|| DeError::custom(format!("must be one of {}", Self::names().join(", "))))
     }
 }
 
+/// Pre-model reply router: rules table or the System One judge.
 #[derive(Clone, Debug, serde::Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub(crate) struct RouterSettings {
-    pub(crate) mode: RouterMode,
-    pub(crate) jev_url: String,
-    pub(crate) jev_model: String,
-    pub(crate) jev_timeout_ms: u64,
-    pub(crate) jev_max_response_bytes: usize,
+    /// Selected router implementation.
+    pub mode: RouterMode,
+    /// System One endpoint.
+    pub jev_url: String,
+    /// System One model name.
+    pub jev_model: String,
+    /// Timeout in milliseconds for one router call.
+    pub jev_timeout_ms: u64,
+    /// Byte cap for one router response.
+    pub jev_max_response_bytes: usize,
     /// Concurrent jev requests; excess messages fall back to the rules table
     /// instead of queueing in front of a 400 ms call.
-    pub(crate) jev_concurrency: usize,
+    pub jev_concurrency: usize,
     /// Minimum probability of the selected choice; below it the rules
     /// decision wins instead of a shaky model answer.
-    pub(crate) jev_min_confidence: f64,
+    pub jev_min_confidence: f64,
 }
 
+/// Web search provider, endpoints, and response deadlines.
 #[derive(Clone, Debug, serde::Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub(crate) struct SearchSettings {
-    pub(crate) provider: SearchProvider,
+    /// Search provider; `auto` picks one per query.
+    pub provider: SearchProvider,
     /// Overrides the provider default endpoint when set.
-    pub(crate) url: Option<String>,
-    pub(crate) http_timeout_secs: u64,
-    pub(crate) max_bytes: usize,
-    pub(crate) result_chars: usize,
-    pub(crate) auto_deadline_secs: u64,
-    pub(crate) public_soft_deadline_secs: u64,
-    pub(crate) public_hard_deadline_secs: u64,
+    pub url: Option<String>,
+    /// Timeout for one provider request.
+    pub http_timeout_secs: u64,
+    /// Byte cap for one provider response.
+    pub max_bytes: usize,
+    /// Characters of each result passed to the model.
+    pub result_chars: usize,
+    /// Overall deadline for an automatic search.
+    pub auto_deadline_secs: u64,
+    /// Deadline after which partial results are used as-is.
+    pub public_soft_deadline_secs: u64,
+    /// Deadline after which the search is abandoned.
+    pub public_hard_deadline_secs: u64,
 }
 
+/// Query, source, and dossier budgets for a research run.
 #[derive(Clone, Debug, serde::Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub(crate) struct ResearchSettings {
-    pub(crate) cooldown_secs: u64,
-    pub(crate) min_queries: usize,
-    pub(crate) max_queries: usize,
-    pub(crate) results_per_query: usize,
-    pub(crate) max_sources: usize,
-    pub(crate) title_chars: usize,
-    pub(crate) snippet_chars: usize,
-    pub(crate) dossier_chars: usize,
-    pub(crate) timeout_secs: u64,
-    pub(crate) query_min_chars: usize,
-    pub(crate) query_max_chars: usize,
-    pub(crate) question_max_chars: usize,
-    pub(crate) url_max_chars: usize,
-    pub(crate) max_tracked: usize,
-    pub(crate) tracked_ttl_secs: u64,
+    /// Minimum gap between research runs in one chat.
+    pub cooldown_secs: u64,
+    /// Fewest search queries in a research run.
+    pub min_queries: usize,
+    /// Most search queries in a research run.
+    pub max_queries: usize,
+    /// Results kept per query.
+    pub results_per_query: usize,
+    /// Sources kept in the dossier.
+    pub max_sources: usize,
+    /// Character cap for a source title.
+    pub title_chars: usize,
+    /// Character cap for a result snippet.
+    pub snippet_chars: usize,
+    /// Character cap for the assembled dossier.
+    pub dossier_chars: usize,
+    /// Timeout for one research step.
+    pub timeout_secs: u64,
+    /// Shortest accepted query.
+    pub query_min_chars: usize,
+    /// Longest accepted query.
+    pub query_max_chars: usize,
+    /// Character cap for the research question.
+    pub question_max_chars: usize,
+    /// Character cap for a source URL.
+    pub url_max_chars: usize,
+    /// Research runs tracked at once.
+    pub max_tracked: usize,
+    /// Lifetime of a tracked research run.
+    pub tracked_ttl_secs: u64,
     /// Release hits merged into the dossier when the question asks for media.
-    pub(crate) torrent_hits: usize,
+    pub torrent_hits: usize,
     /// Byte cap for one tracker response, HTML or JSON.
-    pub(crate) torrent_max_bytes: usize,
+    pub torrent_max_bytes: usize,
     /// Files a reply may attach after the text (`research` and `read_url`).
-    pub(crate) max_attachments: usize,
-    /// Byte cap for one attachment download; Telegram rejects 50 MB uploads.
-    pub(crate) attachment_max_bytes: u64,
+    pub max_attachments: usize,
+    /// Byte cap for one attachment download; Telegram rejects 50 MB uploads,
+    /// so the default leaves headroom for 20+ MiB wallpapers and big scans.
+    pub attachment_max_bytes: u64,
 }
 
+/// Fetch and extraction limits for one URL.
 #[derive(Clone, Debug, serde::Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub(crate) struct ReadUrlSettings {
-    pub(crate) max_bytes: usize,
-    pub(crate) max_chars: usize,
-    pub(crate) title_chars: usize,
-    pub(crate) timeout_secs: u64,
-    pub(crate) total_timeout_secs: u64,
-    pub(crate) max_redirects: usize,
-    pub(crate) cache_ttl_secs: u64,
-    pub(crate) cache_entries: usize,
-    pub(crate) cache_chars: usize,
-    pub(crate) max_discovered_links: usize,
-    pub(crate) max_link_chars: usize,
-    pub(crate) footer_budget_chars: usize,
-    pub(crate) max_html_elements: usize,
-    pub(crate) max_html_depth: usize,
+    /// Byte cap for one fetched page.
+    pub max_bytes: usize,
+    /// Character cap for the extracted text.
+    pub max_chars: usize,
+    /// Character cap for the page title.
+    pub title_chars: usize,
+    /// Timeout for one request.
+    pub timeout_secs: u64,
+    /// Overall timeout across redirects.
+    pub total_timeout_secs: u64,
+    /// Redirects followed per fetch.
+    pub max_redirects: usize,
+    /// Lifetime of a cached page.
+    pub cache_ttl_secs: u64,
+    /// Pages cached before eviction.
+    pub cache_entries: usize,
+    /// Character cap per cache entry.
+    pub cache_chars: usize,
+    /// Links collected from a page.
+    pub max_discovered_links: usize,
+    /// Character cap for a discovered link.
+    pub max_link_chars: usize,
+    /// Characters reserved for the link footer.
+    pub footer_budget_chars: usize,
+    /// HTML elements parsed before giving up.
+    pub max_html_elements: usize,
+    /// Maximum HTML nesting depth parsed.
+    pub max_html_depth: usize,
 }
 
+/// Download limits for chat media.
 #[derive(Clone, Debug, serde::Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub(crate) struct MediaSettings {
     /// Per-file byte cap; `-1` and `0` mean no configured ceiling, so only
     /// `telegram.file_limit_bytes` bounds an upload.
-    pub(crate) max_bytes: i64,
-    pub(crate) max_files: usize,
-    pub(crate) max_tiktok_photos: usize,
-    pub(crate) user_download_limit: usize,
-    pub(crate) concurrent_downloads: usize,
-    pub(crate) download_timeout_secs: u64,
+    pub max_bytes: i64,
+    /// Files accepted from one link or message.
+    pub max_files: usize,
+    /// Photos accepted from one `TikTok` post.
+    pub max_tiktok_photos: usize,
+    /// Concurrent downloads started by one user.
+    pub user_download_limit: usize,
+    /// Global concurrent downloads.
+    pub concurrent_downloads: usize,
+    /// Timeout for one download.
+    pub download_timeout_secs: u64,
     /// Video duration ceiling in seconds; `-1` and `0` mean no duration limit.
-    pub(crate) max_video_duration_secs: i64,
-    pub(crate) youtube_probe_timeout_secs: u64,
-    pub(crate) max_metadata_bytes: u64,
-    pub(crate) mp4_mux_headroom: u64,
-    pub(crate) max_twitter_json_bytes: u64,
-    pub(crate) max_video_dimension: u32,
-    pub(crate) max_video_pixels: u32,
-    pub(crate) cookie_refresh_timeout_secs: u64,
+    pub max_video_duration_secs: i64,
+    /// Timeout for the yt-dlp metadata probe.
+    pub youtube_probe_timeout_secs: u64,
+    /// Byte cap for extracted metadata.
+    pub max_metadata_bytes: u64,
+    /// Extra bytes reserved when muxing audio and video.
+    pub mp4_mux_headroom: u64,
+    /// Byte cap for a Twitter API response.
+    pub max_twitter_json_bytes: u64,
+    /// Maximum video width or height in pixels.
+    pub max_video_dimension: u32,
+    /// Maximum total video pixels.
+    pub max_video_pixels: u32,
+    /// Timeout for a cookie-jar refresh.
+    pub cookie_refresh_timeout_secs: u64,
 }
 
+/// Chat memory retention, compaction, embedding, and search.
 #[derive(Clone, Debug, serde::Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub(crate) struct MemorySettings {
-    pub(crate) ignore_secs: i64,
-    pub(crate) summary_max_chars: usize,
-    pub(crate) recent_messages: usize,
-    pub(crate) recent_max_chars: usize,
-    pub(crate) keep_newest: usize,
-    pub(crate) keep_fresh: usize,
-    pub(crate) compact_after_secs: i64,
-    pub(crate) compact_batch_messages: usize,
-    pub(crate) compact_batch_chars: usize,
-    pub(crate) compact_message_chars: usize,
-    pub(crate) compact_passes: usize,
-    pub(crate) compact_interval_secs: u64,
-    pub(crate) load_limit: i64,
-    pub(crate) embedding_url: String,
-    pub(crate) embedding_model: String,
-    pub(crate) embedding_dim: usize,
-    pub(crate) embedding_batch: usize,
-    pub(crate) embedding_max_chars: usize,
-    pub(crate) embedding_max_response_bytes: usize,
-    pub(crate) embedding_passes: usize,
-    pub(crate) embedding_interval_secs: u64,
-    pub(crate) search_scan_rows: i64,
-    pub(crate) search_limit: usize,
-    pub(crate) search_min_score: f32,
-    pub(crate) search_chunk_chars: usize,
-    pub(crate) search_max_chars: usize,
-    pub(crate) search_recent_messages: usize,
-    pub(crate) qdrant_url: String,
-    pub(crate) qdrant_collection: String,
-    pub(crate) qdrant_timeout_secs: u64,
-    pub(crate) qdrant_max_response_bytes: usize,
-    pub(crate) self_fact_limit: usize,
+    /// Window after a message during which the chat is ignored.
+    pub ignore_secs: i64,
+    /// Character cap for a stored summary.
+    pub summary_max_chars: usize,
+    /// Recent messages loaded into the prompt.
+    pub recent_messages: usize,
+    /// Character budget for the recent-message block.
+    pub recent_max_chars: usize,
+    /// Newest messages always kept when compacting.
+    pub keep_newest: usize,
+    /// Fresh messages kept in addition to the newest.
+    pub keep_fresh: usize,
+    /// Age after which messages become eligible for compaction.
+    pub compact_after_secs: i64,
+    /// Messages compacted in one batch.
+    pub compact_batch_messages: usize,
+    /// Character budget for one compaction batch.
+    pub compact_batch_chars: usize,
+    /// Character cap for one message fed to compaction.
+    pub compact_message_chars: usize,
+    /// Summary passes per compaction cycle.
+    pub compact_passes: usize,
+    /// Interval between compaction cycles.
+    pub compact_interval_secs: u64,
+    /// Rows loaded by a memory query.
+    pub load_limit: i64,
+    /// Embedding service URL; empty disables embeddings.
+    pub embedding_url: String,
+    /// Embedding model name.
+    pub embedding_model: String,
+    /// Vector dimension expected from the embedding model.
+    pub embedding_dim: usize,
+    /// Texts embedded in one batch.
+    pub embedding_batch: usize,
+    /// Character cap for one embedded text.
+    pub embedding_max_chars: usize,
+    /// Byte cap for one embedding response.
+    pub embedding_max_response_bytes: usize,
+    /// Embedding passes per cycle.
+    pub embedding_passes: usize,
+    /// Interval between embedding cycles.
+    pub embedding_interval_secs: u64,
+    /// Rows scanned by a memory search.
+    pub search_scan_rows: i64,
+    /// Results returned by a memory search.
+    pub search_limit: usize,
+    /// Minimum similarity for a memory search hit.
+    pub search_min_score: f32,
+    /// Character cap for one search chunk.
+    pub search_chunk_chars: usize,
+    /// Character budget for search output.
+    pub search_max_chars: usize,
+    /// Recent messages included in a search.
+    pub search_recent_messages: usize,
+    /// Qdrant URL; empty disables the vector index.
+    pub qdrant_url: String,
+    /// Qdrant collection name.
+    pub qdrant_collection: String,
+    /// Timeout for one Qdrant request.
+    pub qdrant_timeout_secs: u64,
+    /// Byte cap for one Qdrant response.
+    pub qdrant_max_response_bytes: usize,
+    /// Self facts considered before ranked eviction.
+    pub self_fact_limit: usize,
 }
 
+/// Retention of cached media publications.
 #[derive(Clone, Debug, serde::Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub(crate) struct MediaCacheSettings {
-    pub(crate) ttl_seconds: i64,
-    pub(crate) max_publications: i64,
-    pub(crate) max_description_utf16: usize,
-    pub(crate) max_file_id_bytes: usize,
+    /// Lifetime of a cached publication.
+    pub ttl_seconds: i64,
+    /// Publications kept before eviction.
+    pub max_publications: i64,
+    /// UTF-16 length cap for a stored description.
+    pub max_description_utf16: usize,
+    /// Byte cap for a stored Telegram file id.
+    pub max_file_id_bytes: usize,
 }
 
 /// Content-addressed store for chat media. An empty `endpoint` disables ingest
@@ -331,67 +524,102 @@ pub(crate) struct MediaCacheSettings {
 #[derive(Clone, Debug, serde::Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub(crate) struct GarageSettings {
-    pub(crate) endpoint: String,
-    pub(crate) bucket: String,
-    pub(crate) region: String,
+    /// S3 endpoint; empty disables the store.
+    pub endpoint: String,
+    /// Bucket that holds media objects.
+    pub bucket: String,
+    /// S3 region used for signing.
+    pub region: String,
     /// Hard cap per object; Bot API `getFile` never hands over more than 20 MiB.
-    pub(crate) max_bytes: u64,
-    pub(crate) max_video_secs: u64,
+    pub max_bytes: u64,
+    /// Longest video accepted into the store, in seconds.
+    pub max_video_secs: u64,
     /// Concurrent downloads and uploads; every object can be 20 MiB.
-    pub(crate) concurrency: usize,
-    pub(crate) timeout_secs: u64,
+    pub concurrency: usize,
+    /// Timeout for one Garage request.
+    pub timeout_secs: u64,
     /// Vision model on `llm.base_url` for short image descriptions; empty disables VLM descriptions.
-    pub(crate) describe_model: String,
-    pub(crate) describe_max_chars: usize,
+    pub describe_model: String,
+    /// Character cap for a generated image description.
+    pub describe_max_chars: usize,
 }
 
+/// Limits for reading source and managing stored code facts.
 #[derive(Clone, Debug, serde::Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub(crate) struct CodeSettings {
-    pub(crate) max_file_bytes: u64,
-    pub(crate) max_output_chars: usize,
-    pub(crate) max_matches: usize,
-    pub(crate) max_line_chars: usize,
-    pub(crate) memory_max_rows: i64,
-    pub(crate) memory_max_chars: usize,
-    pub(crate) topic_max_chars: usize,
-    pub(crate) fact_max_chars: usize,
-    pub(crate) url_max_chars: usize,
+    /// Byte cap for one inspected source file.
+    pub max_file_bytes: u64,
+    /// Character cap for tool output.
+    pub max_output_chars: usize,
+    /// Matches returned by one search.
+    pub max_matches: usize,
+    /// Character cap for one matched line.
+    pub max_line_chars: usize,
+    /// Rows kept in the memory table.
+    pub memory_max_rows: i64,
+    /// Character cap for one memory row.
+    pub memory_max_chars: usize,
+    /// Character cap for a stored topic.
+    pub topic_max_chars: usize,
+    /// Character cap for a stored fact.
+    pub fact_max_chars: usize,
+    /// Character cap for a stored URL.
+    pub url_max_chars: usize,
 }
 
+/// Character budgets for the self-improvement pipeline.
 #[derive(Clone, Debug, serde::Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub(crate) struct ImproveSettings {
-    pub(crate) goal_max_chars: usize,
-    pub(crate) feedback_max_chars: usize,
-    pub(crate) previous_spec_max_chars: usize,
-    pub(crate) previous_review_max_chars: usize,
-    pub(crate) status_max_chars: usize,
-    pub(crate) result_goal_max_chars: usize,
-    pub(crate) result_summary_max_chars: usize,
-    pub(crate) result_files: usize,
-    pub(crate) result_tasks: usize,
-    pub(crate) result_max_chars: usize,
+    /// Character cap for a feature goal.
+    pub goal_max_chars: usize,
+    /// Character cap for operator feedback.
+    pub feedback_max_chars: usize,
+    /// Character cap for the previous plan text.
+    pub previous_spec_max_chars: usize,
+    /// Character cap for the previous review text.
+    pub previous_review_max_chars: usize,
+    /// Character cap for a rendered status.
+    pub status_max_chars: usize,
+    /// Character cap for the result goal.
+    pub result_goal_max_chars: usize,
+    /// Character cap for the result summary.
+    pub result_summary_max_chars: usize,
+    /// Files listed in a result.
+    pub result_files: usize,
+    /// Tasks listed in a result.
+    pub result_tasks: usize,
+    /// Character cap for the whole result.
+    pub result_max_chars: usize,
 }
 
+/// Size caps for cookie jars and headers.
 #[derive(Clone, Debug, serde::Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub(crate) struct CookieSettings {
-    pub(crate) max_jar_bytes: u64,
-    pub(crate) max_header_bytes: usize,
+    /// Byte cap for one cookie jar.
+    pub max_jar_bytes: u64,
+    /// Byte cap for one cookie header.
+    pub max_header_bytes: usize,
 }
 
+/// Pool of pinned HTTP clients used for image fetches.
 #[derive(Clone, Debug, serde::Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub(crate) struct ImageFetchSettings {
-    pub(crate) max_pinned_clients: usize,
-    pub(crate) pinned_client_ttl_secs: u64,
+    /// Pinned clients kept before eviction.
+    pub max_pinned_clients: usize,
+    /// Lifetime of a pinned client.
+    pub pinned_client_ttl_secs: u64,
 }
 
+/// Age threshold for the periodic file cleanup.
 #[derive(Clone, Debug, serde::Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub(crate) struct CleanupSettings {
-    pub(crate) max_age_secs: u64,
+    /// Files older than this are deleted.
+    pub max_age_secs: u64,
 }
 
 /// LLM spend accounting. Prices are USD per 1M tokens and turn reported token
@@ -399,47 +627,65 @@ pub(crate) struct CleanupSettings {
 #[derive(Clone, Debug, serde::Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub(crate) struct UsageSettings {
-    pub(crate) retention_days: u64,
-    pub(crate) input_price_per_m: f64,
-    pub(crate) cached_input_price_per_m: f64,
-    pub(crate) output_price_per_m: f64,
+    /// Days of usage rows retained.
+    pub retention_days: u64,
+    /// USD per 1M input tokens.
+    pub input_price_per_m: f64,
+    /// USD per 1M cached input tokens.
+    pub cached_input_price_per_m: f64,
+    /// USD per 1M output tokens.
+    pub output_price_per_m: f64,
 }
 
-/// HTTP surface for the Telegram Mini App. The process serves plain HTTP on
-/// `listen`; TLS terminates at the host reverse proxy, and `public_url` is the
-/// https address Telegram opens through the chat button. `enabled = false`
-/// keeps the listener closed, which is the default.
+/// HTTP surface for the Telegram Mini App.
+///
+/// The process serves plain HTTP on `listen`; TLS terminates at the host
+/// reverse proxy, and `public_url` is the https address Telegram opens through
+/// the chat button. `enabled = false` keeps the listener closed, which is the
+/// default.
 #[derive(Clone, Debug, serde::Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub(crate) struct WebSettings {
-    pub(crate) enabled: bool,
-    pub(crate) listen: String,
-    pub(crate) public_url: Option<String>,
+    /// Whether the listener is started.
+    pub enabled: bool,
+    /// Address the HTTP server binds to.
+    pub listen: String,
+    /// Public https URL Telegram opens for the Mini App.
+    pub public_url: Option<String>,
     /// Rejects an `initData` older than this, so a captured payload expires.
-    pub(crate) auth_max_age_secs: u64,
+    pub auth_max_age_secs: u64,
     /// Cap for a JSON request body; every endpoint takes one small object.
-    pub(crate) max_body_bytes: usize,
+    pub max_body_bytes: usize,
 }
 
+/// Per-operation retry policies.
 #[derive(Clone, Debug, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct RetrySettings {
+    /// Retries for LLM completion requests.
     #[serde(default = "RetryPolicy::llm")]
-    pub(crate) llm: RetryPolicy,
+    pub llm: RetryPolicy,
+    /// Retries for URL fetches.
     #[serde(default = "RetryPolicy::read_url")]
-    pub(crate) read_url: RetryPolicy,
+    pub read_url: RetryPolicy,
+    /// Retries for search requests.
     #[serde(default = "RetryPolicy::search")]
-    pub(crate) search: RetryPolicy,
+    pub search: RetryPolicy,
+    /// Retries for the primary download path.
     #[serde(default = "RetryPolicy::download")]
-    pub(crate) download: RetryPolicy,
+    pub download: RetryPolicy,
+    /// Retries for the fallback download path.
     #[serde(default = "RetryPolicy::download_fallback")]
-    pub(crate) download_fallback: RetryPolicy,
+    pub download_fallback: RetryPolicy,
+    /// Retries for delivering a finished reply.
     #[serde(default = "RetryPolicy::delivery")]
-    pub(crate) delivery: RetryPolicy,
+    pub delivery: RetryPolicy,
+    /// Retries for Telegram file transfers.
     #[serde(default = "RetryPolicy::telegram_file")]
-    pub(crate) telegram_file: RetryPolicy,
+    pub telegram_file: RetryPolicy,
 }
 
+/// Implements `Default` for a settings type from a field-literal list.
 macro_rules! defaults {
     ($ty:ty { $($field:ident: $value:expr),* $(,)? }) => {
         impl Default for $ty {
@@ -453,7 +699,7 @@ macro_rules! defaults {
 defaults!(LogSettings {
     level: "info".into(),
     ring_lines: 500,
-    ring_max_bytes: 262_144
+    ring_max_bytes: 0x0004_0000
 });
 
 defaults!(PathSettings {
@@ -601,7 +847,7 @@ defaults!(ResearchSettings {
     torrent_hits: 5,
     torrent_max_bytes: 512 * 1024,
     max_attachments: 3,
-    attachment_max_bytes: 20 * 1024 * 1024,
+    attachment_max_bytes: 45 * 1024 * 1024,
 });
 
 defaults!(ReadUrlSettings {

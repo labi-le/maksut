@@ -10,14 +10,14 @@ pub(crate) async fn handle_command(bot: &Bot, message: &Message, cfg: &Settings,
                 .as_ref()
                 .is_some_and(|user| user.id == cfg.owner_id)
         {
-            let _ = crate::rich_message::send_quiet_message(bot, message.chat.id, "Команды /maksut status|on|off работают только в группе; в личном чате ссылки доступны только владельцу бота.").await;
+            let _: bool = rich_message::send_quiet_message(bot, message.chat.id, "Команды /maksut status|on|off работают только в группе; в личном чате ссылки доступны только владельцу бота.").await;
         }
         return;
     }
-    if !message
+    if message
         .from
         .as_ref()
-        .is_some_and(|user| user.id == cfg.owner_id)
+        .is_none_or(|user| user.id != cfg.owner_id)
     {
         return;
     }
@@ -30,7 +30,7 @@ pub(crate) async fn handle_command(bot: &Bot, message: &Message, cfg: &Settings,
             .await
             .map(|()| false),
         _ => {
-            let _ = crate::rich_message::send_quiet_message(
+            let _: bool = rich_message::send_quiet_message(
                 bot,
                 message.chat.id,
                 "Используйте /maksut status, /maksut on или /maksut off.",
@@ -45,10 +45,11 @@ pub(crate) async fn handle_command(bot: &Bot, message: &Message, cfg: &Settings,
         Err(_) => "Не удалось прочитать или сохранить настройки группы.",
     };
     tracing::info!(command, ok = result.is_ok(), "group command handled");
-    let _ = crate::rich_message::send_quiet_message(bot, message.chat.id, reply).await;
+    let _: bool = rich_message::send_quiet_message(bot, message.chat.id, reply).await;
 }
 
-pub(crate) fn maksut_command<'a>(text: &'a str, username: &str) -> Option<&'a str> {
+/// The subcommand after `/maksut` or `/maksut@<bot>`, else `None`.
+pub(crate) fn maksut_command<'text>(text: &'text str, username: &str) -> Option<&'text str> {
     let mut parts = text.split_whitespace();
     let name = parts.next()?;
     let addressed = name == "/maksut"

@@ -1,5 +1,7 @@
 use crate::*;
+use reqwest::header::CONTENT_TYPE;
 
+/// Cookie source name for `url`'s host, `generic` when the host is unknown.
 pub(crate) fn cookie_source(url: &Url) -> &'static str {
     match url.host_str().unwrap_or("") {
         "youtube.com" | "www.youtube.com" | "m.youtube.com" | "music.youtube.com" | "youtu.be" => {
@@ -23,6 +25,7 @@ pub(crate) fn cookie_source(url: &Url) -> &'static str {
     }
 }
 
+/// Whether `detail` describes an authentication failure that cookies can fix.
 pub(crate) fn is_cookie_auth_detail(detail: &str) -> bool {
     matches!(
         detail,
@@ -30,6 +33,7 @@ pub(crate) fn is_cookie_auth_detail(detail: &str) -> bool {
     )
 }
 
+/// Asks the configured service for fresh cookies, returning whether it agreed.
 pub(crate) async fn request_cookie_refresh(
     cfg: &Settings,
     source: &str,
@@ -42,6 +46,7 @@ pub(crate) async fn request_cookie_refresh(
     refreshed
 }
 
+/// One bounded refresh request, bounded by `deadline` and the configured timeout.
 async fn request_cookie_refresh_inner(
     cfg: &Settings,
     source: &str,
@@ -67,21 +72,18 @@ async fn request_cookie_refresh_inner(
         trace_event(events, FailureDiagnostic::new("refresh", "Request failed"));
         return false;
     };
-    let client = match reqwest::Client::builder()
+    let Ok(client) = reqwest::Client::builder()
         .no_proxy()
         .timeout(timeout)
         .build()
-    {
-        Ok(client) => client,
-        Err(_) => {
-            trace_event(events, FailureDiagnostic::new("refresh", "Request failed"));
-            return false;
-        }
+    else {
+        trace_event(events, FailureDiagnostic::new("refresh", "Request failed"));
+        return false;
     };
     let body = serde_json::json!({"source": source}).to_string();
     let mut response = match client
         .post(target)
-        .header(reqwest::header::CONTENT_TYPE, "application/json")
+        .header(CONTENT_TYPE, "application/json")
         .body(body)
         .send()
         .await
@@ -108,7 +110,7 @@ async fn request_cookie_refresh_inner(
     loop {
         match response.chunk().await {
             Ok(Some(chunk)) => {
-                if bytes.len() + chunk.len() > 4096 {
+                if bytes.len().saturating_add(chunk.len()) > 4096 {
                     trace_event(events, FailureDiagnostic::new("refresh", "Request failed"));
                     return false;
                 }
@@ -137,6 +139,8 @@ async fn request_cookie_refresh_inner(
     true
 }
 
+/// Refreshes cookies for an authentication failure, returning whether new
+/// cookies may be retried within `deadline`.
 pub(crate) async fn refresh_after_auth_failure(
     cfg: &Settings,
     source: &str,

@@ -179,7 +179,7 @@ tracked_ttl_secs = 3600
 torrent_hits = 5
 torrent_max_bytes = 524288
 max_attachments = 3
-attachment_max_bytes = 20971520
+attachment_max_bytes = 47185920
 
 [read_url]
 max_bytes = 2097152

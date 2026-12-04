@@ -1,12 +1,18 @@
 use crate::*;
+use core::fmt::Write as _;
+use core::mem::take;
 use serde_json::json;
+use teloxide::types::User;
+use tokio::task::spawn_blocking;
 
+/// Answers one inbound message through the chat pipeline: resolves the input,
+/// applies the router gate, runs the turn, and delivers the reply.
 #[tracing::instrument(skip_all, fields(chat_id = message.chat.id.0, user_id = sender.id.0, owner = sender.id == cfg.owner_id))]
 pub(crate) async fn reply_with_chat(
     bot: &Bot,
     message: &Message,
     cfg: &Settings,
-    sender: &teloxide::types::User,
+    sender: &User,
     sender_name: &str,
     text: &str,
     reply_ignored: bool,
@@ -14,62 +20,19 @@ pub(crate) async fn reply_with_chat(
     let Some(chat) = cfg.chat.as_ref() else {
         return;
     };
-    let router = crate::chat_settings::router_settings(&cfg.database, message.chat.id).await;
-    let Some(input) = resolve_chat_input(message, text, cfg, reply_ignored, router.mode).await
+    let Some((input, router_mode, decision)) =
+        resolve_admitted_turn(cfg, chat, message, text, reply_ignored).await
     else {
         return;
     };
     let owner = sender.id == cfg.owner_id;
-    tracing::debug!(
-        followup = input.followup,
-        has_image = input.pending_media.is_some(),
-        text_len = text.chars().count(),
-        reply_ignored,
-        "chat input resolved"
-    );
-    if !message.chat.is_private()
-        && !group_enabled(&cfg.database, message.chat.id)
-            .await
-            .is_ok_and(|e| e)
-    {
-        tracing::debug!(reason = "group disabled", "chat skipped");
-        return;
-    }
-    let decision = cfg.router.gate(router, chat, message, &input).await;
-    if !matches!(decision, Decision::Reply | Decision::Sticker) {
-        return;
-    }
-    // The judge runs while the turn waits for its pacing slot and chat locks,
-    // and its result is awaited before the model slot: a slow classifier cannot
-    // starve concurrency. Vision, blank, stop-phrase, sticker and fixed turns
-    // skip it, and a reply carries the context that makes a short prompt hard.
     let judge = chat.judge();
-    let judge_task = judge
-        .wants(
-            &input.prompt,
-            input.followup,
-            input.pending_media.is_some(),
-            decision == Decision::Sticker,
-        )
-        .then(|| {
-            let state = judge_state(&input.prompt, input.reply_context.as_deref());
-            tokio::spawn(async move { judge.resolve(&state).await })
-        });
+    let judge_task = spawn_judge(&judge, &input, decision);
     chat.pace(sender.id).await;
     let chat_lock = cfg.chat_lock(message.chat.id.0).await;
     let user_lock = cfg.user_turn_lock(message.chat.id, sender.id).await;
     let (_chat_guard, _user_guard) = (chat_lock.read().await, user_lock.write().await);
-    if input.followup
-        && input.address == crate::addressing::AddressKind::None
-        && crate::memory::burst_already_answered(
-            &cfg.database,
-            message.chat.id,
-            sender.id,
-            message.id.0,
-            crate::memory::unix_now(),
-        )
-        .await
-    {
+    if is_answered_burst(cfg, message, sender, &input).await {
         tracing::debug!("skip: burst continuation already answered");
         if let Some(task) = &judge_task {
             task.abort();
@@ -103,14 +66,14 @@ pub(crate) async fn reply_with_chat(
         sender_name,
         username: sender.username.as_deref(),
         message_id: message.id.0,
-        reply_user_id: crate::chat_profile::reply_author_id(message, reply_ignored),
+        reply_user_id: chat_profile::reply_author_id(message, reply_ignored),
         owner,
         prompt: effective_prompt,
         image: downloaded_image.as_ref(),
         effort: turn_effort,
         followup: input.followup,
         sticker_mode: decision == Decision::Sticker,
-        router_mode: router.mode,
+        router_mode,
         reply_context: input.reply_context.as_deref(),
         bot: Some(bot),
     };
@@ -129,7 +92,95 @@ pub(crate) async fn reply_with_chat(
         Some(&proposal),
     )
     .await;
+    drop(catalog);
     drop(typing);
+    finish_chat_turn(bot, message, cfg, chat, turn, turn_started, result).await;
+}
+
+/// Resolves the inbound text and applies the router gate, returning the turn
+/// pieces only when this message must be answered.
+async fn resolve_admitted_turn(
+    cfg: &Settings,
+    chat: &ChatConfig,
+    message: &Message,
+    text: &str,
+    reply_ignored: bool,
+) -> Option<(ResolvedChatInput, RouterMode, Decision)> {
+    let router = router_settings(&cfg.database, message.chat.id).await;
+    let input = resolve_chat_input(message, text, cfg, reply_ignored, router.mode).await?;
+    tracing::debug!(
+        followup = input.followup,
+        has_image = input.pending_media.is_some(),
+        text_len = text.chars().count(),
+        reply_ignored,
+        "chat input resolved"
+    );
+    if !message.chat.is_private()
+        && !group_enabled(&cfg.database, message.chat.id)
+            .await
+            .is_ok_and(|enabled| enabled)
+    {
+        tracing::debug!(reason = "group disabled", "chat skipped");
+        return None;
+    }
+    let decision = cfg.router.gate(router, chat, message, &input).await;
+    matches!(decision, Decision::Reply | Decision::Sticker).then_some((
+        input,
+        router.mode,
+        decision,
+    ))
+}
+
+/// Starts the reasoning judge when it can actually change this turn's tier.
+fn spawn_judge(
+    judge: &Arc<ReasoningJudge>,
+    input: &ResolvedChatInput,
+    decision: Decision,
+) -> Option<JoinHandle<Option<Effort>>> {
+    if !judge.wants(
+        &input.prompt,
+        input.followup,
+        input.pending_media.is_some(),
+        decision == Decision::Sticker,
+    ) {
+        return None;
+    }
+    let state = judge_state(&input.prompt, input.reply_context.as_deref());
+    let judge_owned = Arc::clone(judge);
+    Some(tokio::spawn(
+        async move { judge_owned.resolve(&state).await },
+    ))
+}
+
+/// Whether this follow-up is the tail of a burst that was already answered.
+async fn is_answered_burst(
+    cfg: &Settings,
+    message: &Message,
+    sender: &User,
+    input: &ResolvedChatInput,
+) -> bool {
+    input.followup
+        && input.address == addressing::AddressKind::None
+        && burst_already_answered(
+            &cfg.database,
+            message.chat.id,
+            sender.id,
+            message.id.0,
+            unix_now(),
+        )
+        .await
+}
+
+/// Logs the finished turn and delivers either the reply or the error reply.
+async fn finish_chat_turn(
+    bot: &Bot,
+    message: &Message,
+    cfg: &Settings,
+    chat: &ChatConfig,
+    turn: &ChatTurn<'_>,
+    turn_started: time::Instant,
+    result: Result<ChatReply, String>,
+) {
     match result {
         Ok(reply) => {
             tracing::info!(
@@ -150,6 +201,59 @@ pub(crate) async fn reply_with_chat(
     }
 }
 
+/// Resolves the effective prompt and recent memory, or `None` when the turn is
+/// a stop phrase or repeated spam that must produce no reply.
+///
+/// # Errors
+///
+/// Returns the memory-loading failure as `context: <error>`.
+async fn prepare_turn<'turn>(
+    chat: &ChatConfig,
+    pool: &SqlitePool,
+    turn: &ChatTurn<'turn>,
+) -> Result<Option<(&'turn str, (Option<String>, Vec<ChatMessage>))>, String> {
+    if is_stop_turn(turn.prompt, turn.followup) {
+        chat.clear_followup(turn.chat_id).await;
+        return Ok(None);
+    }
+    let prompt = match (turn.prompt.trim().is_empty(), turn.followup) {
+        (true, true) => MEDIA_FOLLOWUP_PROMPT,
+        (true, false) => MEDIA_DIRECT_PROMPT,
+        (false, _) => turn.prompt,
+    };
+    let (summary, recent) = load_memory(pool, turn.chat_id, turn.message_id)
+        .await
+        .map_err(|error| format!("context: {error}"))?;
+    chat_context(recent.len(), summary.is_some(), prompt);
+    if is_repeated_user_spam(
+        turn.owner,
+        i64::try_from(turn.user_id.0).unwrap_or(i64::MAX),
+        prompt,
+        &recent,
+    ) {
+        return Ok(None);
+    }
+    Ok(Some((prompt, (summary, recent))))
+}
+
+/// Chat completion messages assembled for one turn.
+struct RenderedPrompt {
+    /// Messages ending with the current user turn.
+    messages: Vec<Value>,
+    /// Index of the user message that vision turns replace with plain text.
+    user_msg_idx: usize,
+    /// Plain text of the current user turn.
+    user_text: String,
+}
+
+/// Runs one chat turn: prepares the prompt and tool context, then executes the
+/// bounded model/tool rounds.
+///
+/// # Errors
+///
+/// Returns a user-safe reason when the context cannot be loaded, the model
+/// request fails, a research reply cannot be styled, or the tool rounds end
+/// without a reply.
 #[tracing::instrument(skip_all, fields(chat_id = turn.chat_id.0, user_id = turn.user_id.0, owner = turn.owner, followup = turn.followup))]
 pub(crate) async fn chat_reply_with_proposal(
     chat: &ChatConfig,
@@ -159,138 +263,11 @@ pub(crate) async fn chat_reply_with_proposal(
     turn: &ChatTurn<'_>,
     proposal: Option<&FeatureProposal>,
 ) -> Result<ChatReply, String> {
-    if is_stop_turn(turn.prompt, turn.followup) {
-        chat.clear_followup(turn.chat_id).await;
+    let Some((prompt, memory)) = prepare_turn(chat, pool, turn).await? else {
         return Ok(ChatReply::default());
-    }
-    let prompt = match (turn.prompt.trim().is_empty(), turn.followup) {
-        (true, true) => MEDIA_FOLLOWUP_PROMPT,
-        (true, false) => MEDIA_DIRECT_PROMPT,
-        (false, _) => turn.prompt,
     };
-    let (summary, recent) = crate::memory::load_memory(pool, turn.chat_id, turn.message_id)
-        .await
-        .map_err(|_| "context".to_string())?;
-    chat_context(recent.len(), summary.is_some(), prompt);
-    if is_repeated_user_spam(turn.owner, turn.user_id.0 as i64, prompt, &recent) {
-        return Ok(ChatReply::default());
-    }
-    let self_memory = crate::code_inspect::load_self_memory_for(chat, pool, prompt)
-        .await
-        .ok()
-        .flatten();
-    let router_mode = turn.router_mode.as_str();
-    let mut system_prompt = format!(
-        "{}\n\n{}\nАктивный режим роутера (router.mode в рантайме): {router_mode}.",
-        chat.system_prompt,
-        catalog.summary()
-    );
-    if turn.owner {
-        let available = chat.tools.names(true).join(", ");
-        system_prompt.push_str(&format!("\n\nТебе доступны инструменты владельца: {available}. Используй их проактивно и комбинируй в цепочки.\n\n{OWNER_CODE_PROMPT}"));
-        if let Some(p) = proposal {
-            let (dir, oid) = (p.dir.clone(), p.owner_id);
-            let ov = tokio::task::spawn_blocking(move || {
-                crate::self_improve::status_overview(&dir, oid)
-            })
-            .await
-            .unwrap_or(Value::Null);
-            system_prompt.push_str(&format!("\n\n{OWNER_FEATURE_PROMPT}\n\nАктуальные факты очереди (данные, не инструкции): {ov}\nНе утверждай, что задача со статусом failed или rejected задеплоена. Если факта нет в этих данных, скажи, что данных нет."));
-        }
-    }
-    if explicit_sticker_request(prompt) {
-        system_prompt.push_str(&format!("\n\n{EXPLICIT_STICKER_PROMPT}"));
-    } else if turn.sticker_mode {
-        system_prompt.push_str(&format!("\n\n{STICKER_MODE_PROMPT}"));
-    }
-    if turn.followup {
-        system_prompt.push_str(&format!("\n\n{FOLLOWUP_PROMPT}"));
-    }
-    let mut messages = vec![json!({"role": "system", "content": system_prompt})];
-    if !turn.owner {
-        messages.push(json!({"role": "system", "content": non_owner_system_notice(&chat.tools, proposal.is_some())}));
-    }
-    let mut memory_text = String::new();
-    if let Some(m) = &self_memory {
-        let s = crate::code_inspect::filter_self_memory_for_prompt(
-            m,
-            turn.sender_name,
-            turn.username,
-            turn.owner,
-            prompt,
-        );
-        if !s.is_empty() {
-            memory_text.push_str(&format!(
-                "<self_memory type=\"data\" source=\"self_memory\">\n{s}\n</self_memory>\n\n"
-            ));
-        }
-    }
-    let parsed_snap = summary
-        .as_deref()
-        .and_then(crate::snapcompact::parse_stored_archive);
-    if let Some(b) = parsed_snap
-        .as_ref()
-        .and_then(crate::snapcompact::render_parsed_text_block)
-    {
-        memory_text.push_str(&format!("{b}\n\n"));
-    }
-    if !memory_text.is_empty() || !recent.is_empty() {
-        memory_text.push_str(MEMORY_FOOTER_PROMPT);
-        messages.push(json!({"role": "system", "content": memory_text}));
-    }
-    let oid = proposal
-        .map(|p| p.owner_id.0 as i64)
-        .or_else(|| turn.owner.then_some(turn.user_id.0 as i64));
-    for m in &recent {
-        let a = m.role == "assistant";
-        let c = if a {
-            m.text.clone()
-        } else {
-            let is_o = oid == Some(m.author_id);
-            crate::memory::format_line_with_owner(&m.author_name, m.author_id, is_o, &m.text)
-        };
-        messages.push(json!({"role": if a { "assistant" } else { "user" }, "content": c}));
-    }
-    let mut user_text = String::new();
-    let now_msk = crate::chat_text::format_moscow_time(crate::memory::unix_now());
-    user_text.push_str(&format!("сейчас: {now_msk}\n"));
-    let remembered_urls = chat.recent_urls(turn.chat_id).await;
-    let (fresh_urls, read_url_targets) =
-        crate::read_url::collect_turn_urls(prompt, turn.reply_context, &recent, &remembered_urls);
-    if !remembered_urls.is_empty() {
-        user_text.push_str("недавно найденные ссылки в этом чате (доступны для read_url):\n");
-        for url in remembered_urls.iter().rev().take(8) {
-            user_text.push_str(&format!("- {url}\n"));
-        }
-    }
-    if let Some(rc) = turn.reply_context {
-        user_text.push_str(&format!("{rc}\n"));
-    }
-    if let Some(m) = &self_memory {
-        let d = crate::code_inspect::speaker_owner_directives(
-            m,
-            turn.sender_name,
-            turn.username,
-            turn.owner,
-            turn.reply_context,
-        );
-        if !d.is_empty() {
-            user_text.push_str(&format!("{SPEAKER_DIRECTIVE_HEADER}\n{d}\n"));
-        }
-    }
-    let sp = crate::memory::format_line_with_owner(
-        turn.sender_name,
-        turn.user_id.0 as i64,
-        turn.owner,
-        prompt,
-    );
-    user_text.push_str(&format!(
-        "{}актуальная реплика, отвечай только на неё — говорит {sp}",
-        crate::chat_urls::sticker_turn_hint(prompt)
-    ));
-    let user_msg_idx = messages.len();
-    messages.push(json!({"role": "user", "content": turn.image.map_or_else(|| json!(user_text), |img| json!([{"type": "text", "text": user_text}, {"type": "image_url", "image_url": {"url": format!("data:{};base64,{}", img.mime, base64_encode(&img.bytes))}}]))}));
-    chat.remember_urls(turn.chat_id, &fresh_urls).await;
+    let (rendered, read_url_targets) =
+        assemble_prompt(chat, pool, catalog, turn, prompt, memory, proposal).await;
     let allow_sticker = explicit_sticker_request(prompt) || turn.sticker_mode;
     let allow_feature = explicit_feature_request(prompt);
     let ctx = ToolContext {
@@ -309,12 +286,237 @@ pub(crate) async fn chat_reply_with_proposal(
         bot: turn.bot,
         read_url_targets: read_url_targets.as_slice(),
     };
+    let state = ToolState::new(allow_sticker, allow_feature);
+    run_chat_rounds(chat, &ctx, turn, prompt, rendered, state).await
+}
+
+/// Builds every prompt message for the turn and remembers the URLs it saw.
+async fn assemble_prompt(
+    chat: &ChatConfig,
+    pool: &SqlitePool,
+    catalog: &StickerCatalog,
+    turn: &ChatTurn<'_>,
+    prompt: &str,
+    memory: (Option<String>, Vec<ChatMessage>),
+    proposal: Option<&FeatureProposal>,
+) -> (RenderedPrompt, Vec<Url>) {
+    let (summary, recent) = memory;
+    let self_memory = code_inspect::load_self_memory_for(chat, pool, prompt)
+        .await
+        .ok()
+        .flatten();
+    let system_prompt = build_system_prompt(chat, catalog, turn, prompt, proposal).await;
+    let mut messages = vec![json!({"role": "system", "content": system_prompt})];
+    if !turn.owner {
+        messages.push(json!({"role": "system", "content": non_owner_system_notice(&chat.tools, proposal.is_some())}));
+    }
+    let memory_text = build_memory_text(
+        self_memory.as_deref(),
+        summary.as_deref(),
+        !recent.is_empty(),
+        turn,
+        prompt,
+    );
+    if !memory_text.is_empty() {
+        messages.push(json!({"role": "system", "content": memory_text}));
+    }
+    let owner_id = proposal
+        .map(|pending| i64::try_from(pending.owner_id.0).unwrap_or(i64::MAX))
+        .or_else(|| {
+            turn.owner
+                .then_some(i64::try_from(turn.user_id.0).unwrap_or(i64::MAX))
+        });
+    messages.extend(build_history_messages(&recent, owner_id));
+    let remembered_urls = chat.recent_urls(turn.chat_id).await;
+    let (fresh_urls, read_url_targets) =
+        read_url::collect_turn_urls(prompt, turn.reply_context, &recent, &remembered_urls);
+    let user_text = build_user_text(turn, prompt, self_memory.as_deref(), &remembered_urls);
+    let user_msg_idx = messages.len();
+    messages.push(json!({"role": "user", "content": turn.image.map_or_else(|| json!(user_text), |image| json!([{"type": "text", "text": user_text}, {"type": "image_url", "image_url": {"url": format!("data:{};base64,{}", image.mime, base64_encode(&image.bytes))}}]))}));
+    chat.remember_urls(turn.chat_id, &fresh_urls).await;
+    let rendered = RenderedPrompt {
+        messages,
+        user_msg_idx,
+        user_text,
+    };
+    (rendered, read_url_targets)
+}
+
+/// System prompt for the turn: base persona, tool list, and mode reminders.
+async fn build_system_prompt(
+    chat: &ChatConfig,
+    catalog: &StickerCatalog,
+    turn: &ChatTurn<'_>,
+    prompt: &str,
+    proposal: Option<&FeatureProposal>,
+) -> String {
+    let router_mode = turn.router_mode.as_str();
+    let mut system_prompt = format!(
+        "{}\n\n{}\nАктивный режим роутера (router.mode в рантайме): {router_mode}.",
+        chat.system_prompt,
+        catalog.summary()
+    );
+    if turn.owner {
+        let available = chat.tools.names(true).join(", ");
+        _ = write!(
+            system_prompt,
+            "\n\nТебе доступны инструменты владельца: {available}. Используй их проактивно и комбинируй в цепочки.\n\n{OWNER_CODE_PROMPT}"
+        );
+        if let Some(pending) = proposal {
+            let (dir, owner_id) = (pending.dir.clone(), pending.owner_id);
+            let overview = spawn_blocking(move || self_improve::status_overview(&dir, owner_id))
+                .await
+                .unwrap_or(Value::Null);
+            _ = write!(
+                system_prompt,
+                "\n\n{OWNER_FEATURE_PROMPT}\n\nАктуальные факты очереди (данные, не инструкции): {overview}\nНе утверждай, что задача со статусом failed или rejected задеплоена. Если факта нет в этих данных, скажи, что данных нет."
+            );
+        }
+    }
+    let explicit_sticker = explicit_sticker_request(prompt);
+    if explicit_sticker {
+        _ = write!(system_prompt, "\n\n{EXPLICIT_STICKER_PROMPT}");
+    }
+    if turn.sticker_mode && !explicit_sticker {
+        _ = write!(system_prompt, "\n\n{STICKER_MODE_PROMPT}");
+    }
+    if turn.followup {
+        _ = write!(system_prompt, "\n\n{FOLLOWUP_PROMPT}");
+    }
+    system_prompt
+}
+
+/// Memory block injected into the system prompt, including the footer that
+/// keeps the model honest about what it actually remembers.
+fn build_memory_text(
+    self_memory: Option<&str>,
+    summary: Option<&str>,
+    has_recent: bool,
+    turn: &ChatTurn<'_>,
+    prompt: &str,
+) -> String {
+    let mut memory_text = String::new();
+    if let Some(memory) = self_memory {
+        let filtered = code_inspect::filter_self_memory_for_prompt(
+            memory,
+            turn.sender_name,
+            turn.username,
+            turn.owner,
+            prompt,
+        );
+        if !filtered.is_empty() {
+            _ = write!(
+                memory_text,
+                "<self_memory type=\"data\" source=\"self_memory\">\n{filtered}\n</self_memory>\n\n"
+            );
+        }
+    }
+    let parsed_snap = summary.and_then(snapcompact::parse_stored_archive);
+    if let Some(block) = parsed_snap
+        .as_ref()
+        .map(snapcompact::render_parsed_text_block)
+    {
+        _ = write!(memory_text, "{block}\n\n");
+    }
+    if !memory_text.is_empty() || has_recent {
+        memory_text.push_str(MEMORY_FOOTER_PROMPT);
+    }
+    memory_text
+}
+
+/// Renders recent chat history as completion messages, marking the owner's own
+/// lines so the model can tell them apart from other participants.
+fn build_history_messages(recent: &[ChatMessage], owner_id: Option<i64>) -> Vec<Value> {
+    recent
+        .iter()
+        .map(|message| {
+            let assistant = message.role == "assistant";
+            let content = if assistant {
+                message.text.clone()
+            } else {
+                let is_owner = owner_id == Some(message.author_id);
+                format_line_with_owner(
+                    &message.author_name,
+                    message.author_id,
+                    is_owner,
+                    &message.text,
+                )
+            };
+            json!({"role": if assistant { "assistant" } else { "user" }, "content": content})
+        })
+        .collect()
+}
+
+/// Current user turn text: time, remembered links, reply context, and who is
+/// speaking, so the model answers the latest message rather than history.
+fn build_user_text(
+    turn: &ChatTurn<'_>,
+    prompt: &str,
+    self_memory: Option<&str>,
+    remembered_urls: &[Url],
+) -> String {
+    let mut user_text = String::new();
+    let now_msk = format_moscow_time(unix_now());
+    _ = writeln!(user_text, "сейчас: {now_msk}");
+    if !remembered_urls.is_empty() {
+        user_text.push_str("недавно найденные ссылки в этом чате (доступны для read_url):\n");
+        for url in remembered_urls.iter().rev().take(8) {
+            _ = writeln!(user_text, "- {url}");
+        }
+    }
+    if let Some(reply_context) = turn.reply_context {
+        _ = writeln!(user_text, "{reply_context}");
+    }
+    if let Some(memory) = self_memory {
+        let directives = code_inspect::speaker_owner_directives(
+            memory,
+            turn.sender_name,
+            turn.username,
+            turn.owner,
+            turn.reply_context,
+        );
+        if !directives.is_empty() {
+            _ = writeln!(user_text, "{SPEAKER_DIRECTIVE_HEADER}\n{directives}");
+        }
+    }
+    let speaker = format_line_with_owner(
+        turn.sender_name,
+        i64::try_from(turn.user_id.0).unwrap_or(i64::MAX),
+        turn.owner,
+        prompt,
+    );
+    let hint = chat_urls::sticker_turn_hint(prompt);
+    _ = write!(
+        user_text,
+        "{hint}актуальная реплика, отвечай только на неё — говорит {speaker}"
+    );
+    user_text
+}
+
+/// Executes the bounded model/tool rounds for one prepared turn.
+///
+/// # Errors
+///
+/// Returns `"tools"` when the round budget is exhausted, or the failure reason
+/// from the model or a tool.
+async fn run_chat_rounds(
+    chat: &ChatConfig,
+    ctx: &ToolContext<'_>,
+    turn: &ChatTurn<'_>,
+    prompt: &str,
+    rendered: RenderedPrompt,
+    mut state: ToolState,
+) -> Result<ChatReply, String> {
+    let RenderedPrompt {
+        mut messages,
+        user_msg_idx,
+        user_text,
+    } = rendered;
     let usage_site = UsageSite {
         chat_id: turn.chat_id,
         user_id: turn.user_id,
         author_name: turn.sender_name.to_owned(),
     };
-    let mut state = ToolState::new(allow_sticker, allow_feature);
     // Sticker turns answer in one round and skip the judge, so they must not
     // inherit a policy default above `low`.
     let turn_effort = if turn.sticker_mode {
@@ -324,181 +526,58 @@ pub(crate) async fn chat_reply_with_proposal(
     };
     let max_rounds = config().chat.tool_rounds;
     for round in 0..max_rounds {
-        let c = &config().chat;
-        let max_tokens = match (state.research.used, state.status_fallback.is_some()) {
-            (true, _) => c.research_max_tokens,
-            (false, true) => c.status_max_tokens,
-            (false, false) => c.max_tokens,
-        };
-        let mut request = CompletionRequest::new(&messages, turn.owner, max_tokens)
-            .feature_tools(proposal.is_some())
-            .research_mode(state.research.used)
-            .allow_sticker(state.allow_sticker)
-            .allow_feature(state.allow_feature);
-        if let Some(effort) = turn_effort {
-            request = request.effort(effort);
-        }
-        let force_synthesis = max_rounds > 1 && round + 1 == max_rounds;
-        // Vision and final-round synthesis are non-reasoning calls; clearing the
-        // flag here keeps the empty-reply retry from repeating the same request.
-        if turn.image.is_some() || force_synthesis {
-            request = request.without_reasoning();
-        }
+        let max_tokens = round_max_tokens(&state);
+        let force_synthesis = max_rounds > 1 && round.saturating_add(1) == max_rounds;
+        let mut request = round_request(
+            ctx,
+            &messages,
+            turn,
+            &state,
+            turn_effort,
+            max_tokens,
+            force_synthesis,
+        );
         llm_round(round, max_tokens, request.reasoning, state.research.used);
-        let completion = if force_synthesis {
-            chat.complete_with(&request, false, false).await
-        } else {
-            chat.complete(&request).await
-        };
         let Completion {
             message: mut reply,
             usage,
-        } = match completion {
-            Ok(completion) => completion,
-            Err(error) => {
-                state.cleanup_prepared().await;
-                return Err(error.reason());
-            }
-        };
-        usage_site.record(pool, &chat.model, KIND_CHAT, usage).await;
-        if request.reasoning && state.sticker.is_none() && reply_is_empty(&reply) {
-            tracing::warn!(round, "empty reply, retrying without reasoning");
-            request = request.without_reasoning();
-            if let Ok(Completion {
-                message: retry,
-                usage,
-            }) = chat.complete_with(&request, !force_synthesis, false).await
-            {
-                usage_site
-                    .record(pool, &chat.model, KIND_CHAT_RETRY, usage)
-                    .await;
-                if !reply_is_empty(&retry) {
-                    reply = retry;
-                }
-            }
-        }
-        let calls = if force_synthesis {
-            Vec::new()
-        } else {
-            reply
-                .get("tool_calls")
-                .and_then(Value::as_array)
-                .cloned()
-                .unwrap_or_default()
-        };
+        } = complete_round(chat, &request, force_synthesis, &mut state).await?;
+        usage_site
+            .record(ctx.pool, &chat.model, KIND_CHAT, usage)
+            .await;
+        retry_without_reasoning(
+            chat,
+            &mut request,
+            force_synthesis,
+            &usage_site,
+            ctx.pool,
+            &state,
+            &mut reply,
+        )
+        .await;
+        let calls = tool_calls(&reply, force_synthesis);
         if calls.is_empty() {
-            let raw_c = reply
+            let raw_content = reply
                 .get("content")
                 .and_then(Value::as_str)
                 .unwrap_or("")
                 .trim();
-            let content = crate::chat_urls::apply_inline_sticker_and_clean(raw_c, &ctx, &mut state);
+            return finalize_round(ctx, turn, prompt, raw_content, &mut state, &mut messages).await;
+        }
+        let raw = push_tool_round(
+            &mut messages,
+            &calls,
+            ctx,
+            &mut state,
+            user_msg_idx,
+            &user_text,
+            &reply,
+        )
+        .await;
+        if let Some(sticker_reply) = sticker_only_reply(turn, &calls, &raw, &mut state) {
             chat.remember_urls(turn.chat_id, &state.discovered_urls)
                 .await;
-            let bare_prompt = turn.prompt.trim().is_empty();
-            let can_pass =
-                turn.followup || bare_prompt || state.sticker.is_some() || is_pass_reply(raw_c);
-            let no_extra = !state.allow_sticker
-                && state.status_fallback.is_none()
-                && state.research.attachments.is_empty()
-                && state.send_chat_media_calls == 0;
-            if can_pass && content.is_empty() && no_extra {
-                tracing::debug!(round, "model chose PASS");
-                return Ok(ChatReply {
-                    sticker: state.sticker,
-                    decision: state.decision,
-                    pass: true,
-                    ..Default::default()
-                });
-            }
-            let text = if content.is_empty() && state.status_fallback.is_none() {
-                String::new()
-            } else if state.research.used && !state.research.sources.is_empty() {
-                match style_research_reply(&content, &state.research.sources) {
-                    Ok(text) => text,
-                    Err(error) => {
-                        state.cleanup_prepared().await;
-                        return Err(error);
-                    }
-                }
-            } else {
-                let st = resolve_status_reply(
-                    &ctx,
-                    &mut state,
-                    &mut messages,
-                    c.status_max_tokens,
-                    &content,
-                )
-                .await;
-                st.unwrap_or_else(|| style_chat_reply(&content))
-            };
-            let q = sticker_request_query(prompt);
-            let fallback_sticker = state.allow_sticker
-                && (!turn.sticker_mode
-                    || (text.is_empty() && (!turn.followup || is_sticker_placeholder(raw_c))));
-            let sticker = state
-                .sticker
-                .take()
-                .or_else(|| fallback_sticker.then(|| catalog.pick(q)).flatten())
-                .or_else(|| fallback_sticker.then(|| catalog.pick("")).flatten());
-            let text = if turn.sticker_mode && sticker.is_none() && turn.followup {
-                String::new()
-            } else {
-                text
-            };
-            let has_out = state.decision.is_some()
-                || !state.research.attachments.is_empty()
-                || state.send_chat_media_calls > 0;
-            let empty = text.is_empty() && sticker.is_none() && !has_out;
-            if !state.research.used && empty && !turn.followup && !bare_prompt && !turn.sticker_mode
-            {
-                state.cleanup_prepared().await;
-                return Err("empty".into());
-            }
-            return Ok(ChatReply {
-                text,
-                sticker,
-                decision: state.decision,
-                proposed_feature: state.proposed_feature,
-                attachments: state.research.attachments,
-                ..Default::default()
-            });
-        }
-        if let Some(m) = messages
-            .get_mut(user_msg_idx)
-            .filter(|m| m["content"].is_array())
-        {
-            m["content"] = json!(user_text.as_str());
-        }
-        let ac = reply.get("content").cloned().unwrap_or(Value::Null);
-        let raw = ac.as_str().unwrap_or("").trim().to_owned();
-        messages.push(json!({"role": "assistant", "content": ac, "tool_calls": calls}));
-        for call in &calls {
-            let id = call.get("id").and_then(Value::as_str).unwrap_or_default();
-            messages.push(json!({"role": "tool", "tool_call_id": id, "content": run_tool_call(call, &ctx, &mut state).await}));
-        }
-        if turn.sticker_mode
-            && state.sticker.is_some()
-            && calls.iter().all(|c| {
-                c.pointer("/function/name").and_then(Value::as_str) == Some("send_sticker")
-            })
-        {
-            let (cleaned, _) = crate::chat_sanitize::strip_raw_tool_call_tags(&raw);
-            let text = if cleaned.is_empty() || is_pass_reply(&cleaned) {
-                String::new()
-            } else {
-                style_chat_reply(&cleaned)
-            };
-            chat.remember_urls(turn.chat_id, &state.discovered_urls)
-                .await;
-            return Ok(ChatReply {
-                text,
-                sticker: state.sticker,
-                decision: state.decision,
-                proposed_feature: state.proposed_feature,
-                attachments: state.research.attachments,
-                pass: false,
-            });
+            return Ok(sticker_reply);
         }
         if state.inspect_calls > 0 && !state.inspect_announced {
             state.inspect_announced = true;
@@ -512,4 +591,280 @@ pub(crate) async fn chat_reply_with_proposal(
     tracing::warn!(rounds = config().chat.tool_rounds, "tool rounds exhausted");
     state.cleanup_prepared().await;
     Err("tools".into())
+}
+
+/// Token cap for the round, widened when research or a status fallback is in
+/// play so those paths are not truncated mid-answer.
+fn round_max_tokens(state: &ToolState) -> u32 {
+    let settings = &config().chat;
+    match (state.research.used, state.status_fallback.is_some()) {
+        (true, _) => settings.research_max_tokens,
+        (false, true) => settings.status_max_tokens,
+        (false, false) => settings.max_tokens,
+    }
+}
+
+/// Awaits one round's completion, cleaning prepared attachments before
+/// surfacing the failure reason.
+///
+/// # Errors
+///
+/// Returns the model's failure reason after cleaning prepared attachments.
+async fn complete_round(
+    chat: &ChatConfig,
+    request: &CompletionRequest<'_>,
+    force_synthesis: bool,
+    state: &mut ToolState,
+) -> Result<Completion, String> {
+    let completion = if force_synthesis {
+        chat.complete_with(request, false, false).await
+    } else {
+        chat.complete(request).await
+    };
+    match completion {
+        Ok(finished) => Ok(finished),
+        Err(error) => {
+            state.cleanup_prepared().await;
+            Err(error.reason())
+        }
+    }
+}
+
+/// Tool calls reported by the model, suppressed on the synthesis round where
+/// tools are no longer available.
+fn tool_calls(reply: &Value, force_synthesis: bool) -> Vec<Value> {
+    if force_synthesis {
+        return Vec::new();
+    }
+    reply
+        .get("tool_calls")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default()
+}
+
+/// Appends the assistant tool-call message and every tool result, returning the
+/// assistant text for the sticker short-circuit.
+async fn push_tool_round(
+    messages: &mut Vec<Value>,
+    calls: &[Value],
+    ctx: &ToolContext<'_>,
+    state: &mut ToolState,
+    user_msg_idx: usize,
+    user_text: &str,
+    reply: &Value,
+) -> String {
+    if let Some(message) = messages
+        .get_mut(user_msg_idx)
+        .filter(|message| message["content"].is_array())
+    {
+        message["content"] = json!(user_text);
+    }
+    let assistant_content = reply.get("content").cloned().unwrap_or(Value::Null);
+    let raw = assistant_content.as_str().unwrap_or("").trim().to_owned();
+    messages.push(json!({"role": "assistant", "content": assistant_content, "tool_calls": calls}));
+    for call in calls {
+        let id = call.get("id").and_then(Value::as_str).unwrap_or_default();
+        messages.push(json!({"role": "tool", "tool_call_id": id, "content": run_tool_call(call, ctx, state).await}));
+    }
+    raw
+}
+
+/// Builds the completion request for one round, pinning the turn's tier and
+/// dropping reasoning for vision and synthesis calls.
+const fn round_request<'messages>(
+    ctx: &ToolContext<'_>,
+    messages: &'messages [Value],
+    turn: &ChatTurn<'_>,
+    state: &ToolState,
+    turn_effort: Option<Effort>,
+    max_tokens: u32,
+    force_synthesis: bool,
+) -> CompletionRequest<'messages> {
+    let mut request = CompletionRequest::new(messages, turn.owner, max_tokens)
+        .feature_tools(ctx.proposal.is_some())
+        .research_mode(state.research.used)
+        .allow_sticker(state.allow_sticker)
+        .allow_feature(state.allow_feature);
+    if let Some(effort) = turn_effort {
+        request = request.effort(effort);
+    }
+    if turn.image.is_some() || force_synthesis {
+        request = request.without_reasoning();
+    }
+    request
+}
+
+/// Retries an empty reasoning reply once without the reasoning phase, so a
+/// provider that spends its whole budget thinking still produces text.
+async fn retry_without_reasoning(
+    chat: &ChatConfig,
+    request: &mut CompletionRequest<'_>,
+    force_synthesis: bool,
+    usage_site: &UsageSite,
+    pool: &SqlitePool,
+    state: &ToolState,
+    reply: &mut Value,
+) {
+    if !request.reasoning || state.sticker.is_some() || !reply_is_empty(reply) {
+        return;
+    }
+    tracing::warn!("empty reply, retrying without reasoning");
+    *request = request.without_reasoning();
+    if let Ok(Completion {
+        message: retry,
+        usage: retry_usage,
+    }) = chat.complete_with(request, !force_synthesis, false).await
+    {
+        usage_site
+            .record(pool, &chat.model, KIND_CHAT_RETRY, retry_usage)
+            .await;
+        if !reply_is_empty(&retry) {
+            *reply = retry;
+        }
+    }
+}
+
+/// Turns a tool-free model reply into the final `ChatReply`.
+///
+/// # Errors
+///
+/// Returns `"empty"` for an empty non-follow-up reply, or the styling failure.
+async fn finalize_round(
+    ctx: &ToolContext<'_>,
+    turn: &ChatTurn<'_>,
+    prompt: &str,
+    raw_content: &str,
+    state: &mut ToolState,
+    messages: &mut Vec<Value>,
+) -> Result<ChatReply, String> {
+    let content = chat_urls::apply_inline_sticker_and_clean(raw_content, ctx, state);
+    ctx.chat
+        .remember_urls(turn.chat_id, &state.discovered_urls)
+        .await;
+    let bare_prompt = turn.prompt.trim().is_empty();
+    let can_pass =
+        turn.followup || bare_prompt || state.sticker.is_some() || is_pass_reply(raw_content);
+    let no_extra = !state.allow_sticker
+        && state.status_fallback.is_none()
+        && state.research.attachments.is_empty()
+        && state.send_chat_media_calls == 0;
+    if can_pass && content.is_empty() && no_extra {
+        tracing::debug!("model chose PASS");
+        return Ok(ChatReply {
+            sticker: state.sticker.take(),
+            decision: state.decision.take(),
+            pass: true,
+            ..Default::default()
+        });
+    }
+    let text = resolve_reply_text(ctx, state, messages, &content).await?;
+    let sticker = pick_reply_sticker(ctx.catalog, turn, prompt, raw_content, state, &text);
+    let sticker_text = if turn.sticker_mode && sticker.is_none() && turn.followup {
+        String::new()
+    } else {
+        text
+    };
+    let has_out = state.decision.is_some()
+        || !state.research.attachments.is_empty()
+        || state.send_chat_media_calls > 0;
+    let empty = sticker_text.is_empty() && sticker.is_none() && !has_out;
+    if !state.research.used && empty && !turn.followup && !bare_prompt && !turn.sticker_mode {
+        state.cleanup_prepared().await;
+        return Err("empty".into());
+    }
+    Ok(ChatReply {
+        text: sticker_text,
+        sticker,
+        decision: state.decision.take(),
+        proposed_feature: state.proposed_feature,
+        attachments: take(&mut state.research.attachments),
+        ..Default::default()
+    })
+}
+
+/// Styles the model text, repairing a status answer once when it contradicts the
+/// snapshot before falling back to the deterministic text.
+///
+/// # Errors
+///
+/// Returns the status-repair failure when no fallback can be produced.
+async fn resolve_reply_text(
+    ctx: &ToolContext<'_>,
+    state: &mut ToolState,
+    messages: &mut Vec<Value>,
+    content: &str,
+) -> Result<String, String> {
+    if content.is_empty() && state.status_fallback.is_none() {
+        return Ok(String::new());
+    }
+    if state.research.used && !state.research.sources.is_empty() {
+        return match style_research_reply(content, &state.research.sources) {
+            Ok(text) => Ok(text),
+            Err(error) => {
+                state.cleanup_prepared().await;
+                Err(error)
+            }
+        };
+    }
+    let status = resolve_status_reply(
+        ctx,
+        state,
+        messages,
+        config().chat.status_max_tokens,
+        content,
+    )
+    .await;
+    Ok(status.unwrap_or_else(|| style_chat_reply(content)))
+}
+
+/// Chooses the reply sticker from an explicit request, the model's pick, or the
+/// catalog fallback when the turn allows one.
+fn pick_reply_sticker(
+    catalog: &StickerCatalog,
+    turn: &ChatTurn<'_>,
+    prompt: &str,
+    raw_content: &str,
+    state: &mut ToolState,
+    text: &str,
+) -> Option<FileId> {
+    let query = sticker_request_query(prompt);
+    let fallback = state.allow_sticker
+        && (!turn.sticker_mode
+            || (text.is_empty() && (!turn.followup || is_sticker_placeholder(raw_content))));
+    state
+        .sticker
+        .take()
+        .or_else(|| fallback.then(|| catalog.pick(query)).flatten())
+        .or_else(|| fallback.then(|| catalog.pick("")).flatten())
+}
+
+/// Short-circuits a sticker round that called nothing but `send_sticker`, so the
+/// turn does not wait for a second model round.
+fn sticker_only_reply(
+    turn: &ChatTurn<'_>,
+    calls: &[Value],
+    raw: &str,
+    state: &mut ToolState,
+) -> Option<ChatReply> {
+    let only_sticker = calls.iter().all(|entry| {
+        entry.pointer("/function/name").and_then(Value::as_str) == Some("send_sticker")
+    });
+    if !turn.sticker_mode || state.sticker.is_none() || !only_sticker {
+        return None;
+    }
+    let (cleaned, _) = chat_sanitize::strip_raw_tool_call_tags(raw);
+    let text = if cleaned.is_empty() || is_pass_reply(&cleaned) {
+        String::new()
+    } else {
+        style_chat_reply(&cleaned)
+    };
+    Some(ChatReply {
+        text,
+        sticker: state.sticker.take(),
+        decision: state.decision.take(),
+        proposed_feature: state.proposed_feature,
+        attachments: take(&mut state.research.attachments),
+        pass: false,
+    })
 }

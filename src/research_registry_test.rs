@@ -13,6 +13,11 @@ fn chat_filter(chat_id: i64) -> SnapshotFilter<'static> {
     }
 }
 
+/// Verifies that progress updates and the terminal status are snapshotted.
+///
+/// # Panics
+///
+/// Panics when an assertion fails.
 #[tokio::test]
 async fn registry_tracks_progress_and_terminal_status() {
     let registry = registry(8, 60);
@@ -36,12 +41,17 @@ async fn registry_tracks_progress_and_terminal_status() {
     assert_eq!(rows[0].question, "вопрос про rust");
 
     job.finish(ResearchStatus::Completed, 3, 5).await;
-    let (rows, _) = registry.snapshots(chat_filter(10)).await;
-    assert_eq!(rows[0].status, ResearchStatus::Completed);
-    assert_eq!(rows[0].completed_queries, 3);
-    assert_eq!(rows[0].sources, 5);
+    let (finished, _) = registry.snapshots(chat_filter(10)).await;
+    assert_eq!(finished[0].status, ResearchStatus::Completed);
+    assert_eq!(finished[0].completed_queries, 3);
+    assert_eq!(finished[0].sources, 5);
 }
 
+/// Verifies that rows are scoped to a chat and filtered by research id.
+///
+/// # Panics
+///
+/// Panics when an assertion fails.
 #[tokio::test]
 async fn registry_scopes_rows_to_the_chat_and_filters_by_id() {
     let registry = registry(8, 60);
@@ -101,6 +111,11 @@ async fn registry_scopes_rows_to_the_chat_and_filters_by_id() {
     assert_eq!(owner_view[0].question, "второй");
 }
 
+/// Verifies that strangers cannot cancel while the author and owner can.
+///
+/// # Panics
+///
+/// Panics when an assertion fails.
 #[tokio::test]
 async fn registry_refuses_stranger_cancel_and_allows_author_and_owner() {
     let registry = registry(8, 60);
@@ -175,6 +190,11 @@ async fn registry_refuses_stranger_cancel_and_allows_author_and_owner() {
     second.finish(ResearchStatus::Canceled, 0, 0).await;
 }
 
+/// Verifies that cancel by id cannot reach another chat's jobs.
+///
+/// # Panics
+///
+/// Panics when an assertion fails.
 #[tokio::test]
 async fn registry_hides_other_chats_from_cancel_by_id() {
     let registry = registry(8, 60);
@@ -196,6 +216,11 @@ async fn registry_hides_other_chats_from_cancel_by_id() {
     job.finish(ResearchStatus::Completed, 2, 1).await;
 }
 
+/// Verifies that finished entries are evicted once their TTL passes.
+///
+/// # Panics
+///
+/// Panics when an assertion fails.
 #[tokio::test]
 async fn registry_evicts_finished_entries_past_ttl() {
     let registry = registry(8, 0);
@@ -204,7 +229,7 @@ async fn registry_evicts_finished_entries_past_ttl() {
         .await
         .unwrap();
     done.finish(ResearchStatus::Completed, 2, 1).await;
-    tokio::time::sleep(Duration::from_millis(2)).await;
+    time::sleep(Duration::from_millis(2)).await;
     let running = registry
         .start(ChatId(10), UserId(21), "активный", 2)
         .await
@@ -220,6 +245,12 @@ async fn registry_evicts_finished_entries_past_ttl() {
     running.finish(ResearchStatus::Completed, 2, 1).await;
 }
 
+/// Verifies that the cap drops the oldest finished entry and refuses new work
+/// while every slot is running.
+///
+/// # Panics
+///
+/// Panics when an assertion fails.
 #[tokio::test]
 async fn registry_cap_drops_oldest_finished_and_refuses_all_running() {
     let registry = registry(2, 60);
@@ -251,10 +282,15 @@ async fn registry_cap_drops_oldest_finished_and_refuses_all_running() {
     third.finish(ResearchStatus::Completed, 2, 1).await;
 }
 
+/// Verifies that snapshot rows are bounded and report truncation.
+///
+/// # Panics
+///
+/// Panics when an assertion fails.
 #[tokio::test]
 async fn registry_bounds_snapshot_rows() {
     let registry = registry(32, 60);
-    for index in 0..21 {
+    for index in 0_i32..21_i32 {
         let job = registry
             .start(ChatId(10), UserId(20), &format!("вопрос {index}"), 2)
             .await
@@ -267,6 +303,11 @@ async fn registry_bounds_snapshot_rows() {
     assert_eq!(rows[0].question, "вопрос 20", "newest row first");
 }
 
+/// Verifies that a cancel without an id targets the caller's own pass.
+///
+/// # Panics
+///
+/// Panics when an assertion fails.
 #[tokio::test]
 async fn registry_no_id_cancel_targets_the_callers_own_pass() {
     let registry = registry(8, 60);

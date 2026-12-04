@@ -1,10 +1,19 @@
 use crate::*;
 
+/// Accepted `log.level` names.
 const LOG_LEVELS: [&str; 6] = ["trace", "debug", "info", "warn", "error", "off"];
 
+#[expect(
+    clippy::multiple_inherent_impl,
+    reason = "validation lives in its own module so the `Config` type declaration stays in `config.rs`"
+)]
 impl Config {
     /// Rejects values that would silently disable a bound: zero timeouts, zero
     /// retries, unbounded caches, or caps that exceed a hard protocol limit.
+    ///
+    /// # Errors
+    ///
+    /// Returns the first failing section's error.
     pub(crate) fn validate(&self) -> Result<(), String> {
         self.log.validate()?;
         self.paths.validate()?;
@@ -32,6 +41,11 @@ impl Config {
     }
 }
 
+/// Checks a `u64` setting against an inclusive range.
+///
+/// # Errors
+///
+/// Returns an error naming `key` when `value` is outside `min..=max`.
 pub(crate) fn count(key: &str, value: u64, min: u64, max: u64) -> Result<(), String> {
     if value < min || value > max {
         return Err(format!("{key} must be between {min} and {max}"));
@@ -39,10 +53,23 @@ pub(crate) fn count(key: &str, value: u64, min: u64, max: u64) -> Result<(), Str
     Ok(())
 }
 
+/// Checks a `usize` setting against an inclusive range.
+///
+/// # Errors
+///
+/// Returns an error naming `key` when `value` is outside `min..=max`.
 pub(crate) fn usize_count(key: &str, value: usize, min: usize, max: usize) -> Result<(), String> {
-    count(key, value as u64, min as u64, max as u64)
+    if value < min || value > max {
+        return Err(format!("{key} must be between {min} and {max}"));
+    }
+    Ok(())
 }
 
+/// Checks an `i64` setting against an inclusive range.
+///
+/// # Errors
+///
+/// Returns an error naming `key` when `value` is outside `min..=max`.
 pub(crate) fn signed(key: &str, value: i64, min: i64, max: i64) -> Result<(), String> {
     if value < min || value > max {
         return Err(format!("{key} must be between {min} and {max}"));
@@ -50,6 +77,11 @@ pub(crate) fn signed(key: &str, value: i64, min: i64, max: i64) -> Result<(), St
     Ok(())
 }
 
+/// Checks that a string setting is not blank.
+///
+/// # Errors
+///
+/// Returns an error naming `key` when the value is empty or whitespace.
 pub(crate) fn non_empty(key: &str, value: &str) -> Result<(), String> {
     if value.trim().is_empty() {
         return Err(format!("{key} must not be empty"));
@@ -58,6 +90,11 @@ pub(crate) fn non_empty(key: &str, value: &str) -> Result<(), String> {
 }
 
 impl LogSettings {
+    /// Validates the log level and ring buffer bounds.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error naming the offending key when a value is invalid.
     pub(crate) fn validate(&self) -> Result<(), String> {
         if !LOG_LEVELS.contains(&self.level.as_str()) {
             return Err(format!(
@@ -66,11 +103,21 @@ impl LogSettings {
             ));
         }
         usize_count("log.ring_lines", self.ring_lines, 50, 5_000)?;
-        usize_count("log.ring_max_bytes", self.ring_max_bytes, 16_384, 4_194_304)
+        usize_count(
+            "log.ring_max_bytes",
+            self.ring_max_bytes,
+            0x4000,
+            0x0040_0000,
+        )
     }
 }
 
 impl PathSettings {
+    /// Validates that every configured path is non-empty.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error naming the first empty path setting.
     pub(crate) fn validate(&self) -> Result<(), String> {
         for (key, value) in [
             ("paths.database_url", &self.database_url),
@@ -93,6 +140,11 @@ impl PathSettings {
 }
 
 impl TelegramSettings {
+    /// Validates the Telegram timeouts and upload ceiling.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error naming the offending key when a value is out of range.
     pub(crate) fn validate(&self) -> Result<(), String> {
         count(
             "telegram.connect_timeout_secs",
@@ -129,20 +181,34 @@ impl TelegramSettings {
 }
 
 impl ChatSettings {
+    /// Validates token budgets, capacity limits, and per-reply allowances.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error naming the offending key when a value is out of range.
     pub(crate) fn validate(&self) -> Result<(), String> {
+        self.validate_budgets()?;
+        self.validate_capacity()?;
+        self.validate_per_reply_calls()
+    }
+
+    /// # Errors
+    ///
+    /// Returns an error naming the offending key when a value is out of range.
+    fn validate_budgets(&self) -> Result<(), String> {
         usize_count("chat.tool_rounds", self.tool_rounds, 1, 64)?;
-        count("chat.max_tokens", u64::from(self.max_tokens), 1, 32_768)?;
+        count("chat.max_tokens", u64::from(self.max_tokens), 1, 0x8000)?;
         count(
             "chat.status_max_tokens",
             u64::from(self.status_max_tokens),
             1,
-            32_768,
+            0x8000,
         )?;
         count(
             "chat.research_max_tokens",
             u64::from(self.research_max_tokens),
             1,
-            32_768,
+            0x8000,
         )?;
         count(
             "chat.typing_keepalive_secs",
@@ -158,7 +224,7 @@ impl ChatSettings {
             86_400,
         )?;
         usize_count("chat.reply_max_chars", self.reply_max_chars, 100, 4096)?;
-        usize_count("chat.rich_max_chars", self.rich_max_chars, 100, 32_768)?;
+        usize_count("chat.rich_max_chars", self.rich_max_chars, 100, 0x8000)?;
         usize_count(
             "chat.research_body_chars",
             self.research_body_chars,
@@ -180,6 +246,13 @@ impl ChatSettings {
         if self.research_max_chars < self.research_body_chars {
             return Err("chat.research_max_chars must be at least chat.research_body_chars".into());
         }
+        Ok(())
+    }
+
+    /// # Errors
+    ///
+    /// Returns an error naming the offending key when a value is out of range.
+    fn validate_capacity(&self) -> Result<(), String> {
         usize_count("chat.concurrency", self.concurrency, 1, 64)?;
         usize_count("chat.max_active_chats", self.max_active_chats, 1, 1_000_000)?;
         usize_count("chat.max_pace_entries", self.max_pace_entries, 1, 1_000_000)?;
@@ -212,11 +285,18 @@ impl ChatSettings {
             "chat.profile_cache_max_entries",
             self.profile_cache_max_entries,
             1,
-            65_536,
+            0x0001_0000,
         )?;
         count("chat.image_max_bytes", self.image_max_bytes, 1, 50_000_000)?;
         usize_count("chat.image_concurrency", self.image_concurrency, 1, 64)?;
         count("chat.image_timeout_secs", self.image_timeout_secs, 1, 600)?;
+        Ok(())
+    }
+
+    /// # Errors
+    ///
+    /// Returns an error naming an out-of-range per-reply allowance.
+    fn validate_per_reply_calls(&self) -> Result<(), String> {
         for (key, value) in [
             (
                 "chat.read_url_calls_per_reply",
@@ -276,6 +356,11 @@ impl ChatSettings {
 }
 
 impl LlmSettings {
+    /// Validates the LLM endpoint, timeouts, response cap, and reasoning tier.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error naming the offending key when a value is invalid.
     pub(crate) fn validate(&self) -> Result<(), String> {
         non_empty("llm.base_url", &self.base_url)?;
         non_empty("llm.model", &self.model)?;
@@ -310,6 +395,10 @@ impl LlmSettings {
 impl ReasoningSettings {
     /// One of the three tiers `auto` can actually return; `none` and unknown
     /// names are configuration errors, not fallbacks.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error naming `key` when the value is not a reasoning tier.
     fn tier(key: &str, value: &str) -> Result<Effort, String> {
         match Effort::parse(value) {
             Some(tier @ (Effort::Low | Effort::Medium | Effort::High)) => Ok(tier),
@@ -320,6 +409,11 @@ impl ReasoningSettings {
         }
     }
 
+    /// Validates the reasoning endpoint, tiers, and concurrency.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error naming the offending key when a value is invalid.
     pub(crate) fn validate(&self) -> Result<(), String> {
         non_empty("llm.reasoning.model", &self.model)?;
         let default = Self::tier("llm.reasoning.default", &self.default)?;
@@ -335,14 +429,19 @@ impl ReasoningSettings {
             1024 * 1024,
         )?;
         usize_count("llm.reasoning.concurrency", self.concurrency, 1, 64)?;
-        if !self.min_confidence.is_finite() || !(0.0..=1.0).contains(&self.min_confidence) {
-            return Err("llm.reasoning.min_confidence must be between 0 and 1".to_string());
+        if !self.min_confidence.is_finite() || !(0.0_f64..=1.0_f64).contains(&self.min_confidence) {
+            return Err("llm.reasoning.min_confidence must be between 0 and 1".to_owned());
         }
         parse_http_endpoint(&self.url, "llm.reasoning.url").map(|_| ())
     }
 }
 
 impl SearchSettings {
+    /// Validates the search endpoint and the deadline ordering.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error naming the offending key when a value is invalid.
     pub(crate) fn validate(&self) -> Result<(), String> {
         if let Some(url) = &self.url {
             non_empty("search.url", url)?;

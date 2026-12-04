@@ -1,8 +1,10 @@
 use crate::prelude::*;
-use crate::retry::{AttemptFailure, Category, RetryPolicy};
-use crate::search::{SearchClient, SearchFailure, SearchProvider};
+use crate::retry::{AttemptFailure, Category, RetryPolicy, run};
+use crate::search::{SearchClient, SearchFailure, SearchHit, SearchProvider};
 use crate::test_support::*;
-use std::sync::atomic::{AtomicU32, Ordering};
+use core::sync::atomic::{AtomicU32, Ordering};
+use std::sync::Mutex;
+use tokio::net::TcpListener;
 
 fn client(url: &Url) -> SearchClient {
     SearchClient {
@@ -10,16 +12,24 @@ fn client(url: &Url) -> SearchClient {
         provider: SearchProvider::Tavily,
         tavily_key: None,
         http: reqwest::Client::new(),
-        engine_cooldowns: Arc::new(std::sync::Mutex::new(HashMap::new())),
+        engine_cooldowns: Arc::new(Mutex::new(HashMap::new())),
     }
 }
 
-async fn tavily(url: &Url) -> Result<Vec<crate::search::SearchHit>, SearchFailure> {
+/// Runs the Tavily search path against a mock server.
+///
+/// # Errors
+///
+/// Returns the search failure when the provider rejects the request.
+async fn tavily(url: &Url) -> Result<Vec<SearchHit>, SearchFailure> {
     client(url)
         .tavily_search(url, "key", "query", 5, None)
         .await
 }
 
+/// # Panics
+///
+/// Panics when the retried request does not return the expected hit count.
 #[tokio::test]
 async fn transient_status_is_retried() {
     let server = mock_server_with_statuses(vec![
@@ -36,22 +46,28 @@ async fn transient_status_is_retried() {
     server.task.abort();
 }
 
+/// # Panics
+///
+/// Panics when the rejected request is retried or the error is missing.
 #[tokio::test]
 async fn rejected_status_is_not_retried() {
     let server = mock_server_with_statuses(vec![(404, "{}".into())]).await;
-    assert!(tavily(&server.url).await.is_err());
+    let _error: SearchFailure = tavily(&server.url).await.unwrap_err();
     assert_eq!(server.requests.lock().unwrap().len(), 1);
     server.task.abort();
 }
 
+/// # Panics
+///
+/// Panics when the exhausted engine is not cooled down or is retried.
 #[tokio::test]
 async fn an_exhausted_429_cools_the_engine_down() {
     let server = mock_server_with_statuses(vec![(429, "{}".into()), (429, "{}".into())]).await;
     let client = client(&server.url);
-    assert!(client
+    let _error: SearchFailure = client
         .tavily_search(&server.url, "key", "query", 5, None)
         .await
-        .is_err());
+        .unwrap_err();
     assert!(
         client.is_engine_cooled_down(SearchProvider::Tavily),
         "the exhausted 429 must set the engine cooldown"
@@ -60,19 +76,22 @@ async fn an_exhausted_429_cools_the_engine_down() {
     server.task.abort();
 }
 
+/// Counts transport connection attempts under `retry_transport`.
+///
+/// # Panics
+///
+/// Panics when the listener cannot bind or the mock URL is invalid.
 async fn count_transport_attempts(retry_transport: bool) -> u32 {
-    let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
-        .await
-        .unwrap();
+    let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
     let address = listener.local_addr().unwrap();
     let accepted = Arc::new(AtomicU32::new(0));
-    let counter = accepted.clone();
+    let counter = Arc::clone(&accepted);
     let task = tokio::spawn(async move {
         loop {
             let Ok((stream, _)) = listener.accept().await else {
                 break;
             };
-            counter.fetch_add(1, Ordering::SeqCst);
+            let _count: u32 = counter.fetch_add(1, Ordering::SeqCst);
             drop(stream);
         }
     });
@@ -86,9 +105,10 @@ async fn count_transport_attempts(retry_transport: bool) -> u32 {
         retry_transport,
         attempt_window_ms: None,
     };
-    let deadline = time::Instant::now() + Duration::from_secs(5);
+    let now = time::Instant::now();
+    let deadline = now.checked_add(Duration::from_secs(5)).unwrap_or(now);
     let result: Result<(), AttemptFailure<SearchFailure>> =
-        crate::retry::run(&policy, Category::AtLeastOnce, deadline, |_ctx| {
+        run(&policy, Category::AtLeastOnce, deadline, |_ctx| {
             let request = http.get(url.clone());
             async move {
                 match request.send().await {
@@ -115,34 +135,41 @@ async fn count_transport_attempts(retry_transport: bool) -> u32 {
     attempts
 }
 
+/// # Panics
+///
+/// Panics when the transport failure is not retried through `search_once`.
 #[tokio::test]
 async fn transport_failure_through_search_once_is_retried() {
-    let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
-        .await
-        .unwrap();
+    let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
     let address = listener.local_addr().unwrap();
     let accepted = Arc::new(AtomicU32::new(0));
-    let counter = accepted.clone();
+    let counter = Arc::clone(&accepted);
     let task = tokio::spawn(async move {
         loop {
             let Ok((stream, _)) = listener.accept().await else {
                 break;
             };
-            counter.fetch_add(1, Ordering::SeqCst);
+            let _count: u32 = counter.fetch_add(1, Ordering::SeqCst);
             drop(stream);
         }
     });
     let url = Url::parse(&format!("http://{address}/")).unwrap();
-    assert!(tavily(&url).await.is_err());
+    let _error: SearchFailure = tavily(&url).await.unwrap_err();
     assert_eq!(accepted.load(Ordering::SeqCst), 2);
     task.abort();
 }
 
+/// # Panics
+///
+/// Panics when a non-retryable transport failure runs more than once.
 #[tokio::test]
 async fn transport_failure_without_retry_runs_once() {
     assert_eq!(count_transport_attempts(false).await, 1);
 }
 
+/// # Panics
+///
+/// Panics when a retryable transport failure does not run twice.
 #[tokio::test]
 async fn transport_failure_with_retry_runs_twice() {
     assert_eq!(count_transport_attempts(true).await, 2);

@@ -1,10 +1,13 @@
 use crate::media_store::{
-    blob_description, blob_known, insert_binding, insert_blob, lookup_binding,
-    refresh_binding_file_id, set_blob_description, BlobRecord, MediaBinding,
+    BlobRecord, MediaBinding, blob_description, blob_known, insert_binding, insert_blob,
+    lookup_binding, refresh_binding_file_id, set_blob_description,
 };
 use crate::*;
 
 #[tokio::test]
+/// # Panics
+///
+/// Panics when an assertion or fixture unwrap in the test body fails.
 async fn blob_and_binding_round_trip_is_idempotent() {
     let dir = tempfile::tempdir().unwrap();
     let url = format!("sqlite://{}", dir.path().join("state.db").display());
@@ -57,6 +60,9 @@ async fn blob_and_binding_round_trip_is_idempotent() {
 }
 
 #[tokio::test]
+/// # Panics
+///
+/// Panics when an assertion or fixture unwrap in the test body fails.
 async fn blob_description_and_binding_lookup_support_telegram_and_internal_ids() {
     let dir = tempfile::tempdir().unwrap();
     let url = format!("sqlite://{}", dir.path().join("state.db").display());
@@ -82,11 +88,11 @@ async fn blob_description_and_binding_lookup_support_telegram_and_internal_ids()
         Some("рыжий кот на клавиатуре")
     );
 
-    crate::memory::record_message(
+    record_message(
         &pool,
         RecordMessage::new(ChatId(5), 42, "аня", "user", "[вложение]")
-            .with_message_id(Some(777))
-            .with_flags(crate::memory::FLAG_JUNK),
+            .with_message_id(Some(777_i32))
+            .with_flags(FLAG_JUNK),
     )
     .await
     .unwrap();

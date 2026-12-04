@@ -1,18 +1,23 @@
 use crate::jev::{ChoiceQuestion, JevClient};
 use crate::prelude::*;
-use crate::{clamp_state, is_stop_turn, LlmSettings, ReasoningSettings};
+use crate::{LlmSettings, ReasoningSettings, clamp_state, is_stop_turn};
 
 /// Resolved `reasoning_effort` tier. Ordered from cheapest to most expensive so
 /// `min` implements the configured ceiling and `max` the omp-style floor.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Effort {
+    /// Reasoning is not requested.
     None,
+    /// One obvious answer or action.
     Low,
+    /// A few candidates or one small trap.
     Medium,
+    /// Several competing explanations or designs.
     High,
 }
 
 impl Effort {
+    /// Parses a configured tier name case-insensitively.
     pub(crate) fn parse(value: &str) -> Option<Self> {
         Some(match value.trim().to_ascii_lowercase().as_str() {
             "none" => Self::None,
@@ -23,7 +28,8 @@ impl Effort {
         })
     }
 
-    pub(crate) fn as_str(self) -> &'static str {
+    /// Returns the wire name sent to the provider.
+    pub(crate) const fn as_str(self) -> &'static str {
         match self {
             Self::None => "none",
             Self::Low => "low",
@@ -37,12 +43,16 @@ impl Effort {
 /// classifier per turn; the literal `auto` is never sent to the provider.
 #[derive(Clone, Debug)]
 pub(crate) enum ReasoningMode {
+    /// Reasoning is not requested.
     Off,
+    /// The literal effort value sent to the provider.
     Fixed(String),
+    /// The tier is classified per turn within this policy.
     Auto(ReasoningPolicy),
 }
 
 impl ReasoningMode {
+    /// Reads `llm.reasoning_effort`, treating blanks and `none` as off.
     pub(crate) fn from_settings(settings: &LlmSettings) -> Self {
         let raw = settings
             .reasoning_effort
@@ -58,11 +68,13 @@ impl ReasoningMode {
         }
     }
 
-    pub(crate) fn is_configured(&self) -> bool {
+    /// Whether any reasoning effort is requested.
+    pub(crate) const fn is_configured(&self) -> bool {
         !matches!(self, Self::Off)
     }
 
-    pub(crate) fn policy(&self) -> Option<&ReasoningPolicy> {
+    /// The `auto` policy, when the mode classifies per turn.
+    pub(crate) const fn policy(&self) -> Option<&ReasoningPolicy> {
         match self {
             Self::Auto(policy) => Some(policy),
             Self::Off | Self::Fixed(_) => None,
@@ -75,11 +87,14 @@ impl ReasoningMode {
 /// cover a hand-built config.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct ReasoningPolicy {
-    pub(crate) default: Effort,
-    pub(crate) max: Effort,
+    /// Tier used when classification is unavailable.
+    pub default: Effort,
+    /// Ceiling the classified tier is clamped to.
+    pub max: Effort,
 }
 
 impl ReasoningPolicy {
+    /// Parses both tiers, falling back to `low` and `high`.
     pub(crate) fn from_settings(settings: &ReasoningSettings) -> Self {
         let tier = |value: &str, fallback: Effort| Effort::parse(value).unwrap_or(fallback);
         Self {
@@ -91,7 +106,7 @@ impl ReasoningPolicy {
     /// The classified tier, clamped the way omp clamps `auto`: never below
     /// `low` (a turn that asks for reasoning asks for at least some), never
     /// above the configured ceiling.
-    pub(crate) fn resolve(&self, classified: Option<Effort>) -> Effort {
+    pub(crate) fn resolve(self, classified: Option<Effort>) -> Effort {
         classified
             .unwrap_or(self.default)
             .max(Effort::Low)
@@ -103,13 +118,18 @@ impl ReasoningPolicy {
 /// before the model slot is taken without cloning the whole `ChatConfig`.
 #[derive(Clone)]
 pub(crate) struct ReasoningJudge {
-    pub(crate) mode: ReasoningMode,
-    pub(crate) classifier: Option<JevClient>,
-    pub(crate) slots: Option<Arc<Semaphore>>,
+    /// The configured mode this judge serves.
+    pub mode: ReasoningMode,
+    /// The tiny-model client, when classification is enabled.
+    pub classifier: Option<JevClient>,
+    /// Concurrency limit shared by in-flight classifications.
+    pub slots: Option<Arc<Semaphore>>,
 }
 
 impl ReasoningJudge {
-    /// Builds the `auto` classifier once at startup. A missing `JEV_API_KEY`
+    /// Builds the `auto` classifier once at startup.
+    ///
+    /// A missing `JEV_API_KEY`
     /// disables classification loudly and leaves the policy default in place, so
     /// a chat turn never depends on the tiny model being reachable; a malformed
     /// `[llm.reasoning]` section already fails startup validation.
@@ -123,6 +143,10 @@ impl ReasoningJudge {
         }
     }
 
+    /// Builds the classifier client and its shared concurrency limit.
+    ///
+    /// Both stay `None` when the mode is not `auto`, the key is missing, or the
+    /// endpoint cannot be parsed, so classification simply falls back.
     fn classifier(
         settings: &LlmSettings,
         mode: &ReasoningMode,
@@ -133,7 +157,7 @@ impl ReasoningJudge {
         let key = env::var("JEV_API_KEY")
             .ok()
             .filter(|value| !value.trim().is_empty());
-        let Some(key) = key else {
+        let Some(api_key) = key else {
             tracing::warn!(
                 "llm.reasoning_effort = auto without JEV_API_KEY: using the fallback tier"
             );
@@ -149,7 +173,7 @@ impl ReasoningJudge {
         let policy = &settings.reasoning;
         match JevClient::new(
             url,
-            key,
+            api_key,
             policy.model.clone(),
             Duration::from_millis(policy.timeout_ms),
             policy.max_response_bytes,
@@ -165,7 +189,9 @@ impl ReasoningJudge {
         }
     }
 
-    /// Whether a classification could actually change this turn's tier. A fixed
+    /// Whether a classification could actually change this turn's tier.
+    ///
+    /// A fixed
     /// or disabled mode, a missing key and a pinned ceiling cannot; neither can
     /// a turn that never reaches the model: a suppressed stop-phrase, a vision
     /// turn, a blank prompt or a sticker turn, which answers in one round.
@@ -196,6 +222,7 @@ impl ReasoningJudge {
 
     /// Resolves the tier for one turn from the bounded state built by
     /// `judge_state`, so the spawned task owns only the truncated copy.
+    ///
     /// `None` means "not in auto mode"; a classifier failure or a busy slot
     /// falls back to the policy default and never fails the turn.
     pub(crate) async fn resolve(&self, prompt: &str) -> Option<Effort> {
@@ -209,14 +236,14 @@ impl ReasoningJudge {
             return Some(policy.resolve(None));
         }
         let min_confidence = config().llm.reasoning.min_confidence;
-        let classified = match &self.slots {
-            Some(slots) => match slots.clone().try_acquire_owned() {
+        let observed = match &self.slots {
+            Some(slots) => match Arc::clone(slots).try_acquire_owned() {
                 Ok(_permit) => classify(classifier, prompt, min_confidence).await,
                 Err(_) => None,
             },
             None => classify(classifier, prompt, min_confidence).await,
         };
-        Some(policy.resolve(classified))
+        Some(policy.resolve(observed))
     }
 }
 
@@ -225,6 +252,7 @@ impl ReasoningJudge {
 /// verbosity are explicitly not signals.
 pub(crate) const EFFORT_INSTRUCTIONS: &str = "The state is one message a person sent to a chat bot. Judge how much independent reasoning the answer needs: whether the answer, fix, or design is given, or which explanation, design, or diagnosis remains open. Judge inherent difficulty, not politeness, tone, or verbosity. The volume of work never raises it. If torn between two levels, choose the lower one.";
 
+/// The per-tier rubric lines handed to the classifier.
 pub(crate) const EFFORT_CRITERIA: &[(&str, &str)] = &[
     (
         "low",
@@ -243,9 +271,11 @@ pub(crate) const EFFORT_CRITERIA: &[(&str, &str)] = &[
 /// The classifier's question name inside the `answers` object.
 pub(crate) const EFFORT_QUESTION: &str = "effort";
 
-/// The bounded state the judge classifies: the prompt plus the message it
-/// replies to, because a two-word "почему?" only carries its difficulty with
-/// that context. Mirrors the reply-context line of `router::jev_state`.
+/// The bounded state the judge classifies.
+///
+/// The prompt plus the message it replies to, because a two-word "почему?" only
+/// carries its difficulty with that context. Mirrors the reply-context line of
+/// `router::jev_state`.
 pub(crate) fn judge_state(prompt: &str, reply_context: Option<&str>) -> String {
     let mut state = clamp_state(prompt);
     if let Some(context) = reply_context {
@@ -273,11 +303,10 @@ pub(crate) async fn classify(
             min_confidence,
         )
         .await
-        .and_then(|choice| match Effort::parse(&choice) {
-            Some(effort) => Some(effort),
-            None => {
+        .and_then(|choice| {
+            Effort::parse(&choice).or_else(|| {
                 tracing::warn!("effort classifier returned an unknown tier");
                 None
-            }
+            })
         })
 }

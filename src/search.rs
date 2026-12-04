@@ -1,31 +1,61 @@
 use crate::prelude::*;
-pub(crate) use crate::search_parse::*;
+pub(crate) use crate::search_parse::clean_text;
+#[cfg(test)]
+pub(crate) use crate::search_parse::{
+    extract_search_results, extract_startpage_results, parse_exa_mcp_hits,
+    parse_mcp_jsonrpc_result, parse_parallel_mcp_hits,
+};
 use crate::{search_failed, search_finished};
+use core::fmt::Write as _;
+use serde::de::Error as DeError;
+use std::collections::hash_map::Entry;
+use std::sync::Mutex;
+use tokio::task::JoinSet;
 
+/// Default `DuckDuckGo` HTML endpoint.
 pub(crate) const DEFAULT_SEARCH_URL: &str = "https://html.duckduckgo.com/html/";
+/// Default Firecrawl v2 endpoint.
 pub(crate) const DEFAULT_FIRECRAWL_URL: &str = "https://api.firecrawl.dev/v2/search";
+/// Default Firecrawl v1 endpoint.
 pub(crate) const DEFAULT_FIRECRAWL_V1_URL: &str = "https://api.firecrawl.dev/v1/search";
+/// Default Parallel MCP endpoint.
 pub(crate) const DEFAULT_PARALLEL_MCP_URL: &str = "https://search.parallel.ai/mcp";
+/// Default Exa MCP endpoint.
 pub(crate) const DEFAULT_EXA_MCP_URL: &str = "https://mcp.exa.ai/mcp?tools=web_search_exa";
+/// Default Startpage endpoint.
 pub(crate) const DEFAULT_STARTPAGE_URL: &str = "https://www.startpage.com/sp/search";
+/// Default Mojeek endpoint.
 pub(crate) const DEFAULT_MOJEEK_URL: &str = "https://www.mojeek.com/search";
+/// Default Ecosia endpoint.
 pub(crate) const DEFAULT_ECOSIA_URL: &str = "https://www.ecosia.org/search";
 
+/// Engine or aggregation mode selected for web search.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub(crate) enum SearchProvider {
+    /// Automatic keyless chain across several engines.
     Auto,
+    /// Concurrent fan-out across keyless engines with consensus ranking.
     Public,
+    /// Parallel MCP search.
     Parallel,
+    /// Exa MCP search.
     Exa,
+    /// Firecrawl search API.
     Firecrawl,
+    /// Tavily search API.
     Tavily,
+    /// `DuckDuckGo` HTML endpoint.
     DuckDuckGo,
+    /// Startpage HTML endpoint.
     Startpage,
+    /// Mojeek HTML endpoint.
     Mojeek,
+    /// Ecosia HTML endpoint.
     Ecosia,
 }
 
 impl SearchProvider {
+    /// Parses a configured provider name; `ddg` is accepted for [`Self::DuckDuckGo`].
     pub(crate) fn from_name(name: &str) -> Option<Self> {
         Some(match name {
             "auto" => Self::Auto,
@@ -42,7 +72,8 @@ impl SearchProvider {
         })
     }
 
-    pub(crate) fn names() -> &'static [&'static str] {
+    /// Canonical provider names accepted by [`Self::from_name`].
+    pub(crate) const fn names() -> &'static [&'static str] {
         &[
             "auto",
             "public",
@@ -59,32 +90,45 @@ impl SearchProvider {
 }
 
 impl<'de> serde::Deserialize<'de> for SearchProvider {
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
         let raw = <String as serde::Deserialize>::deserialize(deserializer)?;
-        Self::from_name(&raw).ok_or_else(|| {
-            serde::de::Error::custom(format!("must be one of {}", Self::names().join(", ")))
-        })
+        Self::from_name(&raw)
+            .ok_or_else(|| DeError::custom(format!("must be one of {}", Self::names().join(", "))))
     }
 }
 
+/// Single web search result.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct SearchHit {
-    pub(crate) title: String,
-    pub(crate) url: String,
-    pub(crate) snippet: String,
+    /// Result title.
+    pub title: String,
+    /// Result URL.
+    pub url: String,
+    /// Short text excerpt shown with the result.
+    pub snippet: String,
 }
 
+/// Reason a search request produced no results.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum SearchFailure {
+    /// Every engine was unavailable or rate limited.
     Unavailable,
+    /// The overall deadline elapsed.
     Timeout,
+    /// An engine response exceeded the size limit.
     TooLarge,
+    /// An engine response could not be parsed.
     Malformed,
+    /// The request was canceled.
     Canceled,
 }
 
 impl SearchFailure {
-    pub(crate) fn label(self) -> &'static str {
+    /// Human-readable Russian label used in status messages.
+    pub(crate) const fn label(self) -> &'static str {
         match self {
             Self::Unavailable => "недоступен",
             Self::Timeout => "таймаут",
@@ -95,19 +139,28 @@ impl SearchFailure {
     }
 }
 
+/// Cooldown applied after an auth or rate-limit response, in seconds.
 const ENGINE_COOLDOWN_SECS: u64 = 300;
 
+/// Search client shared across chats.
+///
 /// `Clone` so `JoinSet` tasks can own it instead of borrowing `ChatConfig`.
 #[derive(Clone)]
 pub(crate) struct SearchClient {
-    pub(crate) url: Url,
-    pub(crate) provider: SearchProvider,
-    pub(crate) tavily_key: Option<String>,
-    pub(crate) http: reqwest::Client,
-    pub(crate) engine_cooldowns: Arc<std::sync::Mutex<HashMap<SearchProvider, time::Instant>>>,
+    /// Endpoint of the configured single engine.
+    pub url: Url,
+    /// Provider selected in chat settings.
+    pub provider: SearchProvider,
+    /// Optional Tavily API key.
+    pub tavily_key: Option<String>,
+    /// Shared HTTP client.
+    pub http: reqwest::Client,
+    /// Per-engine cooldown deadlines recorded after failures.
+    pub engine_cooldowns: Arc<Mutex<HashMap<SearchProvider, time::Instant>>>,
 }
 
 impl SearchClient {
+    /// Reports whether an engine is still inside its cooldown window.
     pub(crate) fn is_engine_cooled_down(&self, engine: SearchProvider) -> bool {
         let Ok(mut map) = self.engine_cooldowns.lock() else {
             return false;
@@ -117,6 +170,7 @@ impl SearchClient {
         map.get(&engine).is_some_and(|until| *until > now)
     }
 
+    /// Records a cooldown after an auth or rate-limit status, ignoring other statuses.
     pub(crate) fn note_engine_cooldown(&self, engine: SearchProvider, status: u16) {
         if !matches!(status, 401 | 403 | 429) {
             return;
@@ -125,10 +179,18 @@ impl SearchClient {
             return;
         };
         let now = time::Instant::now();
-        map.retain(|_, until| *until > now);
-        map.insert(engine, now + Duration::from_secs(ENGINE_COOLDOWN_SECS));
+        let Some(until) = now.checked_add(Duration::from_secs(ENGINE_COOLDOWN_SECS)) else {
+            return;
+        };
+        map.retain(|_, existing| *existing > now);
+        let _: Option<time::Instant> = map.insert(engine, until);
     }
 
+    /// Runs the configured provider with an optional recency filter.
+    ///
+    /// # Errors
+    ///
+    /// Returns the provider failure when no engine produced results.
     pub(crate) async fn search_hits_with_recency(
         &self,
         query: &str,
@@ -150,20 +212,24 @@ impl SearchClient {
                 // A single configured engine has no chain deadline of its own,
                 // so the retry loop is bounded by the same budget as auto mode.
                 let budget = Duration::from_secs(config().search.auto_deadline_secs);
-                match time::timeout(budget, self.dispatch_single(query, limit, recency)).await {
-                    Ok(result) => result,
-                    Err(_) => Err(SearchFailure::Timeout),
-                }
+                time::timeout(budget, self.dispatch_single(query, limit, recency))
+                    .await
+                    .unwrap_or(Err(SearchFailure::Timeout))
             }
         };
         let elapsed = crate::elapsed_ms(started);
         match &result {
             Ok(hits) => search_finished(self.provider, recency, hits.len(), elapsed),
-            Err(error) => search_failed(self.provider, recency, error, elapsed),
+            Err(error) => search_failed(self.provider, recency, *error, elapsed),
         }
         result
     }
 
+    /// Dispatches one query to the single configured provider.
+    ///
+    /// # Errors
+    ///
+    /// Returns the provider failure when the engine request fails.
     async fn dispatch_single(
         &self,
         query: &str,
@@ -198,37 +264,45 @@ impl SearchClient {
         }
     }
 
-    /// omp-style automatic keyless search chain: tries configured Tavily (when
-    /// key is present), Firecrawl v2/v1, DuckDuckGo HTML, Parallel MCP, Exa MCP,
-    /// Startpage, Mojeek, and Ecosia in order, returning the first non-empty hit list.
+    /// Tries the configured Tavily key, `Firecrawl` v2/v1, `DuckDuckGo` HTML,
+    /// Parallel MCP, Exa MCP, Startpage, Mojeek, and Ecosia in order, returning
+    /// the first non-empty hit list.
+    ///
+    /// # Errors
+    ///
+    /// Returns the last engine failure when every engine fails, or
+    /// [`SearchFailure::Timeout`] when the chain deadline expires.
     async fn auto_search(
         &self,
         query: &str,
         limit: usize,
         recency: Option<&str>,
     ) -> Result<Vec<SearchHit>, SearchFailure> {
-        let deadline =
-            time::Instant::now() + Duration::from_secs(config().search.auto_deadline_secs);
+        let Some(deadline) = time::Instant::now()
+            .checked_add(Duration::from_secs(config().search.auto_deadline_secs))
+        else {
+            return Err(SearchFailure::Timeout);
+        };
         let mut last_error = SearchFailure::Unavailable;
         let mut saw_empty = false;
         let tavily_key = self
             .tavily_key
             .as_deref()
             .filter(|_| !self.is_engine_cooled_down(SearchProvider::Tavily));
-        if let Some(key) = tavily_key {
-            if let Ok(url) = Url::parse("https://api.tavily.com/search") {
-                let remaining = deadline.saturating_duration_since(time::Instant::now());
-                match time::timeout(
-                    remaining,
-                    self.tavily_search(&url, key, query, limit, recency),
-                )
-                .await
-                {
-                    Ok(Ok(hits)) if !hits.is_empty() => return Ok(hits),
-                    Ok(Ok(_)) => saw_empty = true,
-                    Ok(Err(err)) => last_error = err,
-                    Err(_) => return Err(SearchFailure::Timeout),
-                }
+        if let Some(key) = tavily_key
+            && let Ok(url) = Url::parse("https://api.tavily.com/search")
+        {
+            let remaining = deadline.saturating_duration_since(time::Instant::now());
+            match time::timeout(
+                remaining,
+                self.tavily_search(&url, key, query, limit, recency),
+            )
+            .await
+            {
+                Ok(Ok(hits)) if !hits.is_empty() => return Ok(hits),
+                Ok(Ok(_)) => saw_empty = true,
+                Ok(Err(err)) => last_error = err,
+                Err(_) => return Err(SearchFailure::Timeout),
             }
         }
         for engine in [
@@ -279,44 +353,19 @@ impl SearchClient {
     /// omp `web/public`-style fanout across multiple keyless engines for one
     /// query, deduplicating and ranking by cross-engine consensus, then best
     /// per-engine rank, keeping the longest snippet.
+    ///
+    /// # Errors
+    ///
+    /// Returns the last engine failure when every engine fails, or
+    /// [`SearchFailure::Timeout`] when both fan-out deadlines expire.
     pub(crate) async fn public_web_search(
         &self,
         query: &str,
         limit: usize,
         recency: Option<&str>,
     ) -> Result<Vec<SearchHit>, SearchFailure> {
-        match self.provider {
-            SearchProvider::Auto | SearchProvider::Public => {}
-            SearchProvider::Parallel => {
-                return self
-                    .parallel_mcp_search(&self.url, query, limit, recency)
-                    .await
-            }
-            SearchProvider::Exa => return self.exa_mcp_search(&self.url, query, limit).await,
-            SearchProvider::Firecrawl => {
-                return self
-                    .firecrawl_search(&self.url, query, limit, recency)
-                    .await
-            }
-            SearchProvider::Tavily => {
-                if let Some(key) = self.tavily_key.as_deref() {
-                    return self
-                        .tavily_search(&self.url, key, query, limit, recency)
-                        .await;
-                }
-            }
-            SearchProvider::DuckDuckGo => {
-                return self.ddg_search(&self.url, query, limit, recency).await
-            }
-            SearchProvider::Startpage => {
-                return self
-                    .startpage_search(&self.url, query, limit, recency)
-                    .await
-            }
-            SearchProvider::Mojeek => {
-                return self.mojeek_search(&self.url, query, limit, recency).await
-            }
-            SearchProvider::Ecosia => return self.ecosia_search(&self.url, query, limit).await,
+        if let Some(result) = self.direct_engine(query, limit, recency).await {
+            return result;
         }
         let engines = [
             SearchProvider::Firecrawl,
@@ -327,28 +376,35 @@ impl SearchClient {
             SearchProvider::Mojeek,
             SearchProvider::Ecosia,
         ];
-        let mut tasks = tokio::task::JoinSet::new();
+        let mut tasks = JoinSet::new();
         for (engine_idx, engine) in engines.into_iter().enumerate() {
             if self.is_engine_cooled_down(engine) {
                 continue;
             }
             let client = self.clone();
-            let query = query.to_owned();
-            let recency = recency.map(str::to_owned);
-            tasks.spawn(async move {
+            let owned_query = query.to_owned();
+            let owned_recency = recency.map(str::to_owned);
+            drop(tasks.spawn(async move {
                 let res = client
-                    .run_single_engine(engine, &query, limit.max(8), recency.as_deref())
+                    .run_single_engine(engine, &owned_query, limit.max(8), owned_recency.as_deref())
                     .await;
                 (engine_idx, res)
-            });
+            }));
         }
         let mut engine_results: Vec<(usize, Vec<SearchHit>)> = Vec::new();
         let mut last_err = SearchFailure::Unavailable;
         let mut saw_ok = false;
-        let soft =
-            time::Instant::now() + Duration::from_secs(config().search.public_soft_deadline_secs);
-        let hard =
-            time::Instant::now() + Duration::from_secs(config().search.public_hard_deadline_secs);
+        let (Some(soft), Some(hard)) = (
+            time::Instant::now().checked_add(Duration::from_secs(
+                config().search.public_soft_deadline_secs,
+            )),
+            time::Instant::now().checked_add(Duration::from_secs(
+                config().search.public_hard_deadline_secs,
+            )),
+        ) else {
+            tasks.abort_all();
+            return Err(SearchFailure::Timeout);
+        };
         loop {
             let deadline = if engine_results.iter().any(|(_, hits)| !hits.is_empty()) {
                 soft
@@ -383,6 +439,63 @@ impl SearchClient {
         Ok(merge_public_hits(&engine_results, limit))
     }
 
+    /// Runs the single selected engine when the provider is not a fan-out mode,
+    /// returning `None` so the caller can fall back to the public fan-out.
+    async fn direct_engine(
+        &self,
+        query: &str,
+        limit: usize,
+        recency: Option<&str>,
+    ) -> Option<Result<Vec<SearchHit>, SearchFailure>> {
+        match self.provider {
+            SearchProvider::Auto | SearchProvider::Public => None,
+            SearchProvider::Parallel => Some(
+                self.parallel_mcp_search(&self.url, query, limit, recency)
+                    .await,
+            ),
+            SearchProvider::Exa => Some(self.exa_mcp_search(&self.url, query, limit).await),
+            SearchProvider::Firecrawl => Some(
+                self.firecrawl_search(&self.url, query, limit, recency)
+                    .await,
+            ),
+            SearchProvider::Tavily => {
+                let key = self.tavily_key.as_deref()?;
+                Some(
+                    self.tavily_search(&self.url, key, query, limit, recency)
+                        .await,
+                )
+            }
+            SearchProvider::DuckDuckGo => {
+                Some(self.ddg_search(&self.url, query, limit, recency).await)
+            }
+            SearchProvider::Startpage => Some(
+                self.startpage_search(&self.url, query, limit, recency)
+                    .await,
+            ),
+            SearchProvider::Mojeek => {
+                Some(self.mojeek_search(&self.url, query, limit, recency).await)
+            }
+            SearchProvider::Ecosia => Some(self.ecosia_search(&self.url, query, limit).await),
+        }
+    }
+
+    /// Parses an engine endpoint URL.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SearchFailure::Unavailable`] when the URL is invalid.
+    fn endpoint(raw: &str) -> Result<Url, SearchFailure> {
+        Url::parse(raw).map_err(|error| {
+            tracing::warn!(%error, "search endpoint url is invalid");
+            SearchFailure::Unavailable
+        })
+    }
+
+    /// Runs one keyless engine against its default endpoint.
+    ///
+    /// # Errors
+    ///
+    /// Returns the engine failure when the request or parsing fails.
     async fn run_single_engine(
         &self,
         engine: SearchProvider,
@@ -392,46 +505,40 @@ impl SearchClient {
     ) -> Result<Vec<SearchHit>, SearchFailure> {
         match engine {
             SearchProvider::Firecrawl => {
-                let url =
-                    Url::parse(DEFAULT_FIRECRAWL_URL).map_err(|_| SearchFailure::Unavailable)?;
+                let url = Self::endpoint(DEFAULT_FIRECRAWL_URL)?;
                 match self.firecrawl_search(&url, query, limit, recency).await {
                     Ok(hits) if !hits.is_empty() => Ok(hits),
                     _ if self.is_engine_cooled_down(SearchProvider::Firecrawl) => {
                         Err(SearchFailure::Unavailable)
                     }
                     _ => {
-                        let v1 = Url::parse(DEFAULT_FIRECRAWL_V1_URL)
-                            .map_err(|_| SearchFailure::Unavailable)?;
+                        let v1 = Self::endpoint(DEFAULT_FIRECRAWL_V1_URL)?;
                         self.firecrawl_search(&v1, query, limit, recency).await
                     }
                 }
             }
             SearchProvider::DuckDuckGo => {
-                let url = Url::parse(crate::DEFAULT_SEARCH_URL)
-                    .map_err(|_| SearchFailure::Unavailable)?;
+                let url = Self::endpoint(DEFAULT_SEARCH_URL)?;
                 self.ddg_search(&url, query, limit, recency).await
             }
             SearchProvider::Parallel => {
-                let url =
-                    Url::parse(DEFAULT_PARALLEL_MCP_URL).map_err(|_| SearchFailure::Unavailable)?;
+                let url = Self::endpoint(DEFAULT_PARALLEL_MCP_URL)?;
                 self.parallel_mcp_search(&url, query, limit, recency).await
             }
             SearchProvider::Exa => {
-                let url =
-                    Url::parse(DEFAULT_EXA_MCP_URL).map_err(|_| SearchFailure::Unavailable)?;
+                let url = Self::endpoint(DEFAULT_EXA_MCP_URL)?;
                 self.exa_mcp_search(&url, query, limit).await
             }
             SearchProvider::Startpage => {
-                let url =
-                    Url::parse(DEFAULT_STARTPAGE_URL).map_err(|_| SearchFailure::Unavailable)?;
+                let url = Self::endpoint(DEFAULT_STARTPAGE_URL)?;
                 self.startpage_search(&url, query, limit, recency).await
             }
             SearchProvider::Mojeek => {
-                let url = Url::parse(DEFAULT_MOJEEK_URL).map_err(|_| SearchFailure::Unavailable)?;
+                let url = Self::endpoint(DEFAULT_MOJEEK_URL)?;
                 self.mojeek_search(&url, query, limit, recency).await
             }
             SearchProvider::Ecosia => {
-                let url = Url::parse(DEFAULT_ECOSIA_URL).map_err(|_| SearchFailure::Unavailable)?;
+                let url = Self::endpoint(DEFAULT_ECOSIA_URL)?;
                 self.ecosia_search(&url, query, limit).await
             }
             SearchProvider::Auto | SearchProvider::Public | SearchProvider::Tavily => {
@@ -440,6 +547,7 @@ impl SearchClient {
         }
     }
 
+    /// Renders search hits as a plain-text report truncated to the configured size.
     #[tracing::instrument(skip_all)]
     pub(crate) async fn web_search_with(
         &self,
@@ -447,8 +555,11 @@ impl SearchClient {
         recency: Option<&str>,
         limit: usize,
     ) -> String {
-        let limit = limit.clamp(1, 10);
-        let hits = match self.search_hits_with_recency(query, limit, recency).await {
+        let bounded_limit = limit.clamp(1, 10);
+        let hits = match self
+            .search_hits_with_recency(query, bounded_limit, recency)
+            .await
+        {
             Ok(hits) => hits,
             Err(SearchFailure::TooLarge) => return "Поиск вернул слишком большой ответ.".into(),
             Err(_) => return "Поиск недоступен.".into(),
@@ -460,13 +571,19 @@ impl SearchClient {
         let result_chars = config().search.result_chars;
         for (index, hit) in hits.iter().enumerate() {
             tracing::trace!(snippet = %crate::sanitize_text(&hit.snippet), "hit");
-            report.push_str(&format!(
-                "{}. {}\n{}\n{}\n\n",
-                index + 1,
+            if writeln!(
+                report,
+                "{}. {}\n{}",
+                index.saturating_add(1),
                 hit.title,
-                hit.url,
-                hit.snippet
-            ));
+                hit.url
+            )
+            .is_err()
+            {
+                break;
+            }
+            report.push_str(&hit.snippet);
+            report.push_str("\n\n");
             if report.chars().count() > result_chars {
                 break;
             }
@@ -475,45 +592,51 @@ impl SearchClient {
     }
 }
 
+/// Best hit for one deduplicated URL, with its cross-engine ranking data.
 struct MergedPublicEntry {
+    /// Winning hit fields.
     hit: SearchHit,
+    /// Number of engines that returned the URL.
     engines: usize,
+    /// Best rank the URL reached on any engine.
     best_rank: usize,
+    /// Insertion order used as the final tie-breaker.
     order: usize,
 }
 
+/// Merges per-engine hits, deduplicating by URL and ranking by consensus.
 pub(crate) fn merge_public_hits(
     engine_results: &[(usize, Vec<SearchHit>)],
     limit: usize,
 ) -> Vec<SearchHit> {
     let mut merged: HashMap<String, MergedPublicEntry> = HashMap::new();
-    let mut order_seq = 0usize;
+    let mut order_seq = 0_usize;
     for (_, hits) in engine_results {
         for (rank, hit) in hits.iter().enumerate() {
             let key = public_dedup_key(&hit.url);
             match merged.entry(key) {
-                std::collections::hash_map::Entry::Occupied(mut entry) => {
+                Entry::Occupied(mut entry) => {
                     let existing = entry.get_mut();
-                    existing.engines += 1;
+                    existing.engines = existing.engines.saturating_add(1);
                     if rank < existing.best_rank {
                         existing.best_rank = rank;
                         if !hit.title.is_empty() {
-                            existing.hit.title = hit.title.clone();
+                            existing.hit.title.clone_from(&hit.title);
                         }
-                        existing.hit.url = hit.url.clone();
+                        existing.hit.url.clone_from(&hit.url);
                     }
                     if hit.snippet.chars().count() > existing.hit.snippet.chars().count() {
-                        existing.hit.snippet = hit.snippet.clone();
+                        existing.hit.snippet.clone_from(&hit.snippet);
                     }
                 }
-                std::collections::hash_map::Entry::Vacant(entry) => {
-                    entry.insert(MergedPublicEntry {
+                Entry::Vacant(entry) => {
+                    let _: &mut MergedPublicEntry = entry.insert(MergedPublicEntry {
                         hit: hit.clone(),
                         engines: 1,
                         best_rank: rank,
                         order: order_seq,
                     });
-                    order_seq += 1;
+                    order_seq = order_seq.saturating_add(1);
                 }
             }
         }
@@ -526,9 +649,14 @@ pub(crate) fn merge_public_hits(
             .then(left.best_rank.cmp(&right.best_rank))
             .then(left.order.cmp(&right.order))
     });
-    values.into_iter().take(limit).map(|e| e.hit).collect()
+    values
+        .into_iter()
+        .take(limit)
+        .map(|merged_value| merged_value.hit)
+        .collect()
 }
 
+/// Builds a normalized deduplication key from a result URL.
 fn public_dedup_key(raw: &str) -> String {
     let Ok(url) = Url::parse(raw.trim()) else {
         return raw.trim().to_owned();
@@ -538,12 +666,17 @@ fn public_dedup_key(raw: &str) -> String {
         .unwrap_or_default()
         .to_ascii_lowercase()
         .strip_prefix("www.")
-        .map(str::to_owned)
-        .unwrap_or_else(|| url.host_str().unwrap_or_default().to_ascii_lowercase());
+        .map_or_else(
+            || url.host_str().unwrap_or_default().to_ascii_lowercase(),
+            str::to_owned,
+        );
     let mut path = url.path().to_owned();
     if path.len() > 1 && path.ends_with('/') {
-        path.pop();
+        let _: Option<char> = path.pop();
     }
-    let query = url.query().map(|q| format!("?{q}")).unwrap_or_default();
+    let query = url
+        .query()
+        .map(|raw_query| format!("?{raw_query}"))
+        .unwrap_or_default();
     format!("{host}{path}{query}")
 }

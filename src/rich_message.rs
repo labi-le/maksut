@@ -9,16 +9,23 @@
 
 use crate::retryable;
 use crate::*;
+use teloxide::requests::{JsonRequest, Payload};
+use teloxide::types::InlineKeyboardMarkup;
 
 /// Payload of Bot API `sendRichMessage`.
 #[derive(serde::Serialize)]
 struct SendRichMessage {
+    /// Target chat.
     chat_id: ChatId,
+    /// Rendered rich body.
     rich_message: InputRichMessage,
+    /// Reply anchor, when the reply continues a message.
     #[serde(skip_serializing_if = "Option::is_none")]
     reply_parameters: Option<ReplyParameters>,
+    /// Inline keyboard attached to the delivered message.
     #[serde(skip_serializing_if = "Option::is_none")]
-    reply_markup: Option<teloxide::types::InlineKeyboardMarkup>,
+    reply_markup: Option<InlineKeyboardMarkup>,
+    /// Silence the notification for the delivered message.
     disable_notification: bool,
 }
 
@@ -27,48 +34,59 @@ struct SendRichMessage {
 /// Telegram HTML.
 #[derive(serde::Serialize)]
 struct InputRichMessage {
+    /// Telegram HTML body.
     html: String,
 }
 
-impl teloxide::requests::Payload for SendRichMessage {
+impl Payload for SendRichMessage {
     type Output = Message;
     const NAME: &'static str = "sendRichMessage";
 }
 
-/// `true` when `text` takes the rich path: enabled by config, exceeding the
-/// single-message `SendMessage` limit (`chat.reply_max_chars`), within
-/// `chat.rich_max_chars`, and not an explicit article request (those keep going
-/// to `telegra.ph`). Replies that fit `chat.reply_max_chars` use `SendMessage`
-/// with `ParseMode::Html` so standard Telegram entities and line breaks survive.
+/// Whether `text` takes the rich path instead of `SendMessage` or `telegra.ph`.
+///
+/// Requires the feature to be enabled, the text to exceed the single-message
+/// `SendMessage` limit (`chat.reply_max_chars`) while fitting
+/// `chat.rich_max_chars`, and no explicit article request. Replies that fit
+/// `chat.reply_max_chars` keep `SendMessage` with `ParseMode::Html` so standard
+/// Telegram entities and line breaks survive.
 pub(crate) fn prefer_rich(prompt: &str, text: &str) -> bool {
-    let chat = &crate::config::config().chat;
+    let chat = &config().chat;
     let len = text.chars().count();
     chat.rich_messages
         && !text.trim().is_empty()
         && len > chat.reply_max_chars
         && len <= chat.rich_max_chars
-        && !crate::telegraph::explicit_article_request(prompt)
+        && !telegraph::explicit_article_request(prompt)
 }
 
+/// Classified delivery failure before it is mapped to a retry decision.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum DeliveryFault {
+    /// The request hit the per-attempt timeout.
     Timeout,
+    /// Telegram answered with a 5xx status description.
     ServerError,
+    /// The connection failed without a response.
     Network,
+    /// Telegram asked to wait before the request is repeated.
     RateLimited(Duration),
+    /// Telegram definitively refused the request.
     Rejected,
 }
 
-/// Classifies one delivery failure under `retry.delivery`. A timeout or a 5xx
-/// may already have delivered the message, so both stay ambiguous stops and
-/// `retry_statuses` cannot enable their replay; only the definitive 429 is
-/// gated by the plan.
+/// Classifies one delivery failure under `retry.delivery`.
+///
+/// A timeout or a 5xx may already have delivered the message, so both stay
+/// ambiguous stops and `retry_statuses` cannot enable their replay; only the
+/// definitive 429 is gated by the plan.
 pub(crate) fn delivery_failure(
     error: teloxide::RequestError,
 ) -> AttemptFailure<teloxide::RequestError> {
     delivery_failure_with(&config().retry.delivery, error)
 }
 
+/// Classifies a delivery failure against an explicit retry policy.
 pub(crate) fn delivery_failure_with(
     policy: &RetryPolicy,
     error: teloxide::RequestError,
@@ -87,34 +105,35 @@ pub(crate) fn delivery_failure_with(
         RetryDecision::Stop => AttemptFailure::stop(error, detail),
         RetryDecision::KeepState => AttemptFailure::keep_state(error, detail),
     };
-    let failure = if ambiguous {
+    let marked_failure = if ambiguous {
         failure.ambiguous()
     } else {
         failure
     };
     match retry_after {
-        Some(wait) => failure.after(wait),
-        None => failure,
+        Some(wait) => marked_failure.after(wait),
+        None => marked_failure,
     }
 }
 
+/// Maps a fault to the retry decision, the ambiguity flag, and any wait hint.
 pub(crate) fn delivery_action(
     fault: DeliveryFault,
     policy: &RetryPolicy,
 ) -> (RetryDecision, bool, Option<Duration>) {
     match fault {
-        DeliveryFault::Timeout => (RetryDecision::Stop, true, None),
-        DeliveryFault::ServerError => (RetryDecision::Stop, true, None),
+        DeliveryFault::Timeout | DeliveryFault::ServerError => (RetryDecision::Stop, true, None),
         DeliveryFault::Network if policy.retry_transport => (RetryDecision::Retry, false, None),
-        DeliveryFault::Network => (RetryDecision::Stop, false, None),
         DeliveryFault::RateLimited(wait) if policy.retry_statuses.contains(&429) => {
             (RetryDecision::Retry, false, Some(wait))
         }
-        DeliveryFault::RateLimited(_) => (RetryDecision::Stop, false, None),
-        DeliveryFault::Rejected => (RetryDecision::Stop, false, None),
+        DeliveryFault::Network | DeliveryFault::RateLimited(_) | DeliveryFault::Rejected => {
+            (RetryDecision::Stop, false, None)
+        }
     }
 }
 
+/// Classifies a teloxide request error into a delivery fault.
 fn fault_of(error: &teloxide::RequestError) -> DeliveryFault {
     match error {
         teloxide::RequestError::Network(err) if err.is_timeout() => DeliveryFault::Timeout,
@@ -129,21 +148,26 @@ fn fault_of(error: &teloxide::RequestError) -> DeliveryFault {
         }
         teloxide::RequestError::Api(_)
         | teloxide::RequestError::MigrateToChatId(_)
-        | teloxide::RequestError::InvalidJson { .. }
+        | teloxide::RequestError::InvalidJson { source: _, raw: _ }
         | teloxide::RequestError::Io(_) => DeliveryFault::Rejected,
     }
 }
 
+/// Whether a Telegram error description carries a 5xx status.
 fn is_server_error(description: &str) -> bool {
     ["500", "502", "503", "504"]
         .iter()
         .any(|code| description.contains(*code))
 }
 
+/// Deadline for one delivery attempt, from `telegram.request_timeout_secs`.
 pub(crate) fn delivery_deadline() -> time::Instant {
-    time::Instant::now() + Duration::from_secs(config().telegram.request_timeout_secs)
+    time::Instant::now()
+        .checked_add(Duration::from_secs(config().telegram.request_timeout_secs))
+        .unwrap_or_else(time::Instant::now)
 }
 
+/// Whether Telegram rejected the message because of its HTML entities.
 fn parse_entities_rejected(error: &teloxide::RequestError) -> bool {
     match error {
         teloxide::RequestError::Api(teloxide::ApiError::CantParseEntities(_)) => true,
@@ -153,12 +177,13 @@ fn parse_entities_rejected(error: &teloxide::RequestError) -> bool {
         teloxide::RequestError::Api(_)
         | teloxide::RequestError::MigrateToChatId(_)
         | teloxide::RequestError::Network(_)
-        | teloxide::RequestError::InvalidJson { .. }
+        | teloxide::RequestError::InvalidJson { source: _, raw: _ }
         | teloxide::RequestError::RetryAfter(_)
         | teloxide::RequestError::Io(_) => false,
     }
 }
 
+/// Logs one failed delivery with its timeout and connect flags.
 fn log_send_failure(message: &'static str, error: &teloxide::RequestError) {
     tracing::warn!(
         timeout = matches!(error, teloxide::RequestError::Network(err) if err.is_timeout()),
@@ -170,14 +195,14 @@ fn log_send_failure(message: &'static str, error: &teloxide::RequestError) {
 /// Converts bare newlines outside `<pre>...</pre>` into `<br>\n` so Bot API's
 /// `sendRichMessage` HTML parser does not collapse prose lines into spaces.
 fn preserve_rich_linebreaks(html: &str) -> String {
-    let mut out = String::with_capacity(html.len() + 32);
+    let mut out = String::with_capacity(html.len().saturating_add(32));
     let mut rest = html;
     while let Some(pre_start) = rest.find("<pre>") {
         let before = rest.get(..pre_start).unwrap_or("");
         out.push_str(&before.replace('\n', "<br>\n"));
         let from_pre = rest.get(pre_start..).unwrap_or("");
         if let Some(pre_end) = from_pre.find("</pre>") {
-            let end = pre_end + "</pre>".len();
+            let end = pre_end.saturating_add("</pre>".len());
             out.push_str(from_pre.get(..end).unwrap_or(""));
             rest = from_pre.get(end..).unwrap_or("");
         } else {
@@ -189,14 +214,22 @@ fn preserve_rich_linebreaks(html: &str) -> String {
     out
 }
 
+/// Outcome of one rich-message delivery attempt.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum RichOutcome {
+    /// Delivered as a rich message with this message id.
     Sent(i32),
+    /// Definitively rejected; the caller may fall back.
     Failed,
+    /// The outcome is unknown; the caller must not resend.
     Ambiguous,
 }
 
 #[retryable(plan = Delivery, at_most_once)]
+#[expect(
+    clippy::used_underscore_binding,
+    reason = "the retry wrapper forwards these parameters; the body never reads them"
+)]
 async fn rich_once(
     _ctx: AttemptCtx,
     _deadline: time::Instant,
@@ -204,7 +237,7 @@ async fn rich_once(
     chat_id: ChatId,
     reply_to: MessageId,
     html: &str,
-    markup: &Option<teloxide::types::InlineKeyboardMarkup>,
+    markup: &Option<InlineKeyboardMarkup>,
 ) -> Result<Message, AttemptFailure<teloxide::RequestError>> {
     let payload = SendRichMessage {
         chat_id,
@@ -215,20 +248,20 @@ async fn rich_once(
         reply_markup: markup.clone(),
         disable_notification: true,
     };
-    teloxide::requests::JsonRequest::new(bot.clone(), payload)
+    JsonRequest::new(bot.clone(), payload)
         .await
         .map_err(delivery_failure)
 }
 
+/// Sends one reply through `sendRichMessage`, classifying a failure for the caller.
 pub(crate) async fn send_rich_reply(
     bot: &Bot,
     chat_id: ChatId,
     reply_to: MessageId,
     text: &str,
-    markup: Option<teloxide::types::InlineKeyboardMarkup>,
+    markup: Option<InlineKeyboardMarkup>,
 ) -> RichOutcome {
-    let raw_html = crate::chat_text::render_telegram_html(text)
-        .unwrap_or_else(|| crate::chat_text::escape_html(text));
+    let raw_html = render_telegram_html(text).unwrap_or_else(|| escape_html(text));
     let html = preserve_rich_linebreaks(&raw_html);
     match rich_once(delivery_deadline(), bot, chat_id, reply_to, &html, &markup).await {
         Ok(message) => RichOutcome::Sent(message.id.0),
@@ -250,16 +283,17 @@ pub(crate) async fn send_rich_reply(
 }
 
 /// Sends the reply text rich-first, then falls back to `telegra.ph` publishing
-/// and line-aware chunking within `chat.reply_max_chars`. Returns the first
-/// message id plus the `telegra.ph` teaser when publishing happened, so the
-/// caller records exactly what the chat saw.
+/// and line-aware chunking within `chat.reply_max_chars`.
+///
+/// Returns the first message id plus the `telegra.ph` teaser when publishing
+/// happened, so the caller records exactly what the chat saw.
 pub(crate) async fn deliver_reply_text(
     bot: &Bot,
     chat_id: ChatId,
     reply_to: MessageId,
     prompt: &str,
     skip_text: bool,
-    markup: Option<teloxide::types::InlineKeyboardMarkup>,
+    markup: Option<InlineKeyboardMarkup>,
     reply: &ChatReply,
 ) -> Option<(i32, Option<String>)> {
     if !skip_text && prefer_rich(prompt, &reply.text) {
@@ -275,7 +309,7 @@ pub(crate) async fn deliver_reply_text(
     } else {
         // Feature replies never leave for `telegra.ph`; they stay in the chat.
         if !reply.proposed_feature {
-            out = crate::telegraph::maybe_publish_reply(prompt, &reply.text).await;
+            out = telegraph::maybe_publish_reply(prompt, &reply.text).await;
         }
         split_message(out.as_deref().unwrap_or(&reply.text))
     };
@@ -283,26 +317,41 @@ pub(crate) async fn deliver_reply_text(
         chunks.push("жми кнопку".to_owned());
     }
     let mut first_id = None;
-    for (i, chunk) in chunks.iter().enumerate() {
-        let m = (i == 0).then(|| markup.clone()).flatten();
-        if let Some(id) = send_chat_chunk(bot, chat_id, reply_to, chunk, i == 0, m).await {
-            first_id.get_or_insert(id);
+    for (index, chunk) in chunks.iter().enumerate() {
+        let chunk_markup = (index == 0).then(|| markup.clone()).flatten();
+        if let Some(id) =
+            send_chat_chunk(bot, chat_id, reply_to, chunk, index == 0, chunk_markup).await
+            && first_id.is_none()
+        {
+            first_id = Some(id);
         }
     }
     first_id.map(|id| (id, out))
 }
 
-struct ChunkRequest<'a> {
-    bot: &'a Bot,
+/// One `sendMessage` attempt with optional HTML parsing and reply markup.
+struct ChunkRequest<'msg> {
+    /// Bot used for the request.
+    bot: &'msg Bot,
+    /// Target chat.
     chat_id: ChatId,
+    /// Message this chunk replies to.
     reply_to: MessageId,
-    text: &'a str,
+    /// Chunk text, HTML-escaped when `html` is set.
+    text: &'msg str,
+    /// Whether this is the first chunk and may carry the reply markup.
     first: bool,
-    markup: &'a Option<teloxide::types::InlineKeyboardMarkup>,
+    /// Inline keyboard attached to the first chunk.
+    markup: &'msg Option<InlineKeyboardMarkup>,
+    /// Whether `text` was rendered to Telegram HTML.
     html: bool,
 }
 
 #[retryable(plan = Delivery, at_most_once)]
+#[expect(
+    clippy::used_underscore_binding,
+    reason = "the retry wrapper forwards these parameters; the body never reads them"
+)]
 async fn chunk_once(
     _ctx: AttemptCtx,
     _deadline: time::Instant,
@@ -339,7 +388,7 @@ pub(crate) async fn send_chat_chunk(
     reply_to: MessageId,
     chunk: &str,
     first: bool,
-    markup: Option<teloxide::types::InlineKeyboardMarkup>,
+    markup: Option<InlineKeyboardMarkup>,
 ) -> Option<i32> {
     let deadline = delivery_deadline();
     if let Some(html) = render_telegram_html(chunk) {
@@ -380,6 +429,10 @@ pub(crate) async fn send_chat_chunk(
 }
 
 #[retryable(plan = Delivery, at_most_once)]
+#[expect(
+    clippy::used_underscore_binding,
+    reason = "the retry wrapper forwards these parameters; the body never reads them"
+)]
 async fn quiet_once(
     _ctx: AttemptCtx,
     _deadline: time::Instant,
@@ -401,8 +454,8 @@ pub(crate) async fn send_quiet_message(
     chat_id: ChatId,
     text: impl Into<String>,
 ) -> bool {
-    let text = text.into();
-    quiet_once(delivery_deadline(), bot, chat_id, &text)
+    let message = text.into();
+    quiet_once(delivery_deadline(), bot, chat_id, &message)
         .await
         .is_ok()
 }

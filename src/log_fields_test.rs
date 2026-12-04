@@ -1,8 +1,13 @@
 use crate::log_fields::{
-    mask_secret, sanitize_json, sanitize_json_text, sanitize_text, MAX_JSON_CHARS, MAX_TEXT_CHARS,
+    MAX_JSON_CHARS, MAX_TEXT_CHARS, mask_secret, sanitize_json, sanitize_json_text, sanitize_text,
 };
 use serde_json::json;
 
+/// Masks every secret regardless of its length.
+///
+/// # Panics
+///
+/// Panics when an assertion fails.
 #[test]
 fn mask_secret_hides_value_and_length() {
     assert_eq!(mask_secret(""), "***");
@@ -12,6 +17,11 @@ fn mask_secret_hides_value_and_length() {
     assert_eq!(mask_secret("abcdefghijklmnop"), "abc***op");
 }
 
+/// Masks tokens while leaving ordinary prose intact.
+///
+/// # Panics
+///
+/// Panics when an assertion fails.
 #[test]
 fn sanitize_text_masks_tokens_but_keeps_prose() {
     let secret = format!("sk-proj-{}", "1".repeat(16));
@@ -24,6 +34,11 @@ fn sanitize_text_masks_tokens_but_keeps_prose() {
     assert!(!out.contains("ghp_"), "{out}");
 }
 
+/// Caps the length of sanitized text.
+///
+/// # Panics
+///
+/// Panics when an assertion fails.
 #[test]
 fn sanitize_text_caps_long_values() {
     let text = "слово ".repeat(MAX_TEXT_CHARS);
@@ -31,6 +46,11 @@ fn sanitize_text_caps_long_values() {
     assert!(out.chars().count() <= MAX_TEXT_CHARS + 1, "{}", out.len());
 }
 
+/// Masks sensitive JSON fields and nested string values.
+///
+/// # Panics
+///
+/// Panics when an assertion fails.
 #[test]
 fn sanitize_json_masks_sensitive_fields_and_nested_strings() {
     let args = json!({
@@ -38,7 +58,7 @@ fn sanitize_json_masks_sensitive_fields_and_nested_strings() {
         "api_key": format!("sk-proj-{}", "1".repeat(16)),
         "access_token": "abcdefghijklmnopqrstuvwxyz",
         "client_secret": "shhhh",
-        "options": {"Authorization": format!("Bearer {}", "a".repeat(16)), "limit": 5}
+        "options": {"Authorization": format!("Bearer {}", "a".repeat(16)), "limit": 5_u32}
     });
     let out = sanitize_json(&args);
     assert_eq!(out["api_key"], "sk-***11", "{out}");
@@ -46,9 +66,14 @@ fn sanitize_json_masks_sensitive_fields_and_nested_strings() {
     assert_eq!(out["client_secret"], "***", "{out}");
     assert_eq!(out["options"]["Authorization"], "Bea***aa", "{out}");
     assert_eq!(out["query"], "обычный запрос", "{out}");
-    assert_eq!(out["options"]["limit"], 5, "{out}");
+    assert_eq!(out["options"]["limit"], 5_u32, "{out}");
 }
 
+/// Keeps serialized JSON text within the cap and ends it with an ellipsis.
+///
+/// # Panics
+///
+/// Panics when an assertion fails.
 #[test]
 fn sanitize_json_text_stays_bounded() {
     let args = json!({

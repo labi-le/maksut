@@ -1,16 +1,26 @@
 use crate::test_support::*;
 use crate::*;
 
-use std::collections::VecDeque;
+extern crate alloc;
+
+use alloc::collections::VecDeque;
+use core::fmt::Write as _;
+use core::str;
+use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::Mutex;
+use url::form_urlencoded;
 
 pub(crate) const LINK: &str = "https://www.youtube.com/playlist?list=features&variant=one";
 pub(crate) const SECRET: &str = "synthetic-secret-marker";
 
 #[derive(Clone, Debug)]
 pub(crate) struct FeatureRequest {
-    pub(crate) method: String,
-    pub(crate) fields: Value,
-    pub(crate) uploads: Vec<(String, Vec<u8>)>,
+    /// Bot API method name, lowercased.
+    pub method: String,
+    /// Parsed request fields.
+    pub fields: Value,
+    /// Multipart uploads keyed by field name.
+    pub uploads: Vec<(String, Vec<u8>)>,
 }
 
 impl FeatureRequest {
@@ -35,6 +45,11 @@ impl FeatureRequest {
         }
     }
 
+    /// Media descriptors carried by the request.
+    ///
+    /// # Panics
+    ///
+    /// Panics when a media-group request has no `media` array.
     pub(crate) fn media(&self) -> Vec<Value> {
         if self.method == "sendmediagroup" {
             return self.fields["media"]
@@ -96,16 +111,23 @@ impl FeatureReply {
 
 #[derive(Default)]
 pub(crate) struct FeatureApiState {
-    pub(crate) replies: VecDeque<FeatureReply>,
-    pub(crate) delete_fails: bool,
+    /// Queued canned replies for media requests.
+    pub replies: VecDeque<FeatureReply>,
+    /// Whether `deleteMessage` should fail.
+    pub delete_fails: bool,
 }
 
 pub(crate) struct FeatureApi {
-    pub(crate) bot: Bot,
-    pub(crate) url: Url,
-    pub(crate) requests: Arc<tokio::sync::Mutex<Vec<FeatureRequest>>>,
-    pub(crate) state: Arc<tokio::sync::Mutex<FeatureApiState>>,
-    pub(crate) server: tokio::task::JoinHandle<()>,
+    /// Bot pointed at the stub server.
+    pub bot: Bot,
+    /// Stub server base URL.
+    pub url: Url,
+    /// Requests received by the stub.
+    pub requests: Arc<Mutex<Vec<FeatureRequest>>>,
+    /// Canned replies and failure switches.
+    pub state: Arc<Mutex<FeatureApiState>>,
+    /// Aborted when the fixture is dropped.
+    pub server: JoinHandle<()>,
 }
 
 impl Drop for FeatureApi {
@@ -114,13 +136,23 @@ impl Drop for FeatureApi {
     }
 }
 
+/// Parses one Bot API field as JSON, falling back to plain UTF-8 text.
+///
+/// # Panics
+///
+/// Panics when the value is neither JSON nor valid UTF-8.
 pub(crate) fn feature_field(value: &[u8]) -> Value {
     serde_json::from_slice(value).unwrap_or_else(|_| {
         Value::String(String::from_utf8(value.to_vec()).expect("UTF-8 Bot API field"))
     })
 }
 
-pub(crate) async fn feature_read_request(stream: &mut tokio::net::TcpStream) -> FeatureRequest {
+/// Reads one Bot API request into method, fields, and uploads.
+///
+/// # Panics
+///
+/// Panics when the request line, multipart framing, or JSON body is malformed.
+pub(crate) async fn feature_read_request(stream: &mut TcpStream) -> FeatureRequest {
     let (headers, body) = read_bot_api_request(stream).await;
     let path = headers
         .split_whitespace()
@@ -135,7 +167,9 @@ pub(crate) async fn feature_read_request(stream: &mut tokio::net::TcpStream) -> 
     let content_type = header("content-type").unwrap_or("");
     let mut fields = serde_json::json!({});
     let mut uploads = Vec::new();
-    if content_type.starts_with("multipart/form-data") {
+    let multipart = content_type.starts_with("multipart/form-data");
+    let form = content_type.starts_with("application/x-www-form-urlencoded");
+    if multipart {
         let boundary = content_type
             .split(';')
             .find_map(|part| part.trim().strip_prefix("boundary="))
@@ -143,15 +177,18 @@ pub(crate) async fn feature_read_request(stream: &mut tokio::net::TcpStream) -> 
             .trim_matches('"');
         let delimiter = format!("--{boundary}");
         let next_delimiter = format!("\r\n{delimiter}");
-        let mut cursor = test_find(&body, delimiter.as_bytes()).unwrap() + delimiter.len();
+        let mut cursor = test_find(&body, delimiter.as_bytes())
+            .unwrap()
+            .saturating_add(delimiter.len());
         loop {
             if body[cursor..].starts_with(b"--") {
                 break;
             }
             assert!(body[cursor..].starts_with(b"\r\n"));
-            cursor += 2;
-            let end = cursor + test_find(&body[cursor..], b"\r\n\r\n").unwrap();
-            let part_headers = std::str::from_utf8(&body[cursor..end]).unwrap();
+            cursor = cursor.saturating_add(2);
+            let header_end = test_find(&body[cursor..], b"\r\n\r\n").unwrap();
+            let end = cursor.saturating_add(header_end);
+            let part_headers = str::from_utf8(&body[cursor..end]).unwrap();
             let disposition = part_headers
                 .lines()
                 .find(|line| {
@@ -166,9 +203,10 @@ pub(crate) async fn feature_read_request(stream: &mut tokio::net::TcpStream) -> 
                 })
             };
             let name = attribute("name").expect("multipart field name");
-            cursor = end + 4;
-            let end = cursor + test_find(&body[cursor..], next_delimiter.as_bytes()).unwrap();
-            let value = &body[cursor..end];
+            cursor = end.saturating_add(4);
+            let delimiter_offset = test_find(&body[cursor..], next_delimiter.as_bytes()).unwrap();
+            let part_end = cursor.saturating_add(delimiter_offset);
+            let value = &body[cursor..part_end];
             if attribute("filename").is_some() {
                 uploads.push((name.to_owned(), value.to_vec()));
                 fields[name] = Value::String(format!("attach://{name}"));
@@ -177,13 +215,15 @@ pub(crate) async fn feature_read_request(stream: &mut tokio::net::TcpStream) -> 
             } else {
                 fields[name] = feature_field(value);
             }
-            cursor = end + 2 + delimiter.len();
+            cursor = part_end.saturating_add(2).saturating_add(delimiter.len());
         }
-    } else if content_type.starts_with("application/x-www-form-urlencoded") {
-        for (name, value) in url::form_urlencoded::parse(&body) {
+    }
+    if form {
+        for (name, value) in form_urlencoded::parse(&body) {
             fields[name.as_ref()] = feature_field(value.as_bytes());
         }
-    } else if !body.is_empty() {
+    }
+    if !multipart && !form && !body.is_empty() {
         fields = serde_json::from_slice(&body).expect("JSON Bot API body");
     }
     FeatureRequest {
@@ -200,12 +240,12 @@ pub(crate) fn feature_message(
     file_id: &str,
 ) -> Value {
     let mut message = serde_json::json!({
-        "message_id": 100 + ordinal, "date": 1700000000,
+        "message_id": 100_usize.saturating_add(ordinal), "date": 1_700_000_000_i64,
         "chat": { "id": chat, "type": if chat < 0 { "supergroup" } else { "private" } },
     });
     let file = serde_json::json!({
-        "file_id": file_id, "file_unique_id": format!("unique-{file_id}"), "file_size": 20,
-        "width": 32, "height": 32, "duration": 1, "file_name": "delivered.bin",
+        "file_id": file_id, "file_unique_id": format!("unique-{file_id}"), "file_size": 20_i64,
+        "width": 32_i64, "height": 32_i64, "duration": 1_i64, "file_name": "delivered.bin",
         "mime_type": match kind {
             Some("video") => "video/mp4",
             Some("audio") => "audio/mpeg",
@@ -213,8 +253,8 @@ pub(crate) fn feature_message(
             _ => "image/jpeg",
         },
     });
-    if let Some(kind) = kind {
-        message[kind] = if kind == "photo" {
+    if let Some(media_kind) = kind {
+        message[media_kind] = if media_kind == "photo" {
             serde_json::json!([file])
         } else {
             file
@@ -224,136 +264,19 @@ pub(crate) fn feature_message(
 }
 
 impl FeatureApi {
+    /// Starts the stub server on an ephemeral loopback port.
+    ///
+    /// # Panics
+    ///
+    /// Panics when the listener cannot bind or its address cannot be parsed.
     pub(crate) async fn new() -> Self {
-        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
-            .await
-            .unwrap();
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
         let url = Url::parse(&format!("http://{}/", listener.local_addr().unwrap())).unwrap();
-        let requests = Arc::new(tokio::sync::Mutex::new(Vec::new()));
-        let state = Arc::new(tokio::sync::Mutex::new(FeatureApiState::default()));
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let state = Arc::new(Mutex::new(FeatureApiState::default()));
         let records = Arc::clone(&requests);
         let replies = Arc::clone(&state);
-        let server = tokio::spawn(async move {
-            let mut ordinal = 0;
-            loop {
-                let (mut stream, _) = listener.accept().await.unwrap();
-                let request = feature_read_request(&mut stream).await;
-                let chat = request.fields["chat_id"]
-                    .as_i64()
-                    .or_else(|| {
-                        request.fields["chat_id"]
-                            .as_str()
-                            .and_then(|value| value.parse().ok())
-                    })
-                    .unwrap_or(1);
-                let mut state = replies.lock().await;
-                let reply = if request.is_media() {
-                    state.replies.pop_front()
-                } else {
-                    None
-                };
-                let delete_fails = state.delete_fails;
-                drop(state);
-                let media = request.media();
-                let method = request.method.clone();
-                let file_id = request.fields["file_id"]
-                    .as_str()
-                    .unwrap_or("file-1")
-                    .to_owned();
-                records.lock().await.push(request);
-                let response = match reply {
-                    Some(FeatureReply::Disconnect) => continue,
-                    Some(FeatureReply::InvalidResponse) => Value::String(format!(
-                        "invalid JSON https://evil.invalid/?token={SECRET} Cookie: {SECRET} BOT_TOKEN={SECRET}"
-                    )),
-                    Some(FeatureReply::Reject { code, description, retry_after }) => {
-                        let mut response = serde_json::json!({"ok": false,
-                            "error_code": code, "description": description});
-                        if let Some(seconds) = retry_after {
-                            response["parameters"] = serde_json::json!({"retry_after": seconds});
-                        }
-                        response
-                    }
-                    Some(FeatureReply::MissingIds) => {
-                        let messages: Vec<_> = media.iter().enumerate().map(|(index, item)| {
-                            ordinal += 1;
-                            let kind = item["type"].as_str().unwrap();
-                            feature_message(chat, ordinal, (index != 0).then_some(kind),
-                                &format!("features-{kind}-{ordinal}"))
-                        }).collect();
-                        let result = if method == "sendmediagroup" { serde_json::json!(messages) }
-                            else { messages.into_iter().next().unwrap() };
-                        serde_json::json!({"ok": true, "result": result})
-                    }
-                    None if method == "deletemessage" => {
-                        if delete_fails {
-                            serde_json::json!({"ok": false, "error_code": 400,
-                                "description": "Bad Request: not enough rights to delete messages"})
-                        } else { serde_json::json!({"ok": true, "result": true}) }
-                    }
-                    None if method == "getfile" => {
-                        let file_id = file_id.as_str();
-                        if file_id.contains("missing") {
-                            serde_json::json!({"ok": false, "error_code": 400, "description": "Bad Request: invalid file_id"})
-                        } else {
-                            let file_path = if file_id.contains("doc") {
-                                "photos/test.png"
-                            } else {
-                                "photos/test.jpg"
-                            };
-                            serde_json::json!({
-                                "ok": true,
-                                "result": {
-                                    "file_id": file_id,
-                                    "file_unique_id": format!("unique-{file_id}"),
-                                    "file_size": 4,
-                                    "file_path": file_path
-                                }
-                            })
-                        }
-                    }
-                    None if method == "test.jpg" || method == "test.png" => {
-                        let (content_type, bytes): (&str, &[u8]) = if method == "test.png" {
-                            ("image/png", b"\x89PNG\r\n\x1a\n")
-                        } else {
-                            ("image/jpeg", b"\xff\xd8\xff\xd9")
-                        };
-                        let headers = format!(
-                            "HTTP/1.1 200 OK\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                            bytes.len()
-                        );
-                        stream.write_all(headers.as_bytes()).await.unwrap();
-                        stream.write_all(bytes).await.unwrap();
-                        continue;
-                    }
-                    None => {
-                        let messages: Vec<_> = media.iter().map(|item| {
-                            ordinal += 1;
-                            let kind = item["type"].as_str().unwrap();
-                            let id = item["media"].as_str().filter(|id| !id.starts_with("attach://"))
-                                .map(str::to_owned).unwrap_or_else(|| format!("features-{kind}-{ordinal}"));
-                            feature_message(chat, ordinal, Some(kind), &id)
-                        }).collect();
-                        let result = if method == "sendmediagroup" { serde_json::json!(messages) }
-                            else { messages.into_iter().next().unwrap_or_else(|| {
-                                feature_message(chat, ordinal, None, "")
-                            }) };
-                        serde_json::json!({"ok": true, "result": result})
-                    }
-                };
-                let body = match response {
-                    Value::String(raw) => raw,
-                    Value::Null
-                    | Value::Bool(_)
-                    | Value::Number(_)
-                    | Value::Array(_)
-                    | Value::Object(_) => response.to_string(),
-                };
-                let headers = format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
-                stream.write_all(headers.as_bytes()).await.unwrap();
-                stream.write_all(body.as_bytes()).await.unwrap();
-            }
-        });
+        let server = tokio::spawn(feature_server(listener, records, replies));
         Self {
             bot: Bot::new("123:features-token-one").set_api_url(url.clone()),
             url,
@@ -374,6 +297,238 @@ impl FeatureApi {
     }
 }
 
+/// Accepts Bot API requests until the fixture is dropped.
+///
+/// # Panics
+///
+/// Panics when accepting a connection, reading a request, or writing a response
+/// fails.
+async fn feature_server(
+    listener: TcpListener,
+    records: Arc<Mutex<Vec<FeatureRequest>>>,
+    replies: Arc<Mutex<FeatureApiState>>,
+) {
+    let mut ordinal = 0_usize;
+    #[expect(
+        clippy::infinite_loop,
+        reason = "the fixture server serves requests until its task is aborted"
+    )]
+    loop {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        let request = feature_read_request(&mut stream).await;
+        let Some(response) =
+            serve_request(&mut stream, request, &records, &replies, &mut ordinal).await
+        else {
+            continue;
+        };
+        let body = match response {
+            Value::String(raw) => raw,
+            Value::Null
+            | Value::Bool(_)
+            | Value::Number(_)
+            | Value::Array(_)
+            | Value::Object(_) => response.to_string(),
+        };
+        let headers = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            body.len()
+        );
+        stream.write_all(headers.as_bytes()).await.unwrap();
+        stream.write_all(body.as_bytes()).await.unwrap();
+    }
+}
+
+/// Builds the response for one request, or writes a binary body and returns `None`.
+///
+/// # Panics
+///
+/// Panics when a media reply lacks a `type` field or a fixture file write fails.
+async fn serve_request(
+    stream: &mut TcpStream,
+    request: FeatureRequest,
+    records: &Mutex<Vec<FeatureRequest>>,
+    replies: &Mutex<FeatureApiState>,
+    ordinal: &mut usize,
+) -> Option<Value> {
+    let chat = request.fields["chat_id"]
+        .as_i64()
+        .or_else(|| {
+            let value = request.fields["chat_id"].as_str()?;
+            value.parse().ok()
+        })
+        .unwrap_or(1);
+    let mut api_state = replies.lock().await;
+    let reply = if request.is_media() {
+        api_state.replies.pop_front()
+    } else {
+        None
+    };
+    let delete_fails = api_state.delete_fails;
+    drop(api_state);
+    let media = request.media();
+    let method = request.method.clone();
+    let file_id = request.fields["file_id"]
+        .as_str()
+        .unwrap_or("file-1")
+        .to_owned();
+    records.lock().await.push(request);
+    match reply {
+        Some(FeatureReply::Disconnect) => None,
+        Some(FeatureReply::InvalidResponse) => Some(Value::String(format!(
+            "invalid JSON https://evil.invalid/?token={SECRET} Cookie: {SECRET} BOT_TOKEN={SECRET}"
+        ))),
+        Some(FeatureReply::Reject {
+            code,
+            description,
+            retry_after,
+        }) => Some(reject_response(code, &description, retry_after)),
+        Some(FeatureReply::MissingIds) => {
+            let messages = missing_id_messages(chat, &media, ordinal);
+            Some(messages_response(&method, messages))
+        }
+        None if method == "deletemessage" => Some(delete_response(delete_fails)),
+        None if method == "getfile" => Some(getfile_response(&file_id)),
+        None if method == "test.jpg" || method == "test.png" => {
+            write_fixture_file(stream, &method).await;
+            None
+        }
+        None => {
+            let messages = fallback_messages(chat, &media, ordinal);
+            let result = if method == "sendmediagroup" {
+                serde_json::json!(messages)
+            } else {
+                messages
+                    .into_iter()
+                    .next()
+                    .unwrap_or_else(|| feature_message(chat, *ordinal, None, ""))
+            };
+            Some(serde_json::json!({"ok": true, "result": result}))
+        }
+    }
+}
+
+/// Messages for a media reply that omitted file ids.
+///
+/// # Panics
+///
+/// Panics when a media descriptor lacks a `type` field.
+fn missing_id_messages(chat: i64, media: &[Value], ordinal: &mut usize) -> Vec<Value> {
+    media
+        .iter()
+        .enumerate()
+        .map(|(index, item)| {
+            *ordinal = ordinal.saturating_add(1);
+            let kind = item["type"].as_str().unwrap();
+            feature_message(
+                chat,
+                *ordinal,
+                (index != 0).then_some(kind),
+                &format!("features-{kind}-{}", *ordinal),
+            )
+        })
+        .collect()
+}
+
+/// Messages that reuse the request's file ids unless they are uploads.
+///
+/// # Panics
+///
+/// Panics when a media descriptor lacks a `type` field.
+fn fallback_messages(chat: i64, media: &[Value], ordinal: &mut usize) -> Vec<Value> {
+    media
+        .iter()
+        .map(|item| {
+            *ordinal = ordinal.saturating_add(1);
+            let kind = item["type"].as_str().unwrap();
+            let id = item["media"]
+                .as_str()
+                .filter(|id| !id.starts_with("attach://"))
+                .map_or_else(|| format!("features-{kind}-{}", *ordinal), str::to_owned);
+            feature_message(chat, *ordinal, Some(kind), &id)
+        })
+        .collect()
+}
+
+/// Result envelope for a media reply that supplied its own file ids.
+///
+/// # Panics
+///
+/// Panics when a non-group reply carries no messages.
+fn messages_response(method: &str, messages: Vec<Value>) -> Value {
+    let result = if method == "sendmediagroup" {
+        serde_json::json!(messages)
+    } else {
+        messages.into_iter().next().unwrap()
+    };
+    serde_json::json!({"ok": true, "result": result})
+}
+
+/// Error envelope for a canned rejection.
+fn reject_response(code: u16, description: &str, retry_after: Option<u32>) -> Value {
+    let mut response = serde_json::json!({"ok": false,
+        "error_code": code, "description": description});
+    if let Some(seconds) = retry_after {
+        response["parameters"] = serde_json::json!({"retry_after": seconds});
+    }
+    response
+}
+
+/// Response for `deleteMessage`, honouring the failure switch.
+fn delete_response(delete_fails: bool) -> Value {
+    if delete_fails {
+        serde_json::json!({"ok": false, "error_code": 400_i64,
+            "description": "Bad Request: not enough rights to delete messages"})
+    } else {
+        serde_json::json!({"ok": true, "result": true})
+    }
+}
+
+/// Response for `getFile`, including the fixture path.
+fn getfile_response(file_id: &str) -> Value {
+    if file_id.contains("missing") {
+        serde_json::json!({"ok": false, "error_code": 400_i64, "description": "Bad Request: invalid file_id"})
+    } else {
+        let file_path = if file_id.contains("doc") {
+            "photos/test.png"
+        } else {
+            "photos/test.jpg"
+        };
+        serde_json::json!({
+            "ok": true,
+            "result": {
+                "file_id": file_id,
+                "file_unique_id": format!("unique-{file_id}"),
+                "file_size": 4_i64,
+                "file_path": file_path
+            }
+        })
+    }
+}
+
+/// Writes the fixture body for `test.jpg` or `test.png`.
+///
+/// # Panics
+///
+/// Panics when writing the response fails.
+async fn write_fixture_file(stream: &mut TcpStream, method: &str) {
+    let (content_type, bytes): (&str, &[u8]) = if method == "test.png" {
+        ("image/png", b"\x89PNG\r\n\x1a\n")
+    } else {
+        ("image/jpeg", b"\xff\xd8\xff\xd9")
+    };
+    let headers = format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        bytes.len()
+    );
+    stream.write_all(headers.as_bytes()).await.unwrap();
+    stream.write_all(bytes).await.unwrap();
+}
+
+/// Shell script that emulates the yt-dlp download contract.
+///
+/// # Panics
+///
+/// Panics when a fixture filename or description cannot be formatted.
 pub(crate) fn feature_script(root: &Path, extensions: &[&str], tail: &str) -> String {
     let mut script = format!(
         r#"#!/bin/sh
@@ -397,32 +552,44 @@ done
     );
     for (index, extension) in extensions.iter().enumerate() {
         // Reverse lexical filenames to expose any sorting of publication order.
-        let name = format!("asset-{:02}.{extension}", extensions.len() - index);
+        let name = format!(
+            "asset-{:02}.{extension}",
+            extensions.len().saturating_sub(index)
+        );
         let description = serde_json::to_string(&format!("Post {index} & <source>")).unwrap();
         if *extension == "mp4" {
-            script.push_str(&format!(
-                "cp '{}' \"$dir/{name}\"\n",
-                av_fixture().display()
-            ));
+            writeln!(script, "cp '{}' \"$dir/{name}\"", av_fixture().display()).unwrap_or_default();
         } else {
-            script.push_str(&format!(
-                "printf '%s' 'asset-{index:02}' > \"$dir/{name}\"\n"
-            ));
+            writeln!(script, "printf '%s' 'asset-{index:02}' > \"$dir/{name}\"")
+                .unwrap_or_default();
         }
-        script.push_str(&format!("printf '%s\\n' \"$dir/{name}\" >> \"$manifest\"\nprintf '\"%s\"\\t\"\"\\t%s\\n' \"$dir/{name}\" '{description}'\n"));
+        write!(
+            script,
+            "printf '%s\\n' \"$dir/{name}\" >> \"$manifest\"\nprintf '\"%s\"\\t\"\"\\t%s\\n' \"$dir/{name}\" '{description}'\n"
+        )
+        .unwrap_or_default();
     }
     script.push_str(tail);
     script.push('\n');
     script
 }
 
+/// Files and stub server shared by one feature test.
 pub(crate) struct FeatureFixture {
-    pub(crate) root: tempfile::TempDir,
-    pub(crate) cfg: Arc<Settings>,
-    pub(crate) api: FeatureApi,
+    /// Temporary directory holding downloaded media.
+    pub root: tempfile::TempDir,
+    /// Settings pointed at the temporary directory.
+    pub cfg: Arc<Settings>,
+    /// Stub Bot API server.
+    pub api: FeatureApi,
 }
 
 impl FeatureFixture {
+    /// Builds the fixture for the given yt-dlp extensions and script tail.
+    ///
+    /// # Panics
+    ///
+    /// Panics when the temporary directory or stub server cannot be created.
     pub(crate) async fn new(extensions: &[&str], tail: &str) -> Self {
         let root = tempfile::tempdir().unwrap();
         let mut cfg =
@@ -442,13 +609,23 @@ impl FeatureFixture {
             .count()
     }
 
+    /// Sends one message carrying `url`.
+    ///
+    /// # Panics
+    ///
+    /// Panics when [`Self::send_text`] panics.
     pub(crate) async fn send(&self, chat: i64, sender: u64, name: &str, url: &str) {
-        self.send_text(chat, sender, name, url).await;
+        Box::pin(self.send_text(chat, sender, name, url)).await;
     }
 
+    /// Runs the real handler over a synthetic text message.
+    ///
+    /// # Panics
+    ///
+    /// Panics when the message cannot be built, the handler stalls, or it fails.
     pub(crate) async fn send_text(&self, chat: i64, sender: u64, name: &str, text: &str) {
         let message = serde_json::from_value::<Message>(serde_json::json!({
-            "message_id": 73, "date": 1700000000,
+            "message_id": 73_i64, "date": 1_700_000_000_i64,
             "chat": { "id": chat, "type": if chat < 0 { "supergroup" } else { "private" } },
             "from": { "id": sender, "is_bot": false, "first_name": name,
                 "last_name": "Never use surname", "username": "never_mention_username" },
@@ -457,18 +634,28 @@ impl FeatureFixture {
         .unwrap();
         time::timeout(
             Duration::from_secs(5),
-            handle_message(self.api.bot.clone(), message, Arc::clone(&self.cfg)),
+            Box::pin(handle_message(
+                self.api.bot.clone(),
+                message,
+                Arc::clone(&self.cfg),
+            )),
         )
         .await
         .expect("feature handler stalled")
         .unwrap();
     }
 
+    /// Warms the chat's media cache and asserts the second publication bypasses
+    /// yt-dlp.
+    ///
+    /// # Panics
+    ///
+    /// Panics when a publication fails or stops using cached file ids.
     pub(crate) async fn warm(&self) {
-        self.send(1, 1, "First", LINK).await;
+        Box::pin(self.send(1, 1, "First", LINK)).await;
         let before = self.calls();
         self.api.clear().await;
-        self.send(1, 1, "Second", LINK).await;
+        Box::pin(self.send(1, 1, "Second", LINK)).await;
         assert_eq!(
             self.calls(),
             before,
@@ -490,6 +677,11 @@ impl FeatureFixture {
     }
 }
 
+/// Asserts every media or text delivery is silent.
+///
+/// # Panics
+///
+/// Panics when a delivery enables notifications.
 pub(crate) fn feature_silent(requests: &[FeatureRequest]) {
     for request in requests
         .iter()
@@ -503,6 +695,11 @@ pub(crate) fn feature_silent(requests: &[FeatureRequest]) {
     }
 }
 
+/// Asserts failed or incomplete delivery did not delete the source message.
+///
+/// # Panics
+///
+/// Panics when a `deleteMessage` request was made.
 pub(crate) fn feature_retained(requests: &[FeatureRequest]) {
     assert!(
         !requests
@@ -512,6 +709,13 @@ pub(crate) fn feature_retained(requests: &[FeatureRequest]) {
     );
 }
 
+/// Returns the single user-facing failure reason and asserts it names the cause
+/// without leaking untrusted diagnostics.
+///
+/// # Panics
+///
+/// Panics when there is not exactly one reason, it misses `keywords`, or it
+/// contains a secret marker.
 pub(crate) fn feature_reason(requests: &[FeatureRequest], keywords: &[&str]) -> String {
     let messages: Vec<_> = requests
         .iter()
@@ -526,8 +730,7 @@ pub(crate) fn feature_reason(requests: &[FeatureRequest], keywords: &[&str]) -> 
     let reason = messages[0].to_lowercase();
     assert!(
         keywords.iter().any(|keyword| reason.contains(keyword)),
-        "specific cause {:?} absent from user reason: {}",
-        keywords,
+        "specific cause {keywords:?} absent from user reason: {}",
         messages[0]
     );
     for secret in [
@@ -546,6 +749,11 @@ pub(crate) fn feature_reason(requests: &[FeatureRequest], keywords: &[&str]) -> 
     reason
 }
 
+/// Asserts failure journals keep owner diagnostics but no secrets.
+///
+/// # Panics
+///
+/// Panics when the query fails, the journal is empty, or a secret leaks.
 pub(crate) async fn feature_journal_is_safe(pool: &SqlitePool) {
     let rows: Vec<(String, String, String, String)> =
         sqlx::query_as("SELECT url_host, url_path, stage, detail FROM download_failures")
@@ -582,6 +790,11 @@ pub(crate) async fn feature_journal_is_safe(pool: &SqlitePool) {
     }
 }
 
+/// Asserts the journal names one of `keywords` instead of a generic failure.
+///
+/// # Panics
+///
+/// Panics when the query fails or no keyword matches a recorded detail.
 pub(crate) async fn feature_journal_cause(pool: &SqlitePool, keywords: &[&str]) {
     let details: Vec<String> = sqlx::query_scalar(
         "SELECT detail FROM download_failures UNION ALL SELECT detail FROM download_failure_events",
@@ -589,8 +802,10 @@ pub(crate) async fn feature_journal_cause(pool: &SqlitePool, keywords: &[&str]) 
     .fetch_all(pool)
     .await
     .unwrap();
-    assert!(details.iter().any(|detail| keywords.iter().any(|keyword|
-        detail.to_lowercase().contains(keyword))),
-        "owner journal must keep the specific safe cause {:?}, not a generic delivery failure: {:?}",
-        keywords, details);
+    assert!(
+        details.iter().any(|detail| keywords
+            .iter()
+            .any(|keyword| detail.to_lowercase().contains(keyword))),
+        "owner journal must keep the specific safe cause {keywords:?}, not a generic delivery failure: {details:?}"
+    );
 }

@@ -1,6 +1,11 @@
 use crate::test_support::*;
 use crate::*;
 
+/// Ignores cookie values that belong to other hosts or contain unicode.
+///
+/// # Panics
+///
+/// Panics when the fixture jar cannot be written or the parsed header differs.
 #[test]
 fn tiktok_cookies_ignore_unrelated_unicode_values() {
     let dir = tempfile::tempdir().unwrap();
@@ -26,6 +31,11 @@ fn tiktok_cookies_ignore_unrelated_unicode_values() {
     assert!(!header.contains("youtube_secret"));
 }
 
+/// Skips auxiliary cookies whose value is JSON.
+///
+/// # Panics
+///
+/// Panics when the fixture jar cannot be written or the parsed header differs.
 #[test]
 fn tiktok_cookies_skip_json_valued_auxiliary_cookies() {
     let dir = tempfile::tempdir().unwrap();
@@ -45,6 +55,11 @@ fn tiktok_cookies_skip_json_valued_auxiliary_cookies() {
     );
 }
 
+/// Accepts only cookies that act as a usable session.
+///
+/// # Panics
+///
+/// Panics when a fixture jar cannot be written or a case result differs.
 #[test]
 fn tiktok_cookies_require_usable_session_auth() {
     let dir = tempfile::tempdir().unwrap();
@@ -65,10 +80,15 @@ fn tiktok_cookies_require_usable_session_auth() {
     }
 }
 
+/// Confirms cookie copies stay writable without altering the mounted source.
+///
+/// # Panics
+///
+/// Panics when a fixture cannot be written or a download result differs.
 #[cfg(unix)]
 #[tokio::test]
 async fn writable_cookie_copies_survive_process_saves_without_touching_source() {
-    use std::os::unix::fs::PermissionsExt;
+    use std::os::unix::fs::PermissionsExt as _;
     let root = tempfile::tempdir().unwrap();
     let original = b"# Netscape HTTP Cookie File\n.youtube.com\tTRUE\t/\tTRUE\t1900000000\tfixture\tsynthetic\n";
     let source = root.path().join("mounted-cookies.txt");
@@ -133,8 +153,8 @@ printf '%s\n' '{{"photos":[],"description":null,"has_video":true}}'
     .unwrap();
     fs::set_permissions(&helper, fs::Permissions::from_mode(0o700)).unwrap();
     cfg.python_bin = helper;
-    let url = allowed_url("https://x.com/user/status/123").unwrap();
-    let result = download(&url, &cfg, work.path()).await.unwrap();
+    let video_url = allowed_url("https://x.com/user/status/123").unwrap();
+    let result = download(&video_url, &cfg, work.path()).await.unwrap();
     assert!(result.process_ok);
     assert_eq!(result.selection.files.len(), 1);
     let video_path = PathBuf::from(
@@ -160,4 +180,43 @@ printf '%s\n' '{{"photos":[],"description":null,"has_video":true}}'
     let error = download(&url, &cfg, work.path()).await.err().unwrap();
     assert_eq!(error, "Не удалось подготовить cookies");
     assert!(!error.contains("synthetic"));
+}
+
+/// Reports a static reason when the jar is not valid UTF-8.
+///
+/// # Panics
+///
+/// Panics when the fixture jar cannot be written.
+#[test]
+fn page_cookie_errors_hide_the_utf8_cause() {
+    let dir = tempfile::tempdir().unwrap();
+    let jar = dir.path().join("cookies.txt");
+    fs::write(&jar, b"# Netscape HTTP Cookie File\n\xff\xfe\n").unwrap();
+    let page = Url::parse("https://www.tiktok.com/@user/video/111").unwrap();
+
+    let error = tiktok_page_cookies(Some(&jar), &page).unwrap_err();
+    assert_eq!(error, "Не удалось подготовить cookies");
+}
+
+/// Reports a static reason when the copy target cannot be created.
+///
+/// # Panics
+///
+/// Panics when the fixture jar cannot be written.
+#[test]
+fn cookie_copy_errors_hide_the_io_cause() {
+    let dir = tempfile::tempdir().unwrap();
+    let jar = dir.path().join("cookies.txt");
+    fs::write(
+        &jar,
+        concat!(
+            "# Netscape HTTP Cookie File\n",
+            ".tiktok.com\tTRUE\t/\tTRUE\t4102444800\tsessionid\tsynthetic\n",
+        ),
+    )
+    .unwrap();
+    let missing = dir.path().join("absent");
+
+    let error = cookies::process_cookies(Some(&jar), &missing).unwrap_err();
+    assert_eq!(error, "Не удалось подготовить cookies");
 }

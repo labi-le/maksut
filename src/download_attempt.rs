@@ -1,4 +1,6 @@
+use crate::user_errors::internal_reason;
 use crate::*;
+use std::process::ExitStatus;
 
 /// A smaller video that fits the cap is better than the audio-only remnant
 /// left by a rejected video+audio pair.
@@ -8,6 +10,7 @@ fn size_bounded_formats(max_bytes: u64) -> String {
     )
 }
 
+/// Whether a failure happened before yt-dlp produced any result.
 fn is_operational(detail: &str) -> bool {
     matches!(
         detail,
@@ -16,6 +19,11 @@ fn is_operational(detail: &str) -> bool {
 }
 
 /// Operational failures never produced a yt-dlp result, so they stay errors.
+///
+/// # Errors
+///
+/// Returns the failure unchanged when it is operational; every other failure is
+/// converted into a completed-but-empty `DownloadResult`.
 pub(crate) fn attempt_result(
     outcome: Result<DownloadResult, AttemptFailure<Box<DownloadFailure>>>,
 ) -> Result<DownloadResult, AttemptFailure<Box<DownloadFailure>>> {
@@ -26,6 +34,7 @@ pub(crate) fn attempt_result(
     }
 }
 
+/// Whether the attempt ended because its deadline expired.
 pub(crate) fn timed_out(result: &DownloadResult) -> bool {
     !result.process_ok
         && result
@@ -33,6 +42,7 @@ pub(crate) fn timed_out(result: &DownloadResult) -> bool {
             .is_some_and(|diagnostic| diagnostic.detail == "Timeout")
 }
 
+/// Converts a yt-dlp failure into the empty result the retry ladder inspects.
 fn failed_result(failure: DownloadFailure) -> DownloadResult {
     let limited = failure.diagnostic.detail == "Temporary storage limit";
     DownloadResult {
@@ -52,6 +62,13 @@ fn failed_result(failure: DownloadFailure) -> DownloadResult {
     }
 }
 
+/// Classifies one finished attempt for the retry driver.
+///
+/// # Errors
+///
+/// Returns an `AttemptFailure` when the attempt must not be retried as a
+/// normal miss: launch and preparation problems, authentication errors, storage
+/// limits, and timeouts that should preserve the partial file.
 pub(crate) fn attempt_outcome(
     attempt: Result<(DownloadResult, bool), String>,
     retry_interrupted: bool,
@@ -59,7 +76,7 @@ pub(crate) fn attempt_outcome(
     let (result, interrupted) = match attempt {
         Ok(value) => value,
         Err(reason) => {
-            let detail = if reason == "Не удалось запустить yt-dlp" {
+            let detail = if reason.starts_with("Не удалось запустить yt-dlp") {
                 "Launch failed"
             } else {
                 "Attempt failed"
@@ -104,6 +121,11 @@ pub(crate) fn attempt_outcome(
     Ok(result)
 }
 
+/// Runs one selected-format attempt and classifies its outcome.
+///
+/// # Errors
+///
+/// Returns the failure classification produced by `attempt_outcome`.
 pub(crate) async fn download_selected_attempt(
     deadline: time::Instant,
     url: &Url,
@@ -140,22 +162,20 @@ pub(crate) async fn download_selected(
     .await
 }
 
-pub(crate) fn attempt_deadline(
+/// Deadline for one attempt: the plan window for a selected format, otherwise
+/// the caller's whole media budget.
+pub(crate) const fn attempt_deadline(
     selected: bool,
     plan_deadline: time::Instant,
     overall: time::Instant,
 ) -> time::Instant {
-    if selected {
-        plan_deadline
-    } else {
-        overall
-    }
+    if selected { plan_deadline } else { overall }
 }
 
 #[retryable(plan = DownloadFallback, at_least_once)]
 pub(crate) async fn download_bounded(
     ctx: AttemptCtx,
-    _deadline: time::Instant,
+    deadline: time::Instant,
     url: &Url,
     cfg: &Settings,
     dir: &Path,
@@ -168,7 +188,7 @@ pub(crate) async fn download_bounded(
     }
     let bounded = size_bounded_formats(cfg.max_media_bytes);
     download_selected_attempt(
-        ctx.deadline,
+        ctx.deadline.min(deadline),
         url,
         cfg,
         dir,
@@ -180,7 +200,7 @@ pub(crate) async fn download_bounded(
 
 #[retryable(plan = DownloadFallback, at_least_once)]
 pub(crate) async fn download_default(
-    _ctx: AttemptCtx,
+    ctx: AttemptCtx,
     deadline: time::Instant,
     url: &Url,
     cfg: &Settings,
@@ -193,7 +213,7 @@ pub(crate) async fn download_default(
         ));
     }
     download_selected_attempt(
-        deadline,
+        ctx.deadline.min(deadline),
         url,
         cfg,
         dir,
@@ -203,6 +223,12 @@ pub(crate) async fn download_default(
     .await
 }
 
+/// Runs one yt-dlp attempt and reports the drained process result.
+///
+/// # Errors
+///
+/// Returns a message when the process cannot start, cannot be awaited, or the
+/// disk check fails.
 async fn download_videos_attempt(
     url: &Url,
     cfg: &Settings,
@@ -219,8 +245,158 @@ async fn download_videos_attempt(
     let cookie = process_cookies_async(cfg.cookies_file.as_deref(), dir).await?;
     let manifest = dir.join("completed-paths.txt");
     let output = dir.join("%(playlist_index|0)s-%(id)s-%(autonumber)s.%(ext)s");
+    let cookie_path = cookie.as_ref().map(|(_, path)| path.as_path());
+    let mut process =
+        spawn_download_process(cfg, url, &output, &manifest, cookie_path, selected_format)?;
+    let (status, limited, interrupted) =
+        drain_download(&mut process, dir, cfg.max_media_bytes, deadline).await?;
+    let label = process.stderr_label(deadline).await;
+    let (selection, file_descriptions) =
+        collect_attempt_media(&mut process, dir, &manifest, cfg.max_media_bytes, deadline).await?;
+    Ok((
+        finish_attempt_result(
+            (status, limited, interrupted),
+            selection,
+            file_descriptions,
+            started,
+            label,
+        ),
+        interrupted,
+    ))
+}
+
+/// Spawns yt-dlp for one attempt with its stdout captured.
+///
+/// # Errors
+///
+/// Returns a message when the process cannot be started.
+fn spawn_download_process(
+    cfg: &Settings,
+    url: &Url,
+    output: &Path,
+    manifest: &Path,
+    cookie_path: Option<&Path>,
+    selected_format: Option<&str>,
+) -> Result<DownloadProcess, String> {
+    let mut cmd = download_command(cfg, url, output, manifest, cookie_path, selected_format);
+    let child = cmd
+        .spawn()
+        .map_err(|error| internal_reason(error, "yt-dlp spawn failed", "Не удалось запустить yt-dlp"))?;
+    let binary = cfg
+        .ytdlp_bin
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("yt-dlp");
+    tracing::debug!(binary, "download process spawned");
+    let mut process = DownloadProcess::new(child)
+        .map_err(|error| internal_reason(error, "yt-dlp spawn failed", "Не удалось запустить yt-dlp"))?;
+    process.capture_stdout();
+    Ok(process)
+}
+
+/// Collects the media and descriptions left behind by a finished attempt.
+///
+/// # Errors
+///
+/// Returns a message when the downloaded files cannot be read.
+async fn collect_attempt_media(
+    process: &mut DownloadProcess,
+    dir: &Path,
+    manifest: &Path,
+    max_media_bytes: u64,
+    deadline: time::Instant,
+) -> Result<(Selection, Vec<(PathBuf, String)>), String> {
+    let selection = select_media_async(dir, manifest, max_media_bytes)
+        .await
+        .map_err(|error| internal_reason(error, "reading downloaded files failed", "Ошибка чтения загруженных файлов"))?;
+    let file_descriptions = process
+        .stdout_records(deadline)
+        .await
+        .into_iter()
+        .filter(|(path, _)| selection.files.iter().any(|file| file.path == *path))
+        .collect();
+    Ok((selection, file_descriptions))
+}
+
+/// Builds the attempt result and records its outcome.
+fn finish_attempt_result(
+    (status, limited, interrupted): (ExitStatus, bool, bool),
+    selection: Selection,
+    file_descriptions: Vec<(PathBuf, String)>,
+    started: time::Instant,
+    label: &'static str,
+) -> DownloadResult {
+    let (process_ok, diagnostic) =
+        classify_finished_attempt(status, interrupted, limited, &selection, label);
+    tracing::info!(
+        files = selection.files.len(),
+        skipped = selection.skipped,
+        size_skipped = selection.size_skipped,
+        exit_code = status.code(),
+        elapsed_ms = elapsed_ms(started),
+        "video attempt finished"
+    );
+    DownloadResult {
+        selection,
+        process_ok,
+        limited,
+        twitter_photos_failed: false,
+        description: None,
+        file_descriptions,
+        diagnostic,
+        events: Vec::new(),
+    }
+}
+
+/// Reports whether the attempt produced media and which diagnostic describes it.
+fn classify_finished_attempt(
+    status: ExitStatus,
+    interrupted: bool,
+    limited: bool,
+    selection: &Selection,
+    label: &'static str,
+) -> (bool, Option<FailureDiagnostic>) {
+    let exit_code = status.code();
+    // yt-dlp reports `--max-downloads` as exit code 101, not only genuine failures.
+    let reached_media_limit =
+        exit_code == Some(101_i32) && selection.files.len() == config().media.max_files;
+    let process_ok = !interrupted && !limited && (status.success() || reached_media_limit);
+    let size_skipped = selection.size_skipped != 0 || label == "Size limit";
+    let diagnostic =
+        (!process_ok || size_skipped || exit_code == Some(101_i32)).then_some(FailureDiagnostic {
+            stage: if !interrupted && !limited && (size_skipped || exit_code == Some(101_i32)) {
+                "selection"
+            } else {
+                "yt-dlp"
+            },
+            detail: if interrupted {
+                "Timeout"
+            } else if limited {
+                "Temporary storage limit"
+            } else if size_skipped {
+                "Size limit"
+            } else if exit_code == Some(101_i32) {
+                "Media limit"
+            } else {
+                label
+            },
+            exit_code,
+        });
+    (process_ok, diagnostic)
+}
+
+/// Builds the yt-dlp command for one attempt.
+fn download_command(
+    cfg: &Settings,
+    url: &Url,
+    output: &Path,
+    manifest: &Path,
+    cookie_path: Option<&Path>,
+    selected_format: Option<&str>,
+) -> Command {
     let mut cmd = Command::new(&cfg.ytdlp_bin);
-    cmd.arg("--quiet")
+    let _base: &mut Command = cmd
+        .arg("--quiet")
         .arg("--no-progress")
         .arg("--max-downloads")
         .arg(config().media.max_files.to_string())
@@ -232,7 +408,7 @@ async fn download_videos_attempt(
         .arg(output)
         .arg("--print-to-file")
         .arg("after_move:filepath")
-        .arg(&manifest)
+        .arg(manifest)
         .arg("--print")
         .arg("after_move:%(filepath)j\t%(title)j\t%(description)j")
         .stdout(Stdio::piped())
@@ -244,11 +420,11 @@ async fn download_videos_attempt(
         .host_str()
         .is_some_and(|host| short_link_host_allowed(host, "tiktok"))
     {
-        cmd.arg("--add-header")
-            .arg(format!("User-Agent: {TIKTOK_USER_AGENT}"));
-        // HEVC (bytevc1) renditions on TikTok are rejected by Telegram inline
-        // video playback; put `vcodec:h264` first so H.264 wins over higher-res HEVC.
-        cmd.arg("-S").arg("vcodec:h264,res");
+        let _tiktok: &mut Command = cmd
+            .arg("--add-header")
+            .arg(format!("User-Agent: {TIKTOK_USER_AGENT}"))
+            .arg("-S")
+            .arg("vcodec:h264,res");
     }
     let filter_applied = matches!(
         url.host_str(),
@@ -262,7 +438,8 @@ async fn download_videos_attempt(
         // Ten retries is yt-dlp's own default, and the outer download deadline
         // still bounds the whole attempt: two retries abandoned a Short whose
         // next connection finished in six seconds.
-        cmd.arg("--match-filter")
+        let _youtube: &mut Command = cmd
+            .arg("--match-filter")
             .arg(youtube_duration_filter())
             .arg("--socket-timeout")
             .arg("15")
@@ -270,129 +447,81 @@ async fn download_videos_attempt(
             .arg("10");
     }
     if image_source(url).is_some() {
-        cmd.arg("--ignore-no-formats-error");
+        let _image: &mut Command = cmd.arg("--ignore-no-formats-error");
     }
-    if let Some((_, path)) = &cookie {
-        cmd.arg("--cookies").arg(path);
+    if let Some(path) = cookie_path {
+        let _cookies: &mut Command = cmd.arg("--cookies").arg(path);
     }
     if let Some(format) = selected_format {
-        cmd.arg("-f")
+        let _format: &mut Command = cmd
+            .arg("-f")
             .arg(format)
             .arg("--merge-output-format")
             .arg("mp4");
     } else if filter_applied {
         // Prefer native Telegram inline-playable H.264 + AAC MP4 on YouTube;
         // fall back to generic video+audio (transcoded via ffmpeg) or standalone audio.
-        cmd.arg("-f")
+        let _format: &mut Command = cmd
+            .arg("-f")
             .arg("bv[vcodec^=avc1][ext=mp4]+ba[acodec^=mp4a][ext=m4a]/b[vcodec^=avc1][acodec^=mp4a][ext=mp4]/bv+ba/b[acodec!=none]/ba");
     } else {
         // Never fall back to a video-only stream; keep standalone audio supported.
-        cmd.arg("-f").arg("bv+ba/b[acodec!=none]/ba");
+        let _format: &mut Command = cmd.arg("-f").arg("bv+ba/b[acodec!=none]/ba");
     }
-    cmd.arg("--").arg(url.as_str());
+    let _url: &mut Command = cmd.arg("--").arg(url.as_str());
     #[cfg(unix)]
-    cmd.as_std_mut().process_group(0);
-    let child = cmd
-        .spawn()
-        .map_err(|_| "Не удалось запустить yt-dlp".to_string())?;
-    let binary = cfg
-        .ytdlp_bin
-        .file_name()
-        .and_then(|name| name.to_str())
-        .unwrap_or("yt-dlp");
-    tracing::debug!(binary, "download process spawned");
-    let mut process =
-        DownloadProcess::new(child).map_err(|_| "Не удалось запустить yt-dlp".to_string())?;
-    process.capture_stdout();
+    let _group = cmd.as_std_mut().process_group(0);
+    cmd
+}
+
+/// Polls the yt-dlp process until exit, timeout, or storage overflow.
+///
+/// # Errors
+///
+/// Returns a message when the process cannot be awaited or the disk check fails.
+#[expect(
+    clippy::integer_division_remainder_used,
+    reason = "tokio::select! expansion uses modulo on an internal counter"
+)]
+async fn drain_download(
+    process: &mut DownloadProcess,
+    dir: &Path,
+    max_media_bytes: u64,
+    deadline: time::Instant,
+) -> Result<(ExitStatus, bool, bool), String> {
     // Checking once per second detects storage overflow before it becomes critical.
-    let mut interval = time::interval_at(
-        time::Instant::now() + Duration::from_secs(1),
-        Duration::from_secs(1),
-    );
+    let tick = time::Instant::now()
+        .checked_add(Duration::from_secs(1))
+        .unwrap_or_else(time::Instant::now);
+    let mut interval = time::interval_at(tick, Duration::from_secs(1));
     let timeout = time::sleep_until(deadline);
     tokio::pin!(timeout);
     let mut limited = false;
     let mut interrupted = false;
     let status = loop {
         tokio::select! {
-            result = process.wait() => break result.map_err(|_| "Ошибка процесса yt-dlp".to_string())?,
-            _ = &mut timeout => {
+            result = process.wait() => break result.map_err(|error| internal_reason(error, "yt-dlp wait failed", "Ошибка процесса yt-dlp"))?,
+            () = &mut timeout => {
                 interrupted = true;
                 process.stop();
-                break process.wait().await.map_err(|_| "Ошибка процесса yt-dlp".to_string())?;
+                break process.wait().await.map_err(|error| internal_reason(error, "yt-dlp wait failed", "Ошибка процесса yt-dlp"))?;
             }
             _ = interval.tick() => {
-                let usage = match disk_usage_async(dir).await {
-                    Ok(usage) => usage,
-                    Err(_) => {
-                        process.stop();
-                        let _ = process.wait().await;
-                        return Err("Ошибка проверки места для загрузки".into());
-                    }
+                let Ok(usage) = disk_usage_async(dir).await else {
+                    process.stop();
+                    drop(process.wait().await);
+                    return Err("Ошибка проверки места для загрузки".into());
                 };
-                if usage > cfg.max_media_bytes.saturating_mul(config().media.max_files as u64) {
+                if usage
+                    > max_media_bytes
+                        .saturating_mul(u64::try_from(config().media.max_files).unwrap_or(u64::MAX))
+                {
                     limited = true;
                     process.stop();
-                    break process.wait().await.map_err(|_| "Ошибка процесса yt-dlp".to_string())?;
+                    break process.wait().await.map_err(|error| internal_reason(error, "yt-dlp wait failed", "Ошибка процесса yt-dlp"))?;
                 }
             }
         }
     };
-    let label = process.stderr_label(deadline).await;
-    let selection = select_media_async(dir, &manifest, cfg.max_media_bytes)
-        .await
-        .map_err(|_| "Ошибка чтения загруженных файлов".to_string())?;
-    let file_descriptions = process
-        .stdout_records(deadline)
-        .await
-        .into_iter()
-        .filter(|(path, _)| selection.files.iter().any(|file| file.path == *path))
-        .collect();
-    // yt-dlp uses exit code 101 for --max-downloads, not just genuine failures.
-    let process_ok = !interrupted
-        && !limited
-        && (status.success()
-            || (status.code() == Some(101) && selection.files.len() == config().media.max_files));
-    let size_skipped = selection.size_skipped != 0 || label == "Size limit";
-    let diagnostic =
-        (!process_ok || size_skipped || status.code() == Some(101)).then_some(FailureDiagnostic {
-            stage: if !interrupted && !limited && (size_skipped || status.code() == Some(101)) {
-                "selection"
-            } else {
-                "yt-dlp"
-            },
-            detail: if interrupted {
-                "Timeout"
-            } else if limited {
-                "Temporary storage limit"
-            } else if size_skipped {
-                "Size limit"
-            } else if status.code() == Some(101) {
-                "Media limit"
-            } else {
-                label
-            },
-            exit_code: status.code(),
-        });
-    tracing::info!(
-        files = selection.files.len(),
-        skipped = selection.skipped,
-        size_skipped = selection.size_skipped,
-        exit_code = status.code(),
-        elapsed_ms = elapsed_ms(started),
-        "video attempt finished"
-    );
-    Ok((
-        DownloadResult {
-            selection,
-            process_ok,
-            limited,
-            twitter_photos_failed: false,
-            description: None,
-            file_descriptions,
-            diagnostic,
-            events: Vec::new(),
-        },
-        interrupted,
-    ))
+    Ok((status, limited, interrupted))
 }

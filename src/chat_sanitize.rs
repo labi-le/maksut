@@ -13,6 +13,7 @@ pub(crate) fn strip_raw_tool_call_tags(text: &str) -> (String, Option<String>) {
     (strip_provider_tool_markup(&cleaned), hint)
 }
 
+/// Strips `<tool_call>` blocks and keeps the first inline sticker hint.
 fn strip_xml_tool_tags(text: &str) -> (String, Option<String>) {
     if !text.contains("<tool_call>") && !text.contains("</tool_call>") {
         return (text.to_owned(), None);
@@ -22,14 +23,20 @@ fn strip_xml_tool_tags(text: &str) -> (String, Option<String>) {
     let mut sticker_hint = None;
     while let Some(open) = rest.find("<tool_call>") {
         out.push_str(rest.get(..open).unwrap_or(""));
-        let after_open = rest.get(open + "<tool_call>".len()..).unwrap_or("");
-        let (inner, next_rest) = match after_open.find("</tool_call>") {
-            Some(close) => (
-                after_open.get(..close).unwrap_or(""),
-                after_open.get(close + "</tool_call>".len()..).unwrap_or(""),
-            ),
-            None => (after_open, ""),
-        };
+        let after_open = rest
+            .get(open.saturating_add("<tool_call>".len())..)
+            .unwrap_or("");
+        let (inner, next_rest) = after_open.find("</tool_call>").map_or_else(
+            || (after_open, ""),
+            |close| {
+                (
+                    after_open.get(..close).unwrap_or(""),
+                    after_open
+                        .get(close.saturating_add("</tool_call>".len())..)
+                        .unwrap_or(""),
+                )
+            },
+        );
         if sticker_hint.is_none() {
             sticker_hint = parse_inline_sticker_call(inner);
         }
@@ -40,6 +47,7 @@ fn strip_xml_tool_tags(text: &str) -> (String, Option<String>) {
     (cleaned, sticker_hint)
 }
 
+/// Reads the sticker argument from an inline tool-call body, if it is one.
 fn parse_inline_sticker_call(raw: &str) -> Option<String> {
     let val: serde_json::Value = serde_json::from_str(raw.trim()).ok()?;
     let name = val
@@ -52,31 +60,30 @@ fn parse_inline_sticker_call(raw: &str) -> Option<String> {
     let args = val
         .get("arguments")
         .or_else(|| val.pointer("/function/arguments"))?;
-    let parsed_args = if let Some(s) = args.as_str() {
-        serde_json::from_str::<serde_json::Value>(s).ok()?
+    let parsed_args = if let Some(raw_arguments) = args.as_str() {
+        serde_json::from_str::<serde_json::Value>(raw_arguments).ok()?
     } else {
         args.clone()
     };
     for key in ["sticker_id", "query", "name"] {
-        if let Some(v) = parsed_args
+        if let Some(value) = parsed_args
             .get(key)
             .and_then(serde_json::Value::as_str)
             .map(str::trim)
-            .filter(|s| !s.is_empty())
+            .filter(|piece| !piece.is_empty())
         {
-            return Some(v.to_owned());
+            return Some(value.to_owned());
         }
     }
     Some(String::new())
 }
 
-/// Some providers emit their native tool-call syntax as ordinary assistant
-/// text when the turn is called without a tool schema (the final synthesis
-/// round). Fullwidth bars (U+FF5C) never occur in prose worth delivering, so
-/// an opening tag is dropped together with everything up to its closing tag:
-/// the `<｜｜DSML｜｜ parameter>URL</…>` pair also hides the URL it carried.
-/// An opening tag with no closer means the markup was truncated, and the rest
-/// of the message is its payload, not prose.
+/// Drops provider-native tool-call markup emitted as ordinary text.
+///
+/// Fullwidth bars (U+FF5C) never occur in prose worth delivering: an opening
+/// tag is dropped together with everything up to its closing tag, which also
+/// hides the `<｜｜DSML｜｜ parameter>URL</…>` pair's URL. An unclosed tag means
+/// the markup was truncated, and the rest is its payload, not prose.
 pub(crate) fn strip_provider_tool_markup(text: &str) -> String {
     const BAR: char = '\u{FF5C}';
     const CLOSE: &str = "</\u{FF5C}";
@@ -105,13 +112,11 @@ pub(crate) fn strip_provider_tool_markup(text: &str) -> String {
         } else {
             after.find(CLOSE).and_then(|close| after.get(close..))
         };
-        rest = match cut {
-            Some(cut) => match cut.find('>') {
-                Some(end) => cut.get(end + 1..).unwrap_or(""),
-                None => "",
-            },
-            None => "",
-        };
+        rest = cut.map_or("", |cut_text| {
+            cut_text.find('>').map_or("", |end| {
+                cut_text.get(end.saturating_add(1)..).unwrap_or("")
+            })
+        });
     }
     out.push_str(rest);
     if !removed {
@@ -121,19 +126,20 @@ pub(crate) fn strip_provider_tool_markup(text: &str) -> String {
     collapse_blank_lines(out)
 }
 
+/// Caps consecutive newlines at two and trims the result.
 fn collapse_blank_lines(mut text: String) -> String {
-    let mut newlines = 0usize;
+    let mut newlines = 0_usize;
     text.retain(|ch| {
         if ch == '\n' {
-            newlines += 1;
+            newlines = newlines.saturating_add(1);
             newlines <= 2
         } else {
             newlines = 0;
             true
         }
     });
-    let start = text.len() - text.trim_start().len();
-    text.drain(..start);
+    let start = text.len().saturating_sub(text.trim_start().len());
+    drop(text.drain(..start));
     let end = text.trim_end().len();
     text.truncate(end);
     text

@@ -1,13 +1,17 @@
 use crate::garage::GarageClient;
-use crate::media_store::{lookup_binding, refresh_binding_file_id, StoredChatMedia};
+use crate::media_store::{StoredChatMedia, lookup_binding, refresh_binding_file_id};
 use crate::*;
 
 #[derive(Debug, PartialEq, Eq)]
+/// How the archive media reached Telegram.
 pub(crate) enum SendMediaOutcome {
+    /// Sent by reusing the stored Telegram file identifier.
     CachedFileId,
+    /// Sent by re-uploading the blob from Garage.
     GarageFallback,
 }
 
+/// Returns the file extension used for a stored media kind.
 fn extension_for_kind(kind: &str) -> &'static str {
     match kind {
         "photo" => "jpg",
@@ -19,6 +23,12 @@ fn extension_for_kind(kind: &str) -> &'static str {
     }
 }
 
+/// Validates the `send_chat_media` arguments.
+///
+/// # Errors
+///
+/// Returns the rejection message when neither selector is present or the
+/// storage key is not a 64-character hex digest.
 pub(crate) fn parse_send_args(args: &Value) -> Result<(Option<i64>, Option<String>), String> {
     let message_id = args
         .get("message_id")
@@ -27,12 +37,12 @@ pub(crate) fn parse_send_args(args: &Value) -> Result<(Option<i64>, Option<Strin
     let storage_key = args
         .get("storage_key")
         .and_then(Value::as_str)
-        .map(|s| s.trim().to_ascii_lowercase())
-        .filter(|s| !s.is_empty());
-    if let Some(key) = &storage_key {
-        if key.len() != 64 || !key.bytes().all(|b| b.is_ascii_hexdigit()) {
-            return Err("storage_key должен быть 64-символьным sha256".into());
-        }
+        .map(|value| value.trim().to_ascii_lowercase())
+        .filter(|value| !value.is_empty());
+    if let Some(key) = &storage_key
+        && (key.len() != 64 || !key.bytes().all(|byte| byte.is_ascii_hexdigit()))
+    {
+        return Err("storage_key должен быть 64-символьным sha256".into());
     }
     if message_id.is_none() && storage_key.is_none() {
         return Err("укажи message_id или storage_key из chat_search".into());
@@ -40,6 +50,7 @@ pub(crate) fn parse_send_args(args: &Value) -> Result<(Option<i64>, Option<Strin
     Ok((message_id, storage_key))
 }
 
+/// Sends one archived media item back to the chat.
 pub(crate) async fn run_tool(args: &Value, ctx: &ToolContext<'_>) -> String {
     let (message_id, storage_key) = match parse_send_args(args) {
         Ok(parsed) => parsed,
@@ -57,49 +68,59 @@ pub(crate) async fn run_tool(args: &Value, ctx: &ToolContext<'_>) -> String {
     let garage = GarageClient::from_config();
     match deliver_stored_media(bot, ctx.pool, ctx.chat_id, &stored, garage.as_ref()).await {
         Ok((sent_message_id, _)) => {
+            let kind = &stored.kind;
+            let archived_message_id = stored.message_id;
             let log_text = match stored.description.as_deref() {
-                Some(desc) if !desc.trim().is_empty() => format!(
-                    "[отправил {} из архива (message_id={}): {}]",
-                    stored.kind, stored.message_id, desc
-                ),
-                _ => format!(
-                    "[отправил {} из архива (message_id={})]",
-                    stored.kind, stored.message_id
-                ),
+                Some(desc) if !desc.trim().is_empty() => {
+                    format!(
+                        "[отправил {kind} из архива (message_id={archived_message_id}): {desc}]"
+                    )
+                }
+                _ => format!("[отправил {kind} из архива (message_id={archived_message_id})]"),
             };
-            let _ = crate::memory::record_message(
-                ctx.pool,
-                RecordMessage::new(
-                    ctx.chat_id,
-                    ctx.user_id.0 as i64,
-                    "максут",
-                    "assistant",
-                    &log_text,
+            drop(
+                record_message(
+                    ctx.pool,
+                    RecordMessage::new(
+                        ctx.chat_id,
+                        i64::try_from(ctx.user_id.0).unwrap_or_default(),
+                        "максут",
+                        "assistant",
+                        &log_text,
+                    )
+                    .with_message_id(Some(sent_message_id))
+                    .with_flags(0),
                 )
-                .with_message_id(Some(sent_message_id))
-                .with_flags(0),
-            )
-            .await;
-            if let Some(desc) = stored
+                .await,
+            );
+            let archived_storage_key = &stored.storage_key;
+            stored
                 .description
                 .as_deref()
-                .filter(|d| !d.trim().is_empty())
-            {
-                format!(
-                    "отправлено {} из архива чата (message_id={}, storage_key={}, описание: {})",
-                    stored.kind, stored.message_id, stored.storage_key, desc
+                .filter(|description| !description.trim().is_empty())
+                .map_or_else(
+                    || {
+                        format!(
+                            "отправлено {kind} из архива чата (message_id={archived_message_id}, storage_key={archived_storage_key})"
+                        )
+                    },
+                    |desc| {
+                        format!(
+                            "отправлено {kind} из архива чата (message_id={archived_message_id}, storage_key={archived_storage_key}, описание: {desc})"
+                        )
+                    },
                 )
-            } else {
-                format!(
-                    "отправлено {} из архива чата (message_id={}, storage_key={})",
-                    stored.kind, stored.message_id, stored.storage_key
-                )
-            }
         }
         Err(reason) => reason,
     }
 }
 
+/// Sends stored media, falling back to Garage when the file identifier expired.
+///
+/// # Errors
+///
+/// Returns a user-facing message when no cached identifier works and the blob
+/// cannot be fetched or sent.
 pub(crate) async fn deliver_stored_media(
     bot: &Bot,
     pool: &SqlitePool,
@@ -119,22 +140,32 @@ pub(crate) async fn deliver_stored_media(
     let bytes = client
         .get(&stored.storage_key)
         .await
-        .map_err(|_| "не удалось загрузить блоб из Garage".to_string())?;
+        .map_err(|error| {
+            tracing::warn!(?error, "garage blob fetch failed");
+            "не удалось загрузить блоб из Garage".to_owned()
+        })?;
     let prefix = stored.storage_key.get(..12).unwrap_or(&stored.storage_key);
     let name = format!("media-{prefix}.{}", extension_for_kind(&stored.kind));
     let input = InputFile::memory(bytes).file_name(name);
     let sent = send_by_kind(bot, chat_id, &stored.kind, input)
         .await
-        .map_err(|_| "не удалось отправить медиа в Telegram".to_string())?;
-    if let Some(fresh_id) = extract_sent_file_id(&sent) {
-        if fresh_id != stored.file_id {
-            let _ =
-                refresh_binding_file_id(pool, stored.chat_id, stored.message_id, &fresh_id).await;
-        }
+        .map_err(|error| {
+            tracing::warn!(%error, "telegram media send failed");
+            "не удалось отправить медиа в Telegram".to_owned()
+        })?;
+    if let Some(fresh_id) = extract_sent_file_id(&sent)
+        && fresh_id != stored.file_id
+    {
+        drop(refresh_binding_file_id(pool, stored.chat_id, stored.message_id, &fresh_id).await);
     }
     Ok((sent.id.0, SendMediaOutcome::GarageFallback))
 }
 
+/// Sends one media input with the Telegram method matching its kind.
+///
+/// # Errors
+///
+/// Returns the Telegram request error when the send call fails.
 async fn send_by_kind(
     bot: &Bot,
     chat_id: ChatId,
@@ -186,11 +217,12 @@ async fn send_by_kind(
     }
 }
 
+/// Extracts the freshest file identifier from a sent message.
 fn extract_sent_file_id(message: &Message) -> Option<String> {
     if let Some(sizes) = message.photo() {
         return sizes
             .iter()
-            .max_by_key(|size| u64::from(size.width) * u64::from(size.height))
+            .max_by_key(|size| u64::from(size.width).saturating_mul(u64::from(size.height)))
             .map(|size| size.file.id.0.clone());
     }
     if let Some(video) = message.video() {

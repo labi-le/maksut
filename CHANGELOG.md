@@ -9,13 +9,19 @@
 - Added per-chat router settings: the bot owner can set `router_mode` (`off`/`jev`) and `router_min_confidence` for one chat through the `chat_settings` tool or the Mini App's «Чаты» tab, with the global `[router]` section as the fallback ([#123](https://github.com/labi-le/maksut/issues/123))
 - Chat media is archived to Garage by sha256 content address (`chat_media` and `chat_media_blobs`), images are described once per blob with a vision model (`garage.describe_model`) and indexed in Qdrant (`kind = "media"`), `chat_search` searches both messages and media descriptions, and `send_chat_media` re-sends archived chat media via cached `file_id` or Garage fallback ([#113](https://github.com/labi-le/maksut/issues/113))
 - Voice and audio messages are transcribed by the bot's own local Speaches (faster-whisper on CPU) service instead of a cloud model: speech recognition no longer needs an LLM provider key or quota, audio is only sent to `voice.base_url`, and a failed local service substitutes the usual `[не удалось распознать голосовое]` marker without a cloud fallback
+- Images fetched by `read_url` are now described by the vision model and the description reaches the model with the tool result, so the bot answers what is on the image instead of «не вижу»
 
 ### Changed
 
 - The bot now silently skips videos longer than `media.max_video_duration_secs`, live streams, files over `media.max_bytes` and posts with more than `media.max_files` items, logging the reason and recording it in the failure journal instead of posting an error message; `media.max_bytes` defaults to 200 MiB and `-1` or `0` in either limit removes the ceiling ([#130](https://github.com/labi-le/maksut/issues/130))
+- `research.attachment_max_bytes` defaults to 45 MiB instead of 20 MiB, so wallpapers and large scans no longer fail as «изображение слишком большое» while still staying under Telegram's 50 MB upload cap
 
 ### Fixed
 
+- A download that cannot clear the previous attempt's files now reports «Ошибка очистки загрузки» instead of appending the operating system's error text, `errno` included, to the message sent to chat; the cause goes to the log
+- A cookie preparation failure now reports «Не удалось подготовить cookies» instead of appending the operating system's error text, which named the jar path and `errno`, to the message sent to chat; the cause goes to the log
+- `read_url` no longer passes a page's social preview off as the requested file: an image pulled from `og:image` is reported as a page preview and uploaded as `preview-*` instead of borrowing the file's name
+- Images over the Bot API's 10 MB photo limit are now sent as documents so the original bytes arrive instead of a failed photo upload
 - YouTube Shorts and other vertical videos download again: the bot no longer forces yt-dlp's `web_embedded` player client, whose SABR-only formats failed with `Requested format is not available`
 - YouTube videos whose whole download used to end in a stall, a needless cookie refresh and «Сайт не выдал подходящий видеопоток» now arrive: the bundled yt-dlp is 2026.11.23, whose JavaScript challenge solver matches the current player script
 - A feature request whose GitHub issue could not be opened now names the reason («gh не авторизован: нет GH_TOKEN», the `gh` exit code) instead of the bare «не удалось создать issue на GitHub»
