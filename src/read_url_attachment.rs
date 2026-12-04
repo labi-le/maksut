@@ -27,8 +27,8 @@ pub(crate) async fn queue(
         let _: bool = push_bounded(&mut state.research.attachments, attachment, limit);
         return format!("файл {filename} будет отправлен в чат вместе с ответом");
     }
-    // A second call for the same image would download it again and then be
-    // dropped by `push_bounded`, leaving the saved file behind.
+    // A second call for the same image would download it again and queue a
+    // second copy, so the URL is matched before the fetch.
     if let Some(queued) = state
         .research
         .attachments
