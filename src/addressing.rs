@@ -26,6 +26,44 @@ pub(crate) const BOT_NAME_FORMS: &[&str] = &[
 /// Name forms that can act as a vocative at a message edge.
 const BOT_VOCATIVE_FORMS: &[&str] = &["максут", "максутка", "максутик", "maksut"];
 
+/// Token equality must survive a repeated-letter stretch.
+fn fold_repeats(value: &str) -> String {
+    let mut folded = String::with_capacity(value.len());
+    let mut previous = None;
+    for ch in value.chars() {
+        if previous != Some(ch) {
+            folded.push(ch);
+            previous = Some(ch);
+        }
+    }
+    folded
+}
+
+/// Whether a lowercased token names the bot, allowing stretched letters.
+fn is_name_form(word: &str, bot_name: Option<&str>) -> bool {
+    let folded = fold_repeats(word);
+    BOT_NAME_FORMS.contains(&folded.as_str())
+        || bot_name.is_some_and(|name| folded == fold_repeats(name))
+}
+
+/// Whether the message is only a bot name, a wake word rather than content.
+pub(crate) fn is_bare_bot_name(text: &str, bot_username: &str) -> bool {
+    let trimmed = trim_name_edges(text);
+    let mut words = trimmed.split_whitespace();
+    let Some(word) = words.next() else {
+        return false;
+    };
+    if words.next().is_some() {
+        return false;
+    }
+    let core = word.trim_matches(|ch: char| !ch.is_alphanumeric());
+    if core.is_empty() {
+        return false;
+    }
+    let bot_name = (!bot_username.is_empty()).then(|| bot_username.to_lowercase());
+    is_name_form(&core.to_lowercase(), bot_name.as_deref())
+}
+
 /// Lead words that turn a name mention into a third-person statement.
 const THIRD_PERSON_LEAD_WORDS: &[&str] = &[
     "это",
@@ -162,9 +200,11 @@ pub(crate) fn vocative_bot_address(text: &str, bot_username: &str) -> bool {
     if words.len() < 2 {
         return false;
     }
-    let bot_name = (!bot_username.is_empty()).then(|| bot_username.to_lowercase());
+    let bot_name = (!bot_username.is_empty()).then(|| fold_repeats(&bot_username.to_lowercase()));
     let is_vocative = |word: &str| {
-        BOT_VOCATIVE_FORMS.contains(&word) || bot_name.as_deref().is_some_and(|name| word == name)
+        let folded = fold_repeats(word);
+        BOT_VOCATIVE_FORMS.contains(&folded.as_str())
+            || bot_name.as_deref().is_some_and(|name| folded == name)
     };
     let first_voc = words.first().is_some_and(|w| is_vocative(w));
     let last_voc = words.last().is_some_and(|w| is_vocative(w));
@@ -191,13 +231,14 @@ pub(crate) fn trim_name_edges(text: &str) -> &str {
 
 /// Strips one name word from `text`, reporting whether `name` was found.
 pub(crate) fn strip_name(text: &str, name: &str) -> (String, bool) {
+    let folded_name = fold_repeats(name);
     let words: Vec<&str> = text.split_whitespace().collect();
     let matches: Vec<usize> = words
         .iter()
         .enumerate()
         .filter_map(|(index, word)| {
             let core = word.trim_matches(|ch: char| !ch.is_alphanumeric());
-            (!core.is_empty() && core.to_lowercase() == name).then_some(index)
+            (!core.is_empty() && fold_repeats(&core.to_lowercase()) == folded_name).then_some(index)
         })
         .collect();
     if matches.is_empty() {
@@ -308,7 +349,10 @@ pub(crate) fn addresses_other_participant(text: &str, has_question: bool) -> boo
         return true;
     }
     if THIRD_PERSON_LEAD_PRONOUNS.contains(first)
-        && !words.iter().any(|w| BOT_NAME_FORMS.contains(w))
+        && !words.iter().any(|w| {
+            let folded = fold_repeats(w);
+            BOT_NAME_FORMS.contains(&folded.as_str())
+        })
         && !has_question
     {
         return true;

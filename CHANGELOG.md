@@ -19,6 +19,7 @@
 
 ### Fixed
 
+- A separate or stretched bot name in a group now wakes the router and answers the last question: the Jev classifier receives a bounded recent-chat packet instead of only the bare name ([#146](https://github.com/labi-le/maksut/issues/146))
 - A chat turn whose final synthesis round came back as provider tool-call markup alone no longer dies with «ллмка временно отвалилась»: the bot restores the tools for one round, lets the model make the call it printed, and delivers the re-synthesized answer ([#143](https://github.com/labi-le/maksut/issues/143))
 - A reply image whose source answers `429` is now left alone for the interval it asks for: the attachment fetch honours `Retry-After`, retries after that wait instead of the fixed backoff, and skips the host until the window expires instead of dialling it again ([#145](https://github.com/labi-le/maksut/issues/145))
 - An attached file the bot cannot read is no longer invisible to the model: every document on the message or its replied-to message now contributes an `[файл <name>, <mime>, <size>, содержимое не извлечено: <reason>]` line, so the bot says it sees the file and cannot read the format instead of «файла в этом сообщении нет» ([#144](https://github.com/labi-le/maksut/issues/144))

@@ -1,3 +1,5 @@
+use crate::memory::load_router_history;
+use crate::router::history_needed;
 use crate::*;
 use core::fmt::Write as _;
 use core::mem::take;
@@ -107,14 +109,6 @@ async fn resolve_admitted_turn(
     reply_ignored: bool,
 ) -> Option<(ResolvedChatInput, RouterMode, Decision)> {
     let router = router_settings(&cfg.database, message.chat.id).await;
-    let input = resolve_chat_input(message, text, cfg, reply_ignored, router.mode).await?;
-    tracing::debug!(
-        followup = input.followup,
-        has_image = input.pending_media.is_some(),
-        text_len = text.chars().count(),
-        reply_ignored,
-        "chat input resolved"
-    );
     if !message.chat.is_private()
         && !group_enabled(&cfg.database, message.chat.id)
             .await
@@ -122,6 +116,23 @@ async fn resolve_admitted_turn(
     {
         tracing::debug!(reason = "group disabled", "chat skipped");
         return None;
+    }
+    let mut input = resolve_chat_input(message, text, cfg, reply_ignored, router.mode).await?;
+    tracing::debug!(
+        followup = input.followup,
+        has_image = input.pending_media.is_some(),
+        text_len = text.chars().count(),
+        reply_ignored,
+        "chat input resolved"
+    );
+    if router.mode != RouterMode::Off && history_needed(&input, message.forward_origin().is_some())
+    {
+        input.router_history = load_router_history(&cfg.database, message.chat.id, message.id.0)
+            .await
+            .unwrap_or_else(|error| {
+                tracing::debug!(%error, "router history unavailable");
+                String::new()
+            });
     }
     let decision = cfg.router.gate(router, chat, message, &input).await;
     matches!(decision, Decision::Reply | Decision::Sticker).then_some((
