@@ -18,6 +18,7 @@
 
 ### Fixed
 
+- A download that cannot clear the previous attempt's files now reports «Ошибка очистки загрузки» instead of appending the operating system's error text, `errno` included, to the message sent to chat; the cause goes to the log
 - A cookie preparation failure now reports «Не удалось подготовить cookies» instead of appending the operating system's error text, which named the jar path and `errno`, to the message sent to chat; the cause goes to the log
 - `read_url` no longer passes a page's social preview off as the requested file: an image pulled from `og:image` is reported as a page preview and uploaded as `preview-*` instead of borrowing the file's name
 - Images over the Bot API's 10 MB photo limit are now sent as documents so the original bytes arrive instead of a failed photo upload

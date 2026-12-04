@@ -587,3 +587,18 @@ async fn features_latest_actionable_failure_after_cookie_retry_reaches_the_user_
         "last actionable error must survive the permitted auth retry, not trigger another download"
     );
 }
+
+/// A cleanup failure reports a static reason, never the OS error text.
+///
+/// # Panics
+///
+/// Panics when the fixture directory cannot be created.
+#[tokio::test]
+async fn failed_attempt_cleanup_hides_the_os_error() {
+    let dir = tempfile::tempdir().unwrap();
+    let missing = dir.path().join("absent");
+
+    let error = clear_failed_attempt(&missing).await.unwrap_err();
+
+    assert_eq!(error, "Ошибка очистки загрузки");
+}

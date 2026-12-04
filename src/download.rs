@@ -1,3 +1,4 @@
+use crate::user_errors::internal_reason;
 use crate::*;
 use core::mem::take;
 use std::io::{Error, ErrorKind};
@@ -600,7 +601,9 @@ pub(crate) async fn retryable_output(dir: &Path, max_bytes: u64) -> bool {
 /// Returns a description when the directory or an entry cannot be read or a
 /// file cannot be removed.
 pub(crate) async fn clear_failed_attempt(dir: &Path) -> Result<(), String> {
-    let describe = |cause: Error| format!("Ошибка очистки загрузки: {cause}");
+    let describe = |cause: Error| {
+        internal_reason(cause, "failed attempt cleanup failed", "Ошибка очистки загрузки")
+    };
     // The previous yt-dlp process has exited; only incomplete outputs remain.
     let mut entries = fs::read_dir(dir).await.map_err(describe)?;
     while let Some(entry) = entries.next_entry().await.map_err(describe)? {
