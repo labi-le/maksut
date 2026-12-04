@@ -27,8 +27,6 @@ pub(crate) struct Part {
     pub name: String,
     /// Compression method: `0` stored, `8` deflate.
     pub method: u16,
-    /// Uncompressed size recorded in the central directory.
-    pub size: usize,
     /// Compressed bytes recorded in the central directory.
     pub compressed: usize,
     /// Offset of the local file header.
@@ -106,7 +104,6 @@ fn zip_entries(zip: &[u8]) -> Option<Vec<Part>> {
         parts.push(Part {
             name,
             method,
-            size: usize::try_from(size).ok()?,
             compressed: usize::try_from(compressed).ok()?,
             offset: usize::try_from(offset).ok()?,
         });
@@ -131,12 +128,9 @@ fn read_part(zip: &[u8], part: &Part, budget: &mut usize) -> Option<(Vec<u8>, bo
         .checked_add(name_len)?
         .checked_add(extra_len)?;
     let raw = zip.get(data_start..data_start.checked_add(part.compressed)?)?;
-    let per_part = if part.size == 0 {
-        PART_MAX_BYTES
-    } else {
-        min(part.size, PART_MAX_BYTES)
-    };
-    let limit = min(per_part, *budget);
+    // The uncompressed size in the header is attacker-controlled, so it never
+    // bounds decompression; only our own caps do.
+    let limit = min(PART_MAX_BYTES, *budget);
     if limit == 0 {
         return None;
     }

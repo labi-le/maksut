@@ -14,6 +14,40 @@ fn archive_with_one_part(zip: &[u8]) -> Archive<'_> {
     archive
 }
 
+/// Rewrites every declared uncompressed size in the archive to `size`.
+fn understate_uncompressed_size(mut zip: Vec<u8>, size: u32) -> Vec<u8> {
+    let mut targets = Vec::new();
+    for (index, window) in zip.windows(4).enumerate() {
+        if window == b"PK\x03\x04" {
+            targets.push(index.saturating_add(22));
+        }
+        if window == b"PK\x01\x02" {
+            targets.push(index.saturating_add(24));
+        }
+    }
+    for start in targets {
+        if let Some(slot) = zip.get_mut(start..start.saturating_add(4)) {
+            slot.copy_from_slice(&size.to_le_bytes());
+        }
+    }
+    zip
+}
+
+/// # Panics
+///
+/// Panics when an understated uncompressed size clips a deflated part.
+#[test]
+fn deflated_part_ignores_an_understated_size_hint() {
+    let zip = understate_uncompressed_size(zip_archive_deflated(&[("part.xml", PAYLOAD)]), 1);
+    let archive = archive_with_one_part(&zip);
+    let parts = archive.matching("", ".xml");
+    let part = parts.first().expect("fixture part");
+    let mut budget = 64_usize;
+    let (bytes, clipped) = archive.read(part, &mut budget).expect("full read");
+    assert_eq!(bytes.as_slice(), PAYLOAD);
+    assert!(!clipped, "a header size hint must not clip the part");
+}
+
 /// # Panics
 ///
 /// Panics when a stored part larger than the budget is not reported as clipped.
