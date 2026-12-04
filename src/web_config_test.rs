@@ -1,4 +1,5 @@
-use crate::web_config::{ConfigEditor, ConfigWriteError, EditKind, is_secret, mask};
+use crate::web_config::{ConfigEditor, ConfigWriteError};
+use crate::web_config_meta::{EditKind, is_secret, mask};
 use crate::*;
 #[cfg(unix)]
 use rustix::process::geteuid;

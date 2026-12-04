@@ -447,10 +447,18 @@ mod chat_admin;
 mod web;
 /// Web API endpoints.
 mod web_api;
+/// `/api/chats` endpoints.
+mod web_api_chats;
+/// `/api/config` endpoints.
+mod web_api_config;
 /// Web authentication.
 mod web_auth;
 /// Web configuration editor.
 mod web_config;
+/// Document persistence and dotted-path edits for the config editor.
+mod web_config_file;
+/// Metadata (kinds, labels, defaults) of the editable config surface.
+mod web_config_meta;
 /// Web static assets.
 mod web_static;
 
