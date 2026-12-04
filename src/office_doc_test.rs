@@ -321,6 +321,18 @@ fn xlsx_unreadable_shared_strings_keeps_the_marker() {
 
 /// # Panics
 ///
+/// Panics when a row longer than the budget keeps cells past the cap.
+#[test]
+fn xlsx_row_budget_caps_cells_in_aggregate() {
+    let sheet = r#"<worksheet><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>0123456789</t></is></c><c r="B1" t="inlineStr"><is><t>abcdefghij</t></is></c></row></sheetData></worksheet>"#;
+    let zip = zip_archive(&[("xl/worksheets/sheet1.xml", sheet.as_bytes())]);
+    let text = extract(OfficeKind::Xlsx, &zip, 15).expect("xlsx text");
+    assert!(text.starts_with("0123456789\tabcd"), "{text}");
+    assert!(text.contains("...[усечено]"), "{text}");
+}
+
+/// # Panics
+///
 /// Panics when a whitespace-only cell clipped by the budget sets the marker.
 #[test]
 fn xlsx_whitespace_only_over_budget_has_no_marker() {
