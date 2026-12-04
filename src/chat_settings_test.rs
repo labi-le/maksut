@@ -12,7 +12,7 @@ use serde_json::json;
 async fn set_resolve_and_reset_roundtrip_through_the_cache() {
     let (_dir, pool) = test_pool().await;
     let chat = ChatId(-910_001);
-    let stored = set(
+    let stored = chat_settings::set(
         &pool,
         chat,
         RouterSettingsUpdate {
@@ -40,14 +40,14 @@ async fn set_resolve_and_reset_roundtrip_through_the_cache() {
         "a cached chat must not pay for a SQLite read per message"
     );
 
-    assert!(reset(&pool, chat).await.unwrap());
+    assert!(chat_settings::reset(&pool, chat).await.unwrap());
     assert_eq!(
         router_settings(&pool, chat).await,
         ChatRouterSettings::global(),
         "reset must drop the cached override at once"
     );
     assert!(
-        !reset(&pool, chat).await.unwrap(),
+        !chat_settings::reset(&pool, chat).await.unwrap(),
         "a second reset reports that no override existed"
     );
 }
@@ -104,7 +104,7 @@ fn validation_refuses_jev_without_a_client_and_bad_thresholds() {
 async fn set_refuses_invalid_values_and_an_empty_update() {
     let (_dir, pool) = test_pool().await;
     let chat = ChatId(-910_003);
-    let out_of_range = set(
+    let out_of_range = chat_settings::set(
         &pool,
         chat,
         RouterSettingsUpdate {
@@ -116,7 +116,7 @@ async fn set_refuses_invalid_values_and_an_empty_update() {
     .unwrap_err();
     assert!(matches!(out_of_range, SettingsError::Refused(_)));
 
-    let empty = set(&pool, chat, RouterSettingsUpdate::default())
+    let empty = chat_settings::set(&pool, chat, RouterSettingsUpdate::default())
         .await
         .unwrap_err();
     assert!(matches!(empty, SettingsError::Refused(_)));
@@ -195,7 +195,7 @@ async fn owner_tool_gets_sets_and_resets_the_current_chat() {
 async fn list_reports_stored_overrides() {
     let (_dir, pool) = test_pool().await;
     for (chat, confidence) in [(ChatId(-910_005), 0.2_f64), (ChatId(-910_006), 0.4_f64)] {
-        let _stored = set(
+        let _stored = chat_settings::set(
             &pool,
             chat,
             RouterSettingsUpdate {
@@ -206,10 +206,10 @@ async fn list_reports_stored_overrides() {
         .await
         .unwrap();
     }
-    let rows = list(&pool).await.unwrap();
+    let rows = chat_admin::list_chat_overviews(&pool).await.unwrap();
     let seen: Vec<(i64, f64)> = rows
         .iter()
-        .map(|row| (row.chat_id, row.effective.min_confidence))
+        .map(|row| (row.chat_id, row.router.min_confidence))
         .collect();
     assert!(seen.contains(&(-910_005, 0.2_f64)), "{seen:?}");
     assert!(seen.contains(&(-910_006, 0.4_f64)), "{seen:?}");

@@ -12,8 +12,18 @@ use axum::response::{IntoResponse as _, Response};
 
 /// Mini App page markup.
 const INDEX: &str = include_str!("web_assets/index.html");
-/// Mini App client script.
+/// Mini App client bootstrap and tab wiring.
 const APP_JS: &str = include_str!("web_assets/app.js");
+/// Shared Mini App helpers: auth header, status line, DOM builders.
+const COMMON_JS: &str = include_str!("web_assets/common.js");
+/// Global memory CRUD and the chat-memory scope.
+const MEMORY_JS: &str = include_str!("web_assets/memory.js");
+/// Config tree editor.
+const CONFIG_JS: &str = include_str!("web_assets/config.js");
+/// Chat list, router and group controls.
+const CHATS_JS: &str = include_str!("web_assets/chats.js");
+/// Shared chat list cache and chat-memory renderer.
+const CHAT_VIEW_JS: &str = include_str!("web_assets/chat-view.js");
 /// Mini App stylesheet.
 const STYLE: &str = include_str!("web_assets/style.css");
 
@@ -34,6 +44,31 @@ pub(crate) async fn index() -> Response {
 /// Serves the Mini App client script.
 pub(crate) async fn app_js() -> Response {
     asset(APP_JS, "text/javascript; charset=utf-8")
+}
+
+/// Serves the shared client helpers.
+pub(crate) async fn common_js() -> Response {
+    asset(COMMON_JS, "text/javascript; charset=utf-8")
+}
+
+/// Serves the memory editor module.
+pub(crate) async fn memory_js() -> Response {
+    asset(MEMORY_JS, "text/javascript; charset=utf-8")
+}
+
+/// Serves the config editor module.
+pub(crate) async fn config_js() -> Response {
+    asset(CONFIG_JS, "text/javascript; charset=utf-8")
+}
+
+/// Serves the chat list module.
+pub(crate) async fn chats_js() -> Response {
+    asset(CHATS_JS, "text/javascript; charset=utf-8")
+}
+
+/// Serves the shared chat-memory view module.
+pub(crate) async fn chat_view_js() -> Response {
+    asset(CHAT_VIEW_JS, "text/javascript; charset=utf-8")
 }
 
 /// Serves the Mini App stylesheet.

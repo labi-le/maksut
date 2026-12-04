@@ -10,7 +10,7 @@
 
 use crate::qdrant::QdrantClient;
 use crate::*;
-use core::iter::repeat_n;
+use core::{iter::repeat_n, slice};
 
 /// Storage failures keep these exact strings: `src/web_api.rs` maps them to a
 /// 500, and every other error is a rejected value. Hoisted so a reword is a
@@ -57,15 +57,46 @@ pub(crate) async fn record_self_fact(
     store_fact(chat, pool, &topic, &fact, &source_url).await
 }
 
-/// Trims and bounds the incoming topic, fact, and source URL.
-fn normalize_fact(topic_in: &str, fact_in: &str, source_url_in: &str) -> (String, String, String) {
-    let topic: String = topic_in
-        .trim()
+/// A failure of an owner-facing memory write, classified for the HTTP layer.
+#[derive(Debug)]
+pub(crate) enum MemoryWriteError {
+    /// The exact topic does not exist.
+    NotFound,
+    /// The requested topic is already taken.
+    Conflict(String),
+    /// The submitted value failed validation.
+    Rejected(String),
+    /// SQLite or the index could not store the row.
+    Storage(String),
+}
+
+/// Classifies the fixed storage messages returned by `record_self_fact`.
+fn classify_write(error: String) -> MemoryWriteError {
+    match error.as_str() {
+        STORE_FACT_FAILURE | MEMORY_UPDATE_FAILURE => MemoryWriteError::Storage(error),
+        _ => MemoryWriteError::Rejected(error),
+    }
+}
+
+/// Maps a SQLite failure of the rename path to a storage error.
+fn storage_failure(error: &sqlx::Error) -> MemoryWriteError {
+    tracing::warn!(%error, "self memory rename failed");
+    MemoryWriteError::Storage(MEMORY_UPDATE_FAILURE.to_owned())
+}
+
+/// Normalizes a topic exactly like a stored row key.
+pub(crate) fn normalized_topic(raw: &str) -> String {
+    raw.trim()
         .replace("[owner]", "[ owner ]")
         .replace('\n', " ")
         .chars()
         .take(config().code.topic_max_chars)
-        .collect();
+        .collect()
+}
+
+/// Trims and bounds the incoming topic, fact, and source URL.
+fn normalize_fact(topic_in: &str, fact_in: &str, source_url_in: &str) -> (String, String, String) {
+    let topic = normalized_topic(topic_in);
     let raw_fact = fact_in
         .trim()
         .replace("[owner]", "[ owner ]")
@@ -137,9 +168,18 @@ fn validate_fact(topic: &str, fact: &str, source_url: &str, base: &Path) -> Resu
 /// Returns the storage failure message when the delete fails.
 async fn remove_fact(pool: &SqlitePool, topic: &str) -> Result<(), String> {
     let deleted = delete_self_fact(pool, topic).await?;
+    mirror_delete_points(&deleted).await;
+    Ok(())
+}
+
+/// Drops the indexed points of deleted topics, best effort.
+async fn mirror_delete_points(topics: &[String]) {
+    if topics.is_empty() {
+        return;
+    }
     if let Some(client) = QdrantClient::from_config() {
         let mirror = async {
-            if let Err(reason) = qdrant_index::delete_self_points(&client, &deleted).await {
+            if let Err(reason) = qdrant_index::delete_self_points(&client, topics).await {
                 tracing::warn!("self memory qdrant delete failed: {reason}");
             }
         };
@@ -147,7 +187,6 @@ async fn remove_fact(pool: &SqlitePool, topic: &str) -> Result<(), String> {
             tracing::warn!(stage = "self-memory-index", "self memory delete timed out");
         }
     }
-    Ok(())
 }
 
 /// Writes the row, evicts old rows, and mirrors both changes to Qdrant.
@@ -201,6 +240,126 @@ async fn store_fact(
         };
         if time::timeout(SELF_INDEX_BUDGET, mirror).await.is_err() {
             tracing::warn!(stage = "self-memory-index", "self memory write timed out");
+        }
+    }
+    Ok(())
+}
+
+/// Rewrites one stored fact, creating a new key when `new_topic` differs.
+///
+/// An owner directive keeps its empty `source_url`; a code fact keeps a
+/// validated GitHub source. A rename is one SQL statement inside a transaction,
+/// so a conflict with the target key leaves the old row untouched.
+///
+/// # Errors
+///
+/// Returns [`MemoryWriteError::NotFound`] for an unknown source topic,
+/// [`MemoryWriteError::Conflict`] when the target key exists,
+/// [`MemoryWriteError::Rejected`] for a refused value, and
+/// [`MemoryWriteError::Storage`] when the row cannot be written.
+pub(crate) async fn update_self_fact(
+    chat: &ChatConfig,
+    pool: &SqlitePool,
+    base: &Path,
+    old_topic: &str,
+    new_topic: &str,
+    fact_in: &str,
+    source_url_in: &str,
+) -> Result<(), MemoryWriteError> {
+    let existing = get_self_fact(pool, old_topic)
+        .await
+        .map_err(|error| storage_failure(&error))?
+        .ok_or(MemoryWriteError::NotFound)?;
+    let (topic, fact, source_url) = normalize_fact(new_topic, fact_in, source_url_in);
+    if topic.is_empty() {
+        return Err(MemoryWriteError::Rejected("укажи topic".into()));
+    }
+    if fact.is_empty() {
+        return Err(MemoryWriteError::Rejected("укажи fact".into()));
+    }
+    let owner = existing.source_url.trim().is_empty();
+    if owner && !source_url.is_empty() {
+        return Err(MemoryWriteError::Rejected(
+            "у записи владельца source_url остаётся пустым".into(),
+        ));
+    }
+    if !owner && source_url.is_empty() {
+        return Err(MemoryWriteError::Rejected(
+            "для код-факта нужен source_url".into(),
+        ));
+    }
+    validate_fact(&topic, &fact, &source_url, base).map_err(MemoryWriteError::Rejected)?;
+    if topic == existing.topic {
+        return store_fact(chat, pool, &topic, &fact, &source_url)
+            .await
+            .map_err(classify_write);
+    }
+    rename_fact(chat, pool, &existing, &topic, &fact, &source_url).await
+}
+
+/// Moves one row to a new topic and mirrors both sides to Qdrant.
+///
+/// # Errors
+///
+/// Returns [`MemoryWriteError::Conflict`] when the target key exists,
+/// [`MemoryWriteError::NotFound`] when the source row vanished, and
+/// [`MemoryWriteError::Storage`] when the transaction fails.
+async fn rename_fact(
+    chat: &ChatConfig,
+    pool: &SqlitePool,
+    existing: &SelfFact,
+    topic: &str,
+    fact: &str,
+    source_url: &str,
+) -> Result<(), MemoryWriteError> {
+    let mut transaction = pool
+        .begin()
+        .await
+        .map_err(|error| storage_failure(&error))?;
+    let occupied: Option<i64> = sqlx::query_scalar("SELECT 1 FROM bot_self_memory WHERE topic = ?")
+        .bind(topic)
+        .fetch_optional(&mut *transaction)
+        .await
+        .map_err(|error| storage_failure(&error))?;
+    if occupied.is_some() {
+        return Err(MemoryWriteError::Conflict("такой topic уже занят".into()));
+    }
+    let updated = sqlx::query(
+        "UPDATE bot_self_memory SET topic = ?, fact = ?, source_url = ?, updated_at = ? WHERE topic = ?",
+    )
+    .bind(topic)
+    .bind(fact)
+    .bind(source_url)
+    .bind(unix_now())
+    .bind(&existing.topic)
+    .execute(&mut *transaction)
+    .await
+    .map_err(|error| storage_failure(&error))?;
+    if updated.rows_affected() == 0 {
+        return Err(MemoryWriteError::NotFound);
+    }
+    transaction
+        .commit()
+        .await
+        .map_err(|error| storage_failure(&error))?;
+    if let Some(client) = QdrantClient::from_config() {
+        let old_topic = existing.topic.clone();
+        let mirror = async {
+            if !existing.source_url.trim().is_empty()
+                && let Err(reason) =
+                    qdrant_index::delete_self_points(&client, slice::from_ref(&old_topic)).await
+            {
+                tracing::warn!("self memory qdrant rename delete failed: {reason}");
+            }
+            if !source_url.is_empty()
+                && let Err(reason) =
+                    qdrant_index::index_self_fact(chat, &client, topic, fact, source_url).await
+            {
+                tracing::warn!("self memory qdrant rename write failed: {reason}");
+            }
+        };
+        if time::timeout(SELF_INDEX_BUDGET, mirror).await.is_err() {
+            tracing::warn!(stage = "self-memory-index", "self memory rename timed out");
         }
     }
     Ok(())
@@ -345,38 +504,29 @@ pub(crate) async fn get_self_fact(
     ))
 }
 
-/// Deletes one code fact by exact topic and drops its Qdrant point.
+/// Deletes any exact topic, code fact or owner directive, and drops its Qdrant
+/// point best effort.
 ///
 /// The web editor must not call `delete_self_fact`: that path exists for
 /// `remember_self` and its fuzzy fallback could remove a row the UI never
-/// showed. Owner directives (`source_url` empty) are not deletable here.
+/// showed.
 ///
 /// # Errors
 ///
 /// Returns the storage failure message when the delete fails.
-pub(crate) async fn delete_self_topic(pool: &SqlitePool, topic: &str) -> Result<bool, String> {
-    let deleted =
-        sqlx::query("DELETE FROM bot_self_memory WHERE topic = ? AND trim(source_url) <> ''")
-            .bind(topic)
-            .execute(pool)
-            .await
-            .map_err(|error| {
-                tracing::warn!(error = %error, "self memory topic delete failed");
-                MEMORY_UPDATE_FAILURE.to_owned()
-            })?
-            .rows_affected()
-            > 0;
-    if deleted && let Some(client) = QdrantClient::from_config() {
-        let mirror = async {
-            if let Err(reason) =
-                qdrant_index::delete_self_points(&client, &[topic.to_owned()]).await
-            {
-                tracing::warn!("self memory qdrant delete failed: {reason}");
-            }
-        };
-        if time::timeout(SELF_INDEX_BUDGET, mirror).await.is_err() {
-            tracing::warn!(stage = "self-memory-index", "self memory delete timed out");
-        }
+pub(crate) async fn delete_self_topic_any(pool: &SqlitePool, topic: &str) -> Result<bool, String> {
+    let deleted = sqlx::query("DELETE FROM bot_self_memory WHERE topic = ?")
+        .bind(topic)
+        .execute(pool)
+        .await
+        .map_err(|error| {
+            tracing::warn!(error = %error, "self memory topic delete failed");
+            MEMORY_UPDATE_FAILURE.to_owned()
+        })?
+        .rows_affected()
+        > 0;
+    if deleted {
+        mirror_delete_points(&[topic.to_owned()]).await;
     }
     Ok(deleted)
 }

@@ -4,8 +4,12 @@
 //! change that applies on the next start. Two rules keep that honest: a
 //! candidate must pass the startup parser and validation before it replaces the
 //! file, and a key that an environment variable currently overrides is refused
-//! instead of written as a no-op. Only whitelisted scalar keys are editable, so
-//! a web edit can never point the bot at another database, host, or binary.
+//! instead of written as a no-op.
+//!
+//! The editable surface is derived from the serialized `Config` and its
+//! `Default`, so a new field appears in the editor without a second list. Only
+//! leaf scalars, arrays, and optional strings are accepted; a value of the wrong
+//! JSON type is rejected before it reaches the document.
 
 use crate::*;
 use core::fmt::Display;
@@ -13,248 +17,419 @@ use std::fs::Permissions;
 use std::io::ErrorKind;
 use tokio::fs;
 use tokio::io::AsyncWriteExt as _;
-use toml_edit::{DocumentMut, Item, Table, Value as TomlValue};
+use toml_edit::{Array as TomlArray, DocumentMut, Item, Table, Value as TomlValue};
 
-/// Scalar kinds the editor accepts.
+/// A leaf value kind the editor accepts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
-#[serde(rename_all = "lowercase")]
 pub(crate) enum EditKind {
     /// A signed integer.
+    #[serde(rename = "int")]
     Int,
-    /// A string.
+    /// A floating-point number.
+    #[serde(rename = "float")]
+    Float,
+    /// A boolean.
+    #[serde(rename = "bool")]
+    Bool,
+    /// A non-empty string, including an enum name.
+    #[serde(rename = "string")]
     Str,
+    /// An array of strings.
+    #[serde(rename = "string_list")]
+    StringList,
+    /// An array of integers.
+    #[serde(rename = "int_list")]
+    IntList,
+    /// A string that may be absent, rendered as JSON `null`.
+    #[serde(rename = "optional_string")]
+    OptionalStr,
+    /// An integer that may be absent, rendered as JSON `null`.
+    #[serde(rename = "optional_int")]
+    OptionalInt,
 }
 
-impl EditKind {
-    /// Returns the Russian noun used in rejection messages.
-    const fn describe(self) -> &'static str {
-        match self {
-            Self::Int => "целое число",
-            Self::Str => "строку",
-        }
-    }
-}
-
-/// A typed value for one editable key.
-#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
-#[serde(untagged)]
-pub(crate) enum EditValue {
-    /// A signed integer value.
-    Int(i64),
-    /// A string value.
-    Str(String),
-}
-
-impl EditValue {
-    /// Reports whether this value has the given kind.
-    const fn matches(&self, kind: EditKind) -> bool {
-        matches!(
-            (kind, self),
-            (EditKind::Int, Self::Int(_)) | (EditKind::Str, Self::Str(_))
-        )
-    }
-}
-
-/// One whitelisted key and how the editor presents it.
-pub(crate) struct EditableKey {
+/// One editable key's static metadata.
+struct KeyMeta {
     /// Dotted TOML path.
-    pub key: &'static str,
+    key: String,
+    /// Top-level section name.
+    section: String,
     /// Russian label shown in the Mini App.
-    pub label: &'static str,
+    label: String,
     /// Accepted value kind.
-    pub kind: EditKind,
+    kind: EditKind,
+    /// Value from `Config::default()`, before environment overrides.
+    default: Value,
     /// The environment variable that shadows this key at startup, if any.
-    pub env: Option<&'static str>,
+    env: Option<&'static str>,
+    /// Whether the value must be masked in every response.
+    secret: bool,
 }
 
-/// The whole editable surface. Every entry is a scalar that only this process
-/// reads, so a restart cannot leave another service on an older value.
-pub(crate) const EDITABLE: &[EditableKey] = &[
-    EditableKey {
-        key: "log.level",
-        label: "Уровень логов",
-        kind: EditKind::Str,
-        env: None,
-    },
-    EditableKey {
-        key: "chat.reply_max_chars",
-        label: "Максимальная длина ответа",
-        kind: EditKind::Int,
-        env: None,
-    },
-    EditableKey {
-        key: "chat.tool_rounds",
-        label: "Раундов вызова инструментов на ответ",
-        kind: EditKind::Int,
-        env: None,
-    },
-    EditableKey {
-        key: "chat.followup_window_secs",
-        label: "Окно продолжения разговора, с",
-        kind: EditKind::Int,
-        env: None,
-    },
-    EditableKey {
-        key: "chat.discovered_url_ttl_secs",
-        label: "Время жизни найденных ссылок, с",
-        kind: EditKind::Int,
-        env: None,
-    },
-    EditableKey {
-        key: "chat.max_active_chats",
-        label: "Максимум активных чатов",
-        kind: EditKind::Int,
-        env: None,
-    },
-    EditableKey {
-        key: "memory.ignore_secs",
-        label: "Игнор после инъекции, с",
-        kind: EditKind::Int,
-        env: None,
-    },
-    EditableKey {
-        key: "memory.recent_messages",
-        label: "Сообщений контекста",
-        kind: EditKind::Int,
-        env: None,
-    },
-    EditableKey {
-        key: "memory.summary_max_chars",
-        label: "Длина сводки, символов",
-        kind: EditKind::Int,
-        env: None,
-    },
-    EditableKey {
-        key: "media.max_files",
-        label: "Файлов в одной доставке",
-        kind: EditKind::Int,
-        env: None,
-    },
-    EditableKey {
-        key: "media.max_video_duration_secs",
-        label: "Максимальная длительность видео, с",
-        kind: EditKind::Int,
-        env: None,
-    },
-    EditableKey {
-        key: "media.download_timeout_secs",
-        label: "Таймаут загрузки, с",
-        kind: EditKind::Int,
-        env: None,
-    },
-    EditableKey {
-        key: "media.max_bytes",
-        label: "Максимальный размер файла, байт",
-        kind: EditKind::Int,
-        env: Some("MAX_MEDIA_BYTES"),
-    },
-    EditableKey {
-        key: "research.max_sources",
-        label: "Источников в ресерче",
-        kind: EditKind::Int,
-        env: None,
-    },
-    EditableKey {
-        key: "research.timeout_secs",
-        label: "Таймаут ресерча, с",
-        kind: EditKind::Int,
-        env: None,
-    },
-    EditableKey {
-        key: "read_url.timeout_secs",
-        label: "Таймаут чтения страницы, с",
-        kind: EditKind::Int,
-        env: None,
-    },
-    EditableKey {
-        key: "read_url.max_chars",
-        label: "Символов из страницы",
-        kind: EditKind::Int,
-        env: None,
-    },
-    EditableKey {
-        key: "code.memory_max_rows",
-        label: "Строк памяти бота",
-        kind: EditKind::Int,
-        env: None,
-    },
-    EditableKey {
-        key: "usage.retention_days",
-        label: "Хранение статистики, дней",
-        kind: EditKind::Int,
-        env: None,
-    },
-];
+/// A section with its keys, as rendered by the Mini App.
+#[derive(Clone, Debug, serde::Serialize)]
+pub(crate) struct SectionView {
+    /// Top-level TOML section name.
+    pub section: String,
+    /// Russian section title, or the section name when unmapped.
+    pub title: String,
+    /// Leaves of that section.
+    pub keys: Vec<KeyView>,
+}
 
-/// One editable key with its current value and environment status.
+/// One config key with its current value and environment status.
 #[derive(Clone, Debug, serde::Serialize)]
 pub(crate) struct KeyView {
     /// Dotted TOML path.
-    pub key: &'static str,
-    /// Russian label shown in the Mini App.
-    pub label: &'static str,
+    pub key: String,
+    /// Russian label shown in the Mini App, or the key when unmapped.
+    pub label: String,
     /// Accepted value kind.
     pub kind: EditKind,
-    /// Configured value, before runtime resolution.
-    pub value: EditValue,
-    /// Whether the environment overrides the file value.
+    /// Value in `config.toml` (with environment overrides), read fresh on
+    /// every request; `"***"` for a secret.
+    pub value: Value,
+    /// Value the running process installed at startup; `"***"` for a secret.
+    pub active: Value,
+    /// Value from `Config::default()`; `"***"` for a secret.
+    pub default: Value,
+    /// The environment variable that currently overrides the file value.
+    pub env: Option<&'static str>,
+    /// Whether that variable is set and non-blank.
     pub env_shadowed: bool,
-    /// The overriding variable, if any.
-    pub env_variable: Option<&'static str>,
     /// Always true: the running process keeps its installed `Config`.
     pub restart_required: bool,
+    /// Whether the value must not be read back through the API.
+    pub secret: bool,
 }
 
-/// The configured value of each whitelisted key.
+/// Russian titles for the top-level sections.
+const SECTION_TITLES: &[(&str, &str)] = &[
+    ("log", "Логи"),
+    ("paths", "Пути и файлы"),
+    ("telegram", "Telegram"),
+    ("chat", "Чат"),
+    ("github", "GitHub"),
+    ("voice", "Голос"),
+    ("llm", "Модель"),
+    ("router", "Роутер"),
+    ("search", "Поиск"),
+    ("research", "Ресерч"),
+    ("read_url", "Чтение страниц"),
+    ("media", "Медиа"),
+    ("memory", "Память"),
+    ("media_cache", "Кэш медиа"),
+    ("garage", "Garage"),
+    ("code", "Код"),
+    ("improve", "Самоулучшение"),
+    ("cookies", "Cookies"),
+    ("image_fetch", "Загрузка картинок"),
+    ("cleanup", "Очистка"),
+    ("usage", "Статистика"),
+    ("web", "Mini App"),
+    ("retry", "Повторы"),
+];
+
+/// Russian labels for the keys an operator most often edits. Every other key
+/// falls back to its dotted path, so an unmapped field still appears.
+const KEY_LABELS: &[(&str, &str)] = &[
+    ("log.level", "Уровень логов"),
+    ("chat.reply_max_chars", "Максимальная длина ответа"),
+    ("chat.tool_rounds", "Раундов вызова инструментов на ответ"),
+    ("chat.followup_window_secs", "Окно продолжения разговора, с"),
+    (
+        "chat.discovered_url_ttl_secs",
+        "Время жизни найденных ссылок, с",
+    ),
+    ("chat.max_active_chats", "Максимум активных чатов"),
+    ("chat.rich_messages", "Форматировать богатыми сообщениями"),
+    ("memory.ignore_secs", "Игнор после инъекции, с"),
+    ("memory.recent_messages", "Сообщений контекста"),
+    ("memory.summary_max_chars", "Длина сводки, символов"),
+    ("media.max_files", "Файлов в одной доставке"),
+    (
+        "media.max_video_duration_secs",
+        "Максимальная длительность видео, с",
+    ),
+    ("media.download_timeout_secs", "Таймаут загрузки, с"),
+    ("media.max_bytes", "Максимальный размер файла, байт"),
+    ("research.max_sources", "Источников в ресерче"),
+    ("research.timeout_secs", "Таймаут ресерча, с"),
+    ("read_url.timeout_secs", "Таймаут чтения страницы, с"),
+    ("read_url.max_chars", "Символов из страницы"),
+    ("code.memory_max_rows", "Строк памяти бота"),
+    ("usage.retention_days", "Хранение статистики, дней"),
+    ("web.enabled", "Mini App включён"),
+    ("web.listen", "Адрес прослушивания"),
+    ("web.public_url", "Публичный HTTPS-адрес"),
+    ("web.auth_max_age_secs", "Свежесть initData, с"),
+    ("llm.base_url", "Адрес модели"),
+    ("llm.model", "Название модели"),
+    ("llm.reasoning_effort", "Усилие рассуждения"),
+    ("router.mode", "Режим роутера"),
+    ("router.jev_min_confidence", "Порог роутера"),
+    ("search.provider", "Провайдер поиска"),
+    ("voice.enabled", "Транскрипция включена"),
+    ("voice.base_url", "Адрес распознавания речи"),
+    ("memory.embedding_url", "Адрес эмбеддингов"),
+    ("memory.qdrant_url", "Адрес Qdrant"),
+    ("garage.endpoint", "Адрес Garage"),
+    ("paths.database_url", "Строка подключения SQLite"),
+    ("paths.download_dir", "Каталог загрузок"),
+    ("paths.code_dir", "Каталог кода"),
+    ("paths.ytdlp_bin", "Бинарник yt-dlp"),
+];
+
+/// The environment variable that shadows a key at startup.
 ///
-/// Used for display and edit prefill. Runtime resolution is not applied here:
-/// `media.max_bytes` is clamped by `telegram.file_limit_bytes` and `-1`/`0`
-/// resolve to that bound, so returning the clamp would make a save overwrite
-/// the configured value.
-pub(crate) fn effective(config: &Config, key: &str) -> Option<EditValue> {
+/// This mirrors `Config::apply_env`; a new override there needs an entry here
+/// for the editor to mark and refuse the key.
+fn env_variable(key: &str) -> Option<&'static str> {
     Some(match key {
-        "log.level" => EditValue::Str(config.log.level.clone()),
-        "chat.reply_max_chars" => edit_int(config.chat.reply_max_chars)?,
-        "chat.tool_rounds" => edit_int(config.chat.tool_rounds)?,
-        "chat.followup_window_secs" => edit_int(config.chat.followup_window_secs)?,
-        "chat.discovered_url_ttl_secs" => edit_int(config.chat.discovered_url_ttl_secs)?,
-        "chat.max_active_chats" => edit_int(config.chat.max_active_chats)?,
-        "memory.ignore_secs" => EditValue::Int(config.memory.ignore_secs),
-        "memory.recent_messages" => edit_int(config.memory.recent_messages)?,
-        "memory.summary_max_chars" => edit_int(config.memory.summary_max_chars)?,
-        "media.max_files" => edit_int(config.media.max_files)?,
-        "media.max_video_duration_secs" => EditValue::Int(config.media.max_video_duration_secs),
-        "media.download_timeout_secs" => edit_int(config.media.download_timeout_secs)?,
-        "media.max_bytes" => EditValue::Int(config.media.max_bytes),
-        "research.max_sources" => edit_int(config.research.max_sources)?,
-        "research.timeout_secs" => edit_int(config.research.timeout_secs)?,
-        "read_url.timeout_secs" => edit_int(config.read_url.timeout_secs)?,
-        "read_url.max_chars" => edit_int(config.read_url.max_chars)?,
-        "code.memory_max_rows" => EditValue::Int(config.code.memory_max_rows),
-        "usage.retention_days" => edit_int(config.usage.retention_days)?,
+        "paths.database_url" => "DATABASE_URL",
+        "paths.download_dir" => "DOWNLOAD_DIR",
+        "paths.ytdlp_bin" => "YTDLP_BIN",
+        "paths.python_bin" => "PYTHON_BIN",
+        "paths.twitter_helper" => "TWITTER_HELPER",
+        "paths.code_dir" => "CODE_DIR",
+        "paths.self_improve_dir" => "SELF_IMPROVE_DIR",
+        "paths.cookies_file" => "COOKIES_FILE",
+        "paths.rutracker_cookies_file" => "RUTRACKER_COOKIES_FILE",
+        "paths.cookie_refresh_url" => "COOKIE_REFRESH_URL",
+        "paths.sticker_sets_file" => "STICKER_SETS_FILE",
+        "paths.sticker_descriptions_file" => "STICKER_DESCRIPTIONS_FILE",
+        "llm.base_url" => "LLM_BASE_URL",
+        "llm.model" => "LLM_MODEL",
+        "llm.reasoning_effort" => "LLM_REASONING_EFFORT",
+        "search.url" => "LLM_SEARCH_URL",
+        "search.provider" => "SEARCH_PROVIDER",
+        "voice.base_url" => "VOICE_BASE_URL",
+        "voice.model" => "VOICE_MODEL",
+        "memory.qdrant_url" => "QDRANT_URL",
+        "memory.embedding_url" => "EMBEDDING_URL",
+        "memory.embedding_model" => "EMBEDDING_MODEL",
+        "memory.embedding_dim" => "EMBEDDING_DIM",
+        "media.max_bytes" => "MAX_MEDIA_BYTES",
+        "garage.endpoint" => "GARAGE_ENDPOINT",
+        "garage.bucket" => "GARAGE_BUCKET",
+        "garage.region" => "GARAGE_REGION",
+        "garage.describe_model" => "GARAGE_DESCRIBE_MODEL",
         _ => return None,
     })
 }
 
-/// Converts an integer field to the editor's value type.
-fn edit_int<T>(value: T) -> Option<EditValue>
-where
-    i64: TryFrom<T>,
-{
-    i64::try_from(value).ok().map(EditValue::Int)
+/// Reports whether a dotted path names a credential.
+pub(crate) fn is_secret(key: &str) -> bool {
+    key.split('.')
+        .flat_map(|segment| segment.split('_'))
+        .any(|word| matches!(word, "key" | "token" | "secret" | "password"))
 }
 
-/// The environment variable that shadows a key at startup.
-fn read_env(name: &str) -> Option<String> {
-    env::var(name).ok().filter(|value| !value.trim().is_empty())
+/// Returns the Russian title for a section, or the section name.
+fn section_title(section: &str) -> String {
+    SECTION_TITLES
+        .iter()
+        .find(|(name, _)| *name == section)
+        .map_or_else(|| section.to_owned(), |(_, title)| (*title).to_owned())
 }
 
-/// Why a config edit did not land. Rejections are the caller's input (400);
-/// internal failures are the volume or an unreadable file (500).
+/// Returns the Russian label for a key, or the key itself.
+fn key_label(key: &str) -> String {
+    KEY_LABELS
+        .iter()
+        .find(|(name, _)| *name == key)
+        .map_or_else(|| key.to_owned(), |(_, label)| (*label).to_owned())
+}
+
+/// Collects every leaf of a JSON value with its dotted path.
+fn flatten_into(value: &Value, prefix: &str, out: &mut Vec<(String, Value)>) {
+    match value {
+        Value::Object(map) => {
+            for (name, child) in map {
+                let path = if prefix.is_empty() {
+                    name.clone()
+                } else {
+                    format!("{prefix}.{name}")
+                };
+                flatten_into(child, &path, out);
+            }
+        }
+        leaf @ (Value::Null
+        | Value::Bool(_)
+        | Value::Number(_)
+        | Value::String(_)
+        | Value::Array(_)) => {
+            out.push((prefix.to_owned(), leaf.clone()));
+        }
+    }
+}
+
+/// Serializes a config into its dotted leaf values.
+///
+/// # Errors
+///
+/// Returns `Internal` when the configuration cannot be serialized.
+fn flatten_json(config: &Config) -> Result<Vec<(String, Value)>, ConfigWriteError> {
+    let value = serde_json::to_value(config).map_err(|error| {
+        ConfigWriteError::with_error("не удалось прочитать конфигурацию", error)
+    })?;
+    let mut leaves = Vec::new();
+    flatten_into(&value, "", &mut leaves);
+    Ok(leaves)
+}
+
+/// Explicit kinds for optional keys.
+///
+/// A `null` default is not enough to tell `Option<String>` from `Option<u64>`,
+/// and `llm.reasoning_effort` defaults to `"auto"` rather than `null`, so
+/// these kinds are stated instead of inferred.
+const KIND_OVERRIDES: &[(&str, EditKind)] = &[
+    ("paths.cookies_file", EditKind::OptionalStr),
+    ("paths.rutracker_cookies_file", EditKind::OptionalStr),
+    ("paths.cookie_refresh_url", EditKind::OptionalStr),
+    ("llm.reasoning_effort", EditKind::OptionalStr),
+    ("search.url", EditKind::OptionalStr),
+    ("web.public_url", EditKind::OptionalStr),
+    ("retry.llm.attempt_window_ms", EditKind::OptionalInt),
+    ("retry.read_url.attempt_window_ms", EditKind::OptionalInt),
+    ("retry.search.attempt_window_ms", EditKind::OptionalInt),
+    ("retry.download.attempt_window_ms", EditKind::OptionalInt),
+    (
+        "retry.download_fallback.attempt_window_ms",
+        EditKind::OptionalInt,
+    ),
+    ("retry.delivery.attempt_window_ms", EditKind::OptionalInt),
+    (
+        "retry.telegram_file.attempt_window_ms",
+        EditKind::OptionalInt,
+    ),
+];
+
+/// Returns the explicit kind for an optional key, when one is needed.
+fn kind_override(key: &str) -> Option<EditKind> {
+    KIND_OVERRIDES
+        .iter()
+        .find(|(name, _)| *name == key)
+        .map(|(_, kind)| *kind)
+}
+
+/// Derives the value kind from a serialized default.
+fn kind_of(value: &Value) -> EditKind {
+    match value {
+        Value::Bool(_) => EditKind::Bool,
+        Value::Number(number) if number.is_i64() || number.is_u64() => EditKind::Int,
+        Value::Number(_) => EditKind::Float,
+        Value::String(_) | Value::Object(_) => EditKind::Str,
+        Value::Null => EditKind::OptionalStr,
+        Value::Array(items) if items.iter().all(Value::is_string) => EditKind::StringList,
+        Value::Array(_) => EditKind::IntList,
+    }
+}
+
+/// Serializes the built-in defaults, the source of every `default` value.
+///
+/// # Errors
+///
+/// Returns `Internal` when the default configuration cannot be serialized.
+fn default_json() -> Result<Value, ConfigWriteError> {
+    serde_json::to_value(Config::default())
+        .map_err(|error| ConfigWriteError::with_error("не удалось прочитать конфигурацию", error))
+}
+
+/// Looks up a dotted path inside a JSON tree.
+fn lookup<'tree>(root: &'tree Value, path: &str) -> Option<&'tree Value> {
+    path.split('.').try_fold(root, |node, part| node.get(part))
+}
+
+/// Reports whether the document already carries a dotted key.
+fn has_path(document: &DocumentMut, key: &str) -> bool {
+    let parts: Vec<&str> = key.split('.').collect();
+    let Some((last, parents)) = parts.split_last() else {
+        return false;
+    };
+    let mut table = document.as_table();
+    for part in parents {
+        let Some(entry) = table.get(part) else {
+            return false;
+        };
+        let Some(next) = entry.as_table() else {
+            return false;
+        };
+        table = next;
+    }
+    table.contains_key(last)
+}
+
+/// Fills a `[retry.<plan>]` table from defaults before a leaf edit.
+///
+/// Existing leaves are kept, so a second edit only touches the requested key.
+///
+/// # Errors
+///
+/// Returns `Internal` when a default cannot be converted to a TOML item.
+fn complete_retry_table(
+    document: &mut DocumentMut,
+    key: &str,
+    defaults: &Value,
+) -> Result<(), ConfigWriteError> {
+    let mut parts = key.split('.');
+    if parts.next() != Some("retry") {
+        return Ok(());
+    }
+    let Some(plan) = parts.next().filter(|plan| !plan.is_empty()) else {
+        return Ok(());
+    };
+    let parent = format!("retry.{plan}");
+    let Some(subtree) = lookup(defaults, &parent) else {
+        return Ok(());
+    };
+    let mut leaves = Vec::new();
+    flatten_into(subtree, &parent, &mut leaves);
+    for (path, default) in leaves {
+        if path == key || has_path(document, &path) || matches!(default, Value::Null) {
+            continue;
+        }
+        if let (Some(item), _) = normalize(kind_of(&default), &default)? {
+            set_path(document, &path, item)?;
+        }
+    }
+    Ok(())
+}
+
+/// Builds the editable metadata from the default configuration.
+///
+/// # Errors
+///
+/// Returns `Internal` when the default configuration cannot be serialized.
+fn metadata() -> Result<Vec<KeyMeta>, ConfigWriteError> {
+    flatten_json(&Config::default()).map(|leaves| {
+        leaves
+            .into_iter()
+            .map(|(key, default)| {
+                let section = key.split('.').next().unwrap_or_default().to_owned();
+                KeyMeta {
+                    label: key_label(&key),
+                    kind: kind_override(&key).unwrap_or_else(|| kind_of(&default)),
+                    env: env_variable(&key),
+                    secret: is_secret(&key),
+                    default,
+                    section,
+                    key,
+                }
+            })
+            .collect()
+    })
+}
+
+/// Why a config edit did not land. Rejections are the caller's input (400),
+/// conflicts are environment overrides (409), and internal failures are the
+/// volume or an unreadable file (500).
 #[derive(Debug)]
 pub(crate) enum ConfigWriteError {
     /// Caller input was invalid; maps to 400.
     Rejected(String),
+    /// The key is shadowed by the environment; maps to 409.
+    Conflict(String),
     /// A volume or file failure; maps to 500.
     Internal(&'static str),
 }
@@ -263,6 +438,11 @@ impl ConfigWriteError {
     /// Builds a rejection from an operator-facing message.
     fn rejected(message: impl Into<String>) -> Self {
         Self::Rejected(message.into())
+    }
+
+    /// Builds a conflict from an operator-facing message.
+    fn conflict(message: impl Into<String>) -> Self {
+        Self::Conflict(message.into())
     }
 
     /// Builds an internal failure from a static message.
@@ -279,18 +459,28 @@ impl ConfigWriteError {
     /// Returns the message to show the caller.
     pub(crate) fn message(&self) -> &str {
         match self {
-            Self::Rejected(message) => message,
+            Self::Rejected(message) | Self::Conflict(message) => message,
             Self::Internal(message) => message,
         }
     }
 
-    /// Reports whether this failure is internal rather than a rejection.
+    /// Reports whether this failure is internal rather than a caller error.
     pub(crate) const fn is_internal(&self) -> bool {
         matches!(self, Self::Internal(_))
     }
+
+    /// Reports whether the key is shadowed by the environment.
+    pub(crate) const fn is_conflict(&self) -> bool {
+        matches!(self, Self::Conflict(_))
+    }
 }
 
-/// Edits the whitelisted scalar keys of one `config.toml` file.
+/// The environment variable that shadows a key at startup.
+fn read_env(name: &str) -> Option<String> {
+    env::var(name).ok().filter(|value| !value.trim().is_empty())
+}
+
+/// Edits every leaf of one `config.toml` file.
 pub(crate) struct ConfigEditor {
     /// File the editor rewrites.
     path: PathBuf,
@@ -331,61 +521,121 @@ impl ConfigEditor {
         &self.path
     }
 
-    /// Describes every editable key with its current value.
-    pub(crate) fn describe(&self, config: &Config) -> Vec<KeyView> {
-        EDITABLE
-            .iter()
-            .filter_map(|entry| {
-                let value = effective(config, entry.key)?;
-                Some(KeyView {
-                    key: entry.key,
-                    label: entry.label,
-                    kind: entry.kind,
-                    value,
-                    env_shadowed: entry.env.is_some_and(|name| self.shadowed(name)),
-                    env_variable: entry.env,
-                    restart_required: true,
-                })
-            })
-            .collect()
+    /// Reads the configuration currently in the file, the way startup would
+    /// (parse, environment overrides, validation). A missing implicit file is
+    /// the documented "run on defaults"; an unreadable or invalid file falls
+    /// back to the installed configuration with a warning, because the editor
+    /// already refuses to rewrite it.
+    pub(crate) async fn current(&self) -> Config {
+        match fs::read_to_string(&self.path).await {
+            Ok(text) => match Config::preview(&text) {
+                Ok(loaded) => loaded,
+                Err(reason) => {
+                    tracing::warn!(reason = %reason, "config.toml preview failed");
+                    config().clone()
+                }
+            },
+            Err(error) if error.kind() == ErrorKind::NotFound && self.allow_missing => {
+                Config::default()
+            }
+            Err(_) => config().clone(),
+        }
     }
 
-    /// Writes one whitelisted key after parsing and validating the candidate.
+    /// Describes every leaf key of `config` grouped by section.
     ///
     /// # Errors
     ///
-    /// Returns `Rejected` for an unknown key, an environment-shadowed key, a
-    /// value of the wrong kind, or a candidate that fails startup parsing.
-    /// Returns `Internal` when the file cannot be read or replaced.
-    pub(crate) async fn write(&self, key: &str, value: &EditValue) -> Result<(), ConfigWriteError> {
-        let entry = EDITABLE
-            .iter()
+    /// Returns `Internal` when the configuration cannot be serialized.
+    pub(crate) fn describe(
+        &self,
+        installed: &Config,
+        file: &Config,
+    ) -> Result<Vec<SectionView>, ConfigWriteError> {
+        let mut values: HashMap<String, Value> = flatten_json(file)?.into_iter().collect();
+        let mut active_values: HashMap<String, Value> =
+            flatten_json(installed)?.into_iter().collect();
+        let mut sections: Vec<SectionView> = Vec::new();
+        for meta in metadata()? {
+            let value = values
+                .remove(&meta.key)
+                .unwrap_or_else(|| meta.default.clone());
+            let active = active_values
+                .remove(&meta.key)
+                .unwrap_or_else(|| meta.default.clone());
+            let secret = meta.secret;
+            let view = KeyView {
+                key: meta.key,
+                label: meta.label,
+                kind: meta.kind,
+                value: mask(value, secret),
+                active: mask(active, secret),
+                default: mask(meta.default, secret),
+                env: meta.env,
+                env_shadowed: meta.env.is_some_and(|name| self.shadowed(name)),
+                restart_required: true,
+                secret,
+            };
+            match sections.last_mut() {
+                Some(section) if section.section == meta.section => section.keys.push(view),
+                _ => sections.push(SectionView {
+                    title: section_title(&meta.section),
+                    section: meta.section,
+                    keys: vec![view],
+                }),
+            }
+        }
+        Ok(sections)
+    }
+
+    /// Writes one key, or removes it so the default applies, after parsing and
+    /// validating the candidate.
+    ///
+    /// # Errors
+    ///
+    /// Returns `Rejected` for an unknown key, a wrong value kind, or a
+    /// candidate that fails startup parsing; `Conflict` when the environment
+    /// shadows the key; `Internal` when the file cannot be read or replaced.
+    pub(crate) async fn write(
+        &self,
+        key: &str,
+        value: Option<&Value>,
+        reset: bool,
+    ) -> Result<Value, ConfigWriteError> {
+        let meta = metadata()?
+            .into_iter()
             .find(|entry| entry.key == key)
             .ok_or_else(|| ConfigWriteError::rejected(format!("неизвестный ключ: {key}")))?;
-        if let Some(variable) = entry.env
+        if let Some(variable) = meta.env
             && self.shadowed(variable)
         {
-            return Err(ConfigWriteError::rejected(format!(
+            return Err(ConfigWriteError::conflict(format!(
                 "{key} задаётся переменной окружения {variable}; правка файла не действует"
             )));
         }
-        if !value.matches(entry.kind) {
-            return Err(ConfigWriteError::rejected(format!(
-                "{key} ожидает {}",
-                entry.kind.describe()
-            )));
-        }
         let mut document = self.document().await?;
-        let item = match value {
-            EditValue::Int(number) => Item::Value(TomlValue::from(*number)),
-            EditValue::Str(text) => Item::Value(TomlValue::from(text.as_str())),
+        // A retry table has no container-level serde default: one named field
+        // without the rest is a hard parse error, so a first edit materializes
+        // the plan's defaults before changing its leaf.
+        if key.starts_with("retry.") {
+            complete_retry_table(&mut document, key, &default_json()?)?;
+        }
+        let (replacement, echo) = if reset {
+            (None, Value::Null)
+        } else {
+            let submitted = value.ok_or_else(|| ConfigWriteError::rejected("нужно поле value"))?;
+            normalize(meta.kind, submitted)?
         };
-        set_path(&mut document, key, item)?;
+        match replacement {
+            Some(new_item) => set_path(&mut document, key, new_item)?,
+            None => remove_path(&mut document, key)?,
+        }
         let text = document.to_string();
         // The candidate must load exactly like startup, or the file would make
         // the next start fail instead of applying the edit.
         let _preview: Config = Config::preview(&text).map_err(ConfigWriteError::rejected)?;
-        self.persist(&text).await
+        self.persist(&text).await?;
+        Ok(echo)
     }
 
     /// Loads the current document, or an empty one for an allow-missing default.
@@ -470,6 +720,79 @@ impl ConfigEditor {
     }
 }
 
+/// Masks a secret value before it leaves the process.
+fn mask(value: Value, secret: bool) -> Value {
+    if secret {
+        Value::String("***".to_owned())
+    } else {
+        value
+    }
+}
+
+/// Converts a JSON value into the TOML item for its kind and echoes the
+/// normalized value.
+///
+/// # Errors
+///
+/// Returns `Rejected` when the value does not match the kind.
+fn normalize(kind: EditKind, value: &Value) -> Result<(Option<Item>, Value), ConfigWriteError> {
+    let mismatch = || ConfigWriteError::rejected(format!("ожидался тип {kind:?}"));
+    Ok(match kind {
+        EditKind::Int | EditKind::OptionalInt => {
+            let number = value.as_i64().ok_or_else(mismatch)?;
+            (
+                Some(Item::Value(TomlValue::from(number))),
+                Value::from(number),
+            )
+        }
+        EditKind::Float => {
+            let number = value.as_f64().ok_or_else(mismatch)?;
+            let echo = serde_json::Number::from_f64(number).map_or(Value::Null, Value::Number);
+            (Some(Item::Value(TomlValue::from(number))), echo)
+        }
+        EditKind::Bool => {
+            let flag = value.as_bool().ok_or_else(mismatch)?;
+            (Some(Item::Value(TomlValue::from(flag))), Value::Bool(flag))
+        }
+        EditKind::Str | EditKind::OptionalStr => {
+            let text = value.as_str().ok_or_else(mismatch)?;
+            (
+                Some(Item::Value(TomlValue::from(text))),
+                Value::String(text.to_owned()),
+            )
+        }
+
+        EditKind::StringList => {
+            let items = value.as_array().ok_or_else(mismatch)?;
+            let mut array = TomlArray::new();
+            let mut echo = Vec::with_capacity(items.len());
+            for item in items {
+                let text = item.as_str().ok_or_else(mismatch)?;
+                array.push(text);
+                echo.push(Value::String(text.to_owned()));
+            }
+            (
+                Some(Item::Value(TomlValue::Array(array))),
+                Value::Array(echo),
+            )
+        }
+        EditKind::IntList => {
+            let items = value.as_array().ok_or_else(mismatch)?;
+            let mut array = TomlArray::new();
+            let mut echo = Vec::with_capacity(items.len());
+            for item in items {
+                let number = item.as_i64().ok_or_else(mismatch)?;
+                array.push(number);
+                echo.push(Value::from(number));
+            }
+            (
+                Some(Item::Value(TomlValue::Array(array))),
+                Value::Array(echo),
+            )
+        }
+    })
+}
+
 /// Reads the existing mode so the rewrite can restore it after replacement.
 #[cfg(unix)]
 async fn existing_permissions(path: &Path) -> Option<Permissions> {
@@ -550,5 +873,29 @@ fn set_path(document: &mut DocumentMut, key: &str, item: Item) -> Result<(), Con
         return Ok(());
     }
     let _replaced: Option<Item> = table.insert(last, item);
+    Ok(())
+}
+
+/// Removes one dotted key so the default applies. A missing parent or leaf is
+/// not an error: the value is already what the caller asked for.
+///
+/// # Errors
+///
+/// Returns `Internal` when a parent section is not a table.
+fn remove_path(document: &mut DocumentMut, key: &str) -> Result<(), ConfigWriteError> {
+    let parts: Vec<&str> = key.split('.').collect();
+    let Some((last, parents)) = parts.split_last() else {
+        return Err(ConfigWriteError::rejected("пустой ключ"));
+    };
+    let mut table = document.as_table_mut();
+    for part in parents {
+        let Some(entry) = table.get_mut(part) else {
+            return Ok(());
+        };
+        table = entry
+            .as_table_mut()
+            .ok_or_else(|| ConfigWriteError::internal("секция в config.toml — не таблица"))?;
+    }
+    let _removed: Option<Item> = table.remove(last);
     Ok(())
 }

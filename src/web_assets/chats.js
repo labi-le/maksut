@@ -1,0 +1,170 @@
+"use strict";
+
+import { api, reportError, send, setStatus } from "./common.js";
+import {
+  chatLabel,
+  fillChatSelect,
+  loadChatList,
+  rememberChatId,
+  renderChatMemory,
+  selectedChatId
+} from "./chat-view.js";
+
+const searchEl = document.getElementById("chat-search");
+const selectEl = document.getElementById("chat-select");
+const defaultsEl = document.getElementById("chats-defaults");
+const emptyEl = document.getElementById("chats-empty");
+const panel = document.getElementById("chat-panel");
+const titleEl = document.getElementById("chat-title");
+const metaEl = document.getElementById("chat-meta");
+const groupActions = document.getElementById("chat-group-actions");
+const enabledEl = document.getElementById("chat-enabled");
+const enabledSave = document.getElementById("chat-enabled-save");
+const routerMode = document.getElementById("chat-router-mode");
+const routerConfidence = document.getElementById("chat-router-confidence");
+const routerSave = document.getElementById("chat-router-save");
+const routerReset = document.getElementById("chat-router-reset");
+const memoryView = document.getElementById("chat-memory-view");
+
+let chats = [];
+
+function filtered() {
+  const query = searchEl.value.trim().toLowerCase();
+  if (!query) {
+    return chats;
+  }
+  return chats.filter(
+    (row) => chatLabel(row).toLowerCase().includes(query) || String(row.chat_id).includes(query)
+  );
+}
+
+function currentRow() {
+  const id = Number(selectEl.value);
+  return chats.find((row) => row.chat_id === id) || null;
+}
+
+async function renderSelected() {
+  const row = currentRow();
+  panel.hidden = !row;
+  if (!row) {
+    return;
+  }
+  titleEl.textContent = chatLabel(row);
+  metaEl.textContent =
+    "ID " + row.chat_id +
+    (row.kind ? " · " + row.kind : "") +
+    " · сообщений " + row.messages_active + "/" + row.messages_total +
+    " · сводка " + row.summary_chars + " символов";
+  groupActions.hidden = row.enabled === null;
+  if (row.enabled !== null) {
+    enabledEl.checked = row.enabled;
+  }
+  routerMode.value = row.router_mode;
+  routerConfidence.value = String(row.router_min_confidence);
+  await renderChatMemory(memoryView, row.chat_id);
+}
+
+function renderSelect() {
+  const rows = filtered();
+  const stored = selectedChatId();
+  const present = rows.some((row) => row.chat_id === stored);
+  const selected = present ? stored : rows.length ? rows[0].chat_id : null;
+  fillChatSelect(selectEl, rows, selected);
+  if (selected !== null) {
+    rememberChatId(selected);
+  }
+  return renderSelected();
+}
+
+async function refresh(force) {
+  try {
+    const data = await loadChatList(force);
+    chats = data.chats;
+    defaultsEl.textContent =
+      "Глобальный [router]: " + data.defaults.router_mode +
+      ", порог " + data.defaults.router_min_confidence;
+    emptyEl.hidden = chats.length > 0;
+    await renderSelect();
+    setStatus("", false);
+  } catch (error) {
+    reportError(error);
+  }
+}
+
+function chatPath(id) {
+  return "/api/chats/" + encodeURIComponent(id);
+}
+
+export function initChats() {
+  searchEl.addEventListener("input", () => {
+    // Rebuilding the options must not refetch the selected chat's memory on
+    // every keystroke, so keep the current selection when it survives.
+    const current = Number(selectEl.value);
+    const rows = filtered();
+    const stillListed = rows.some((row) => row.chat_id === current);
+    const selected = stillListed ? current : rows.length ? rows[0].chat_id : null;
+    fillChatSelect(selectEl, rows, selected);
+  });
+  selectEl.addEventListener("change", async () => {
+    const id = Number(selectEl.value);
+    if (Number.isInteger(id) && id !== 0) {
+      rememberChatId(id);
+    }
+    await renderSelected();
+  });
+  enabledSave.addEventListener("click", async () => {
+    const row = currentRow();
+    if (!row) {
+      return;
+    }
+    enabledSave.disabled = true;
+    try {
+      await send(chatPath(row.chat_id), "PUT", { enabled: enabledEl.checked });
+      setStatus("Группа " + (enabledEl.checked ? "включена" : "выключена"), false);
+      await refresh(true);
+    } catch (error) {
+      reportError(error);
+    } finally {
+      enabledSave.disabled = false;
+    }
+  });
+  routerSave.addEventListener("click", async () => {
+    const row = currentRow();
+    if (!row) {
+      return;
+    }
+    routerSave.disabled = true;
+    try {
+      await send(chatPath(row.chat_id), "PUT", {
+        router_mode: routerMode.value,
+        router_min_confidence: Number(routerConfidence.value)
+      });
+      setStatus("Сохранено: " + chatLabel(row), false);
+      await refresh(true);
+    } catch (error) {
+      reportError(error);
+    } finally {
+      routerSave.disabled = false;
+    }
+  });
+  routerReset.addEventListener("click", async () => {
+    const row = currentRow();
+    if (!row) {
+      return;
+    }
+    if (!window.confirm("Вернуть чат " + row.chat_id + " к глобальному [router]?")) {
+      return;
+    }
+    routerReset.disabled = true;
+    try {
+      await api(chatPath(row.chat_id), { method: "DELETE" });
+      setStatus("Сброшено: " + chatLabel(row), false);
+      await refresh(true);
+    } catch (error) {
+      reportError(error);
+    } finally {
+      routerReset.disabled = false;
+    }
+  });
+  return () => refresh(true);
+}

@@ -110,3 +110,69 @@ and `compose.yaml` publishes no port for `maksut`.
   keys shadowed by environment variables are not editable.
 - The UI never writes SQL: memory edits go through the same functions as the
   chat tool, so a web edit cannot diverge SQLite and Qdrant.
+
+## Update 2026-12-04 — full memory, settings, and per-chat screens
+
+The original scope stopped at code facts, 19 whitelisted scalar keys, and
+router overrides. This update supersedes decisions 4, 5 and 6 and the
+"Creating or editing owner directives" out-of-scope item.
+
+1. **Memory CRUD covers every row.** `GET /api/memory` is bounded by a fixed
+   1000-row limit, not `code.memory_max_rows`: eviction and listing are
+   different bounds, so lowering eviction no longer hides rows that still
+   exist. `POST /api/memory` creates a row; `PUT /api/memory/{topic}` edits
+   `fact`/`source_url` and accepts an optional `new_topic`; `DELETE` removes the
+   exact topic. All writes still go through `src/self_memory.rs`
+   (`record_self_fact`, `update_self_fact`, `delete_self_topic_any`), keeping
+   the security filter, eviction, and Qdrant mirror on one path. Owner
+   directives are editable and deletable; their `source_url` stays empty and a
+   code fact cannot lose its source. A rename is one transaction and a taken
+   target answers 409.
+2. **The settings editor is derived from the type.** Keys, kinds, defaults and
+   the environment map come from serialized `Config` / `Config::default()`, so
+   all 23 sections and every leaf — bools, floats, arrays, optional strings and
+   integers, enums — appear without a second list. A new field is visible
+   automatically; only its Russian label is optional (the dotted path is the
+   fallback). A `null` default cannot reveal the Rust type, so the six
+   `Option<String>` leaves and the per-plan `Option<u64>`
+   `retry.*.attempt_window_ms` carry explicit kind overrides
+   (`optional_string` / `optional_int`) instead of being inferred.
+   `GET /api/config` returns `[{section, title, keys: [{key, label, kind,
+   value, active, default, env, env_shadowed, restart_required, secret}]}]`:
+   `value` is read from the current `config.toml` on every request (parse,
+   environment overrides, missing file = defaults), `active` is the
+   configuration the running process installed, and `default` is
+   `Config::default()`; credential-looking values are masked in all three.
+   `PUT /api/config` takes one `{key, value}`, or `{key, reset: true}` to
+   delete the key and let the default apply. TOML has no `null`, so a JSON
+   `null` is a type error and never unsets a key; only `reset` does. A partial
+   `[retry.<plan>]` table is materialized from defaults on the first leaf edit
+   because `RetryPolicy` has no container-level serde default. Environment-
+   shadowed keys answer 409 and are never written as a no-op.
+3. **Chats become visible.** A `chats` table (`chat_id`, `title`, `kind`,
+   `updated_at`) is upserted on every incoming human message without a
+   preceding read. `src/chat_admin.rs` merges ids from `chats`,
+   `chat_settings`, `group_settings`, `chat_summaries` and `chat_messages` into
+   one listing with title, kind, group toggle, effective router settings and
+   counters. The selected chat exposes its summary (rendered through
+   `parse_stored_archive` + `to_plain_text`) and newest 100 messages with flags;
+   the summary is replaced only with `validate_summary`-checked plain text,
+   the summary can be deleted, a message is soft-deleted (`flags |=
+   FLAG_FORGOTTEN` 16, `compacted_at = now`), and the group toggle and router
+   values are editable. `compacted_at` is also set by ordinary compaction, so
+   the forgotten bit is the marker checked by `load_memory`, lexical/recent
+   search, `allowed_message_ids`, parent replies and the Qdrant recheck; a
+   message already folded into the summary answers 409 and the owner must edit
+   the summary. Message bodies are never accepted as free text.
+4. **The UI is split into ES modules.** `src/web_assets/` carries `app.js`
+   (bootstrap and tabs), `common.js` (auth header, status line, DOM helpers),
+   `memory.js`, `config.js`, `chats.js`, and `chat-view.js` (shared chat list
+   cache and memory renderer). They are same-origin scripts under the existing
+   CSP; there is still no inline script.
+
+The authorization boundary, CSP, `no-store`, body limit, 10 s timeout, and the
+"after restart" semantics are unchanged.
+
+Revised bounds: `GET /api/memory` — 1000 rows; `GET /api/chats` — 200 rows;
+`GET /api/chats/{chat_id}/memory` — newest 100 messages; `GET /api/config` —
+every static leaf.

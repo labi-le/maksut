@@ -2,7 +2,7 @@ use crate::*;
 
 /// Network retry policy. `attempts` counts the first try, so `1` disables
 /// retries. Backoff grows as `base * 2^(n-1)`, capped at `max`.
-#[derive(Clone, Debug, serde::Deserialize)]
+#[derive(Clone, Debug, serde::Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct RetryPolicy {
     /// Total number of attempts, counting the first try.

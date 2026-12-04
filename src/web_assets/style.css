@@ -137,3 +137,134 @@ textarea {
 button:disabled {
   opacity: 0.45;
 }
+
+.scopes {
+  display: flex;
+  gap: 8px;
+  margin: 8px 0 12px;
+}
+
+.scopes button {
+  flex: 1;
+  padding: 8px 12px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--secondary);
+  color: var(--fg);
+  font-size: 14px;
+}
+
+.scopes button[aria-pressed="true"] {
+  background: var(--button);
+  border-color: var(--button);
+  color: var(--button-text);
+}
+
+.card {
+  margin: 0 0 12px;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--secondary);
+}
+
+.card > summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+
+.card[open] > summary {
+  margin-bottom: 8px;
+}
+
+label {
+  display: block;
+  margin-top: 8px;
+  font-size: 14px;
+}
+
+label input[type="checkbox"] {
+  width: auto;
+  margin: 0 6px 0 0;
+  vertical-align: middle;
+}
+
+.toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  margin: 8px 0;
+}
+
+.toolbar input[type="search"],
+.toolbar select {
+  flex: 1 1 200px;
+  margin-top: 0;
+}
+
+.toolbar label {
+  flex: 0 0 auto;
+  margin-top: 0;
+  white-space: nowrap;
+}
+
+.badge {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: uppercase;
+  background: var(--secondary);
+  color: var(--hint);
+  border: 1px solid var(--border);
+  vertical-align: middle;
+}
+
+.badge.owner {
+  color: var(--link);
+  border-color: var(--link);
+}
+
+.badge.changed {
+  color: var(--danger);
+  border-color: var(--danger);
+}
+
+.badge.bad {
+  color: var(--danger);
+  border-color: var(--danger);
+}
+
+.badge.warn {
+  color: #b26a00;
+  border-color: #b26a00;
+}
+
+.meta.warn {
+  color: #b26a00;
+}
+
+.messages {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.message {
+  padding: 10px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--secondary);
+}
+
+.message .body {
+  margin: 4px 0;
+  white-space: pre-wrap;
+  word-break: break-word;
+}

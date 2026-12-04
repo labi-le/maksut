@@ -158,8 +158,7 @@ pub(crate) use chat_tools::{ToolContext, ToolState, ack_lookup, run_tool_call};
 /// Per-chat router settings.
 mod chat_settings;
 pub(crate) use chat_settings::{
-    ChatRouterSettings, RouterSettingsUpdate, SettingsError, list, reset, router_settings,
-    run_tool, set,
+    ChatRouterSettings, RouterSettingsUpdate, SettingsError, router_settings, run_tool,
 };
 /// Sanitization of chat input and output.
 ///
@@ -239,10 +238,10 @@ mod github_tools;
 /// Chat memory storage and injection.
 mod memory;
 pub(crate) use memory::{
-    ChatMessage, FLAG_IGNORED, FLAG_INJECTION, FLAG_JUNK, FLAG_SECRET, RecordMessage,
-    burst_already_answered, format_line_with_owner, ignore_active, ignore_user, load_memory,
-    memory_compactor, record_message, reply_ignored, sender_ignored, unix_now, user_record,
-    validate_summary,
+    ChatMessage, FLAG_FORGOTTEN, FLAG_IGNORED, FLAG_INJECTION, FLAG_JUNK, FLAG_SECRET,
+    RecordMessage, burst_already_answered, format_line_with_owner, ignore_active, ignore_user,
+    load_memory, memory_compactor, record_message, reply_ignored, sender_ignored, unix_now,
+    user_record, validate_summary,
 };
 #[cfg(test)]
 pub(crate) use memory::{IGNORE_REASON, compact_chat, format_line, prune_expired_ignores};
@@ -291,7 +290,7 @@ pub(crate) use cookies::{
 /// SQLite access helpers.
 mod database;
 pub(crate) use database::{
-    chat_router_row, delete_chat_router_row, group_enabled, list_chat_router_rows, open_database,
+    chat_router_row, delete_chat_router_row, group_enabled, open_database, remember_chat,
     set_chat_router_row, set_group_enabled,
 };
 /// Failure diagnostics and trace events.
@@ -442,6 +441,8 @@ pub(crate) use group_settings::{handle_command, maksut_command};
 /// Download directory cleanup.
 mod cleanup;
 pub(crate) use cleanup::cleanup_old_downloads;
+/// Owner-facing chat inventory and per-chat memory.
+mod chat_admin;
 /// Web server startup.
 mod web;
 /// Web API endpoints.
@@ -596,6 +597,8 @@ mod bounded_fetch_test;
 mod browser_test;
 #[cfg(test)]
 mod caption_test;
+#[cfg(test)]
+mod chat_admin_test;
 #[cfg(test)]
 mod chat_doc_test;
 #[cfg(test)]

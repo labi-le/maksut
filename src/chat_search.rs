@@ -230,7 +230,8 @@ async fn lexical_hits(
          FROM chat_messages m \
          LEFT JOIN chat_media c ON c.chat_id = m.chat_id AND c.message_id = m.message_id \
          LEFT JOIN chat_media_blobs b ON b.sha256 = c.storage_key \
-         WHERE m.chat_id = ? AND (m.flags = 0 OR (m.flags = 4 AND c.message_id IS NOT NULL)) AND trim(m.text) <> '' \
+         WHERE m.chat_id = ? AND (m.flags & 16) = 0 \
+           AND (m.flags = 0 OR (m.flags = 4 AND c.message_id IS NOT NULL)) AND trim(m.text) <> '' \
            AND (m.message_id IS NULL OR m.message_id != ?) \
            AND (? IS NULL OR (m.role = 'user' AND m.author_id = ?)) \
            AND (? IS NULL OR m.created_at >= ?) \
@@ -308,7 +309,8 @@ async fn recent_entries(
          FROM chat_messages m \
          LEFT JOIN chat_media c ON c.chat_id = m.chat_id AND c.message_id = m.message_id \
          LEFT JOIN chat_media_blobs b ON b.sha256 = c.storage_key \
-         WHERE m.chat_id = ? AND (m.flags = 0 OR (m.flags = 4 AND c.message_id IS NOT NULL)) \
+         WHERE m.chat_id = ? AND (m.flags & 16) = 0 \
+           AND (m.flags = 0 OR (m.flags = 4 AND c.message_id IS NOT NULL)) \
            AND (m.message_id IS NULL OR m.message_id != ?) \
          ORDER BY m.id DESC LIMIT ?",
     )
@@ -514,7 +516,7 @@ async fn append_parent_replies(
         .unwrap_or(None);
         if let Some((nid, role, name, flags, created_at, text)) = next
             && role == "assistant"
-            && flags == 0
+            && flags & FLAG_FORGOTTEN == 0
             && !text.trim().is_empty()
             && created_at.abs_diff(parent_at) <= 120
         {
@@ -540,7 +542,8 @@ async fn allowed_message_ids(
     let sql = format!(
         "SELECT m.id FROM chat_messages m \
          LEFT JOIN chat_media c ON c.chat_id = m.chat_id AND c.message_id = m.message_id \
-         WHERE m.chat_id = ? AND (m.flags = 0 OR (m.flags = 4 AND c.message_id IS NOT NULL)) \
+         WHERE m.chat_id = ? AND (m.flags & 16) = 0 \
+           AND (m.flags = 0 OR (m.flags = 4 AND c.message_id IS NOT NULL)) \
            AND m.id IN ({placeholders}) \
            AND (? IS NULL OR (m.role = 'user' AND m.author_id = ?)) \
            AND (? IS NULL OR m.created_at >= ?) \

@@ -39,11 +39,6 @@ async fn chat_router_rows_roundtrip_and_delete() {
         chat_router_row(&pool, chat).await.unwrap(),
         Some(("jev".to_owned(), 0.42_f64))
     );
-    assert_eq!(
-        list_chat_router_rows(&pool, 10).await.unwrap(),
-        vec![(chat.0, "jev".to_owned(), 0.42_f64)]
-    );
-
     assert!(delete_chat_router_row(&pool, chat).await.unwrap());
     assert!(!delete_chat_router_row(&pool, chat).await.unwrap());
     assert!(chat_router_row(&pool, chat).await.unwrap().is_none());

@@ -12,7 +12,7 @@ const DEFAULT_CONFIG_PATH: &str = "config.toml";
 ///
 /// Loaded once at startup (defaults, then `config.toml`, then the legacy
 /// environment variables), validated, and read-only afterwards.
-#[derive(Clone, Debug, Default, serde::Deserialize)]
+#[derive(Clone, Debug, Default, serde::Deserialize, serde::Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub(crate) struct Config {
     /// Logging and in-process log ring.
