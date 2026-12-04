@@ -8,8 +8,8 @@ COPY maksut-macros/Cargo.toml ./maksut-macros/Cargo.toml
 RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
     --mount=type=cache,target=/usr/local/cargo/git,sharing=locked \
     mkdir -p maksut-macros/src src \
-    && printf '// placeholder\n' > maksut-macros/src/lib.rs \
-    && printf 'fn main() {}\n' > src/main.rs \
+    && printf '//! placeholder\n' > maksut-macros/src/lib.rs \
+    && printf '//! placeholder\nfn main() {}\n' > src/main.rs \
     && cargo build --release --locked --bin maksut \
     && rm -rf src maksut-macros/src target/release/maksut target/release/deps/maksut* target/release/.fingerprint/maksut-*
 COPY docs/communication-guide.md ./docs/communication-guide.md
