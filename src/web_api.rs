@@ -522,10 +522,14 @@ fn chat_update(edit: &ChatEdit) -> Result<RouterSettingsUpdate, String> {
             )
         })?),
     };
-    Ok(RouterSettingsUpdate {
+    let update = RouterSettingsUpdate {
         mode,
         min_confidence: edit.router_min_confidence,
-    })
+    };
+    // Validate before any write: a rejected router value must not leave the
+    // group toggle changed by a request that answered 400.
+    update.validate(jev_available())?;
+    Ok(update)
 }
 
 /// Applies a partial router settings and group toggle update to one chat.
@@ -539,15 +543,6 @@ pub(crate) async fn update_chat(
         Err(reason) => return error(StatusCode::BAD_REQUEST, reason),
     };
     let chat = ChatId(chat_id);
-    if let Some(enabled) = edit.enabled
-        && let Err(failure) = set_group_enabled(&state.settings.database, chat, enabled).await
-    {
-        tracing::warn!(%failure, "group toggle write failed");
-        return error(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "не удалось записать настройки чата",
-        );
-    }
     let settings = if update.is_empty() {
         router_settings(&state.settings.database, chat).await
     } else {
@@ -561,6 +556,15 @@ pub(crate) async fn update_chat(
             }
         }
     };
+    if let Some(enabled) = edit.enabled
+        && let Err(failure) = set_group_enabled(&state.settings.database, chat, enabled).await
+    {
+        tracing::warn!(%failure, "group toggle write failed");
+        return error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "не удалось записать настройки чата",
+        );
+    }
     Json(ChatUpdateReply {
         chat_id,
         router_mode: settings.mode.as_str(),

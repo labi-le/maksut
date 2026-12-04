@@ -835,6 +835,38 @@ async fn chats_crud_roundtrip_and_reset() {
     assert_eq!(json(deleted).await["deleted"], serde_json::json!(true));
 }
 
+/// # Panics
+///
+/// When a rejected router update still writes the group toggle.
+#[tokio::test]
+async fn rejects_a_chat_update_before_writing_the_group_toggle() {
+    let (_dir, state) = fixture().await;
+    let auth = auth_value(1);
+    let chat_id = -910_030_i64;
+    let response = call(
+        state.clone(),
+        request(
+            "PUT",
+            &format!("/api/chats/{chat_id}"),
+            Some(&auth),
+            Some(r#"{"enabled":true,"router_min_confidence":2.0}"#),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    let rows: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM group_settings WHERE chat_id = ?")
+        .bind(chat_id)
+        .fetch_one(&state.settings.database)
+        .await
+        .unwrap();
+    assert_eq!(rows, 0, "a rejected request must not persist the toggle");
+    let router_rows: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM chat_settings")
+        .fetch_one(&state.settings.database)
+        .await
+        .unwrap();
+    assert_eq!(router_rows, 0);
+}
+
 /// Seeds one chat with a legacy summary and one message.
 ///
 /// # Panics
