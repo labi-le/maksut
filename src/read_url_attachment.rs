@@ -110,6 +110,7 @@ pub(crate) async fn queue(
                 path = error.path.as_deref(),
                 status = error.status,
                 content_kind = error.content_kind,
+                retry_after = ?error.retry_after,
                 "attachment rejected"
             );
             format!(

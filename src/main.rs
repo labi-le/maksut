@@ -419,6 +419,10 @@ mod attachment_vision;
 mod bounded_fetch;
 /// Media delivery batching.
 mod delivery;
+/// Host cooldown after a server-provided rate-limit window.
+mod fetch_cooldown;
+/// Fetch failure taxonomy and retry classification.
+mod fetch_error;
 /// Image downscaling for vision.
 mod image_downscale;
 pub(crate) use delivery::{
@@ -628,6 +632,10 @@ mod download_test;
 mod download_videos_test;
 #[cfg(test)]
 mod feature_support;
+#[cfg(test)]
+mod fetch_cooldown_test;
+#[cfg(test)]
+mod fetch_error_test;
 #[cfg(test)]
 mod github_tools_test;
 #[cfg(test)]

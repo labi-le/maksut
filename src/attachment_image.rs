@@ -1,4 +1,5 @@
-use crate::bounded_fetch::{FetchCategory, FetchError, Fetched, fetch_until};
+use crate::bounded_fetch::{Fetched, fetch_until};
+use crate::fetch_error::{FetchCategory, FetchError};
 use crate::log_fields::content_kind;
 use crate::media::MediaKind;
 use crate::prelude::*;
@@ -107,6 +108,8 @@ pub(crate) struct AttachmentError {
     pub status: Option<u16>,
     /// Response content kind used for diagnostics.
     pub content_kind: Option<&'static str>,
+    /// Wait the server asked for, or what is left of it, when known.
+    pub retry_after: Option<Duration>,
     /// Source detail, already safe to show to the user.
     pub message: String,
 }
@@ -156,6 +159,7 @@ impl AttachmentError {
             path: error.path,
             status: error.status,
             content_kind: None,
+            retry_after: error.retry_after,
             message: error.message,
         }
     }
@@ -173,6 +177,7 @@ impl AttachmentError {
             path,
             status,
             content_kind: Some(content_kind(content_type)),
+            retry_after: None,
             message: String::new(),
         }
     }
@@ -185,6 +190,7 @@ impl AttachmentError {
             path: None,
             status: None,
             content_kind: None,
+            retry_after: None,
             message: "сайт не ответил вовремя".into(),
         }
     }
@@ -197,6 +203,7 @@ impl AttachmentError {
             path: None,
             status: None,
             content_kind: None,
+            retry_after: None,
             message: format!("{:?}", error.kind()),
         }
     }
@@ -445,6 +452,7 @@ pub(crate) async fn prepare(
             path: page_path,
             status: None,
             content_kind: Some("html"),
+            retry_after: None,
             message: String::new(),
         });
     }
@@ -459,6 +467,7 @@ pub(crate) async fn prepare(
             path: page_path,
             status: None,
             content_kind: Some("html"),
+            retry_after: None,
             message: String::new(),
         });
     }
@@ -491,6 +500,7 @@ pub(crate) async fn prepare(
         path: page_path,
         status: None,
         content_kind: Some("html"),
+        retry_after: None,
         message: String::new(),
     }))
 }
@@ -515,6 +525,7 @@ async fn save(
             path: fetched.path.clone(),
             status: None,
             content_kind: None,
+            retry_after: None,
             message: "ответ слишком большой".into(),
         });
     }

@@ -19,6 +19,7 @@
 
 ### Fixed
 
+- A reply image whose source answers `429` is now left alone for the interval it asks for: the attachment fetch honours `Retry-After`, retries after that wait instead of the fixed backoff, and skips the host until the window expires instead of dialling it again ([#145](https://github.com/labi-le/maksut/issues/145))
 - An attached file the bot cannot read is no longer invisible to the model: every document on the message or its replied-to message now contributes an `[файл <name>, <mime>, <size>, содержимое не извлечено: <reason>]` line, so the bot says it sees the file and cannot read the format instead of «файла в этом сообщении нет» ([#144](https://github.com/labi-le/maksut/issues/144))
 - A download that cannot clear the previous attempt's files now reports «Ошибка очистки загрузки» instead of appending the operating system's error text, `errno` included, to the message sent to chat; the cause goes to the log
 - A cookie preparation failure now reports «Не удалось подготовить cookies» instead of appending the operating system's error text, which named the jar path and `errno`, to the message sent to chat; the cause goes to the log
