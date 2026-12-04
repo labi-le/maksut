@@ -108,7 +108,7 @@ pub(crate) struct AttachmentError {
     pub status: Option<u16>,
     /// Response content kind used for diagnostics.
     pub content_kind: Option<&'static str>,
-    /// Server-provided wait from a `Retry-After` header, when present.
+    /// Wait the server asked for, or what is left of it, when known.
     pub retry_after: Option<Duration>,
     /// Source detail, already safe to show to the user.
     pub message: String,

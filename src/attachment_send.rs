@@ -59,7 +59,7 @@ pub(crate) struct AttachmentFailure {
     pub path: Option<String>,
     /// HTTP status when the failure came from a response.
     pub status: Option<u16>,
-    /// Server-provided wait from a `Retry-After` header, when present.
+    /// Wait the server asked for, or what is left of it, when known.
     pub retry_after: Option<Duration>,
     /// Response media type when the failure came from a rejected body.
     pub content_kind: Option<&'static str>,

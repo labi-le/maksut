@@ -43,7 +43,7 @@ pub(crate) struct FetchError {
     pub path: Option<String>,
     /// Reason rendered to a chat participant.
     pub message: String,
-    /// Server-provided wait from a `Retry-After` header, when present.
+    /// Wait the server asked for, or what is left of it, when known.
     pub retry_after: Option<Duration>,
 }
 

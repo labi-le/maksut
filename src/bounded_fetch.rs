@@ -223,6 +223,7 @@ async fn fetch_hop(
         return Err(AttemptFailure::stop(
             FetchError::new(FetchCategory::Http, "сайт ограничил запросы")
                 .with_status(429)
+                .with_retry_after(Some(wait))
                 .at(hop.url),
             "host cooling down",
         ));

@@ -147,6 +147,11 @@ async fn a_host_that_asked_to_wait_is_skipped_until_retry_after() {
     .err()
     .expect("the host is still cooling down");
     assert_eq!(second.status, Some(429));
+    let remaining = second
+        .retry_after
+        .expect("the cooldown rejection must carry the remaining wait");
+    assert!(remaining > Duration::ZERO);
+    assert!(remaining <= Duration::from_secs(30));
     assert_eq!(
         server.requests.lock().unwrap().len(),
         1,
