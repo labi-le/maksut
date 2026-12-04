@@ -208,7 +208,11 @@ async fn fetch_hop(
     hop: FetchHop<'_>,
 ) -> Result<Hop, AttemptFailure<FetchError>> {
     let _: time::Instant = deadline;
-    if let Some(host) = hop.url.host_str()
+    // Only a fresh fetch consults the cooldown: a retry the driver already
+    // delayed by `Retry-After` must not be blocked by the entry that same
+    // response wrote, independent of timer granularity.
+    if ctx.attempt == 0
+        && let Some(host) = hop.url.host_str()
         && let Some(wait) = fetch_cooldown::remaining(host)
     {
         tracing::debug!(
