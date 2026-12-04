@@ -119,9 +119,10 @@ fn xlsx_text(
     let mut sheets = archive.matching("xl/worksheets/", ".xml");
     sheets.sort_by_key(|part| trailing_number(part.name.as_str()));
     let mut out = String::new();
+    let mut out_chars = 0_usize;
     truncated |= sheets.len() > WORKBOOK_MAX_SHEETS;
     for part in sheets.iter().take(WORKBOOK_MAX_SHEETS) {
-        if out.chars().count() >= max_chars {
+        if out_chars >= max_chars {
             // The remaining sheets stay unread, so their content may be missed.
             truncated = true;
             break;
@@ -132,7 +133,7 @@ fn xlsx_text(
         };
         truncated |= clipped;
         let xml = String::from_utf8_lossy(&bytes);
-        let remaining = max_chars.saturating_sub(out.chars().count());
+        let remaining = max_chars.saturating_sub(out_chars);
         let (rows, cut) = sheet_text(&xml, &shared, remaining);
         truncated |= cut;
         if rows.trim().is_empty() {
@@ -140,8 +141,11 @@ fn xlsx_text(
         }
         if !out.is_empty() {
             out.push_str("\n\n");
+            out_chars = out_chars.saturating_add(2);
         }
-        out.push_str(rows.trim_end());
+        let body = rows.trim_end();
+        out.push_str(body);
+        out_chars = out_chars.saturating_add(body.chars().count());
     }
     if out.trim().is_empty() {
         return None;
@@ -173,9 +177,10 @@ fn pptx_text(
     let mut slides = archive.matching("ppt/slides/slide", ".xml");
     slides.sort_by_key(|part| trailing_number(part.name.as_str()));
     let mut out = String::new();
+    let mut out_chars = 0_usize;
     let mut truncated = slides.len() > SLIDES_MAX_PARTS;
     for part in slides.iter().take(SLIDES_MAX_PARTS) {
-        if out.chars().count() >= max_chars {
+        if out_chars >= max_chars {
             // The remaining slides stay unread, so their text may be missed.
             truncated = true;
             break;
@@ -186,7 +191,7 @@ fn pptx_text(
         };
         truncated |= clipped;
         let xml = String::from_utf8_lossy(&bytes);
-        let remaining = max_chars.saturating_sub(out.chars().count());
+        let remaining = max_chars.saturating_sub(out_chars);
         let (text, cut) = flow_text(&xml, remaining);
         truncated |= cut;
         if text.trim().is_empty() {
@@ -194,8 +199,11 @@ fn pptx_text(
         }
         if !out.is_empty() {
             out.push_str("\n\n");
+            out_chars = out_chars.saturating_add(2);
         }
-        out.push_str(text.trim_end());
+        let body = text.trim_end();
+        out.push_str(body);
+        out_chars = out_chars.saturating_add(body.chars().count());
     }
     if out.trim().is_empty() {
         return None;
@@ -285,6 +293,8 @@ fn push_shared(values: &mut Vec<String>, value: &str, max_chars: usize) -> bool 
 struct SheetScan {
     /// Rows closed so far.
     rows: usize,
+    /// Characters already written to the sheet text.
+    out_chars: usize,
     /// Whether the row cap is reached; later rows only prove an omission.
     row_capped: bool,
     /// Whether the character budget is spent; later rows only prove an omission.
@@ -309,8 +319,10 @@ impl SheetScan {
             return false;
         }
         if has_content {
-            let remaining = max_chars.saturating_sub(out.chars().count());
-            if push_row(out, cells, remaining) {
+            let remaining = max_chars.saturating_sub(self.out_chars);
+            let (clipped, written) = push_row(out, cells, remaining);
+            self.out_chars = self.out_chars.saturating_add(written);
+            if clipped {
                 self.truncated = true;
                 return true;
             }
@@ -319,7 +331,7 @@ impl SheetScan {
         if self.rows >= SHEET_MAX_ROWS {
             self.row_capped = true;
         }
-        if out.chars().count() >= max_chars {
+        if self.out_chars >= max_chars {
             self.exhausted = true;
         }
         false
@@ -339,6 +351,7 @@ fn sheet_text(xml: &str, shared: &[String], max_chars: usize) -> (String, bool) 
     let mut phonetic = false;
     let mut scan = SheetScan {
         rows: 0,
+        out_chars: 0,
         row_capped: false,
         exhausted: false,
         truncated: false,
@@ -464,11 +477,12 @@ fn column_of(reference: &str) -> Option<usize> {
     if seen { index.checked_sub(1) } else { None }
 }
 
-/// Appends one tab-separated row to `out`, reporting whether it was clipped.
+/// Appends one tab-separated row to `out`.
 ///
 /// The leading newline and the tab separators count against `budget` too, so
-/// the returned text never exceeds it.
-fn push_row(out: &mut String, cells: &[String], budget: usize) -> bool {
+/// the returned text never exceeds it. Returns whether the row was clipped and
+/// how many characters were written.
+fn push_row(out: &mut String, cells: &[String], budget: usize) -> (bool, usize) {
     let mut written = if out.is_empty() {
         0_usize
     } else {
@@ -479,7 +493,7 @@ fn push_row(out: &mut String, cells: &[String], budget: usize) -> bool {
     for cell in cells {
         if !first {
             if written.saturating_add(1) > budget {
-                return true;
+                return (true, written);
             }
             out.push('\t');
             written = written.saturating_add(1);
@@ -487,14 +501,16 @@ fn push_row(out: &mut String, cells: &[String], budget: usize) -> bool {
         let width = cell.chars().count();
         if written.saturating_add(width) > budget {
             let remaining = budget.saturating_sub(written);
-            out.push_str(&clip_chars(cell, remaining));
-            return true;
+            let clipped = clip_chars(cell, remaining);
+            written = written.saturating_add(clipped.chars().count());
+            out.push_str(&clipped);
+            return (true, written);
         }
         out.push_str(cell.as_str());
         written = written.saturating_add(width);
         first = false;
     }
-    false
+    (false, written)
 }
 
 /// Returns the first `max_chars` characters of `value`.
