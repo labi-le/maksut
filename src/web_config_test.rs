@@ -305,6 +305,73 @@ fn mask_hides_secret_values() {
     assert_eq!(mask(Value::from("plain"), false), Value::from("plain"));
 }
 
+/// Resetting an optional retry leaf removes it so `None` applies.
+///
+/// Even when the plan's default is `Some`, the reset must not materialize a
+/// table that was not in the file, and an empty table left behind is pruned.
+///
+/// # Panics
+///
+/// Panics when a temp dir, file read, or assertion fails.
+#[tokio::test]
+async fn reset_clears_the_download_window() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.toml");
+    let instance = editor(path.clone());
+    let _set: Value = instance
+        .write(
+            "retry.download.attempt_window_ms",
+            Some(&json!(5000_i64)),
+            false,
+        )
+        .await
+        .unwrap();
+    assert!(
+        fs::read_to_string(&path)
+            .unwrap()
+            .contains("attempt_window_ms")
+    );
+    let _reset: Value = instance
+        .write("retry.download.attempt_window_ms", None, true)
+        .await
+        .unwrap();
+    let text = fs::read_to_string(&path).unwrap();
+    assert!(!text.contains("attempt_window_ms"), "{text}");
+    assert_eq!(
+        Config::parse(&text)
+            .unwrap()
+            .retry
+            .download
+            .attempt_window_ms,
+        None
+    );
+
+    // No table in the file: reset must not create one.
+    let empty_dir = tempfile::tempdir().unwrap();
+    let empty_path = empty_dir.path().join("config.toml");
+    let empty_editor = editor(empty_path.clone());
+    let _nothing: Value = empty_editor
+        .write("retry.download.attempt_window_ms", None, true)
+        .await
+        .unwrap();
+    let empty_text = fs::read_to_string(&empty_path).unwrap();
+    assert!(!empty_text.contains("retry.download"), "{empty_text}");
+    let _parsed = Config::parse(&empty_text).unwrap();
+
+    // A hand-written table with only the optional leaf is pruned entirely.
+    let legacy_dir = tempfile::tempdir().unwrap();
+    let legacy_path = legacy_dir.path().join("config.toml");
+    fs::write(&legacy_path, "[retry.download]\nattempt_window_ms = 5000\n").unwrap();
+    let legacy_editor = editor(legacy_path.clone());
+    let _cleared: Value = legacy_editor
+        .write("retry.download.attempt_window_ms", None, true)
+        .await
+        .unwrap();
+    let legacy_text = fs::read_to_string(&legacy_path).unwrap();
+    assert!(!legacy_text.contains("retry.download"), "{legacy_text}");
+    let _legacy_parsed = Config::parse(&legacy_text).unwrap();
+}
+
 /// Unknown keys, unknown enum names, and wrong types are rejected without a
 /// write.
 ///

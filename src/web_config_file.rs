@@ -290,3 +290,33 @@ pub(crate) fn remove_path(document: &mut DocumentMut, key: &str) -> Result<(), C
     let _removed: Option<Item> = table.remove(last);
     Ok(())
 }
+
+/// Drops an empty `[retry.<plan>]` table (and then an empty `[retry]`) after
+/// its last leaf was deleted. An empty retry table is a parse error because
+/// `RetryPolicy` has no container-level serde default.
+pub(crate) fn prune_empty_retry(document: &mut DocumentMut, key: &str) {
+    let mut parts = key.split('.');
+    if parts.next() != Some("retry") {
+        return;
+    }
+    let Some(plan) = parts.next() else {
+        return;
+    };
+    let root = document.as_table_mut();
+    let retry_empty = {
+        let Some(retry_table) = root.get_mut("retry").and_then(Item::as_table_mut) else {
+            return;
+        };
+        let plan_empty = retry_table
+            .get(plan)
+            .and_then(Item::as_table)
+            .is_some_and(|table| table.iter().next().is_none());
+        if plan_empty {
+            let _removed: Option<Item> = retry_table.remove(plan);
+        }
+        retry_table.iter().next().is_none()
+    };
+    if retry_empty {
+        let _removed: Option<Item> = root.remove("retry");
+    }
+}

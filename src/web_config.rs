@@ -11,7 +11,7 @@
 //! leaf scalars, arrays, and optional strings are accepted; a value of the wrong
 //! JSON type is rejected before it reaches the document.
 
-use crate::web_config_file::has_path;
+use crate::web_config_file::{has_path, prune_empty_retry};
 use crate::web_config_file::{
     normalize, persist as persist_file, read_document, remove_path, set_path,
 };
@@ -41,6 +41,12 @@ fn reset_retry_leaf(
     defaults: &Value,
 ) -> Result<Option<Item>, ConfigWriteError> {
     if !key.starts_with("retry.") {
+        return Ok(None);
+    }
+    // An optional leaf is removed so `None` applies; writing its default back
+    // would keep a value the owner asked to clear (`attempt_window_ms` on the
+    // download plans defaults to `Some(45_000)`).
+    if matches!(kind, EditKind::OptionalStr | EditKind::OptionalInt) {
         return Ok(None);
     }
     let Some(default) = lookup(defaults, key) else {
@@ -296,8 +302,11 @@ impl ConfigEditor {
         let defaults = default_json().map_err(config_read_error)?;
         // A retry table has no container-level serde default: one named field
         // without the rest is a hard parse error, so a first edit materializes
-        // the plan's defaults before changing its leaf.
-        if key.starts_with("retry.") {
+        // the plan's defaults before changing its leaf. Resetting an optional
+        // leaf only deletes it, so it must not create the table.
+        let optional_reset =
+            reset && matches!(meta.kind, EditKind::OptionalStr | EditKind::OptionalInt);
+        if key.starts_with("retry.") && !optional_reset {
             complete_retry_table(&mut document, key, &defaults)?;
         }
         let (replacement, echo) = if reset {
@@ -306,9 +315,11 @@ impl ConfigEditor {
             let submitted = value.ok_or_else(|| ConfigWriteError::rejected("нужно поле value"))?;
             normalize(meta.kind, submitted)?
         };
-        match replacement {
-            Some(new_item) => set_path(&mut document, key, new_item)?,
-            None => remove_path(&mut document, key)?,
+        if let Some(new_item) = replacement {
+            set_path(&mut document, key, new_item)?;
+        } else {
+            remove_path(&mut document, key)?;
+            prune_empty_retry(&mut document, key);
         }
         let text = document.to_string();
         // The candidate must load exactly like startup, or the file would make
