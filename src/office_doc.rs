@@ -114,6 +114,8 @@ fn xlsx_text(
             let (values, capped) = shared_strings(&String::from_utf8_lossy(&bytes), max_chars);
             (values, capped || clipped)
         }
+        // A listed but unreadable table blanks every `t="s"` cell.
+        None if archive.has("xl/sharedStrings.xml") => (Vec::new(), true),
         None => (Vec::new(), false),
     };
     let mut sheets = archive.matching("xl/worksheets/", ".xml");

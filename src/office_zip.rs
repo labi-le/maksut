@@ -52,6 +52,11 @@ impl<'zip> Archive<'zip> {
         })
     }
 
+    /// Whether the archive lists a part with exactly this path.
+    pub(crate) fn has(&self, name: &str) -> bool {
+        self.parts.iter().any(|part| part.name == name)
+    }
+
     /// Reads one part by its exact path, charging `budget`.
     ///
     /// The flag is `true` when the byte cap clipped the part.

@@ -289,6 +289,22 @@ fn docx_table_rows_stay_on_one_line() {
 
 /// # Panics
 ///
+/// Panics when an unreadable shared-string table blanks cells silently.
+#[test]
+fn xlsx_unreadable_shared_strings_keeps_the_marker() {
+    let shared = "<sst><si><t>alpha</t></si></sst>";
+    let sheet = r#"<worksheet><sheetData><row r="1"><c r="A1" t="s"><v>0</v></c><c r="B1"><v>7</v></c></row></sheetData></worksheet>"#;
+    let mut zip = zip_archive(&[
+        ("xl/sharedStrings.xml", shared.as_bytes()),
+        ("xl/worksheets/sheet1.xml", sheet.as_bytes()),
+    ]);
+    zip[0..4].copy_from_slice(b"XXXX");
+    let text = extract(OfficeKind::Xlsx, &zip, 100).expect("xlsx text");
+    assert!(text.contains("...[усечено]"), "{text}");
+}
+
+/// # Panics
+///
 /// Panics when a whitespace-only cell clipped by the budget sets the marker.
 #[test]
 fn xlsx_whitespace_only_over_budget_has_no_marker() {
