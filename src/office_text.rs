@@ -39,7 +39,13 @@ pub(crate) fn pptx_text(
     let mut out_chars = 0_usize;
     let mut truncated = slides.len() > SLIDES_MAX_PARTS;
     for part in slides.iter().take(SLIDES_MAX_PARTS) {
-        if out_chars >= max_chars {
+        // A non-empty output gains a two-character block separator, so the
+        // slide text must fit the budget without it.
+        let separator = if out.is_empty() { 0_usize } else { 2 };
+        let remaining = max_chars
+            .saturating_sub(out_chars)
+            .saturating_sub(separator);
+        if remaining == 0 {
             // The remaining slides stay unread, so their text may be missed.
             truncated = true;
             break;
@@ -50,12 +56,6 @@ pub(crate) fn pptx_text(
         };
         truncated |= clipped;
         let xml = String::from_utf8_lossy(&bytes);
-        // A non-empty output gains a two-character block separator, so the
-        // slide text must fit the budget without it.
-        let separator = if out.is_empty() { 0_usize } else { 2 };
-        let remaining = max_chars
-            .saturating_sub(out_chars)
-            .saturating_sub(separator);
         let (text, cut) = flow_text(&xml, remaining);
         truncated |= cut;
         if text.trim().is_empty() {

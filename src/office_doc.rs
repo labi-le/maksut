@@ -122,7 +122,13 @@ fn xlsx_text(
     let mut out_chars = 0_usize;
     truncated |= sheets.len() > WORKBOOK_MAX_SHEETS;
     for part in sheets.iter().take(WORKBOOK_MAX_SHEETS) {
-        if out_chars >= max_chars {
+        // A non-empty output gains a two-character block separator, so the
+        // sheet text must fit the budget without it.
+        let separator = if out.is_empty() { 0_usize } else { 2 };
+        let remaining = max_chars
+            .saturating_sub(out_chars)
+            .saturating_sub(separator);
+        if remaining == 0 {
             // The remaining sheets stay unread, so their content may be missed.
             truncated = true;
             break;
@@ -133,12 +139,6 @@ fn xlsx_text(
         };
         truncated |= clipped;
         let xml = String::from_utf8_lossy(&bytes);
-        // A non-empty output gains a two-character block separator, so the
-        // sheet text must fit the budget without it.
-        let separator = if out.is_empty() { 0_usize } else { 2 };
-        let remaining = max_chars
-            .saturating_sub(out_chars)
-            .saturating_sub(separator);
         let (rows, cut) = sheet_text(&xml, &shared, remaining);
         truncated |= cut;
         if rows.trim().is_empty() {
