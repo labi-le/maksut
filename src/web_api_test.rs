@@ -275,6 +275,36 @@ async fn edits_a_code_fact_through_the_shared_write_path() {
 
 /// # Panics
 ///
+/// When an overlong `new_topic` is silently truncated instead of refused.
+#[tokio::test]
+async fn rejects_an_overlong_new_topic() {
+    let (dir, state) = fixture().await;
+    fs::create_dir_all(dir.path().join("src")).unwrap();
+    fs::write(dir.path().join("src/main.rs"), "fn main() {}\n").unwrap();
+    insert_row(&state, "старый", "факт", SOURCE).await;
+    let long = "т".repeat(config().code.topic_max_chars + 1);
+    let body = serde_json::json!({ "fact": "факт", "new_topic": long }).to_string();
+    let response = call(
+        state.clone(),
+        request(
+            "PUT",
+            &topic_uri("старый"),
+            Some(&auth_value(1)),
+            Some(&body),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    let row: Option<(String,)> =
+        sqlx::query_as("SELECT topic FROM bot_self_memory WHERE topic = 'старый'")
+            .fetch_optional(&state.settings.database)
+            .await
+            .unwrap();
+    assert_eq!(row, Some(("старый".to_owned(),)));
+}
+
+/// # Panics
+///
 /// When a pre-rename row is not normalized.
 #[tokio::test]
 async fn normalizes_a_row_that_predates_the_repository_rename() {

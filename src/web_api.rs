@@ -260,10 +260,18 @@ pub(crate) async fn update_memory(
         .source_url
         .as_deref()
         .map_or(existing.source_url.as_str(), str::trim);
-    let new_topic = edit.new_topic.as_deref().map_or(key, str::trim);
-    if new_topic.is_empty() {
-        return error(StatusCode::BAD_REQUEST, "пустой topic");
-    }
+    let new_topic = match edit.new_topic.as_deref() {
+        None => key,
+        Some(raw) => match topic_key(raw) {
+            Some(candidate) => candidate,
+            None => {
+                return error(
+                    StatusCode::BAD_REQUEST,
+                    "topic пустой или длиннее допустимого",
+                );
+            }
+        },
+    };
     match self_memory::update_self_fact(
         chat,
         &state.settings.database,
