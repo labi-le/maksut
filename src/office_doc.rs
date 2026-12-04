@@ -119,6 +119,11 @@ fn xlsx_text(
     let mut out = String::new();
     truncated |= sheets.len() > WORKBOOK_MAX_SHEETS;
     for part in sheets.iter().take(WORKBOOK_MAX_SHEETS) {
+        if out.chars().count() >= max_chars {
+            // The remaining sheets stay unread, so their content may be missed.
+            truncated = true;
+            break;
+        }
         let Some((bytes, clipped)) = archive.read(part, inflate) else {
             truncated = true;
             continue;
@@ -168,6 +173,11 @@ fn pptx_text(
     let mut out = String::new();
     let mut truncated = slides.len() > SLIDES_MAX_PARTS;
     for part in slides.iter().take(SLIDES_MAX_PARTS) {
+        if out.chars().count() >= max_chars {
+            // The remaining slides stay unread, so their text may be missed.
+            truncated = true;
+            break;
+        }
         let Some((bytes, clipped)) = archive.read(part, inflate) else {
             truncated = true;
             continue;
