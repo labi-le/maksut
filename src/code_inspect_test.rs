@@ -1,4 +1,5 @@
-use crate::chat_doc::{candidate, format_doc_block, select_injection_text};
+use crate::chat_doc::{candidate, select_injection_text};
+use crate::chat_doc_block::format_doc_block;
 use crate::chat_style::{style_chat_reply, style_research_reply};
 use crate::chat_text::truncate_text;
 use crate::chat_urls::strip_prose_at_mentions;

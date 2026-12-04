@@ -3,6 +3,8 @@ extern crate alloc;
 use core::fmt::Write as _;
 use core::str::from_utf8;
 use core::sync::atomic::{AtomicUsize, Ordering};
+use flate2::Compression;
+use flate2::write::DeflateEncoder;
 use std::process::Command;
 use std::sync::LazyLock;
 pub(crate) use tokio::io::AsyncWriteExt;
@@ -1298,4 +1300,104 @@ impl AttachmentFetcher for MockAttachmentFetcher {
             })
         })
     }
+}
+
+/// Builds a ZIP archive from name/content pairs, storing every part.
+///
+/// # Panics
+///
+/// Panics when a fixture part exceeds the `u32`/`u16` ZIP field sizes.
+pub(crate) fn zip_archive(entries: &[(&str, &[u8])]) -> Vec<u8> {
+    zip_archive_with(entries, false)
+}
+
+/// Builds a ZIP archive from name/content pairs, deflating every part.
+///
+/// # Panics
+///
+/// Panics when a fixture part exceeds the `u32`/`u16` ZIP field sizes.
+pub(crate) fn zip_archive_deflated(entries: &[(&str, &[u8])]) -> Vec<u8> {
+    zip_archive_with(entries, true)
+}
+
+/// Appends one little-endian `u16` to a byte buffer.
+fn push_u16(out: &mut Vec<u8>, value: u16) {
+    out.extend_from_slice(&value.to_le_bytes());
+}
+
+/// Appends one little-endian `u32` to a byte buffer.
+fn push_u32(out: &mut Vec<u8>, value: u32) {
+    out.extend_from_slice(&value.to_le_bytes());
+}
+
+/// Builds a ZIP archive whose parts are stored or raw-deflated.
+///
+/// # Panics
+///
+/// Panics when a fixture part exceeds the `u32`/`u16` ZIP field sizes.
+fn zip_archive_with(entries: &[(&str, &[u8])], deflate: bool) -> Vec<u8> {
+    let method = if deflate { 8_u16 } else { 0_u16 };
+    let mut archive = Vec::new();
+    let mut directory = Vec::new();
+    for (name, content) in entries {
+        let payload = if deflate {
+            let mut encoder = DeflateEncoder::new(Vec::new(), Compression::default());
+            encoder.write_all(content).unwrap();
+            encoder.finish().unwrap()
+        } else {
+            content.to_vec()
+        };
+        let name_bytes = name.as_bytes();
+        let name_len = u16::try_from(name_bytes.len()).unwrap();
+        let offset = u32::try_from(archive.len()).unwrap();
+        let compressed = u32::try_from(payload.len()).unwrap();
+        let size = u32::try_from(content.len()).unwrap();
+        // Local file header.
+        push_u32(&mut archive, 0x0403_4b50);
+        push_u16(&mut archive, 20);
+        push_u16(&mut archive, 0);
+        push_u16(&mut archive, method);
+        push_u16(&mut archive, 0);
+        push_u16(&mut archive, 0);
+        push_u32(&mut archive, 0);
+        push_u32(&mut archive, compressed);
+        push_u32(&mut archive, size);
+        push_u16(&mut archive, name_len);
+        push_u16(&mut archive, 0);
+        archive.extend_from_slice(name_bytes);
+        archive.extend_from_slice(&payload);
+        // Central directory record.
+        push_u32(&mut directory, 0x0201_4b50);
+        push_u16(&mut directory, 20);
+        push_u16(&mut directory, 20);
+        push_u16(&mut directory, 0);
+        push_u16(&mut directory, method);
+        push_u16(&mut directory, 0);
+        push_u16(&mut directory, 0);
+        push_u32(&mut directory, 0);
+        push_u32(&mut directory, compressed);
+        push_u32(&mut directory, size);
+        push_u16(&mut directory, name_len);
+        push_u16(&mut directory, 0);
+        push_u16(&mut directory, 0);
+        push_u16(&mut directory, 0);
+        push_u16(&mut directory, 0);
+        push_u32(&mut directory, 0);
+        push_u32(&mut directory, offset);
+        directory.extend_from_slice(name_bytes);
+    }
+    let start = u32::try_from(archive.len()).unwrap();
+    let count = u16::try_from(entries.len()).unwrap();
+    let size = u32::try_from(directory.len()).unwrap();
+    archive.extend_from_slice(&directory);
+    // End of central directory.
+    push_u32(&mut archive, 0x0605_4b50);
+    push_u16(&mut archive, 0);
+    push_u16(&mut archive, 0);
+    push_u16(&mut archive, count);
+    push_u16(&mut archive, count);
+    push_u32(&mut archive, size);
+    push_u32(&mut archive, start);
+    push_u16(&mut archive, 0);
+    archive
 }

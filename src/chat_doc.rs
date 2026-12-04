@@ -1,20 +1,20 @@
 extern crate alloc;
 
 use crate::addressing::{AddressKind, address_kind};
+use crate::chat_doc_block::{
+    DOC_MAX_BYTES, DocFormat, NoticeReason, attachment_notice, notice_reason, render,
+};
 use crate::chat_media::download_raw_file;
 use crate::chat_style::display_author_name;
 use crate::memory::{FLAG_INJECTION, FLAG_SECRET};
 use crate::memory_guard::detect_flags;
+use crate::office_doc;
 use crate::prelude::*;
 use alloc::borrow::Cow;
 use std::sync::LazyLock;
 use teloxide::types::Document;
 use tokio::sync::Mutex;
-
-/// Largest document downloaded for the chat model.
-const DOC_MAX_BYTES: u64 = 512 * 1024;
-/// Most characters of a document passed to the chat model.
-const DOC_MAX_CHARS: usize = 12_000;
+use tokio::task::spawn_blocking;
 
 /// Extensions treated as text even without a textual MIME type.
 const TEXT_EXTENSIONS: &[&str] = &[
@@ -70,13 +70,19 @@ const TEXT_EXTENSIONS: &[&str] = &[
     "diff",
 ];
 
-/// Text document offered to the chat model.
+/// Document offered to the chat model.
 #[derive(Clone, Debug)]
 pub(crate) struct DocCandidate {
     /// Telegram file id.
     pub file_id: FileId,
     /// Sanitized display name.
     pub name: String,
+    /// MIME type declared by the sender, empty when absent.
+    pub mime: String,
+    /// Declared file size in bytes.
+    pub size: u64,
+    /// How the content is read.
+    pub format: DocFormat,
     /// Whether the document came from a replied-to message.
     pub from_reply: bool,
     /// Id of the document author.
@@ -93,7 +99,7 @@ pub(crate) struct DocTurn {
     pub quoted: bool,
 }
 
-/// Most recent text document per chat with its arrival time.
+/// Most recent document per chat with its arrival time.
 static RECENT_DOCS: LazyLock<Mutex<HashMap<ChatId, (time::Instant, DocCandidate)>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
@@ -146,38 +152,43 @@ async fn take_recent_doc(
     guard.remove(&chat_id).map(|(_, cand)| cand)
 }
 
-/// Checks whether `doc` is a text/code/log/CSV document within `DOC_MAX_BYTES`.
-pub(crate) fn is_text_document(doc: &Document) -> bool {
-    if u64::from(doc.file.size) > DOC_MAX_BYTES {
-        return false;
-    }
-    let mime = doc
-        .mime_type
+/// MIME essence of a document: lowercase, without parameters, sanitized.
+fn mime_essence(doc: &Document) -> String {
+    doc.mime_type
         .as_ref()
         .map(ToString::to_string)
-        .unwrap_or_default();
-    let essence = mime
+        .unwrap_or_default()
         .split(';')
         .next()
         .unwrap_or_default()
         .trim()
-        .to_ascii_lowercase();
-    if essence.starts_with("image/")
-        || essence.starts_with("video/")
-        || essence.starts_with("audio/")
-    {
+        .to_ascii_lowercase()
+        .chars()
+        .filter(|ch| !ch.is_control() && !matches!(ch, '\n' | '\r' | '[' | ']'))
+        .take(80)
+        .collect()
+}
+
+/// Whether the MIME essence is an image, which the vision path already handles.
+fn is_visual_mime(mime: &str) -> bool {
+    mime.starts_with("image/")
+}
+
+/// Checks whether a MIME essence and file name denote a text document.
+fn is_text_mime(mime: &str, name: Option<&str>) -> bool {
+    if mime.starts_with("image/") || mime.starts_with("video/") || mime.starts_with("audio/") {
         return false;
     }
-    if let Some(name) = doc.file_name.as_deref() {
-        let lower = name.trim().to_ascii_lowercase();
+    if let Some(file_name) = name {
+        let lower = file_name.trim().to_ascii_lowercase();
         let ext = lower.rsplit('.').next().unwrap_or_default();
         if TEXT_EXTENSIONS.contains(&ext) {
             return true;
         }
     }
-    essence.starts_with("text/")
+    mime.starts_with("text/")
         || matches!(
-            essence.as_str(),
+            mime,
             "application/json"
                 | "application/ld+json"
                 | "application/x-ndjson"
@@ -192,40 +203,65 @@ pub(crate) fn is_text_document(doc: &Document) -> bool {
         )
 }
 
+/// How a document with this MIME essence and name is read.
+fn format_of(mime: &str, name: Option<&str>) -> DocFormat {
+    if is_text_mime(mime, name) {
+        return DocFormat::Text;
+    }
+    office_doc::detect(name, Some(mime)).map_or(DocFormat::Unsupported, DocFormat::Office)
+}
+
+/// Builds one candidate from a document and its author.
+///
+/// Returns `None` for image documents, whose bytes the vision path reads.
+fn candidate_from(
+    doc: &Document,
+    from_reply: bool,
+    author_id: Option<UserId>,
+    author: Option<String>,
+) -> Option<DocCandidate> {
+    let mime = mime_essence(doc);
+    if is_visual_mime(&mime) {
+        return None;
+    }
+    let name = doc.file_name.as_deref();
+    let format = format_of(&mime, name);
+    Some(DocCandidate {
+        file_id: doc.file.id.clone(),
+        name: sanitize_doc_name(name),
+        mime,
+        size: u64::from(doc.file.size),
+        format,
+        from_reply,
+        author_id,
+        author,
+    })
+}
+
 /// Builds a document candidate from the message or its replied-to message.
+///
+/// Every non-image document qualifies, including formats whose content cannot
+/// be extracted: the model must learn that a file exists either way.
 pub(crate) fn candidate(message: &Message, reply_ignored: bool) -> Option<DocCandidate> {
-    if let Some(doc) = message
-        .document()
-        .filter(|document| is_text_document(document))
-    {
-        let name = sanitize_doc_name(doc.file_name.as_deref());
-        return Some(DocCandidate {
-            file_id: doc.file.id.clone(),
-            name,
-            from_reply: false,
-            author_id: message.from.as_ref().map(|user| user.id),
-            author: None,
-        });
+    let direct = message.document().and_then(|doc| {
+        candidate_from(doc, false, message.from.as_ref().map(|user| user.id), None)
+    });
+    if let Some(cand) = direct {
+        return Some(cand);
     }
     if reply_ignored {
         return None;
     }
     let reply = message.reply_to_message()?;
-    let doc = reply
-        .document()
-        .filter(|document| is_text_document(document))?;
-    let name = sanitize_doc_name(doc.file_name.as_deref());
-    let author = reply.from.as_ref().map(display_author_name);
-    Some(DocCandidate {
-        file_id: doc.file.id.clone(),
-        name,
-        from_reply: true,
-        author_id: reply.from.as_ref().map(|user| user.id),
-        author,
-    })
+    candidate_from(
+        reply.document()?,
+        true,
+        reply.from.as_ref().map(|user| user.id),
+        reply.from.as_ref().map(display_author_name),
+    )
 }
 
-/// Reports whether the message carries a usable text document.
+/// Reports whether the message carries a document attachment.
 pub(crate) fn pending(message: &Message) -> bool {
     candidate(message, false).is_some()
 }
@@ -305,10 +341,13 @@ const fn no_document() -> DocTurn {
     }
 }
 
-/// Downloads and decodes a text document for the chat model.
+/// Resolves the document of one chat turn for the model.
 ///
-/// Binary files with NUL bytes are skipped; ignored senders, non-owner private
-/// chats, and disabled groups never pay for a download.
+/// Text parts are decoded as UTF-8 and Office archives go through the bounded
+/// extractor; when the content cannot be produced the turn still carries one
+/// attachment line, so the model never concludes that no file was sent.
+/// Ignored senders, non-owner private chats, and disabled groups never pay for
+/// a download.
 pub(crate) async fn turn(
     bot: &Bot,
     message: &Message,
@@ -368,20 +407,19 @@ pub(crate) async fn turn(
             return no_document();
         }
     };
-    let Some(bytes) = download_raw_file(bot, &cand.file_id, DOC_MAX_BYTES).await else {
-        return no_document();
+    let from_reply = cand.from_reply;
+    let foreign = from_reply || (cand.author_id.is_some() && cand.author_id != sender_id);
+    let body = match notice_reason(&cand) {
+        Some(reason) => attachment_notice(&cand, reason),
+        None => render_downloaded(bot, cand).await,
     };
-    let Some(block) = format_doc_block(&cand, &bytes) else {
-        return no_document();
-    };
-    let foreign = cand.from_reply || (cand.author_id.is_some() && cand.author_id != sender_id);
-    if foreign && !cand.from_reply && (detect_flags(&block) & (FLAG_INJECTION | FLAG_SECRET)) != 0 {
+    if foreign && !from_reply && (detect_flags(&body) & (FLAG_INJECTION | FLAG_SECRET)) != 0 {
         return no_document();
     }
     let merged = if typed.trim().is_empty() {
-        block
+        body
     } else {
-        format!("{typed}\n{block}")
+        format!("{typed}\n{body}")
     };
     DocTurn {
         text: Some(merged),
@@ -389,28 +427,17 @@ pub(crate) async fn turn(
     }
 }
 
-/// Renders the document as a labeled, size-bounded block.
-pub(crate) fn format_doc_block(cand: &DocCandidate, bytes: &[u8]) -> Option<String> {
-    if bytes.is_empty() || bytes.contains(&0) {
-        return None;
-    }
-    let text = String::from_utf8_lossy(bytes);
-    let cleaned = text.replace('\r', "");
-    let trimmed = cleaned.trim();
-    if trimmed.is_empty() {
-        return None;
-    }
-    let total_chars = trimmed.chars().count();
-    let body = match trimmed.char_indices().nth(DOC_MAX_CHARS) {
-        Some((idx, _)) => format!(
-            "{}\n...[обрезано до {DOC_MAX_CHARS} из {total_chars} симв.]",
-            trimmed.get(..idx).unwrap_or(trimmed)
-        ),
-        None => trimmed.to_owned(),
+/// Downloads one readable document and renders it, or reports why it failed.
+///
+/// The candidate moves into the blocking task; only the small fallback notice
+/// is cloned, because the rendered block replaces it on success.
+async fn render_downloaded(bot: &Bot, cand: DocCandidate) -> String {
+    let Some(bytes) = download_raw_file(bot, &cand.file_id, DOC_MAX_BYTES).await else {
+        return attachment_notice(&cand, NoticeReason::Unreadable);
     };
-    let head = cand.author.as_deref().map_or_else(
-        || format!("[файл {}]:\n", cand.name),
-        |author| format!("[файл {}, {author}]:\n", cand.name),
-    );
-    Some(format!("{head}{body}"))
+    let notice = attachment_notice(&cand, NoticeReason::Unreadable);
+    let backup = notice.clone();
+    spawn_blocking(move || render(&cand, &bytes).unwrap_or(notice))
+        .await
+        .unwrap_or(backup)
 }
