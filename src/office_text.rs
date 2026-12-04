@@ -1,0 +1,139 @@
+//! Flow text for Word and PowerPoint attachments (`office_doc` formats).
+//!
+//! Paragraph and slide parts share one bounded scanner: the same tag rules
+//! flatten a document body and a slide deck into prompt lines.
+
+use crate::office_doc::trailing_number;
+use crate::office_xml::{
+    XmlToken, local_name, next_token, push_literal_capped, push_separator, unescape_capped,
+};
+use crate::office_zip::Archive;
+
+/// Most slide parts read from one presentation.
+const SLIDES_MAX_PARTS: usize = 32;
+
+/// Renders the paragraphs of `word/document.xml`.
+pub(crate) fn docx_text(
+    archive: &Archive<'_>,
+    max_chars: usize,
+    inflate: &mut usize,
+) -> Option<(String, bool)> {
+    let (bytes, clipped) = archive.part("word/document.xml", inflate)?;
+    let xml = String::from_utf8_lossy(&bytes);
+    let (text, truncated) = flow_text(&xml, max_chars);
+    if text.trim().is_empty() {
+        return None;
+    }
+    Some((text, truncated || clipped))
+}
+
+/// Renders the text of every slide, in numeric file order.
+pub(crate) fn pptx_text(
+    archive: &Archive<'_>,
+    max_chars: usize,
+    inflate: &mut usize,
+) -> Option<(String, bool)> {
+    let mut slides = archive.matching("ppt/slides/slide", ".xml");
+    slides.sort_by_key(|part| trailing_number(part.name.as_str()));
+    let mut out = String::new();
+    let mut out_chars = 0_usize;
+    let mut truncated = slides.len() > SLIDES_MAX_PARTS;
+    for part in slides.iter().take(SLIDES_MAX_PARTS) {
+        if out_chars >= max_chars {
+            // The remaining slides stay unread, so their text may be missed.
+            truncated = true;
+            break;
+        }
+        let Some((bytes, clipped)) = archive.read(part, inflate) else {
+            truncated = true;
+            continue;
+        };
+        truncated |= clipped;
+        let xml = String::from_utf8_lossy(&bytes);
+        let remaining = max_chars.saturating_sub(out_chars);
+        let (text, cut) = flow_text(&xml, remaining);
+        truncated |= cut;
+        if text.trim().is_empty() {
+            continue;
+        }
+        if !out.is_empty() {
+            out.push_str("\n\n");
+            out_chars = out_chars.saturating_add(2);
+        }
+        let body = text.trim_end();
+        out.push_str(body);
+        out_chars = out_chars.saturating_add(body.chars().count());
+    }
+    if out.trim().is_empty() {
+        return None;
+    }
+    Some((out, truncated))
+}
+
+/// Renders `WordprocessingML` or `PresentationML` paragraphs as plain lines.
+fn flow_text(xml: &str, max_chars: usize) -> (String, bool) {
+    let mut out = String::new();
+    let mut captured = 0_usize;
+    let mut capture = false;
+    let mut cell_depth = 0_usize;
+    let mut at = 0_usize;
+    while let Some((token, next)) = next_token(xml, at) {
+        at = next;
+        match token {
+            XmlToken::Text(raw) => {
+                if capture {
+                    let room = max_chars.saturating_sub(captured);
+                    captured = captured.saturating_add(unescape_capped(&mut out, raw, room));
+                }
+            }
+            XmlToken::Cdata(raw) => {
+                if capture {
+                    let room = max_chars.saturating_sub(captured);
+                    captured = captured.saturating_add(push_literal_capped(&mut out, raw, room));
+                }
+            }
+            XmlToken::Open { tag, self_closing } => match local_name(tag) {
+                // A paragraph inside a table cell separates its text, but must
+                // not break the tab-separated row the cell belongs to.
+                "p" => {
+                    let separator = if cell_depth == 0 { '\n' } else { ' ' };
+                    if push_separator(&mut out, separator) {
+                        captured = captured.saturating_add(1);
+                    }
+                }
+                "tr" | "br" | "cr" => {
+                    if push_separator(&mut out, '\n') {
+                        captured = captured.saturating_add(1);
+                    }
+                }
+                "tc" if self_closing => {
+                    if push_separator(&mut out, '\t') {
+                        captured = captured.saturating_add(1);
+                    }
+                }
+                "tc" => {
+                    cell_depth = cell_depth.saturating_add(1);
+                    if push_separator(&mut out, '\t') {
+                        captured = captured.saturating_add(1);
+                    }
+                }
+                "tab" => {
+                    if push_separator(&mut out, '\t') {
+                        captured = captured.saturating_add(1);
+                    }
+                }
+                "t" if !self_closing => capture = true,
+                _ => {}
+            },
+            XmlToken::Close { tag } => match local_name(tag) {
+                "t" => capture = false,
+                "tc" => cell_depth = cell_depth.saturating_sub(1),
+                _ => {}
+            },
+        }
+        if captured > max_chars {
+            return (out, true);
+        }
+    }
+    (out, false)
+}

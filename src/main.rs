@@ -128,6 +128,8 @@ mod chat_profile;
 mod chat_status;
 /// Office Open XML text extraction for chat attachments.
 mod office_doc;
+/// Flow text extraction for Word and PowerPoint attachments.
+mod office_text;
 /// Minimal XML scanning for Office Open XML parts.
 mod office_xml;
 /// Bounded ZIP reading for Office Open XML parts.
