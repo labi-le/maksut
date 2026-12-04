@@ -3,6 +3,7 @@
 
 use crate::test_support::*;
 use crate::*;
+use core::fmt::{self, Write as _};
 use sqlx::sqlite::SqliteQueryResult;
 
 fn chat(id: i64) -> ChatId {
@@ -202,6 +203,76 @@ async fn replace_summary_validates_and_stores_plain_text() {
         .await
         .unwrap();
     assert_eq!(after, "новая сводка", "a refused summary must not replace");
+}
+
+/// The summary counter measures the text the editor shows, not the archive
+/// envelope.
+///
+/// A snapcompact row reports its text field, so a manual edit that rewrites the
+/// row as plain text does not collapse the number.
+///
+/// # Panics
+///
+/// Panics when the fixture or an assertion fails.
+#[tokio::test]
+async fn summary_chars_measures_the_rendered_text() {
+    let (_dir, pool) = test_pool().await;
+    let id = -910_113_i64;
+    let mut body = String::new();
+    for i in 1_i32..=120_i32 {
+        let _written: fmt::Result =
+            writeln!(body, "Участник [300]: сообщение номер {i} про кириллицу");
+    }
+    let archive = snapcompact::build_snap_archive(None, &body);
+    assert!(
+        !archive.frames.is_empty(),
+        "the fixture must carry base64 frames"
+    );
+    let stored = serde_json::to_string(&archive).unwrap();
+    let _inserted: SqliteQueryResult = sqlx::query(
+        "INSERT INTO chat_summaries (chat_id, summary, through_message_id, updated_at) VALUES (?, ?, 0, 1)",
+    )
+    .bind(id)
+    .bind(&stored)
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let view = chat_admin::chat_memory(&pool, id).await.unwrap();
+    let before = view.summary.unwrap();
+    assert_eq!(before.chars, char_count(&before.text));
+    assert!(
+        u64::try_from(stored.chars().count()).unwrap() > u64::try_from(before.chars).unwrap(),
+        "the archive envelope must be longer than its text"
+    );
+    let overview_rows = chat_admin::list_chat_overviews(&pool).await.unwrap();
+    let listed_before = overview_rows.iter().find(|row| row.chat_id == id).unwrap();
+    assert_eq!(listed_before.summary_chars, before.chars);
+
+    let _edited = chat_admin::replace_chat_summary(&pool, id, &before.text)
+        .await
+        .unwrap();
+    let raw: String = sqlx::query_scalar("SELECT summary FROM chat_summaries WHERE chat_id = ?")
+        .bind(id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert!(!raw.starts_with('{'), "a manual edit stores plain text");
+
+    let after = chat_admin::chat_memory(&pool, id)
+        .await
+        .unwrap()
+        .summary
+        .unwrap();
+    assert_eq!(after.chars, char_count(&after.text));
+    let overview_after = chat_admin::list_chat_overviews(&pool).await.unwrap();
+    let listed_after = overview_after.iter().find(|row| row.chat_id == id).unwrap();
+    assert_eq!(listed_after.summary_chars, after.chars);
+}
+
+/// Counts the characters both summary readers must agree on.
+fn char_count(text: &str) -> i64 {
+    i64::try_from(text.chars().count()).unwrap_or(i64::MAX)
 }
 
 /// Forgetting one message hides it from replay and leaves the other rows and

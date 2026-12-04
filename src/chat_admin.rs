@@ -31,7 +31,7 @@ pub(crate) struct ChatOverview {
     pub messages_active: i64,
     /// When the chat summary was last written.
     pub summary_updated_at: Option<i64>,
-    /// Characters in the stored summary.
+    /// Characters in the summary text, archives measured by their text.
     pub summary_chars: i64,
 }
 
@@ -42,7 +42,7 @@ pub(crate) struct SummaryView {
     pub text: String,
     /// Unix timestamp of the last write.
     pub updated_at: i64,
-    /// Characters in the stored value.
+    /// Characters in `text`.
     pub chars: i64,
 }
 
@@ -120,6 +120,11 @@ pub(crate) async fn list_chat_overviews(
         Option<i64>,
         i64,
     );
+    // `chat_summaries.summary` holds legacy plain text or a snapcompact JSON
+    // archive whose base64 frames dwarf its text, so the raw length must not
+    // stand in for the text the Mini App shows and edits. `LENGTH` counts
+    // characters, `json_extract` reads the archive's text field, and plain
+    // text or an unusable archive keeps its own length.
     let rows: Vec<Row> = sqlx::query_as(
         "WITH ids(chat_id) AS ( \
              SELECT chat_id FROM chats \
@@ -139,7 +144,10 @@ pub(crate) async fn list_chat_overviews(
          SELECT i.chat_id, COALESCE(c.title, ''), COALESCE(c.kind, ''), g.enabled, \
                 s.router_mode, s.router_min_confidence, \
                 COALESCE(st.total, 0), COALESCE(st.active, 0), \
-                su.updated_at, COALESCE(LENGTH(su.summary), 0) \
+                su.updated_at, \
+                COALESCE(CASE WHEN json_valid(su.summary) \
+                              THEN LENGTH(COALESCE(json_extract(su.summary, '$.text'), su.summary)) \
+                              ELSE LENGTH(su.summary) END, 0) \
          FROM ids i \
          LEFT JOIN chats c ON c.chat_id = i.chat_id \
          LEFT JOIN group_settings g ON g.chat_id = i.chat_id \
@@ -194,12 +202,11 @@ pub(crate) async fn chat_memory(
     pool: &SqlitePool,
     chat_id: i64,
 ) -> Result<ChatMemoryView, sqlx::Error> {
-    let summary: Option<(String, i64, i64)> = sqlx::query_as(
-        "SELECT summary, updated_at, LENGTH(summary) FROM chat_summaries WHERE chat_id = ?",
-    )
-    .bind(chat_id)
-    .fetch_optional(pool)
-    .await?;
+    let summary: Option<(String, i64)> =
+        sqlx::query_as("SELECT summary, updated_at FROM chat_summaries WHERE chat_id = ?")
+            .bind(chat_id)
+            .fetch_optional(pool)
+            .await?;
     let mut messages: Vec<ChatMessageView> = sqlx::query_as(
         "SELECT id, author_id, author_name, role, text, flags, created_at, compacted_at \
          FROM chat_messages WHERE chat_id = ? ORDER BY id DESC LIMIT ?",
@@ -226,10 +233,13 @@ pub(crate) async fn chat_memory(
     .collect();
     messages.reverse();
     Ok(ChatMemoryView {
-        summary: summary.map(|(raw, updated_at, chars)| SummaryView {
-            text: summary_text(&raw),
-            updated_at,
-            chars,
+        summary: summary.map(|(raw, updated_at)| {
+            let text = summary_text(&raw);
+            SummaryView {
+                chars: i64::try_from(text.chars().count()).unwrap_or(i64::MAX),
+                text,
+                updated_at,
+            }
         }),
         messages,
     })
@@ -242,11 +252,14 @@ fn summary_text(raw: &str) -> String {
     })
 }
 
-/// Replaces the chat summary with validated plain text.
+/// Replaces the chat summary with validated, normalized plain text.
 ///
-/// The stored value is legacy plain text on purpose: `parse_stored_archive`
-/// already understands it, so the next compaction folds the new summary into a
-/// fresh archive without a second encoding.
+/// The stored value is plain text on purpose: `parse_stored_archive` already
+/// understands it, so the next compaction folds the new summary into a fresh
+/// archive without a second encoding. It is stored normalized because
+/// normalization is idempotent and the editor renders the normalized form: the
+/// stored length then equals the character count the Mini App shows, which the
+/// chat list measures without parsing every archive.
 ///
 /// # Errors
 ///
@@ -257,7 +270,8 @@ pub(crate) async fn replace_chat_summary(
     chat_id: i64,
     raw: &str,
 ) -> Result<String, SummaryWriteError> {
-    let text = validate_summary(raw).map_err(SummaryWriteError::Rejected)?;
+    let validated = validate_summary(raw).map_err(SummaryWriteError::Rejected)?;
+    let text = snapcompact::normalize_snap_text(&validated);
     let written = sqlx::query(
         "INSERT INTO chat_summaries (chat_id, summary, through_message_id, updated_at) \
          VALUES (?, ?, COALESCE((SELECT through_message_id FROM chat_summaries WHERE chat_id = ?), 0), ?) \

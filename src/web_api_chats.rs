@@ -30,7 +30,7 @@ struct ChatSettingsItem {
     messages_active: i64,
     /// When the chat summary was last written.
     summary_updated_at: Option<i64>,
-    /// Characters in the stored summary.
+    /// Characters in the summary text, archives measured by their text.
     summary_chars: i64,
 }
 
