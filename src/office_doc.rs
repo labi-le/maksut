@@ -206,7 +206,7 @@ fn shared_strings(xml: &str, max_chars: usize) -> (Vec<String>, bool) {
                     phonetic = false;
                     capture = false;
                     if self_closing {
-                        capped = push_shared(&mut values, "", max_chars);
+                        capped = push_shared(&mut values, "");
                         if capped {
                             break;
                         }
@@ -220,7 +220,7 @@ fn shared_strings(xml: &str, max_chars: usize) -> (Vec<String>, bool) {
                 "t" => capture = false,
                 "rPh" => phonetic = false,
                 "si" => {
-                    capped = push_shared(&mut values, current.trim(), max_chars);
+                    capped = push_shared(&mut values, current.trim());
                     capture = false;
                     if capped {
                         break;
@@ -233,12 +233,14 @@ fn shared_strings(xml: &str, max_chars: usize) -> (Vec<String>, bool) {
     (values, capped)
 }
 
-/// Appends one clipped shared string, reporting whether the table is full.
-fn push_shared(values: &mut Vec<String>, value: &str, max_chars: usize) -> bool {
+/// Appends one shared string, reporting whether the table is full.
+///
+/// Values are already clipped to the prompt budget while they are captured.
+fn push_shared(values: &mut Vec<String>, value: &str) -> bool {
     if values.len() >= SHARED_MAX_STRINGS {
         return true;
     }
-    values.push(clip_chars(value, max_chars));
+    values.push(value.to_owned());
     false
 }
 
