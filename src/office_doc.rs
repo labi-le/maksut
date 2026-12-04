@@ -202,8 +202,11 @@ fn shared_strings(xml: &str, max_chars: usize) -> (Vec<String>, bool) {
                     captured = 0;
                     phonetic = false;
                     capture = false;
-                    if self_closing && push_shared(&mut values, "", max_chars) {
-                        capped = true;
+                    if self_closing {
+                        capped = push_shared(&mut values, "", max_chars);
+                        if capped {
+                            break;
+                        }
                     }
                 }
                 "rPh" => phonetic = !self_closing,
