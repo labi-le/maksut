@@ -506,10 +506,16 @@ pub(crate) fn history_needed(input: &crate::ResolvedChatInput, forwarded: bool) 
 /// Whether the recent packet holds a question or a bot turn.
 fn history_expects_answer(history: &str) -> bool {
     history.lines().any(|line| {
-        let Some((speaker, body)) = line.split_once(": ") else {
+        let Some((role, rest)) = line.split_once(' ') else {
             return false;
         };
-        speaker == "бот" || expects_answer(body)
+        if role == "assistant" {
+            return true;
+        }
+        role == "user"
+            && rest
+                .split_once(": ")
+                .is_some_and(|(_, body)| expects_answer(body))
     })
 }
 
