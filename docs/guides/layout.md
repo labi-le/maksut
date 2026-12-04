@@ -108,7 +108,7 @@ The workspace has two members: the binary crate `maksut` (`src/`) and the `maksu
 
 - `maksut-macros/`: proc-macro crate providing the `#[retryable(plan = ..., at_least_once|at_most_once)]` attribute; its `Cargo.toml` and `src/lib.rs` (with `parse_test.rs` and `expand_test.rs` inside the crate) are the only workspace member outside the root binary
 - `compose.yaml`: production Docker Compose definition (`maksut` + `cookie-refresh`)
-- `Dockerfile`: multi-stage build (`rust:1.98.1-bookworm` builder -> `node:22-bookworm-slim` runtime with `ffmpeg`, `python3`, `yt-dlp[default,curl-cffi]==2026.10.26`)
+- `Dockerfile`: multi-stage build (`rust:1.99.1-bookworm` builder -> `node:22-bookworm-slim` runtime with `ffmpeg`, `python3`, `yt-dlp[default,curl-cffi]==2026.11.23`)
 - `shell.nix`: local development shell (`cargo`, `rustc`, `rustfmt`, `clippy`, `sqlite`, `python3`, `ffmpeg`, `yt-dlp`)
 - `docs/communication-guide.md`: **READ-ONLY** operating specification compiled into the binary via `include_str!`
 - `docs/guides/`: task-triggered engineering guides
