@@ -33,6 +33,8 @@ pub(crate) struct Part {
     pub compressed: usize,
     /// Offset of the local file header.
     pub offset: usize,
+    /// Whether the entry is encrypted (general-purpose flag bit 0).
+    pub encrypted: bool,
 }
 
 /// ZIP archive opened over the downloaded attachment bytes.
@@ -101,6 +103,7 @@ fn zip_entries(zip: &[u8]) -> Option<Vec<Part>> {
         if u32_at(zip, cursor)? != DIRECTORY_SIGNATURE {
             return None;
         }
+        let flags = u16_at(zip, cursor.checked_add(8)?)?;
         let method = u16_at(zip, cursor.checked_add(10)?)?;
         let compressed = u32_at(zip, cursor.checked_add(20)?)?;
         let size = u32_at(zip, cursor.checked_add(24)?)?;
@@ -119,6 +122,7 @@ fn zip_entries(zip: &[u8]) -> Option<Vec<Part>> {
             method,
             compressed: usize::try_from(compressed).ok()?,
             offset: usize::try_from(offset).ok()?,
+            encrypted: flags & 1 != 0,
         });
         cursor = name_end.checked_add(extra_len)?.checked_add(comment_len)?;
     }
@@ -130,6 +134,10 @@ fn zip_entries(zip: &[u8]) -> Option<Vec<Part>> {
 /// Returns the bytes and whether the byte cap clipped them. A zero limit (an
 /// exhausted per-attachment budget) refuses the read instead of probing.
 fn read_part(zip: &[u8], part: &Part, budget: &mut usize) -> Option<(Vec<u8>, bool)> {
+    // Encrypted payloads are neither XML nor deflate; refuse them explicitly.
+    if part.encrypted {
+        return None;
+    }
     if u32_at(zip, part.offset)? != LOCAL_SIGNATURE {
         return None;
     }

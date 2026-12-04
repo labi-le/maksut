@@ -78,6 +78,43 @@ fn comment_containing_the_end_signature_still_opens() {
     assert!(!clipped, "a commented archive reads the same part");
 }
 
+/// Sets the "encrypted" general-purpose flag on every archive record.
+fn mark_encrypted(mut zip: Vec<u8>) -> Vec<u8> {
+    let mut targets = Vec::new();
+    for (index, window) in zip.windows(4).enumerate() {
+        if window == b"PK\x03\x04" {
+            targets.push(index.saturating_add(6));
+        }
+        if window == b"PK\x01\x02" {
+            targets.push(index.saturating_add(8));
+        }
+    }
+    for start in targets {
+        if let Some(slot) = zip.get_mut(start..start.saturating_add(2)) {
+            let mut flags = [0_u8; 2];
+            flags.copy_from_slice(slot);
+            slot.copy_from_slice(&(u16::from_le_bytes(flags) | 1).to_le_bytes());
+        }
+    }
+    zip
+}
+
+/// # Panics
+///
+/// Panics when an encrypted part is returned as if it were plain XML.
+#[test]
+fn encrypted_part_is_refused() {
+    let zip = mark_encrypted(zip_archive(&[("part.xml", PAYLOAD)]));
+    let archive = archive_with_one_part(&zip);
+    let parts = archive.matching("", ".xml");
+    let part = parts.first().expect("fixture part");
+    let mut budget = 64_usize;
+    assert!(
+        archive.read(part, &mut budget).is_none(),
+        "encrypted payload must not reach the XML scanner"
+    );
+}
+
 /// # Panics
 ///
 /// Panics when a stored part larger than the budget is not reported as clipped.
