@@ -152,6 +152,32 @@ fn xlsx_empty_row_after_the_row_cap_is_not_marked_truncated() {
 
 /// # Panics
 ///
+/// Panics when formula or phonetic text past the row cap raises the marker.
+#[test]
+fn xlsx_formula_and_phonetic_text_past_the_row_cap_do_not_mark() {
+    let mut sheet = String::from("<worksheet><sheetData>");
+    for index in 0_usize..200 {
+        write!(
+            sheet,
+            r#"<row r="{index}"><c r="A{index}" t="inlineStr"><is><t>row {index}</t></is></c></row>"#
+        )
+        .expect("infallible write to a String");
+    }
+    sheet.push_str(
+        r#"<row r="201"><c r="A201" t="inlineStr"><is><rPh sb="0" eb="1"><t>ふりがな</t></rPh></is></c><c r="B201"><f>SUM(A1:A2)</f></c></row>"#,
+    );
+    sheet.push_str("</sheetData></worksheet>");
+    let zip = zip_archive(&[("xl/worksheets/sheet1.xml", sheet.as_bytes())]);
+    let text = extract(OfficeKind::Xlsx, &zip, 12_000).expect("xlsx text");
+    assert!(text.contains("row 199"), "{text}");
+    assert!(
+        !text.contains("усечено"),
+        "formula and phonetic text are not cell values: {text}"
+    );
+}
+
+/// # Panics
+///
 /// Panics when a document that ends exactly at the budget is marked as cut.
 #[test]
 fn docx_exact_budget_with_a_trailing_paragraph_is_not_marked_truncated() {

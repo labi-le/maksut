@@ -131,8 +131,11 @@ struct SheetReader {
 impl SheetReader {
     /// Captures one cell text run, bounded by what the row can still show.
     fn note_text(&mut self, raw: &str, literal: bool) {
+        if self.state != CellState::Capturing {
+            return;
+        }
         self.row_has_text |= self.skip_row && !raw.trim().is_empty();
-        if self.skip_row || self.state != CellState::Capturing {
+        if self.skip_row {
             return;
         }
         let before = self.captured;
