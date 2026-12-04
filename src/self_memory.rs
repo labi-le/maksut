@@ -10,7 +10,7 @@
 
 use crate::qdrant::QdrantClient;
 use crate::*;
-use core::{iter::repeat_n, slice};
+use core::{fmt::Write as _, iter::repeat_n, slice};
 use serde_json::json;
 
 /// Storage failures keep these exact strings: `src/web_api.rs` maps them to a
@@ -575,22 +575,46 @@ pub(crate) const SELF_MEMORY_DUMP_LIMIT: i64 = 1000;
 /// to equal the table content the owner asked about. `[owner]` is defanged as
 /// in the prompt copy so a stored note cannot pose as a directive marker.
 ///
+/// The output is bounded by `code.max_output_chars` like every other owner code
+/// read: a full table (up to 1000 rows of 2000 characters) would otherwise land
+/// in one tool message and be resent on every following round. The truncation
+/// marker states how many rows are missing instead of dropping them silently.
+///
 /// # Errors
 ///
 /// Returns the database error when the query fails.
 pub(crate) async fn dump_self_memory(pool: &SqlitePool) -> Result<String, sqlx::Error> {
     let rows = list_self_facts(pool, SELF_MEMORY_DUMP_LIMIT).await?;
-    let mut lines = Vec::with_capacity(rows.len().saturating_add(1));
-    lines.push(format!("bot_self_memory: {} rows", rows.len()));
-    lines.extend(rows.into_iter().map(|row| {
-        json!({
+    let total = rows.len();
+    let budget = config().code.max_output_chars;
+    let mut out = format!("bot_self_memory: {total} rows");
+    let mut shown = 0_usize;
+    for row in rows {
+        let line = json!({
             "topic": row.topic.replace("[owner]", "[ owner ]"),
             "fact": row.fact.replace("[owner]", "[ owner ]"),
             "source_url": row.source_url.replace("[owner]", "[ owner ]"),
         })
-        .to_string()
-    }));
-    Ok(lines.join("\n"))
+        .to_string();
+        let used = out
+            .chars()
+            .count()
+            .saturating_add(line.chars().count())
+            .saturating_add(1);
+        if shown > 0 && used > budget {
+            break;
+        }
+        out.push('\n');
+        out.push_str(&line);
+        shown = shown.saturating_add(1);
+    }
+    if shown < total {
+        _ = write!(
+            out,
+            "\n... truncated: {shown} of {total} rows (code.max_output_chars {budget})"
+        );
+    }
+    Ok(out)
 }
 
 /// Reads one fact by its exact topic key.

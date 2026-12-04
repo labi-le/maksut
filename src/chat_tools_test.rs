@@ -238,3 +238,91 @@ async fn list_self_memory_reports_an_empty_table() {
     let output = run_tool_call(&call, &ctx, &mut state).await;
     assert_eq!(output, "bot_self_memory: 0 rows");
 }
+
+/// A dump larger than `code.max_output_chars` stops at the budget and says how
+/// many rows are missing instead of resending megabytes on every round.
+///
+/// # Panics
+///
+/// Panics when the dump exceeds the budget or hides the truncation.
+#[tokio::test]
+async fn list_self_memory_truncates_at_the_output_budget() {
+    let (_dir, pool) = test_pool().await;
+    let budget = config().code.max_output_chars;
+    let fact = "ж".repeat(1000);
+    let rows: i64 = i64::try_from(budget.div_ceil(1000).saturating_add(3)).unwrap();
+    for index in 0..rows {
+        let _: SqliteQueryResult = sqlx::query(
+            "INSERT INTO bot_self_memory (topic, fact, source_url, updated_at) VALUES (?, ?, ?, ?)",
+        )
+        .bind(format!("тема-{index}"))
+        .bind(&fact)
+        .bind("")
+        .bind(1_i64)
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+
+    let url = Url::parse("http://127.0.0.1:1/v1").unwrap();
+    let chat = ChatConfig::new(
+        url.clone(),
+        "key".into(),
+        "deepseek-v4.1-flash".into(),
+        url,
+        SearchProvider::DuckDuckGo,
+        None,
+    );
+    let stickers = StickerReplies::for_tests();
+    let catalog = StickerCatalog::for_tests(&[]);
+    let ctx = tool_context(&chat, &pool, &stickers, &catalog, true);
+    let mut state = ToolState::new(false, false);
+    let call = json!({"function": {"name": "list_self_memory", "arguments": "{}"}});
+    let output = run_tool_call(&call, &ctx, &mut state).await;
+
+    assert!(output.starts_with(&format!("bot_self_memory: {rows} rows")));
+    let dumped = output.lines().filter(|line| line.starts_with('{')).count();
+    assert!(
+        dumped < usize::try_from(rows).unwrap(),
+        "budget ignored: {output}"
+    );
+    assert!(output.contains(&format!("truncated: {dumped} of {rows} rows")));
+    assert!(
+        output.chars().count() <= budget.saturating_add(200),
+        "dump exceeds the output budget"
+    );
+}
+
+/// Repeating the dump in one reply only resends the same rows, so the second
+/// call is refused.
+///
+/// # Panics
+///
+/// Panics when a repeated call still reads the table.
+#[tokio::test]
+async fn list_self_memory_is_limited_to_one_call_per_reply() {
+    let (_dir, pool) = test_pool().await;
+    let url = Url::parse("http://127.0.0.1:1/v1").unwrap();
+    let chat = ChatConfig::new(
+        url.clone(),
+        "key".into(),
+        "deepseek-v4.1-flash".into(),
+        url,
+        SearchProvider::DuckDuckGo,
+        None,
+    );
+    let stickers = StickerReplies::for_tests();
+    let catalog = StickerCatalog::for_tests(&[]);
+    let ctx = tool_context(&chat, &pool, &stickers, &catalog, true);
+    let mut state = ToolState::new(false, false);
+    let call = json!({"function": {"name": "list_self_memory", "arguments": "{}"}});
+    assert_eq!(
+        run_tool_call(&call, &ctx, &mut state).await,
+        "bot_self_memory: 0 rows"
+    );
+    assert_eq!(
+        run_tool_call(&call, &ctx, &mut state).await,
+        "лимит выгрузки памяти на ответ"
+    );
+    assert_eq!(state.self_memory_calls, 1);
+}

@@ -4,6 +4,9 @@ use tokio::fs::remove_file;
 use tokio::task::spawn_blocking;
 use tracing::field;
 
+/// One owner memory dump per reply; the second call only resends the same rows.
+const LIST_SELF_MEMORY_CALLS_PER_REPLY: usize = 1;
+
 /// Everything one tool call may read from the surrounding turn.
 pub(crate) struct ToolContext<'ctx> {
     /// Settings of the chat the call belongs to.
@@ -68,6 +71,8 @@ pub(crate) struct ToolState {
     pub read_url_calls: usize,
     /// Chat history searches spent this turn.
     pub chat_search_calls: usize,
+    /// Owner memory dumps spent this turn.
+    pub self_memory_calls: usize,
     /// Archive media sends spent this turn.
     pub send_chat_media_calls: usize,
     /// Code inspections spent this turn.
@@ -117,6 +122,7 @@ impl ToolState {
             search_calls: 0,
             read_url_calls: 0,
             chat_search_calls: 0,
+            self_memory_calls: 0,
             send_chat_media_calls: 0,
             inspect_calls: 0,
             chat_profile_calls: 0,
@@ -539,11 +545,17 @@ async fn remember_self_tool(ctx: &ToolContext<'_>, state: &mut ToolState, args: 
 /// Dumps the exact `bot_self_memory` rows for the owner.
 ///
 /// The prompt copy can stop at `code.memory_max_chars`, so the dump reads the
-/// table through `self_memory::dump_self_memory` instead of reusing it.
-async fn list_self_memory_tool(ctx: &ToolContext<'_>) -> String {
+/// table through `self_memory::dump_self_memory` instead of reusing it. One
+/// dump per reply is enough to answer «покажи память»; repeating it only
+/// resends the same tool message on every following round.
+async fn list_self_memory_tool(ctx: &ToolContext<'_>, state: &mut ToolState) -> String {
     if !ctx.owner {
         return "list_self_memory доступен только владельцу бота".to_owned();
     }
+    if state.self_memory_calls >= LIST_SELF_MEMORY_CALLS_PER_REPLY {
+        return "лимит выгрузки памяти на ответ".to_owned();
+    }
+    state.self_memory_calls = state.self_memory_calls.saturating_add(1);
     match self_memory::dump_self_memory(ctx.pool).await {
         Ok(dump) => dump,
         Err(error) => {
@@ -764,7 +776,7 @@ pub(crate) async fn run_tool_call(
             @ (ToolKind::GithubIssue | ToolKind::GithubSearch | ToolKind::GithubComment),
         ) => github_dispatch::run(github_kind, &args, ctx, state).await,
         Some(ToolKind::RememberSelf) => remember_self_tool(ctx, state, &args).await,
-        Some(ToolKind::ListSelfMemory) => list_self_memory_tool(ctx).await,
+        Some(ToolKind::ListSelfMemory) => list_self_memory_tool(ctx, state).await,
         Some(ToolKind::ReadUrl) => read_url_tool(ctx, state, &args).await,
         Some(ToolKind::WebSearch) => web_search_tool(ctx, state, &args).await,
         Some(ToolKind::Research) => research_tool(ctx, state, &args).await,
