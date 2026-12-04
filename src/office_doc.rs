@@ -224,6 +224,7 @@ fn shared_strings(xml: &str, max_chars: usize) -> (Vec<String>, bool) {
                 "si" => {
                     current.clear();
                     phonetic = false;
+                    capture = false;
                     if self_closing && push_shared(&mut values, "", max_chars) {
                         capped = true;
                     }
@@ -237,6 +238,7 @@ fn shared_strings(xml: &str, max_chars: usize) -> (Vec<String>, bool) {
                 "rPh" => phonetic = false,
                 "si" => {
                     capped = push_shared(&mut values, current.trim(), max_chars);
+                    capture = false;
                     if capped {
                         break;
                     }
@@ -330,11 +332,13 @@ fn sheet_text(xml: &str, shared: &[String], max_chars: usize) -> (String, bool) 
                     cells.clear();
                     cell.clear();
                     cell_column = None;
+                    capture = false;
                 }
                 "c" => {
                     cell.clear();
                     cell_type = attr(tag, "t").map(str::to_owned);
                     cell_column = attr(tag, "r").and_then(column_of);
+                    capture = false;
                     if self_closing {
                         place_cell(&mut cells, cell_column, String::new(), &mut scan.truncated);
                         cell_type = None;
@@ -350,8 +354,10 @@ fn sheet_text(xml: &str, shared: &[String], max_chars: usize) -> (String, bool) 
                     place_cell(&mut cells, cell_column, value, &mut scan.truncated);
                     cell.clear();
                     cell_type = None;
+                    capture = false;
                 }
                 "row" => {
+                    capture = false;
                     let stop = scan.close_row(&mut out, &cells, max_chars);
                     cells.clear();
                     if stop {

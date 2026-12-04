@@ -166,6 +166,32 @@ fn docx_part_clipped_by_the_per_part_cap_keeps_the_marker() {
 
 /// # Panics
 ///
+/// Panics when text after an unclosed value leaks into the next cell.
+#[test]
+fn xlsx_unclosed_value_does_not_leak_into_the_next_cell() {
+    let sheet = r#"<worksheet><sheetData><row r="1"><c r="A1"><v>1</c><c r="B1">7</c><c r="C1"><v>3</v></c></row></sheetData></worksheet>"#;
+    let zip = zip_archive(&[("xl/worksheets/sheet1.xml", sheet.as_bytes())]);
+    let text = extract(OfficeKind::Xlsx, &zip, 12_000).expect("xlsx text");
+    assert_eq!(text, "1\t\t3", "stray text must not fill B1: {text}");
+}
+
+/// # Panics
+///
+/// Panics when text after an unclosed shared string leaks into the next one.
+#[test]
+fn xlsx_unclosed_shared_string_does_not_leak_into_the_next_one() {
+    let shared = "<sst><si><t>first</si><si>junk<t>second</t></si></sst>";
+    let sheet = r#"<worksheet><sheetData><row r="1"><c r="A1" t="s"><v>0</v></c><c r="B1" t="s"><v>1</v></c></row></sheetData></worksheet>"#;
+    let zip = zip_archive(&[
+        ("xl/sharedStrings.xml", shared.as_bytes()),
+        ("xl/worksheets/sheet1.xml", sheet.as_bytes()),
+    ]);
+    let text = extract(OfficeKind::Xlsx, &zip, 12_000).expect("xlsx text");
+    assert_eq!(text, "first\tsecond", "stray text must not join: {text}");
+}
+
+/// # Panics
+///
 /// Panics when phonetic runs leak into the cell value.
 #[test]
 fn xlsx_phonetic_runs_are_not_part_of_the_cell_value() {
