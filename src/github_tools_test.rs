@@ -1,6 +1,7 @@
 use crate::test_support::*;
 use crate::*;
 use serde_json::json;
+use std::net::TcpListener;
 
 fn settings(api_base: &str) -> GithubSettings {
     GithubSettings {
@@ -603,4 +604,21 @@ async fn search_commits_lists_and_filters_recent_commits() {
     );
     drop(requests);
     llm.task.abort();
+}
+
+/// A transport failure returns a static reason, never the request URL.
+///
+/// # Panics
+///
+/// Panics when the loopback listener cannot be bound.
+#[tokio::test]
+async fn transport_failure_returns_a_static_reason() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    drop(listener);
+    let cfg = settings(&format!("http://127.0.0.1:{port}"));
+
+    let text = github_tools::issue(&cfg, Some("token"), 90, false).await;
+
+    assert_eq!(text, "GitHub недоступен");
 }

@@ -1,5 +1,6 @@
 use crate::github_render::OUTPUT_CHARS;
 use crate::read_url::truncate_chars;
+use crate::user_errors::internal_reason;
 use crate::*;
 use reqwest::header::{ACCEPT as ACCEPT_HEADER, USER_AGENT};
 use serde_json::json;
@@ -163,13 +164,14 @@ async fn fetch(
     }
     let response = time::timeout(Duration::from_secs(settings.timeout_secs), request.send())
         .await
-        .map_err(|err| format!("GitHub не ответил вовремя: {err}"))?
-        .map_err(|err| format!("GitHub недоступен: {err}"))?;
+        .map_err(|err| internal_reason(err, "github request timed out", "GitHub не ответил вовремя"))?
+        .map_err(|err| internal_reason(err, "github request failed", "GitHub недоступен"))?;
     let status = response.status().as_u16();
     let body = read_body(response, settings.max_response_bytes).await?;
     match status {
-        200..=299 => serde_json::from_slice(&body)
-            .map_err(|err| format!("GitHub вернул неожиданный ответ: {err}")),
+        200..=299 => serde_json::from_slice(&body).map_err(|err| {
+            internal_reason(err, "github response parse failed", "GitHub вернул неожиданный ответ")
+        }),
         404 => Err("не найдено: проверь номер issue или PR".to_owned()),
         401 | 403 => Err(format!(
             "GitHub API отказал (HTTP {status}): проверь GITHUB_TOKEN и лимит запросов"
@@ -197,7 +199,7 @@ async fn read_body(mut response: reqwest::Response, limit: usize) -> Result<Vec<
     while let Some(chunk) = response
         .chunk()
         .await
-        .map_err(|err| format!("GitHub недоступен: {err}"))?
+        .map_err(|err| internal_reason(err, "github body read failed", "GitHub недоступен"))?
     {
         if body.len().saturating_add(chunk.len()) > limit {
             return Err("ответ GitHub слишком большой".to_owned());
