@@ -186,8 +186,9 @@ async fn list_self_memory_dumps_every_stored_row_except_deleted() {
     );
 }
 
-/// `list_self_memory` is owner-only through `ToolRegistry::find`, and the
-/// dispatcher refuses it even when a substituted spec reaches it.
+/// `list_self_memory` is owner-only through `ToolRegistry::find`, but the
+/// dispatcher is also callable with a substituted spec; the handler must not
+/// read the table for a non-owner even then.
 ///
 /// # Panics
 ///
@@ -205,7 +206,7 @@ async fn list_self_memory_is_owner_only() {
 
     let (_dir, pool) = test_pool().await;
     let url = Url::parse("http://127.0.0.1:1/v1").unwrap();
-    let chat = ChatConfig::new(
+    let base = ChatConfig::new(
         url.clone(),
         "key".into(),
         "deepseek-v4.1-flash".into(),
@@ -213,6 +214,14 @@ async fn list_self_memory_is_owner_only() {
         SearchProvider::DuckDuckGo,
         None,
     );
+    let tools = ToolRegistry::builtin().with(ToolSpec {
+        name: "list_self_memory",
+        description: "test-only",
+        parameters: empty_parameters,
+        visibility: ToolVisibility::All,
+        kind: ToolKind::ListSelfMemory,
+    });
+    let chat = base.with_tools(tools);
     let _: SqliteQueryResult = sqlx::query(
         "INSERT INTO bot_self_memory (topic, fact, source_url, updated_at) VALUES (?, ?, ?, ?)",
     )
@@ -228,8 +237,15 @@ async fn list_self_memory_is_owner_only() {
     let ctx = tool_context(&chat, &pool, &stickers, &catalog, false);
     let mut state = ToolState::new(false, false);
     let call = json!({"function": {"name": "list_self_memory", "arguments": "{}"}});
+    assert_eq!(
+        chat.tools
+            .find("list_self_memory", false)
+            .map(|spec| spec.kind),
+        Some(ToolKind::ListSelfMemory)
+    );
     let output = run_tool_call(&call, &ctx, &mut state).await;
     assert_eq!(output, "list_self_memory доступен только владельцу бота");
+    assert_eq!(state.self_memory_calls, 0, "handler read the table");
 }
 
 /// An empty table answers with the zero-row header, which the owner prompt
