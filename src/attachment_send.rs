@@ -288,10 +288,11 @@ pub(crate) async fn resolve_attachment(
         return Ok(from_prepared(prepared, &name, "prepared"));
     }
     let mut url = Url::parse(&attachment.url).map_err(|error| {
+        tracing::debug!(%error, "invalid attachment url");
         Box::new(AttachmentFailure::new(
             "validate",
             "invalid_url",
-            format!("ссылка невалидна: {error}"),
+            "ссылка невалидна",
         ))
     })?;
     url.set_fragment(None);

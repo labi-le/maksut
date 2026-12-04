@@ -43,6 +43,11 @@ pub(crate) async fn queue(
         return format!("картинка {name} уже в очереди на отправку");
     }
     let settings = config();
+    // A full queue can never accept the download, so check it before spending
+    // bandwidth on the fetch.
+    if state.research.attachments.len() >= limit {
+        return "лимит вложений на ответ".to_owned();
+    }
     // Beyond either cap the file can never be delivered, so the fetch must not
     // spend bandwidth on it.
     let max_bytes = settings
@@ -79,21 +84,6 @@ pub(crate) async fn queue(
         Ok(prepared) => {
             let origin = prepared.origin;
             let filename = prepared.display_name(&attachment.filename);
-            // The limit is checked before any paid vision call: a full queue must
-            // not spend tokens or turn budget describing a file it will drop.
-            if state.research.attachments.len() >= limit
-                || state
-                    .research
-                    .attachments
-                    .iter()
-                    .any(|existing| existing.url == attachment.url)
-            {
-                // The download already ran, so its cost counts even when the
-                // file is dropped.
-                state.attachment_budget = Some(allowed.saturating_sub(started.elapsed()));
-                drop(remove_file(&prepared.path).await);
-                return "лимит вложений на ответ".to_owned();
-            }
             let description = describe(ctx, &prepared, deadline).await;
             // Description time counts too: the turn budget bounds every
             // attachment step that holds the chat turn, not only the download.

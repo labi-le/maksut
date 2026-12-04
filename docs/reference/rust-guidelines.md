@@ -1576,7 +1576,10 @@ callers.
     ignored as an "unused attribute"; put the exception on the enclosing `fn` or `mod`.
   - `allow_attributes` checks only outer `#[allow]`, so an inner `#![allow(..)]` passes it
     unseen. Never write one: use `#![expect(lint, reason = "...")]`, and keep
-    `grep -rn --include='*.rs' '#!\[allow(' <your source dirs>` empty in CI.
+    `grep -rn --include='*.rs' '#!\[allow(' <your source dirs>` empty in CI. The one
+    sanctioned exception is the test-only crate-root opt-out `#![cfg_attr(test,
+    allow(...))]` that `AGENTS.md` names for `src/main.rs`, where `#[expect]` would be
+    unfulfilled in non-test builds of lints that only test code fires.
 - **Warnings are errors everywhere.** Commit `build.warnings = "deny"` in
   `.cargo/config.toml` (Section 7) and keep `-D warnings` on the CI clippy and rustdoc lines
   (Section 12).
