@@ -3,7 +3,9 @@
 //! The archive reader (`office_zip`) and the tag scanner (`office_xml`) are
 //! bounded; this module turns their parts into prompt text.
 
-use crate::office_xml::{XmlToken, attr, local_name, next_token, push_separator, unescape_into};
+use crate::office_xml::{
+    XmlToken, attr, local_name, next_token, push_literal_capped, push_separator, unescape_capped,
+};
 use crate::office_zip::{ARCHIVE_MAX_INFLATED, Archive};
 
 /// Office Open XML formats the chat can read.
@@ -218,6 +220,7 @@ fn trailing_number(name: &str) -> usize {
 fn shared_strings(xml: &str, max_chars: usize) -> (Vec<String>, bool) {
     let mut values = Vec::new();
     let mut current = String::new();
+    let mut captured = 0_usize;
     let mut capture = false;
     let mut phonetic = false;
     let mut capped = false;
@@ -227,17 +230,21 @@ fn shared_strings(xml: &str, max_chars: usize) -> (Vec<String>, bool) {
         match token {
             XmlToken::Text(raw) => {
                 if capture {
-                    unescape_into(&mut current, raw);
+                    let room = max_chars.saturating_sub(captured);
+                    captured = captured.saturating_add(unescape_capped(&mut current, raw, room));
                 }
             }
             XmlToken::Cdata(raw) => {
                 if capture {
-                    current.push_str(raw);
+                    let room = max_chars.saturating_sub(captured);
+                    captured =
+                        captured.saturating_add(push_literal_capped(&mut current, raw, room));
                 }
             }
             XmlToken::Open { tag, self_closing } => match local_name(tag) {
                 "si" => {
                     current.clear();
+                    captured = 0;
                     phonetic = false;
                     capture = false;
                     if self_closing && push_shared(&mut values, "", max_chars) {
@@ -324,6 +331,7 @@ fn sheet_text(xml: &str, shared: &[String], max_chars: usize) -> (String, bool) 
     let mut out = String::new();
     let mut cells: Vec<String> = Vec::new();
     let mut cell = String::new();
+    let mut captured = 0_usize;
     let mut cell_type: Option<String> = None;
     let mut cell_column: Option<usize> = None;
     let mut capture = false;
@@ -341,18 +349,21 @@ fn sheet_text(xml: &str, shared: &[String], max_chars: usize) -> (String, bool) 
         match token {
             XmlToken::Text(raw) => {
                 if capture {
-                    unescape_into(&mut cell, raw);
+                    let room = max_chars.saturating_sub(captured);
+                    captured = captured.saturating_add(unescape_capped(&mut cell, raw, room));
                 }
             }
             XmlToken::Cdata(raw) => {
                 if capture {
-                    cell.push_str(raw);
+                    let room = max_chars.saturating_sub(captured);
+                    captured = captured.saturating_add(push_literal_capped(&mut cell, raw, room));
                 }
             }
             XmlToken::Open { tag, self_closing } => match local_name(tag) {
                 "row" => {
                     cells.clear();
                     cell.clear();
+                    captured = 0;
                     cell_column = None;
                     capture = false;
                     in_cell = false;
@@ -360,6 +371,7 @@ fn sheet_text(xml: &str, shared: &[String], max_chars: usize) -> (String, bool) 
                 }
                 "c" => {
                     cell.clear();
+                    captured = 0;
                     cell_type = attr(tag, "t").map(str::to_owned);
                     cell_column = attr(tag, "r").and_then(column_of);
                     capture = false;
@@ -496,6 +508,7 @@ fn clip_chars(value: &str, max_chars: usize) -> String {
 /// Renders `WordprocessingML` or `PresentationML` paragraphs as plain lines.
 fn flow_text(xml: &str, max_chars: usize) -> (String, bool) {
     let mut out = String::new();
+    let mut captured = 0_usize;
     let mut capture = false;
     let mut at = 0_usize;
     while let Some((token, next)) = next_token(xml, at) {
@@ -503,17 +516,27 @@ fn flow_text(xml: &str, max_chars: usize) -> (String, bool) {
         match token {
             XmlToken::Text(raw) => {
                 if capture {
-                    unescape_into(&mut out, raw);
+                    let room = max_chars.saturating_sub(captured);
+                    captured = captured.saturating_add(unescape_capped(&mut out, raw, room));
                 }
             }
             XmlToken::Cdata(raw) => {
                 if capture {
-                    out.push_str(raw);
+                    let room = max_chars.saturating_sub(captured);
+                    captured = captured.saturating_add(push_literal_capped(&mut out, raw, room));
                 }
             }
             XmlToken::Open { tag, self_closing } => match local_name(tag) {
-                "p" | "tr" | "br" | "cr" => push_separator(&mut out, '\n'),
-                "tc" | "tab" => push_separator(&mut out, '\t'),
+                "p" | "tr" | "br" | "cr" => {
+                    if push_separator(&mut out, '\n') {
+                        captured = captured.saturating_add(1);
+                    }
+                }
+                "tc" | "tab" => {
+                    if push_separator(&mut out, '\t') {
+                        captured = captured.saturating_add(1);
+                    }
+                }
                 "t" if !self_closing => capture = true,
                 _ => {}
             },
@@ -523,9 +546,7 @@ fn flow_text(xml: &str, max_chars: usize) -> (String, bool) {
                 }
             }
         }
-        // Bytes are at least characters, so this stays conservative and costs
-        // no rescan of the accumulated text.
-        if out.len() > max_chars.saturating_mul(4) {
+        if captured > max_chars {
             return (out, true);
         }
     }

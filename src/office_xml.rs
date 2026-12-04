@@ -156,31 +156,61 @@ where
     index
 }
 
-/// Appends `raw` to `out`, decoding XML entities.
-pub(crate) fn unescape_into(out: &mut String, raw: &str) {
+/// Appends decoded `raw` to `out`, keeping at most `room` characters.
+///
+/// Returns how many characters were added, so callers can track a budget
+/// without rescanning the buffer.
+pub(crate) fn unescape_capped(out: &mut String, raw: &str, room: usize) -> usize {
+    let mut added = 0_usize;
     let mut rest = raw;
-    while let Some(amp) = rest.find('&') {
-        let Some(head) = rest.get(..amp) else {
-            return;
+    while added < room {
+        let Some(amp) = rest.find('&') else {
+            return added.saturating_add(push_literal_capped(
+                out,
+                rest,
+                room.saturating_sub(added),
+            ));
         };
-        out.push_str(head);
+        let Some(head) = rest.get(..amp) else {
+            return added;
+        };
+        added = added.saturating_add(push_literal_capped(out, head, room.saturating_sub(added)));
+        if added >= room {
+            return added;
+        }
         let tail = rest.get(amp..).unwrap_or_default();
         let Some(end) = tail.find(';') else {
-            out.push_str(tail);
-            return;
+            return added.saturating_add(push_literal_capped(
+                out,
+                tail,
+                room.saturating_sub(added),
+            ));
         };
         let entity = tail.get(1..end).unwrap_or_default();
-        match decode_entity(entity) {
-            Some(decoded) => out.push(decoded),
-            None => {
-                if let Some(original) = tail.get(..=end) {
-                    out.push_str(original);
-                }
+        added = match decode_entity(entity) {
+            Some(decoded) => {
+                out.push(decoded);
+                added.saturating_add(1)
             }
-        }
+            None => added.saturating_add(push_literal_capped(
+                out,
+                tail.get(..=end).unwrap_or_default(),
+                room.saturating_sub(added),
+            )),
+        };
         rest = tail.get(end.saturating_add(1)..).unwrap_or_default();
     }
-    out.push_str(rest);
+    added
+}
+
+/// Appends at most `room` literal characters of `text`, returning the count.
+pub(crate) fn push_literal_capped(out: &mut String, text: &str, room: usize) -> usize {
+    if let Some((index, _)) = text.char_indices().nth(room) {
+        out.push_str(text.get(..index).unwrap_or_default());
+        return room;
+    }
+    out.push_str(text);
+    text.chars().count()
 }
 
 /// Decodes one XML entity name or numeric reference.
@@ -208,7 +238,7 @@ fn decode_entity(entity: &str) -> Option<char> {
 }
 
 /// Appends a line separator without leading or doubled tabs.
-pub(crate) fn push_separator(out: &mut String, separator: char) {
+pub(crate) fn push_separator(out: &mut String, separator: char) -> bool {
     let push = match out.chars().last() {
         None => false,
         Some('\n' | '\t') => separator == '\n',
@@ -217,4 +247,5 @@ pub(crate) fn push_separator(out: &mut String, separator: char) {
     if push {
         out.push(separator);
     }
+    push
 }
