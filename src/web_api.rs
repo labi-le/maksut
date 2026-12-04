@@ -199,6 +199,22 @@ pub(crate) async fn create_memory(
             "правка памяти недоступна: LLM не настроен",
         );
     };
+    let topic = self_memory::normalized_topic(key);
+    match self_memory::get_self_fact(&state.settings.database, &topic).await {
+        Ok(Some(_)) => {
+            return error(
+                StatusCode::CONFLICT,
+                "topic уже существует; используйте PUT",
+            );
+        }
+        Ok(None) => {}
+        Err(_) => {
+            return error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "не удалось прочитать память",
+            );
+        }
+    }
     if let Err(reason) = self_memory::record_self_fact(
         chat,
         &state.settings.database,
@@ -211,11 +227,7 @@ pub(crate) async fn create_memory(
     {
         return memory_failure(reason);
     }
-    memory_item(
-        &state.settings.database,
-        &self_memory::normalized_topic(key),
-    )
-    .await
+    memory_item(&state.settings.database, &topic).await
 }
 
 #[derive(serde::Deserialize)]

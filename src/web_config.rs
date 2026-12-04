@@ -192,27 +192,29 @@ impl ConfigEditor {
         (self.env)(name).is_some()
     }
 
-    /// Reads the configuration currently in the file, the way startup would
-    /// (parse, environment overrides, validation). A missing implicit file is
-    /// the documented "run on defaults"; an unreadable or invalid file falls
-    /// back to the installed configuration with a warning, because the editor
-    /// already refuses to rewrite it.
-    pub(crate) async fn current(&self) -> Config {
+    /// Reads the file's own values, without environment overrides. A missing
+    /// implicit file is the documented "run on defaults"; an invalid or
+    /// unreadable file is reported instead of being replaced by the installed
+    /// configuration.
+    ///
+    /// # Errors
+    ///
+    /// Returns `Internal` when the file cannot be read, parsed, or validated.
+    pub(crate) async fn current(&self) -> Result<Config, ConfigWriteError> {
         match fs::read_to_string(&self.path).await {
-            Ok(text) => match Config::preview(&text) {
-                Ok(loaded) => loaded,
-                Err(reason) => {
-                    tracing::warn!(reason = %reason, "config.toml preview failed");
-                    config().clone()
-                }
-            },
+            Ok(text) => Config::preview_file(&text).map_err(|reason| {
+                tracing::warn!(%reason, "config.toml preview failed");
+                ConfigWriteError::internal("config.toml не разбирается или не проходит проверку")
+            }),
             Err(error) if error.kind() == ErrorKind::NotFound && self.allow_missing => {
-                Config::preview("").unwrap_or_else(|reason| {
-                    tracing::warn!(reason = %reason, "default config env overrides failed");
-                    config().clone()
-                })
+                Ok(Config::default())
             }
-            Err(_) => config().clone(),
+            Err(error) => {
+                tracing::warn!(%error, "config.toml read failed");
+                Err(ConfigWriteError::internal(
+                    "не удалось прочитать config.toml",
+                ))
+            }
         }
     }
 

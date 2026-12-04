@@ -686,7 +686,7 @@ async fn reports_the_file_value_and_the_active_value_separately() {
     let path = dir.path().join("config.toml");
     fs::write(&path, "[chat]\ntool_rounds = 9\n").unwrap();
     let instance = editor(path);
-    let file = instance.current().await;
+    let file = instance.current().await.unwrap();
     let sections = instance.describe(&Config::default(), &file).unwrap();
     let entry = sections
         .iter()
@@ -696,6 +696,23 @@ async fn reports_the_file_value_and_the_active_value_separately() {
     assert_eq!(entry.value, json!(9_i64));
     assert_eq!(entry.active, json!(8_i64));
     assert_eq!(entry.default, json!(8_i64));
+}
+
+/// An invalid file is reported instead of showing installed values.
+///
+/// # Panics
+///
+/// Panics when a temp dir or assertion fails.
+#[tokio::test]
+async fn current_rejects_an_invalid_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.toml");
+    fs::write(&path, "[chat]\ntool_rounds = \"x\"\n").unwrap();
+    let failure = editor(path)
+        .current()
+        .await
+        .expect_err("invalid TOML must be reported");
+    assert!(failure.message().contains("config.toml"));
 }
 
 /// Web defaults validate, and each malformed public URL or bound is refused.

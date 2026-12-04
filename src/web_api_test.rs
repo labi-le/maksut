@@ -444,6 +444,18 @@ async fn creates_a_memory_row_and_rejects_unsafe_text() {
     assert_eq!(item["topic"], "новая тема");
     assert_eq!(item["source_url"], "");
 
+    let duplicate = call(
+        state.clone(),
+        request(
+            "POST",
+            "/api/memory",
+            Some(&auth_value(1)),
+            Some(r#"{"topic":"новая тема","fact":"другой факт"}"#),
+        ),
+    )
+    .await;
+    assert_eq!(duplicate.status(), StatusCode::CONFLICT);
+
     let unsafe_fact = call(
         state.clone(),
         request(
