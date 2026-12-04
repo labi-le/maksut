@@ -9,7 +9,7 @@ const emptyEl = document.getElementById("config-empty");
 
 let sections = [];
 
-const RISKY_PREFIXES = ["paths.", "web.listen", "web.public_url", "llm.base_url", "memory.qdrant_url", "memory.embedding_url"];
+const RISKY_PREFIXES = ["paths", "web.listen", "web.public_url", "llm.base_url", "memory.qdrant_url", "memory.embedding_url"];
 
 function isRisky(key) {
   return RISKY_PREFIXES.some((prefix) => key === prefix || key.startsWith(prefix + "."));
