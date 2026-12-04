@@ -114,18 +114,44 @@ pub(crate) fn format_doc_block(cand: &DocCandidate, bytes: &[u8]) -> Option<Stri
         return None;
     }
     let text = String::from_utf8_lossy(bytes);
-    let cleaned = text.replace('\r', "");
-    let trimmed = cleaned.trim();
-    if trimmed.is_empty() {
+    // One pass counts the characters and copies only the first `DOC_MAX_CHARS`,
+    // so a multi-megabyte text file costs no full-size copy.
+    let mut body = String::new();
+    let mut kept = 0_usize;
+    let mut total = 0_usize;
+    let mut leading = 0_usize;
+    let mut trailing = 0_usize;
+    let mut started = false;
+    for ch in text.chars() {
+        if ch == '\r' {
+            continue;
+        }
+        total = total.saturating_add(1);
+        if ch.is_whitespace() {
+            if !started {
+                leading = leading.saturating_add(1);
+                continue;
+            }
+            trailing = trailing.saturating_add(1);
+        } else {
+            started = true;
+            trailing = 0;
+        }
+        if kept < DOC_MAX_CHARS {
+            body.push(ch);
+            kept = kept.saturating_add(1);
+        }
+    }
+    if !started {
         return None;
     }
-    let total_chars = trimmed.chars().count();
-    let body = match trimmed.char_indices().nth(DOC_MAX_CHARS) {
-        Some((idx, _)) => format!(
-            "{}\n...[обрезано до {DOC_MAX_CHARS} из {total_chars} симв.]",
-            trimmed.get(..idx).unwrap_or(trimmed)
-        ),
-        None => trimmed.to_owned(),
+    let trimmed_chars = total.saturating_sub(leading).saturating_sub(trailing);
+    let rendered = if trimmed_chars > DOC_MAX_CHARS {
+        format!("{body}\n...[обрезано до {DOC_MAX_CHARS} из {trimmed_chars} симв.]")
+    } else {
+        let end = body.trim_end().len();
+        body.truncate(end);
+        body
     };
-    Some(labeled_block(cand, &body))
+    Some(labeled_block(cand, &rendered))
 }

@@ -41,6 +41,28 @@ fn document_message(text: &str, name: &str, mime: &str, size: i64) -> Message {
 
 /// # Panics
 ///
+/// Panics when a text block keeps carriage returns or miscounts the cap.
+#[test]
+fn text_blocks_drop_carriage_returns_and_cap_the_copy() {
+    let message = document_message("", "notes.txt", "text/plain", 64);
+    let cand = candidate(&message, false).expect("text candidate");
+    let block = render(&cand, b"first\r\nsecond\r\n").expect("text block");
+    assert_eq!(block, "[файл notes.txt]:\nfirst\nsecond");
+
+    let long = format!("a{}b", " ".repeat(12_010));
+    let capped = render(&cand, long.as_bytes()).expect("long text block");
+    assert!(
+        capped.contains("...[обрезано до 12000 из 12012 симв.]"),
+        "{capped}"
+    );
+    assert!(
+        capped.contains(&format!("a{}", " ".repeat(100))),
+        "interior spaces must survive the cap: {capped}"
+    );
+}
+
+/// # Panics
+///
 /// Panics when the xlsx message fixture does not parse.
 fn xlsx_message() -> Message {
     document_message(
