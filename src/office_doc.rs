@@ -342,6 +342,7 @@ fn sheet_text(xml: &str, shared: &[String], max_chars: usize) -> (String, bool) 
                     cells.clear();
                     cell.clear();
                     captured = 0;
+                    cell_type = None;
                     cell_column = None;
                     capture = false;
                     in_cell = false;
