@@ -474,6 +474,33 @@ async fn creates_a_memory_row_and_rejects_unsafe_text() {
     assert_eq!(count, 1);
 }
 
+/// Two concurrent creates for one topic: exactly one wins, the loser gets a
+/// conflict, and the stored fact is the winner's, never an overwrite.
+///
+/// # Panics
+///
+/// When the race overwrites the row or both creates get the same outcome.
+#[tokio::test]
+async fn concurrent_creates_cannot_overwrite_the_stored_fact() {
+    let (_dir, state) = fixture().await;
+    let chat = state.settings.chat.as_ref().unwrap();
+    let pool = &state.settings.database;
+    let (first, second) = tokio::join!(
+        self_memory::create_self_fact(chat, pool, &chat.code_dir, "тема", "первый факт", ""),
+        self_memory::create_self_fact(chat, pool, &chat.code_dir, "тема", "второй факт", ""),
+    );
+    let winner = match (&first, &second) {
+        (Ok(()), Err(self_memory::MemoryWriteError::Conflict(_))) => "первый факт",
+        (Err(self_memory::MemoryWriteError::Conflict(_)), Ok(())) => "второй факт",
+        other => panic!("expected one create to win and one to conflict: {other:?}"),
+    };
+    let stored = self_memory::get_self_fact(pool, "тема")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(stored.fact, winner);
+}
+
 /// # Panics
 ///
 /// When a rename loses the row, keeps the old key, or overwrites a taken key.

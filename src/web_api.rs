@@ -200,22 +200,7 @@ pub(crate) async fn create_memory(
         );
     };
     let topic = self_memory::normalized_topic(key);
-    match self_memory::get_self_fact(&state.settings.database, &topic).await {
-        Ok(Some(_)) => {
-            return error(
-                StatusCode::CONFLICT,
-                "topic уже существует; используйте PUT",
-            );
-        }
-        Ok(None) => {}
-        Err(_) => {
-            return error(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "не удалось прочитать память",
-            );
-        }
-    }
-    if let Err(reason) = self_memory::record_self_fact(
+    match self_memory::create_self_fact(
         chat,
         &state.settings.database,
         &chat.code_dir,
@@ -225,9 +210,9 @@ pub(crate) async fn create_memory(
     )
     .await
     {
-        return memory_failure(reason);
+        Ok(()) => memory_item(&state.settings.database, &topic).await,
+        Err(reason) => memory_write_failure(reason),
     }
-    memory_item(&state.settings.database, &topic).await
 }
 
 #[derive(serde::Deserialize)]
@@ -288,16 +273,7 @@ pub(crate) async fn update_memory(
             )
             .await
         }
-        Err(self_memory::MemoryWriteError::NotFound) => {
-            error(StatusCode::NOT_FOUND, "запись не найдена")
-        }
-        Err(self_memory::MemoryWriteError::Conflict(reason)) => error(StatusCode::CONFLICT, reason),
-        Err(self_memory::MemoryWriteError::Rejected(reason)) => {
-            error(StatusCode::BAD_REQUEST, reason)
-        }
-        Err(self_memory::MemoryWriteError::Storage(reason)) => {
-            error(StatusCode::INTERNAL_SERVER_ERROR, reason)
-        }
+        Err(reason) => memory_write_failure(reason),
     }
 }
 
@@ -328,15 +304,18 @@ async fn memory_item(pool: &SqlitePool, topic: &str) -> Response {
     }
 }
 
-/// Maps a `record_self_fact` failure to its HTTP status.
-fn memory_failure(reason: String) -> Response {
-    let status = match reason.as_str() {
-        self_memory::STORE_FACT_FAILURE | self_memory::MEMORY_UPDATE_FAILURE => {
-            StatusCode::INTERNAL_SERVER_ERROR
+/// Maps a memory write failure to its HTTP status.
+fn memory_write_failure(reason: self_memory::MemoryWriteError) -> Response {
+    match reason {
+        self_memory::MemoryWriteError::NotFound => {
+            error(StatusCode::NOT_FOUND, "запись не найдена")
         }
-        _ => StatusCode::BAD_REQUEST,
-    };
-    error(status, reason)
+        self_memory::MemoryWriteError::Conflict(message) => error(StatusCode::CONFLICT, message),
+        self_memory::MemoryWriteError::Rejected(message) => error(StatusCode::BAD_REQUEST, message),
+        self_memory::MemoryWriteError::Storage(message) => {
+            error(StatusCode::INTERNAL_SERVER_ERROR, message)
+        }
+    }
 }
 
 /// Existing rows have at most `code.topic_max_chars` characters, so anything

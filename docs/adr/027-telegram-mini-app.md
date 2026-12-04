@@ -123,11 +123,13 @@ router overrides. This update supersedes decisions 4, 5 and 6 and the
    exist. `POST /api/memory` creates a row; `PUT /api/memory/{topic}` edits
    `fact`/`source_url` and accepts an optional `new_topic`; `DELETE` removes the
    exact topic. All writes still go through `src/self_memory.rs`
-   (`record_self_fact`, `update_self_fact`, `delete_self_topic_any`), keeping
+   (`create_self_fact`, `record_self_fact`, `update_self_fact`,
+   `delete_self_topic_any`), keeping
    the security filter, eviction, and Qdrant mirror on one path. Owner
    directives are editable and deletable; their `source_url` stays empty and a
    code fact cannot lose its source. A rename is one transaction and a taken
-   target answers 409.
+   target answers 409; a create is one `INSERT ... ON CONFLICT DO NOTHING`, so
+   two concurrent `POST`s for one topic cannot overwrite the stored fact either.
 2. **The settings editor is derived from the type.** Keys, kinds, defaults and
    the environment map come from serialized `Config` / `Config::default()`, so
    all 23 sections and every leaf — bools, floats, arrays, optional strings and
