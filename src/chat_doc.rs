@@ -169,30 +169,31 @@ fn mime_essence(doc: &Document) -> String {
         .collect()
 }
 
-/// Whether the document is an image, which the vision path already handles.
-fn is_visual_document(doc: &Document) -> bool {
-    mime_essence(doc).starts_with("image/")
+/// Whether the MIME essence is an image, which the vision path already handles.
+fn is_visual_mime(mime: &str) -> bool {
+    mime.starts_with("image/")
 }
 
 /// Checks whether `doc` is a text/code/log/CSV document.
 pub(crate) fn is_text_document(doc: &Document) -> bool {
-    let essence = mime_essence(doc);
-    if essence.starts_with("image/")
-        || essence.starts_with("video/")
-        || essence.starts_with("audio/")
-    {
+    is_text_mime(&mime_essence(doc), doc.file_name.as_deref())
+}
+
+/// Checks whether a MIME essence and file name denote a text document.
+fn is_text_mime(mime: &str, name: Option<&str>) -> bool {
+    if mime.starts_with("image/") || mime.starts_with("video/") || mime.starts_with("audio/") {
         return false;
     }
-    if let Some(name) = doc.file_name.as_deref() {
-        let lower = name.trim().to_ascii_lowercase();
+    if let Some(file_name) = name {
+        let lower = file_name.trim().to_ascii_lowercase();
         let ext = lower.rsplit('.').next().unwrap_or_default();
         if TEXT_EXTENSIONS.contains(&ext) {
             return true;
         }
     }
-    essence.starts_with("text/")
+    mime.starts_with("text/")
         || matches!(
-            essence.as_str(),
+            mime,
             "application/json"
                 | "application/ld+json"
                 | "application/x-ndjson"
@@ -207,33 +208,39 @@ pub(crate) fn is_text_document(doc: &Document) -> bool {
         )
 }
 
-/// How `doc` is read once it is attached to the chat.
-fn format_of(doc: &Document) -> DocFormat {
-    if is_text_document(doc) {
+/// How a document with this MIME essence and name is read.
+fn format_of(mime: &str, name: Option<&str>) -> DocFormat {
+    if is_text_mime(mime, name) {
         return DocFormat::Text;
     }
-    let mime = doc.mime_type.as_ref().map(ToString::to_string);
-    office_doc::detect(doc.file_name.as_deref(), mime.as_deref())
-        .map_or(DocFormat::Unsupported, DocFormat::Office)
+    office_doc::detect(name, Some(mime)).map_or(DocFormat::Unsupported, DocFormat::Office)
 }
 
 /// Builds one candidate from a document and its author.
+///
+/// Returns `None` for image documents, whose bytes the vision path reads.
 fn candidate_from(
     doc: &Document,
     from_reply: bool,
     author_id: Option<UserId>,
     author: Option<String>,
-) -> DocCandidate {
-    DocCandidate {
+) -> Option<DocCandidate> {
+    let mime = mime_essence(doc);
+    if is_visual_mime(&mime) {
+        return None;
+    }
+    let name = doc.file_name.as_deref();
+    let format = format_of(&mime, name);
+    Some(DocCandidate {
         file_id: doc.file.id.clone(),
-        name: sanitize_doc_name(doc.file_name.as_deref()),
-        mime: mime_essence(doc),
+        name: sanitize_doc_name(name),
+        mime,
         size: u64::from(doc.file.size),
-        format: format_of(doc),
+        format,
         from_reply,
         author_id,
         author,
-    }
+    })
 }
 
 /// Builds a document candidate from the message or its replied-to message.
@@ -241,30 +248,22 @@ fn candidate_from(
 /// Every non-image document qualifies, including formats whose content cannot
 /// be extracted: the model must learn that a file exists either way.
 pub(crate) fn candidate(message: &Message, reply_ignored: bool) -> Option<DocCandidate> {
-    if let Some(doc) = message
-        .document()
-        .filter(|document| !is_visual_document(document))
-    {
-        return Some(candidate_from(
-            doc,
-            false,
-            message.from.as_ref().map(|user| user.id),
-            None,
-        ));
+    let direct = message.document().and_then(|doc| {
+        candidate_from(doc, false, message.from.as_ref().map(|user| user.id), None)
+    });
+    if let Some(cand) = direct {
+        return Some(cand);
     }
     if reply_ignored {
         return None;
     }
     let reply = message.reply_to_message()?;
-    let doc = reply
-        .document()
-        .filter(|document| !is_visual_document(document))?;
-    Some(candidate_from(
-        doc,
+    candidate_from(
+        reply.document()?,
         true,
         reply.from.as_ref().map(|user| user.id),
         reply.from.as_ref().map(display_author_name),
-    ))
+    )
 }
 
 /// Reports whether the message carries a document attachment.
