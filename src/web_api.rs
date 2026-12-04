@@ -199,7 +199,7 @@ pub(crate) async fn create_memory(
             "правка памяти недоступна: LLM не настроен",
         );
     };
-    if let Err(reason) = self_memory::record_self_fact(
+    if let Err(failure) = self_memory::create_self_fact(
         chat,
         &state.settings.database,
         &chat.code_dir,
@@ -209,7 +209,7 @@ pub(crate) async fn create_memory(
     )
     .await
     {
-        return memory_failure(reason);
+        return memory_write_failure(failure);
     }
     memory_item(
         &state.settings.database,
@@ -276,16 +276,7 @@ pub(crate) async fn update_memory(
             )
             .await
         }
-        Err(self_memory::MemoryWriteError::NotFound) => {
-            error(StatusCode::NOT_FOUND, "запись не найдена")
-        }
-        Err(self_memory::MemoryWriteError::Conflict(reason)) => error(StatusCode::CONFLICT, reason),
-        Err(self_memory::MemoryWriteError::Rejected(reason)) => {
-            error(StatusCode::BAD_REQUEST, reason)
-        }
-        Err(self_memory::MemoryWriteError::Storage(reason)) => {
-            error(StatusCode::INTERNAL_SERVER_ERROR, reason)
-        }
+        Err(failure) => memory_write_failure(failure),
     }
 }
 
@@ -316,15 +307,18 @@ async fn memory_item(pool: &SqlitePool, topic: &str) -> Response {
     }
 }
 
-/// Maps a `record_self_fact` failure to its HTTP status.
-fn memory_failure(reason: String) -> Response {
-    let status = match reason.as_str() {
-        self_memory::STORE_FACT_FAILURE | self_memory::MEMORY_UPDATE_FAILURE => {
-            StatusCode::INTERNAL_SERVER_ERROR
+/// Maps one classified memory write failure to its HTTP status.
+fn memory_write_failure(failure: self_memory::MemoryWriteError) -> Response {
+    match failure {
+        self_memory::MemoryWriteError::NotFound => {
+            error(StatusCode::NOT_FOUND, "запись не найдена")
         }
-        _ => StatusCode::BAD_REQUEST,
-    };
-    error(status, reason)
+        self_memory::MemoryWriteError::Conflict(reason) => error(StatusCode::CONFLICT, reason),
+        self_memory::MemoryWriteError::Rejected(reason) => error(StatusCode::BAD_REQUEST, reason),
+        self_memory::MemoryWriteError::Storage(reason) => {
+            error(StatusCode::INTERNAL_SERVER_ERROR, reason)
+        }
+    }
 }
 
 /// Existing rows have at most `code.topic_max_chars` characters, so anything

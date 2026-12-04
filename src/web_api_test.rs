@@ -464,6 +464,43 @@ async fn creates_a_memory_row_and_rejects_unsafe_text() {
 
 /// # Panics
 ///
+/// When creating an existing topic silently replaces the stored row.
+#[tokio::test]
+async fn refuses_to_create_a_taken_topic() {
+    let (_dir, state) = fixture().await;
+    let auth = auth_value(1);
+    let first = call(
+        state.clone(),
+        request(
+            "POST",
+            "/api/memory",
+            Some(&auth),
+            Some(r#"{"topic":"тема","fact":"первый"}"#),
+        ),
+    )
+    .await;
+    assert_eq!(first.status(), StatusCode::OK);
+    let second = call(
+        state.clone(),
+        request(
+            "POST",
+            "/api/memory",
+            Some(&auth),
+            Some(r#"{"topic":"тема","fact":"второй"}"#),
+        ),
+    )
+    .await;
+    assert_eq!(second.status(), StatusCode::CONFLICT);
+    let stored: String =
+        sqlx::query_scalar("SELECT fact FROM bot_self_memory WHERE topic = 'тема'")
+            .fetch_one(&state.settings.database)
+            .await
+            .unwrap();
+    assert_eq!(stored, "первый");
+}
+
+/// # Panics
+///
 /// When a rename loses the row, keeps the old key, or overwrites a taken key.
 #[tokio::test]
 async fn renames_a_memory_topic_and_refuses_a_conflict() {

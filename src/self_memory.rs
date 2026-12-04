@@ -54,7 +54,50 @@ pub(crate) async fn record_self_fact(
         };
     }
     validate_fact(&topic, &fact, &source_url, base)?;
-    store_fact(chat, pool, &topic, &fact, &source_url).await
+    store_fact(chat, pool, &topic, &fact, &source_url, StoreMode::Upsert)
+        .await
+        .map_err(write_failure_message)
+}
+
+/// Creates a new owner fact, refusing an existing topic instead of upserting.
+///
+/// The web "add" form must never silently replace a stored directive or fact;
+/// the conflict is decided by the insert itself, so two concurrent creates
+/// cannot both succeed.
+///
+/// # Errors
+///
+/// Returns [`MemoryWriteError::Conflict`] when the topic already exists,
+/// [`MemoryWriteError::Rejected`] when the input fails validation, and
+/// [`MemoryWriteError::Storage`] when the row cannot be written.
+pub(crate) async fn create_self_fact(
+    chat: &ChatConfig,
+    pool: &SqlitePool,
+    base: &Path,
+    topic_in: &str,
+    fact_in: &str,
+    source_url_in: &str,
+) -> Result<(), MemoryWriteError> {
+    let (topic, fact, source_url) = normalize_fact(topic_in, fact_in, source_url_in);
+    if topic.is_empty() {
+        return Err(MemoryWriteError::Rejected("укажи topic".into()));
+    }
+    if fact.is_empty() {
+        return Err(MemoryWriteError::Rejected("укажи fact".into()));
+    }
+    validate_fact(&topic, &fact, &source_url, base).map_err(MemoryWriteError::Rejected)?;
+    store_fact(chat, pool, &topic, &fact, &source_url, StoreMode::Create).await
+}
+
+/// Converts a classified write failure to the message `record_self_fact`
+/// returns to the chat tool.
+fn write_failure_message(error: MemoryWriteError) -> String {
+    match error {
+        MemoryWriteError::NotFound => MEMORY_UPDATE_FAILURE.to_owned(),
+        MemoryWriteError::Conflict(message)
+        | MemoryWriteError::Rejected(message)
+        | MemoryWriteError::Storage(message) => message,
+    }
 }
 
 /// A failure of an owner-facing memory write, classified for the HTTP layer.
@@ -68,14 +111,6 @@ pub(crate) enum MemoryWriteError {
     Rejected(String),
     /// SQLite or the index could not store the row.
     Storage(String),
-}
-
-/// Classifies the fixed storage messages returned by `record_self_fact`.
-fn classify_write(error: String) -> MemoryWriteError {
-    match error.as_str() {
-        STORE_FACT_FAILURE | MEMORY_UPDATE_FAILURE => MemoryWriteError::Storage(error),
-        _ => MemoryWriteError::Rejected(error),
-    }
 }
 
 /// Maps a SQLite failure of the rename path to a storage error.
@@ -193,28 +228,52 @@ async fn mirror_delete_points(topics: &[String]) {
 ///
 /// # Errors
 ///
-/// Returns the storage failure message when the upsert fails.
+/// Whether the write may replace an existing row.
+#[derive(Clone, Copy)]
+enum StoreMode {
+    /// `remember_self` and edits replace the row.
+    Upsert,
+    /// The web "add" form refuses a taken topic.
+    Create,
+}
+
+/// Writes one fact, optionally refusing an existing topic.
+///
+/// # Errors
+///
+/// Returns [`MemoryWriteError::Conflict`] for a taken topic in create mode and
+/// [`MemoryWriteError::Storage`] when the write fails.
 async fn store_fact(
     chat: &ChatConfig,
     pool: &SqlitePool,
     topic: &str,
     fact: &str,
     source_url: &str,
-) -> Result<(), String> {
+    mode: StoreMode,
+) -> Result<(), MemoryWriteError> {
     let now = unix_now();
-    let _written = sqlx::query(
-        "INSERT INTO bot_self_memory (topic, fact, source_url, updated_at) VALUES (?, ?, ?, ?) ON CONFLICT(topic) DO UPDATE SET fact = excluded.fact, source_url = excluded.source_url, updated_at = excluded.updated_at",
-    )
-    .bind(topic)
-    .bind(fact)
-    .bind(source_url)
-    .bind(now)
-    .execute(pool)
-    .await
-    .map_err(|error| {
-        tracing::warn!(error = %error, "self memory store failed");
-        STORE_FACT_FAILURE.to_owned()
-    })?;
+    let statement = match mode {
+        StoreMode::Upsert => {
+            "INSERT INTO bot_self_memory (topic, fact, source_url, updated_at) VALUES (?, ?, ?, ?) ON CONFLICT(topic) DO UPDATE SET fact = excluded.fact, source_url = excluded.source_url, updated_at = excluded.updated_at"
+        }
+        StoreMode::Create => {
+            "INSERT INTO bot_self_memory (topic, fact, source_url, updated_at) VALUES (?, ?, ?, ?) ON CONFLICT(topic) DO NOTHING"
+        }
+    };
+    let written = sqlx::query(statement)
+        .bind(topic)
+        .bind(fact)
+        .bind(source_url)
+        .bind(now)
+        .execute(pool)
+        .await
+        .map_err(|error| {
+            tracing::warn!(error = %error, "self memory store failed");
+            MemoryWriteError::Storage(STORE_FACT_FAILURE.to_owned())
+        })?;
+    if matches!(mode, StoreMode::Create) && written.rows_affected() == 0 {
+        return Err(MemoryWriteError::Conflict("такой topic уже есть".into()));
+    }
     // Eviction is part of the write, so the index must drop the same topics;
     // otherwise a later read could still surface an evicted fact from Qdrant.
     let evicted: Vec<String> = sqlx::query_scalar(
@@ -291,9 +350,7 @@ pub(crate) async fn update_self_fact(
     }
     validate_fact(&topic, &fact, &source_url, base).map_err(MemoryWriteError::Rejected)?;
     if topic == existing.topic {
-        return store_fact(chat, pool, &topic, &fact, &source_url)
-            .await
-            .map_err(classify_write);
+        return store_fact(chat, pool, &topic, &fact, &source_url, StoreMode::Upsert).await;
     }
     rename_fact(chat, pool, &existing, &topic, &fact, &source_url).await
 }
