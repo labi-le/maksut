@@ -593,6 +593,8 @@ mod chat_test;
 #[cfg(test)]
 mod chat_tools_test;
 #[cfg(test)]
+mod cleanup_test;
+#[cfg(test)]
 mod code_inspect_test;
 #[cfg(test)]
 mod config_test;

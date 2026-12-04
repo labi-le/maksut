@@ -1,7 +1,7 @@
 use crate::prelude::*;
 
-/// Deletes `post-*` directories and `attach-*` files older than
-/// `config().cleanup.max_age_secs`, leaving every other entry untouched.
+/// Deletes `post-*` directories plus `attach-*` and `preview-*` files older
+/// than `config().cleanup.max_age_secs`, leaving every other entry untouched.
 pub(crate) fn cleanup_old_downloads(download_dir: &Path) {
     let Some(entries) = read_download_dir(download_dir) else {
         return;
@@ -65,14 +65,18 @@ fn remove_stale_entry(entry: &fs::DirEntry, now: SystemTime, max_age: Duration) 
 }
 
 /// Classifies a download entry: `Some(true)` for a `post-` directory,
-/// `Some(false)` for an `attach-` file, `None` for anything else.
+/// `Some(false)` for an `attach-` or `preview-` file, `None` for anything else.
+///
+/// `preview-*` is the ffmpeg output `image_downscale` writes next to an
+/// attachment; a killed process leaves it behind, so it ages out like the
+/// attachment itself.
 fn stale_entry_kind(entry: &fs::DirEntry) -> Option<bool> {
     let name = entry.file_name();
     let bytes = name.as_encoded_bytes();
     if bytes.starts_with(b"post-") {
         return Some(true);
     }
-    bytes.starts_with(b"attach-").then_some(false)
+    (bytes.starts_with(b"attach-") || bytes.starts_with(b"preview-")).then_some(false)
 }
 
 /// Reads entry metadata, logging and returning `None` on failure.
