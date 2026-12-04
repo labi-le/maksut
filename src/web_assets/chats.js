@@ -96,14 +96,22 @@ function chatPath(id) {
 }
 
 export function initChats() {
-  searchEl.addEventListener("input", () => {
+  searchEl.addEventListener("input", async () => {
     // Rebuilding the options must not refetch the selected chat's memory on
-    // every keystroke, so keep the current selection when it survives.
+    // every keystroke, so keep the current selection when it survives. When it
+    // does not, the panel must be re-rendered: otherwise Save/Reset would read
+    // the new select value while the form still shows the old chat.
     const current = Number(selectEl.value);
     const rows = filtered();
     const stillListed = rows.some((row) => row.chat_id === current);
     const selected = stillListed ? current : rows.length ? rows[0].chat_id : null;
     fillChatSelect(selectEl, rows, selected);
+    if (!stillListed) {
+      if (selected !== null) {
+        rememberChatId(selected);
+      }
+      await renderSelected();
+    }
   });
   selectEl.addEventListener("change", async () => {
     const id = Number(selectEl.value);
