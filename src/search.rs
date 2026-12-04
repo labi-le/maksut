@@ -72,6 +72,22 @@ impl SearchProvider {
         })
     }
 
+    /// Wire and storage name. Round-trips through [`Self::from_name`].
+    pub(crate) const fn as_str(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Public => "public",
+            Self::Parallel => "parallel",
+            Self::Exa => "exa",
+            Self::Firecrawl => "firecrawl",
+            Self::Tavily => "tavily",
+            Self::DuckDuckGo => "ddg",
+            Self::Startpage => "startpage",
+            Self::Mojeek => "mojeek",
+            Self::Ecosia => "ecosia",
+        }
+    }
+
     /// Canonical provider names accepted by [`Self::from_name`].
     pub(crate) const fn names() -> &'static [&'static str] {
         &[
@@ -97,6 +113,15 @@ impl<'de> serde::Deserialize<'de> for SearchProvider {
         let raw = <String as serde::Deserialize>::deserialize(deserializer)?;
         Self::from_name(&raw)
             .ok_or_else(|| DeError::custom(format!("must be one of {}", Self::names().join(", "))))
+    }
+}
+
+impl serde::Serialize for SearchProvider {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        serializer.serialize_str(self.as_str())
     }
 }
 

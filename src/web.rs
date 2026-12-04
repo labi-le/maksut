@@ -41,6 +41,11 @@ pub(crate) fn router(state: WebState) -> Router {
     Router::new()
         .route("/", get(web_static::index))
         .route("/app.js", get(web_static::app_js))
+        .route("/common.js", get(web_static::common_js))
+        .route("/memory.js", get(web_static::memory_js))
+        .route("/config.js", get(web_static::config_js))
+        .route("/chats.js", get(web_static::chats_js))
+        .route("/chat-view.js", get(web_static::chat_view_js))
         .route("/style.css", get(web_static::style_css))
         .route(
             "/favicon.ico",

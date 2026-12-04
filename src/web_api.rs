@@ -1,12 +1,11 @@
 //! JSON endpoints behind `Authorization: tma <initData>`.
 //!
 //! Authorization is the first statement in every handler; nothing in this
-//! module writes SQL against `bot_self_memory` directly, because the chat tool
-//! and the UI must share one write path (safety filters, eviction, Qdrant
-//! write-through).
+//! module writes SQL against `bot_self_memory` or the chat memory tables
+//! directly, because the chat tools and the UI must share one write path
+//! (safety filters, eviction, Qdrant write-through, soft-delete).
 
 use crate::web::WebState;
-use crate::web_config::{EditKind, EditValue};
 use crate::*;
 use axum::Json;
 use axum::Router;
@@ -14,7 +13,11 @@ use axum::extract::{Path, Request, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse as _, Response};
-use axum::routing::{get, put};
+use axum::routing::{get, post, put};
+
+/// Upper bound on the global memory listing; rows stay in the table until
+/// eviction, so the editor must not inherit `code.memory_max_rows`.
+const MEMORY_LIMIT: i64 = 1000;
 
 /// The `/api/*` surface, closed by one authorization layer.
 ///
@@ -23,11 +26,27 @@ use axum::routing::{get, put};
 /// `web.max_body_bytes` first.
 pub(crate) fn router(state: WebState) -> Router<WebState> {
     Router::new()
-        .route("/memory", get(list_memory))
+        .route("/memory", get(list_memory).post(create_memory))
         .route("/memory/{topic}", put(update_memory).delete(delete_memory))
-        .route("/config", get(get_config).put(put_config))
-        .route("/chats", get(list_chats))
-        .route("/chats/{chat_id}", put(update_chat).delete(delete_chat))
+        .route(
+            "/config",
+            get(web_api_config::get_config).put(web_api_config::put_config),
+        )
+        .route("/chats", get(web_api_chats::list_chats))
+        .route(
+            "/chats/{chat_id}",
+            put(web_api_chats::update_chat).delete(web_api_chats::delete_chat),
+        )
+        .route(
+            "/chats/{chat_id}/memory",
+            get(web_api_chats::get_chat_memory)
+                .put(web_api_chats::put_chat_memory)
+                .delete(web_api_chats::delete_chat_memory),
+        )
+        .route(
+            "/chats/{chat_id}/forget",
+            post(web_api_chats::forget_chat_message),
+        )
         .route_layer(middleware::from_fn_with_state(state, require_owner))
 }
 
@@ -47,7 +66,7 @@ struct ErrorBody {
 }
 
 /// Builds a JSON error response with the given status.
-fn error(status: StatusCode, message: impl Into<String>) -> Response {
+pub(crate) fn error(status: StatusCode, message: impl Into<String>) -> Response {
     (
         status,
         Json(ErrorBody {
@@ -102,10 +121,12 @@ struct MemoryItem {
     topic: String,
     /// Stored fact text.
     fact: String,
-    /// Source URL the fact was derived from.
+    /// Source URL the fact was derived from; empty for an owner directive.
     source_url: String,
     /// Unix timestamp of the last update.
     updated_at: i64,
+    /// Maximum topic length the editor accepts.
+    topic_max_chars: usize,
     /// Maximum fact length the editor accepts.
     fact_max_chars: usize,
 }
@@ -118,14 +139,15 @@ impl MemoryItem {
             fact: fact.fact,
             source_url: fact.source_url,
             updated_at: fact.updated_at,
+            topic_max_chars: config().code.topic_max_chars,
             fact_max_chars: config().code.fact_max_chars,
         }
     }
 }
 
-/// Lists stored global memory rows.
+/// Lists every stored global memory row.
 pub(crate) async fn list_memory(State(state): State<WebState>) -> Response {
-    self_memory::list_self_facts(&state.settings.database, config().code.memory_max_rows)
+    self_memory::list_self_facts(&state.settings.database, MEMORY_LIMIT)
         .await
         .map_or_else(
             |_| {
@@ -143,13 +165,73 @@ pub(crate) async fn list_memory(State(state): State<WebState>) -> Response {
 }
 
 #[derive(serde::Deserialize)]
-/// Replacement fact submitted for one memory topic.
+/// A new memory row submitted by the Mini App.
+pub(crate) struct MemoryCreate {
+    /// Memory topic used as the row key.
+    pub topic: String,
+    /// Fact text.
+    pub fact: String,
+    /// Source URL; empty creates an owner directive.
+    #[serde(default)]
+    pub source_url: String,
+}
+
+/// Creates one memory row through the shared write path.
+pub(crate) async fn create_memory(
+    State(state): State<WebState>,
+    Json(edit): Json<MemoryCreate>,
+) -> Response {
+    let Some(key) = topic_key(&edit.topic) else {
+        return error(
+            StatusCode::BAD_REQUEST,
+            "topic пустой или длиннее допустимого",
+        );
+    };
+    if edit.fact.trim().is_empty() {
+        return error(
+            StatusCode::BAD_REQUEST,
+            "пустой факт; для удаления есть DELETE",
+        );
+    }
+    let Some(chat) = state.settings.chat.as_ref() else {
+        return error(
+            StatusCode::CONFLICT,
+            "правка памяти недоступна: LLM не настроен",
+        );
+    };
+    if let Err(reason) = self_memory::record_self_fact(
+        chat,
+        &state.settings.database,
+        &chat.code_dir,
+        key,
+        &edit.fact,
+        &edit.source_url,
+    )
+    .await
+    {
+        return memory_failure(reason);
+    }
+    memory_item(
+        &state.settings.database,
+        &self_memory::normalized_topic(key),
+    )
+    .await
+}
+
+#[derive(serde::Deserialize)]
+/// Replacement submitted for one memory row.
 pub(crate) struct MemoryEdit {
     /// New fact text.
     pub fact: String,
+    /// New source URL; absent keeps the stored one.
+    #[serde(default)]
+    pub source_url: Option<String>,
+    /// New topic key; absent keeps the stored one.
+    #[serde(default)]
+    pub new_topic: Option<String>,
 }
 
-/// Rewrites the fact of one owner-sourced memory row.
+/// Rewrites one stored memory row, owner directives included.
 pub(crate) async fn update_memory(
     State(state): State<WebState>,
     Path(topic): Path<String>,
@@ -164,49 +246,67 @@ pub(crate) async fn update_memory(
             "правка памяти недоступна: LLM не настроен",
         );
     };
-    let existing = match self_memory::get_self_fact(&state.settings.database, key).await {
-        Ok(Some(row)) => row,
-        Ok(None) => return error(StatusCode::NOT_FOUND, "запись не найдена"),
-        Err(_) => {
-            return error(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "не удалось прочитать память",
-            );
-        }
+    let new_topic = match edit.new_topic.as_deref() {
+        None => key,
+        Some(raw) => match topic_key(raw) {
+            Some(candidate) => candidate,
+            None => {
+                return error(
+                    StatusCode::BAD_REQUEST,
+                    "topic пустой или длиннее допустимого",
+                );
+            }
+        },
     };
-    if existing.source_url.trim().is_empty() {
-        return error(
-            StatusCode::CONFLICT,
-            "записи владельца правятся только через remember_self",
-        );
-    }
-    if edit.fact.trim().is_empty() {
-        return error(
-            StatusCode::BAD_REQUEST,
-            "пустой факт; для удаления есть DELETE",
-        );
-    }
-    if let Err(reason) = self_memory::record_self_fact(
+    match self_memory::update_self_fact(
         chat,
         &state.settings.database,
         &chat.code_dir,
         key,
+        new_topic,
         &edit.fact,
-        &existing.source_url,
+        edit.source_url.as_deref(),
     )
     .await
     {
-        // `record_self_fact` has no error type: its two storage failures are
-        // fixed strings, everything else is a rejected value.
-        let status = match reason.as_str() {
-            self_memory::STORE_FACT_FAILURE | self_memory::MEMORY_UPDATE_FAILURE => {
-                StatusCode::INTERNAL_SERVER_ERROR
-            }
-            _ => StatusCode::BAD_REQUEST,
-        };
-        return error(status, reason);
+        Ok(()) => {
+            memory_item(
+                &state.settings.database,
+                &self_memory::normalized_topic(new_topic),
+            )
+            .await
+        }
+        Err(self_memory::MemoryWriteError::NotFound) => {
+            error(StatusCode::NOT_FOUND, "запись не найдена")
+        }
+        Err(self_memory::MemoryWriteError::Conflict(reason)) => error(StatusCode::CONFLICT, reason),
+        Err(self_memory::MemoryWriteError::Rejected(reason)) => {
+            error(StatusCode::BAD_REQUEST, reason)
+        }
+        Err(self_memory::MemoryWriteError::Storage(reason)) => {
+            error(StatusCode::INTERNAL_SERVER_ERROR, reason)
+        }
     }
-    match self_memory::get_self_fact(&state.settings.database, key).await {
+}
+
+/// Deletes any exact memory topic, owner directives included.
+pub(crate) async fn delete_memory(
+    State(state): State<WebState>,
+    Path(topic): Path<String>,
+) -> Response {
+    let Some(key) = topic_key(&topic) else {
+        return error(StatusCode::NOT_FOUND, "запись не найдена");
+    };
+    match self_memory::delete_self_topic_any(&state.settings.database, key).await {
+        Ok(true) => Json(serde_json::json!({ "deleted": true, "topic": key })).into_response(),
+        Ok(false) => error(StatusCode::NOT_FOUND, "запись не найдена"),
+        Err(reason) => error(StatusCode::INTERNAL_SERVER_ERROR, reason),
+    }
+}
+
+/// Reads one row after a write and renders it, or reports the missing row.
+async fn memory_item(pool: &SqlitePool, topic: &str) -> Response {
+    match self_memory::get_self_fact(pool, topic).await {
         Ok(Some(row)) => Json(MemoryItem::from_fact(row)).into_response(),
         Ok(None) => error(StatusCode::NOT_FOUND, "запись не найдена"),
         Err(_) => error(
@@ -216,235 +316,15 @@ pub(crate) async fn update_memory(
     }
 }
 
-/// Deletes one owner-sourced memory row.
-pub(crate) async fn delete_memory(
-    State(state): State<WebState>,
-    Path(topic): Path<String>,
-) -> Response {
-    let Some(key) = topic_key(&topic) else {
-        return error(StatusCode::NOT_FOUND, "запись не найдена");
+/// Maps a `record_self_fact` failure to its HTTP status.
+fn memory_failure(reason: String) -> Response {
+    let status = match reason.as_str() {
+        self_memory::STORE_FACT_FAILURE | self_memory::MEMORY_UPDATE_FAILURE => {
+            StatusCode::INTERNAL_SERVER_ERROR
+        }
+        _ => StatusCode::BAD_REQUEST,
     };
-    match self_memory::get_self_fact(&state.settings.database, key).await {
-        Ok(Some(row)) if !row.source_url.trim().is_empty() => {}
-        Ok(Some(_)) => {
-            return error(
-                StatusCode::CONFLICT,
-                "записи владельца удаляются только через remember_self",
-            );
-        }
-        Ok(None) => return error(StatusCode::NOT_FOUND, "запись не найдена"),
-        Err(_) => {
-            return error(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "не удалось прочитать память",
-            );
-        }
-    }
-    match self_memory::delete_self_topic(&state.settings.database, topic.as_str()).await {
-        Ok(true) => Json(serde_json::json!({ "deleted": true, "topic": topic })).into_response(),
-        Ok(false) => error(StatusCode::NOT_FOUND, "запись не найдена"),
-        Err(reason) => error(StatusCode::INTERNAL_SERVER_ERROR, reason.as_str()),
-    }
-}
-
-/// Returns every editable config key with its current value.
-pub(crate) async fn get_config() -> Response {
-    Json(web_config::ConfigEditor::resolve().describe(config())).into_response()
-}
-
-#[derive(serde::Deserialize)]
-/// One config key update submitted by the Mini App.
-pub(crate) struct ConfigEdit {
-    /// Editable key name.
-    pub key: String,
-    /// New value, validated against the key's kind.
-    pub value: Value,
-}
-
-/// Validates and writes one config key update.
-pub(crate) async fn put_config(
-    State(state): State<WebState>,
-    Json(edit): Json<ConfigEdit>,
-) -> Response {
-    let Some(entry) = web_config::EDITABLE
-        .iter()
-        .find(|entry| entry.key == edit.key)
-    else {
-        return error(StatusCode::BAD_REQUEST, "неизвестный ключ");
-    };
-    let value = match entry.kind {
-        EditKind::Int => match edit.value.as_i64() {
-            Some(number) if number >= 0 => EditValue::Int(number),
-            _ => {
-                return error(
-                    StatusCode::BAD_REQUEST,
-                    format!("{} ожидает неотрицательное целое число", entry.key),
-                );
-            }
-        },
-        EditKind::Str => match edit.value.as_str() {
-            Some(text) => EditValue::Str(text.to_owned()),
-            None => {
-                return error(
-                    StatusCode::BAD_REQUEST,
-                    format!("{} ожидает строку", entry.key),
-                );
-            }
-        },
-    };
-    let _guard = state.config_lock.lock().await;
-    let editor = web_config::ConfigEditor::resolve();
-    match editor.write(entry.key, &value).await {
-        Ok(()) => {
-            tracing::info!(key = entry.key, "config.toml edited from mini app");
-            Json(serde_json::json!({
-                "key": entry.key,
-                "value": value,
-                "restart_required": true,
-            }))
-            .into_response()
-        }
-        Err(failure) => {
-            let internal = failure.is_internal();
-            if internal {
-                tracing::error!(
-                    key = entry.key,
-                    reason = failure.message(),
-                    "config.toml write failed"
-                );
-            }
-            let status = if internal {
-                StatusCode::INTERNAL_SERVER_ERROR
-            } else {
-                StatusCode::BAD_REQUEST
-            };
-            error(status, failure.message().to_owned())
-        }
-    }
-}
-
-#[derive(serde::Serialize)]
-/// Effective router settings of one chat.
-struct ChatSettingsItem {
-    /// Chat identifier.
-    chat_id: i64,
-    /// Effective router mode name.
-    router_mode: &'static str,
-    /// Effective minimum confidence.
-    router_min_confidence: f64,
-}
-
-#[derive(serde::Serialize)]
-/// Global router defaults used when a chat has no row.
-struct ChatDefaults {
-    /// Global router mode name.
-    router_mode: &'static str,
-    /// Global minimum confidence.
-    router_min_confidence: f64,
-}
-
-#[derive(serde::Serialize)]
-/// Listing returned by the chat settings endpoint.
-struct ChatSettingsList {
-    /// Values applied to chats without stored overrides.
-    defaults: ChatDefaults,
-    /// Per-chat effective values.
-    chats: Vec<ChatSettingsItem>,
-}
-
-/// Projects effective router settings into the wire shape.
-const fn chat_item(chat_id: i64, settings: ChatRouterSettings) -> ChatSettingsItem {
-    ChatSettingsItem {
-        chat_id,
-        router_mode: settings.mode.as_str(),
-        router_min_confidence: settings.min_confidence,
-    }
-}
-
-/// Lists effective router settings for every stored chat row.
-pub(crate) async fn list_chats(State(state): State<WebState>) -> Response {
-    match list(&state.settings.database).await {
-        Ok(rows) => {
-            let global = ChatRouterSettings::global();
-            Json(ChatSettingsList {
-                defaults: ChatDefaults {
-                    router_mode: global.mode.as_str(),
-                    router_min_confidence: global.min_confidence,
-                },
-                chats: rows
-                    .into_iter()
-                    .map(|row| chat_item(row.chat_id, row.effective))
-                    .collect(),
-            })
-            .into_response()
-        }
-        Err(failure) => {
-            tracing::warn!(stage = "web-chats-list", "chat settings read failed");
-            error(StatusCode::INTERNAL_SERVER_ERROR, failure.message())
-        }
-    }
-}
-
-#[derive(serde::Deserialize)]
-/// Partial router settings update for one chat.
-pub(crate) struct ChatEdit {
-    /// New router mode name; absent leaves the value unchanged.
-    #[serde(default)]
-    pub router_mode: Option<String>,
-    /// New minimum confidence; absent leaves the value unchanged.
-    #[serde(default)]
-    pub router_min_confidence: Option<f64>,
-}
-
-/// Validates a submitted chat update into the storage shape.
-///
-/// # Errors
-///
-/// Returns the rejection message when `router_mode` names no supported mode.
-fn chat_update(edit: &ChatEdit) -> Result<RouterSettingsUpdate, String> {
-    let mode = match edit.router_mode.as_deref().map(str::trim) {
-        None | Some("") => None,
-        Some(name) => Some(RouterMode::from_name(name).ok_or_else(|| {
-            format!(
-                "router_mode должен быть одним из: {}",
-                RouterMode::names().join(", ")
-            )
-        })?),
-    };
-    Ok(RouterSettingsUpdate {
-        mode,
-        min_confidence: edit.router_min_confidence,
-    })
-}
-
-/// Applies a partial router settings update to one chat.
-pub(crate) async fn update_chat(
-    State(state): State<WebState>,
-    Path(chat_id): Path<i64>,
-    Json(edit): Json<ChatEdit>,
-) -> Response {
-    let update = match chat_update(&edit) {
-        Ok(update) => update,
-        Err(reason) => return error(StatusCode::BAD_REQUEST, reason),
-    };
-    match set(&state.settings.database, ChatId(chat_id), update).await {
-        Ok(settings) => Json(chat_item(chat_id, settings)).into_response(),
-        Err(SettingsError::Refused(reason)) => error(StatusCode::BAD_REQUEST, reason),
-        Err(failure) => error(StatusCode::INTERNAL_SERVER_ERROR, failure.message()),
-    }
-}
-
-/// Resets one chat to the global router defaults.
-pub(crate) async fn delete_chat(
-    State(state): State<WebState>,
-    Path(chat_id): Path<i64>,
-) -> Response {
-    match reset(&state.settings.database, ChatId(chat_id)).await {
-        Ok(deleted) => {
-            Json(serde_json::json!({ "chat_id": chat_id, "deleted": deleted })).into_response()
-        }
-        Err(failure) => error(StatusCode::INTERNAL_SERVER_ERROR, failure.message()),
-    }
+    error(status, reason)
 }
 
 /// Existing rows have at most `code.topic_max_chars` characters, so anything

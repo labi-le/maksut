@@ -10,6 +10,12 @@ pub(crate) const FLAG_SECRET: i64 = 2;
 pub(crate) const FLAG_JUNK: i64 = 4;
 /// `chat_messages.flags`: the author was inside an ignore window.
 pub(crate) const FLAG_IGNORED: i64 = 8;
+/// `chat_messages.flags`: the owner forgot this message.
+///
+/// Compaction also sets `compacted_at`, so this bit is the only marker that
+/// separates a manual forget from a summary fold and keeps the row out of
+/// history search.
+pub(crate) const FLAG_FORGOTTEN: i64 = 16;
 
 /// The `ignored_users.reason` recorded for every bot-issued ignore.
 pub(crate) const IGNORE_REASON: &str = "prompt_injection";
@@ -289,7 +295,8 @@ pub(crate) async fn load_memory(
         "SELECT CASE WHEN m.role = 'assistant' THEN 0 ELSE m.author_id END, m.author_name, m.role, m.text, c.kind, b.description \
          FROM chat_messages m LEFT JOIN chat_media c ON c.chat_id = m.chat_id AND c.message_id = m.message_id \
          LEFT JOIN chat_media_blobs b ON b.sha256 = c.storage_key \
-         WHERE m.chat_id = ? AND m.compacted_at IS NULL AND (m.flags = 0 OR (m.flags = 4 AND c.message_id IS NOT NULL)) \
+         WHERE m.chat_id = ? AND m.compacted_at IS NULL AND (m.flags & 16) = 0 \
+           AND (m.flags = 0 OR (m.flags = 4 AND c.message_id IS NOT NULL)) \
            AND m.text NOT LIKE '%<tool_call>%' AND (m.message_id IS NULL OR m.message_id != ?) ORDER BY m.id DESC LIMIT 200",
     )
     .bind(chat_id.0)

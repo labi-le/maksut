@@ -45,6 +45,7 @@ const SCHEMA: &[&str] = &[
     "CREATE TABLE IF NOT EXISTS chat_messages (id INTEGER PRIMARY KEY AUTOINCREMENT, chat_id INTEGER NOT NULL, author_id INTEGER NOT NULL, author_name TEXT NOT NULL, role TEXT NOT NULL CHECK(role IN ('user', 'assistant')), text TEXT NOT NULL, message_id INTEGER, flags INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL, compacted_at INTEGER)",
     "CREATE INDEX IF NOT EXISTS chat_messages_lookup ON chat_messages(chat_id, compacted_at, id)",
     "CREATE TABLE IF NOT EXISTS chat_summaries (chat_id INTEGER PRIMARY KEY, summary TEXT NOT NULL, through_message_id INTEGER NOT NULL, updated_at INTEGER NOT NULL)",
+    "CREATE TABLE IF NOT EXISTS chats (chat_id INTEGER PRIMARY KEY, title TEXT NOT NULL DEFAULT '', kind TEXT NOT NULL DEFAULT '', updated_at INTEGER NOT NULL)",
     "DROP INDEX IF EXISTS chat_embeddings_lookup",
     "DROP TABLE IF EXISTS chat_embeddings",
     "CREATE TABLE IF NOT EXISTS memory_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)",
@@ -68,6 +69,33 @@ async fn ensure_schema(pool: &SqlitePool) -> Result<(), sqlx::Error> {
     migrate_chat_turns(pool).await?;
     init_cache(pool).await?;
     media_store::init_media_store(pool).await?;
+    Ok(())
+}
+
+/// Records the last seen title and kind of a chat on every incoming message.
+///
+/// The upsert has no preceding read: a message is already a write, and the
+/// title is the only thing a stale row could get wrong.
+///
+/// # Errors
+///
+/// Returns the SQLite error when the write fails.
+pub(crate) async fn remember_chat(
+    pool: &SqlitePool,
+    chat_id: ChatId,
+    title: &str,
+    kind: &str,
+) -> Result<(), sqlx::Error> {
+    let _: SqliteQueryResult = sqlx::query(
+        "INSERT INTO chats (chat_id, title, kind, updated_at) VALUES (?, ?, ?, ?) \
+         ON CONFLICT(chat_id) DO UPDATE SET title = excluded.title, kind = excluded.kind, updated_at = excluded.updated_at",
+    )
+    .bind(chat_id.0)
+    .bind(title)
+    .bind(kind)
+    .bind(unix_now())
+    .execute(pool)
+    .await?;
     Ok(())
 }
 
@@ -158,24 +186,6 @@ pub(crate) async fn delete_chat_router_row(
         .execute(pool)
         .await?;
     Ok(rows.rows_affected() > 0)
-}
-
-/// Bounded listing for the owner surfaces; the caller supplies the limit so a
-/// future export cannot turn this into an unbounded scan.
-///
-/// # Errors
-///
-/// Returns the SQLite error when the lookup fails.
-pub(crate) async fn list_chat_router_rows(
-    pool: &SqlitePool,
-    limit: i64,
-) -> Result<Vec<(i64, String, f64)>, sqlx::Error> {
-    sqlx::query_as(
-        "SELECT chat_id, router_mode, router_min_confidence FROM chat_settings ORDER BY chat_id LIMIT ?",
-    )
-    .bind(limit)
-    .fetch_all(pool)
-    .await
 }
 
 /// Migrates legacy `chat_turns` rows once and records the marker.

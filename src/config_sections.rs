@@ -1,7 +1,7 @@
 use crate::*;
 use serde::de::Error as DeError;
 
-#[derive(Clone, Debug, serde::Deserialize)]
+#[derive(Clone, Debug, serde::Deserialize, serde::Serialize)]
 #[serde(default, deny_unknown_fields)]
 /// Runtime logging level and the in-process line ring exposed by `read_logs`.
 pub(crate) struct LogSettings {
@@ -13,7 +13,7 @@ pub(crate) struct LogSettings {
     pub ring_max_bytes: usize,
 }
 
-#[derive(Clone, Debug, serde::Deserialize)]
+#[derive(Clone, Debug, serde::Deserialize, serde::Serialize)]
 #[serde(default, deny_unknown_fields)]
 /// Filesystem locations for persistent state, downloads, and helper binaries.
 pub(crate) struct PathSettings {
@@ -44,7 +44,7 @@ pub(crate) struct PathSettings {
     pub sticker_descriptions_file: String,
 }
 
-#[derive(Clone, Debug, serde::Deserialize)]
+#[derive(Clone, Debug, serde::Deserialize, serde::Serialize)]
 #[serde(default, deny_unknown_fields)]
 /// Telegram transport timeouts and the Bot API upload ceiling.
 pub(crate) struct TelegramSettings {
@@ -61,7 +61,7 @@ pub(crate) struct TelegramSettings {
     pub file_limit_bytes: u64,
 }
 
-#[derive(Clone, Debug, serde::Deserialize)]
+#[derive(Clone, Debug, serde::Deserialize, serde::Serialize)]
 #[serde(default, deny_unknown_fields)]
 /// Per-reply budgets, pacing, and cache sizes for chat handling.
 pub(crate) struct ChatSettings {
@@ -152,7 +152,7 @@ pub(crate) struct ChatSettings {
 /// `repo` and `api_base` are operator settings, never model input: a
 /// model-chosen `owner/repo` would turn the tool into an arbitrary outbound
 /// request and chat-memory exfiltration channel.
-#[derive(Clone, Debug, serde::Deserialize)]
+#[derive(Clone, Debug, serde::Deserialize, serde::Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub(crate) struct GithubSettings {
     /// `owner/name` slug of the single repository the tools act on.
@@ -168,7 +168,7 @@ pub(crate) struct GithubSettings {
 }
 
 /// Speech-to-text endpoint and limits for voice messages.
-#[derive(Clone, Debug, serde::Deserialize)]
+#[derive(Clone, Debug, serde::Deserialize, serde::Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub(crate) struct VoiceSettings {
     /// Whether voice transcription is available.
@@ -191,7 +191,7 @@ pub(crate) struct VoiceSettings {
 
 /// The tiny classifier behind `llm.reasoning_effort = "auto"`: one bounded
 /// `choice` question per turn against the omp-style judge model.
-#[derive(Clone, Debug, serde::Deserialize)]
+#[derive(Clone, Debug, serde::Deserialize, serde::Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub(crate) struct ReasoningSettings {
     /// Judge model name.
@@ -213,7 +213,7 @@ pub(crate) struct ReasoningSettings {
 }
 
 /// Primary chat model endpoint and request limits.
-#[derive(Clone, Debug, serde::Deserialize)]
+#[derive(Clone, Debug, serde::Deserialize, serde::Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub(crate) struct LlmSettings {
     /// OpenAI-compatible base URL.
@@ -277,8 +277,17 @@ impl<'de> serde::Deserialize<'de> for RouterMode {
     }
 }
 
+impl serde::Serialize for RouterMode {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
 /// Pre-model reply router: rules table or the System One judge.
-#[derive(Clone, Debug, serde::Deserialize)]
+#[derive(Clone, Debug, serde::Deserialize, serde::Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub(crate) struct RouterSettings {
     /// Selected router implementation.
@@ -300,7 +309,7 @@ pub(crate) struct RouterSettings {
 }
 
 /// Web search provider, endpoints, and response deadlines.
-#[derive(Clone, Debug, serde::Deserialize)]
+#[derive(Clone, Debug, serde::Deserialize, serde::Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub(crate) struct SearchSettings {
     /// Search provider; `auto` picks one per query.
@@ -322,7 +331,7 @@ pub(crate) struct SearchSettings {
 }
 
 /// Query, source, and dossier budgets for a research run.
-#[derive(Clone, Debug, serde::Deserialize)]
+#[derive(Clone, Debug, serde::Deserialize, serde::Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub(crate) struct ResearchSettings {
     /// Minimum gap between research runs in one chat.
@@ -367,7 +376,7 @@ pub(crate) struct ResearchSettings {
 }
 
 /// Fetch and extraction limits for one URL.
-#[derive(Clone, Debug, serde::Deserialize)]
+#[derive(Clone, Debug, serde::Deserialize, serde::Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub(crate) struct ReadUrlSettings {
     /// Byte cap for one fetched page.
@@ -401,7 +410,7 @@ pub(crate) struct ReadUrlSettings {
 }
 
 /// Download limits for chat media.
-#[derive(Clone, Debug, serde::Deserialize)]
+#[derive(Clone, Debug, serde::Deserialize, serde::Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub(crate) struct MediaSettings {
     /// Per-file byte cap; `-1` and `0` mean no configured ceiling, so only
@@ -436,7 +445,7 @@ pub(crate) struct MediaSettings {
 }
 
 /// Chat memory retention, compaction, embedding, and search.
-#[derive(Clone, Debug, serde::Deserialize)]
+#[derive(Clone, Debug, serde::Deserialize, serde::Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub(crate) struct MemorySettings {
     /// Window after a message during which the chat is ignored.
@@ -506,7 +515,7 @@ pub(crate) struct MemorySettings {
 }
 
 /// Retention of cached media publications.
-#[derive(Clone, Debug, serde::Deserialize)]
+#[derive(Clone, Debug, serde::Deserialize, serde::Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub(crate) struct MediaCacheSettings {
     /// Lifetime of a cached publication.
@@ -521,7 +530,7 @@ pub(crate) struct MediaCacheSettings {
 
 /// Content-addressed store for chat media. An empty `endpoint` disables ingest
 /// entirely, so the bot keeps running when no Garage is reachable.
-#[derive(Clone, Debug, serde::Deserialize)]
+#[derive(Clone, Debug, serde::Deserialize, serde::Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub(crate) struct GarageSettings {
     /// S3 endpoint; empty disables the store.
@@ -545,7 +554,7 @@ pub(crate) struct GarageSettings {
 }
 
 /// Limits for reading source and managing stored code facts.
-#[derive(Clone, Debug, serde::Deserialize)]
+#[derive(Clone, Debug, serde::Deserialize, serde::Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub(crate) struct CodeSettings {
     /// Byte cap for one inspected source file.
@@ -569,7 +578,7 @@ pub(crate) struct CodeSettings {
 }
 
 /// Character budgets for the self-improvement pipeline.
-#[derive(Clone, Debug, serde::Deserialize)]
+#[derive(Clone, Debug, serde::Deserialize, serde::Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub(crate) struct ImproveSettings {
     /// Character cap for a feature goal.
@@ -595,7 +604,7 @@ pub(crate) struct ImproveSettings {
 }
 
 /// Size caps for cookie jars and headers.
-#[derive(Clone, Debug, serde::Deserialize)]
+#[derive(Clone, Debug, serde::Deserialize, serde::Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub(crate) struct CookieSettings {
     /// Byte cap for one cookie jar.
@@ -605,7 +614,7 @@ pub(crate) struct CookieSettings {
 }
 
 /// Pool of pinned HTTP clients used for image fetches.
-#[derive(Clone, Debug, serde::Deserialize)]
+#[derive(Clone, Debug, serde::Deserialize, serde::Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub(crate) struct ImageFetchSettings {
     /// Pinned clients kept before eviction.
@@ -615,7 +624,7 @@ pub(crate) struct ImageFetchSettings {
 }
 
 /// Age threshold for the periodic file cleanup.
-#[derive(Clone, Debug, serde::Deserialize)]
+#[derive(Clone, Debug, serde::Deserialize, serde::Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub(crate) struct CleanupSettings {
     /// Files older than this are deleted.
@@ -624,7 +633,7 @@ pub(crate) struct CleanupSettings {
 
 /// LLM spend accounting. Prices are USD per 1M tokens and turn reported token
 /// counts into `llm_usage.cost_microdollars`; zero disables the money column.
-#[derive(Clone, Debug, serde::Deserialize)]
+#[derive(Clone, Debug, serde::Deserialize, serde::Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub(crate) struct UsageSettings {
     /// Days of usage rows retained.
@@ -643,7 +652,7 @@ pub(crate) struct UsageSettings {
 /// reverse proxy, and `public_url` is the https address Telegram opens through
 /// the chat button. `enabled = false` keeps the listener closed, which is the
 /// default.
-#[derive(Clone, Debug, serde::Deserialize)]
+#[derive(Clone, Debug, serde::Deserialize, serde::Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub(crate) struct WebSettings {
     /// Whether the listener is started.
@@ -659,7 +668,7 @@ pub(crate) struct WebSettings {
 }
 
 /// Per-operation retry policies.
-#[derive(Clone, Debug, serde::Deserialize)]
+#[derive(Clone, Debug, serde::Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct RetrySettings {
     /// Retries for LLM completion requests.

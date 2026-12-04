@@ -10,10 +10,6 @@ const CACHE_MAX: usize = 512;
 /// How long one cached router settings entry stays trusted, in seconds.
 const CACHE_TTL: Duration = Duration::from_secs(60);
 
-/// Bound on one owner listing for the Mini App; the `chat_settings` tool reads
-/// a single chat at a time.
-pub(crate) const LIST_LIMIT: i64 = 200;
-
 /// The router values that apply to one chat. Both fields are always resolved —
 /// a stored row overrides the global `[router]` section per field.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -38,7 +34,7 @@ impl ChatRouterSettings {
     /// A stored row overrides the global value field by field. A value this
     /// build cannot parse or use falls back to the global one instead of
     /// poisoning every turn of the chat with a database typo.
-    fn compose(chat_id: ChatId, stored: Option<(String, f64)>) -> Self {
+    pub(crate) fn compose(chat_id: ChatId, stored: Option<(String, f64)>) -> Self {
         let mut effective = Self::global();
         let Some((mode, min_confidence)) = stored else {
             return effective;
@@ -261,36 +257,6 @@ pub(crate) async fn reset(pool: &SqlitePool, chat_id: ChatId) -> Result<bool, Se
         })?;
     invalidate(chat_id).await;
     Ok(deleted)
-}
-
-/// One chat with its effective router settings, as listed by the owner.
-#[derive(Clone, Copy, Debug)]
-pub(crate) struct ChatSettingsRow {
-    /// Telegram chat identifier.
-    pub chat_id: i64,
-    /// Effective settings after the per-chat override is applied.
-    pub effective: ChatRouterSettings,
-}
-
-/// Lists chats that have a stored router override, up to [`LIST_LIMIT`].
-///
-/// # Errors
-///
-/// Returns [`SettingsError::Storage`] when the rows cannot be read.
-pub(crate) async fn list(pool: &SqlitePool) -> Result<Vec<ChatSettingsRow>, SettingsError> {
-    let rows = list_chat_router_rows(pool, LIST_LIMIT)
-        .await
-        .map_err(|error| {
-            tracing::warn!(error = %error, "chat settings list failed");
-            SettingsError::Storage("не удалось прочитать настройки чатов")
-        })?;
-    Ok(rows
-        .into_iter()
-        .map(|(chat_id, mode, min_confidence)| ChatSettingsRow {
-            chat_id,
-            effective: ChatRouterSettings::compose(ChatId(chat_id), Some((mode, min_confidence))),
-        })
-        .collect())
 }
 
 /// The owner-only `chat_settings` tool: read, change or reset the router

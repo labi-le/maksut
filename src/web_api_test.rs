@@ -1,9 +1,9 @@
 #![cfg(unix)]
 //! HTTP surface tests: authorization gates, the memory write path, the config
-//! whitelist, and the router wiring (static assets, CSP, body limit).
+//! tree, the chat inventory and per-chat memory, and the router wiring (static
+//! assets, CSP, body limit).
 
 use crate::web::WebState;
-use crate::web_config::{EDITABLE, EditKind};
 use crate::*;
 use axum::body::{Body, to_bytes};
 use axum::http::{Request, StatusCode, header};
@@ -207,6 +207,37 @@ async fn lists_memory_for_the_owner() {
     let rows = items.as_array().unwrap();
     assert_eq!(rows.len(), 2);
     assert!(rows.iter().all(|item| item.get("fact_max_chars").is_some()));
+    assert!(rows.iter().all(|item| item.get("editable").is_none()));
+}
+
+/// The listing is bounded by its own limit, not by the eviction limit.
+///
+/// # Panics
+///
+/// When the listing drops rows that are still stored.
+#[tokio::test]
+async fn lists_more_rows_than_the_eviction_limit() {
+    let (_dir, state) = fixture().await;
+    let limit = config().code.memory_max_rows.max(1);
+    for index in 0..=limit {
+        let topic = format!("тема {index}");
+        insert_row(&state, &topic, "факт", SOURCE).await;
+    }
+    let response = call(
+        state.clone(),
+        request("GET", "/api/memory", Some(&auth_value(1)), None),
+    )
+    .await;
+    let rows = json(response).await;
+    let stored: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM bot_self_memory")
+        .fetch_one(&state.settings.database)
+        .await
+        .unwrap();
+    assert_eq!(
+        i64::try_from(rows.as_array().unwrap().len()).unwrap(),
+        stored,
+        "GET /api/memory must not be capped by code.memory_max_rows"
+    );
 }
 
 /// # Panics
@@ -240,6 +271,36 @@ async fn edits_a_code_fact_through_the_shared_write_path() {
         .await
         .unwrap();
     assert_eq!(stored, "новый факт");
+}
+
+/// # Panics
+///
+/// When an overlong `new_topic` is silently truncated instead of refused.
+#[tokio::test]
+async fn rejects_an_overlong_new_topic() {
+    let (dir, state) = fixture().await;
+    fs::create_dir_all(dir.path().join("src")).unwrap();
+    fs::write(dir.path().join("src/main.rs"), "fn main() {}\n").unwrap();
+    insert_row(&state, "старый", "факт", SOURCE).await;
+    let long = "т".repeat(config().code.topic_max_chars + 1);
+    let body = serde_json::json!({ "fact": "факт", "new_topic": long }).to_string();
+    let response = call(
+        state.clone(),
+        request(
+            "PUT",
+            &topic_uri("старый"),
+            Some(&auth_value(1)),
+            Some(&body),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    let row: Option<(String,)> =
+        sqlx::query_as("SELECT topic FROM bot_self_memory WHERE topic = 'старый'")
+            .fetch_optional(&state.settings.database)
+            .await
+            .unwrap();
+    assert_eq!(row, Some(("старый".to_owned(),)));
 }
 
 /// # Panics
@@ -278,9 +339,10 @@ async fn normalizes_a_row_that_predates_the_repository_rename() {
 
 /// # Panics
 ///
-/// When an owner directive or unknown row is accepted.
+/// When an owner directive cannot be edited or deleted, or a missing row is
+/// treated as a success.
 #[tokio::test]
-async fn refuses_owner_directives_and_unknown_rows() {
+async fn edits_and_deletes_an_owner_directive() {
     let (_dir, state) = fixture().await;
     insert_row(&state, "директива", "не трогать", "").await;
 
@@ -290,11 +352,14 @@ async fn refuses_owner_directives_and_unknown_rows() {
             "PUT",
             &topic_uri("директива"),
             Some(&auth_value(1)),
-            Some(r#"{"fact":"новое"}"#),
+            Some(r#"{"fact":"новое правило"}"#),
         ),
     )
     .await;
-    assert_eq!(edit.status(), StatusCode::CONFLICT);
+    assert_eq!(edit.status(), StatusCode::OK);
+    let item = json(edit).await;
+    assert_eq!(item["fact"], "новое правило");
+    assert_eq!(item["source_url"], "");
 
     let delete = call(
         state.clone(),
@@ -306,7 +371,8 @@ async fn refuses_owner_directives_and_unknown_rows() {
         ),
     )
     .await;
-    assert_eq!(delete.status(), StatusCode::CONFLICT);
+    assert_eq!(delete.status(), StatusCode::OK);
+    assert_eq!(json(delete).await["deleted"], true);
 
     let missing = call(
         state,
@@ -319,6 +385,124 @@ async fn refuses_owner_directives_and_unknown_rows() {
     )
     .await;
     assert_eq!(missing.status(), StatusCode::NOT_FOUND);
+}
+
+/// An owner directive cannot grow a source URL and a code fact cannot lose one.
+///
+/// # Panics
+///
+/// When a conversion is accepted.
+#[tokio::test]
+async fn refuses_source_url_conversions() {
+    let (_dir, state) = fixture().await;
+    insert_row(&state, "директива", "правило", "").await;
+    insert_row(&state, "код", "факт", SOURCE).await;
+
+    let owner = call(
+        state.clone(),
+        request(
+            "PUT",
+            &topic_uri("директива"),
+            Some(&auth_value(1)),
+            Some(&format!(r#"{{"fact":"правило","source_url":"{SOURCE}"}}"#)),
+        ),
+    )
+    .await;
+    assert_eq!(owner.status(), StatusCode::BAD_REQUEST);
+
+    let code = call(
+        state,
+        request(
+            "PUT",
+            &topic_uri("код"),
+            Some(&auth_value(1)),
+            Some(r#"{"fact":"факт","source_url":""}"#),
+        ),
+    )
+    .await;
+    assert_eq!(code.status(), StatusCode::BAD_REQUEST);
+}
+
+/// # Panics
+///
+/// When a created row is missing, or a rejected value is stored.
+#[tokio::test]
+async fn creates_a_memory_row_and_rejects_unsafe_text() {
+    let (_dir, state) = fixture().await;
+    let created = call(
+        state.clone(),
+        request(
+            "POST",
+            "/api/memory",
+            Some(&auth_value(1)),
+            Some(r#"{"topic":"новая тема","fact":"обычный факт"}"#),
+        ),
+    )
+    .await;
+    assert_eq!(created.status(), StatusCode::OK);
+    let item = json(created).await;
+    assert_eq!(item["topic"], "новая тема");
+    assert_eq!(item["source_url"], "");
+
+    let unsafe_fact = call(
+        state.clone(),
+        request(
+            "POST",
+            "/api/memory",
+            Some(&auth_value(1)),
+            Some(r#"{"topic":"ссылка","fact":"см. https://example.org"}"#),
+        ),
+    )
+    .await;
+    assert_eq!(unsafe_fact.status(), StatusCode::BAD_REQUEST);
+    let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM bot_self_memory")
+        .fetch_one(&state.settings.database)
+        .await
+        .unwrap();
+    assert_eq!(count, 1);
+}
+
+/// # Panics
+///
+/// When a rename loses the row, keeps the old key, or overwrites a taken key.
+#[tokio::test]
+async fn renames_a_memory_topic_and_refuses_a_conflict() {
+    let (dir, state) = fixture().await;
+    fs::create_dir_all(dir.path().join("src")).unwrap();
+    fs::write(dir.path().join("src/main.rs"), "fn main() {}\n").unwrap();
+    insert_row(&state, "старый", "факт", SOURCE).await;
+    insert_row(&state, "занятый", "другой", SOURCE).await;
+
+    let renamed = call(
+        state.clone(),
+        request(
+            "PUT",
+            &topic_uri("старый"),
+            Some(&auth_value(1)),
+            Some(r#"{"fact":"факт","new_topic":"новый"}"#),
+        ),
+    )
+    .await;
+    assert_eq!(renamed.status(), StatusCode::OK);
+    assert_eq!(json(renamed).await["topic"], "новый");
+    let old: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM bot_self_memory WHERE topic = 'старый'")
+            .fetch_one(&state.settings.database)
+            .await
+            .unwrap();
+    assert_eq!(old, 0);
+
+    let conflict = call(
+        state,
+        request(
+            "PUT",
+            &topic_uri("новый"),
+            Some(&auth_value(1)),
+            Some(r#"{"fact":"факт","new_topic":"занятый"}"#),
+        ),
+    )
+    .await;
+    assert_eq!(conflict.status(), StatusCode::CONFLICT);
 }
 
 /// # Panics
@@ -371,9 +555,9 @@ async fn rejects_an_empty_fact_edit() {
 
 /// # Panics
 ///
-/// When the config view exposes more than `EDITABLE`.
+/// When the config tree misses a leaf or reports the wrong kind.
 #[tokio::test]
-async fn exposes_only_the_config_whitelist() {
+async fn exposes_every_config_leaf_with_types() {
     let (_dir, state) = fixture().await;
     let response = call(
         state,
@@ -381,20 +565,34 @@ async fn exposes_only_the_config_whitelist() {
     )
     .await;
     assert_eq!(response.status(), StatusCode::OK);
-    let items = json(response).await;
-    let rows = items.as_array().unwrap();
-    assert_eq!(rows.len(), EDITABLE.len());
-    let media = rows
+    let tree = json(response).await;
+    let sections = tree.as_array().unwrap();
+    assert_eq!(sections.len(), 23);
+    let keys: Vec<&Value> = sections
         .iter()
-        .find(|item| item["key"] == "media.max_bytes")
-        .unwrap();
-    assert_eq!(media["kind"], "int");
-    assert_eq!(media["restart_required"], true);
-    assert!(
-        rows.iter()
-            .all(|item| item["kind"] == "int" || item["kind"] == "str")
+        .flat_map(|section| section["keys"].as_array().unwrap())
+        .collect();
+    assert!(keys.len() > 200, "{} keys", keys.len());
+
+    let lookup = |key: &str| -> &Value {
+        keys.iter()
+            .find(|view| view["key"] == key)
+            .unwrap_or_else(|| panic!("{key} missing"))
+    };
+    assert_eq!(lookup("chat.tool_rounds")["kind"], "int");
+    assert_eq!(lookup("voice.enabled")["kind"], "bool");
+    assert_eq!(lookup("llm.reasoning.min_confidence")["kind"], "float");
+    assert_eq!(lookup("retry.llm.retry_statuses")["kind"], "int_list");
+    assert_eq!(lookup("llm.reasoning_effort")["kind"], "optional_string");
+    assert_eq!(lookup("paths.cookies_file")["kind"], "optional_string");
+    assert_eq!(
+        lookup("retry.llm.attempt_window_ms")["kind"],
+        "optional_int"
     );
-    assert!(EDITABLE.iter().any(|entry| entry.kind == EditKind::Str));
+    assert_eq!(lookup("retry.download.retry_statuses")["kind"], "int_list");
+    assert_eq!(lookup("media.max_bytes")["env"], "MAX_MEDIA_BYTES");
+    assert_eq!(lookup("router.mode")["default"], "off");
+    assert_eq!(lookup("chat.tool_rounds")["restart_required"], true);
 }
 
 /// # Panics
@@ -431,16 +629,21 @@ async fn serves_public_static_assets_with_a_strict_csp() {
     assert!(html.contains("panel-memory"));
     assert!(html.contains("/app.js"));
 
-    let script = app
-        .oneshot(
-            Request::builder()
-                .uri("/app.js")
-                .body(Body::empty())
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(script.status(), StatusCode::OK);
+    for path in [
+        "/app.js",
+        "/common.js",
+        "/memory.js",
+        "/config.js",
+        "/chats.js",
+        "/chat-view.js",
+    ] {
+        let script = app
+            .clone()
+            .oneshot(Request::builder().uri(path).body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(script.status(), StatusCode::OK, "{path}");
+    }
 }
 
 /// # Panics
@@ -609,7 +812,7 @@ async fn chats_crud_roundtrip_and_reset() {
             "PUT",
             &format!("/api/chats/{chat_id}"),
             Some(&auth),
-            Some(r#"{"router_mode":"off","router_min_confidence":0.35}"#),
+            Some(r#"{"router_mode":"off","router_min_confidence":0.35,"enabled":true}"#),
         ),
     )
     .await;
@@ -618,6 +821,7 @@ async fn chats_crud_roundtrip_and_reset() {
     assert_eq!(item["chat_id"], serde_json::json!(chat_id));
     assert_eq!(item["router_mode"], "off");
     assert_eq!(item["router_min_confidence"], serde_json::json!(0.35_f64));
+    assert_eq!(item["enabled"], true);
 
     let list = call(
         state.clone(),
@@ -625,14 +829,13 @@ async fn chats_crud_roundtrip_and_reset() {
     )
     .await;
     let listed = json(list).await;
-    assert_eq!(
-        listed["chats"],
-        serde_json::json!([{
-            "chat_id": chat_id,
-            "router_mode": "off",
-            "router_min_confidence": 0.35_f64
-        }])
-    );
+    let row = &listed["chats"][0];
+    assert_eq!(row["chat_id"], serde_json::json!(chat_id));
+    assert_eq!(row["router_mode"], "off");
+    assert_eq!(row["router_min_confidence"], serde_json::json!(0.35_f64));
+    assert_eq!(row["enabled"], true);
+    assert_eq!(row["messages_total"], serde_json::json!(0_i64));
+    assert_eq!(row["summary_chars"], serde_json::json!(0_i64));
 
     let bad = call(
         state.clone(),
@@ -661,4 +864,210 @@ async fn chats_crud_roundtrip_and_reset() {
     .await;
     assert_eq!(deleted.status(), StatusCode::OK);
     assert_eq!(json(deleted).await["deleted"], serde_json::json!(true));
+}
+
+/// # Panics
+///
+/// When a rejected router update still writes the group toggle.
+#[tokio::test]
+async fn rejects_a_chat_update_before_writing_the_group_toggle() {
+    let (_dir, state) = fixture().await;
+    let auth = auth_value(1);
+    let chat_id = -910_030_i64;
+    let response = call(
+        state.clone(),
+        request(
+            "PUT",
+            &format!("/api/chats/{chat_id}"),
+            Some(&auth),
+            Some(r#"{"enabled":true,"router_min_confidence":2.0}"#),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    let rows: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM group_settings WHERE chat_id = ?")
+        .bind(chat_id)
+        .fetch_one(&state.settings.database)
+        .await
+        .unwrap();
+    assert_eq!(rows, 0, "a rejected request must not persist the toggle");
+    let router_rows: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM chat_settings")
+        .fetch_one(&state.settings.database)
+        .await
+        .unwrap();
+    assert_eq!(router_rows, 0);
+}
+
+/// Seeds one chat with a legacy summary and one message.
+///
+/// # Panics
+///
+/// When the fixture or the inserts fail.
+async fn seeded_chat(chat_id: i64) -> (tempfile::TempDir, WebState, i64) {
+    let (dir, state) = fixture().await;
+    let _summary = sqlx::query(
+        "INSERT INTO chat_summaries (chat_id, summary, through_message_id, updated_at) VALUES (?, ?, 0, ?)",
+    )
+    .bind(chat_id)
+    .bind("старая сводка")
+    .bind(now())
+    .execute(&state.settings.database)
+    .await
+    .unwrap();
+    let message_id: i64 = sqlx::query_scalar(
+        "INSERT INTO chat_messages (chat_id, author_id, author_name, role, text, message_id, flags, created_at, compacted_at) \
+         VALUES (?, 1, 'Owner', 'user', 'привет', 10, 0, ?, NULL) RETURNING id",
+    )
+    .bind(chat_id)
+    .bind(now())
+    .fetch_one(&state.settings.database)
+    .await
+    .unwrap();
+    (dir, state, message_id)
+}
+
+/// # Panics
+///
+/// When the chat listing or memory view misses a stored row.
+#[tokio::test]
+async fn chat_memory_lists_summary_and_messages() {
+    let chat_id = -910_020_i64;
+    let (_dir, state, _message_id) = seeded_chat(chat_id).await;
+    let auth = auth_value(1);
+
+    let listed = call(
+        state.clone(),
+        request("GET", "/api/chats", Some(&auth), None),
+    )
+    .await;
+    let rows = json(listed).await;
+    let row = &rows["chats"][0];
+    assert_eq!(row["chat_id"], serde_json::json!(chat_id));
+    assert_eq!(row["messages_total"], serde_json::json!(1_i64));
+    assert_eq!(row["messages_active"], serde_json::json!(1_i64));
+    assert_eq!(row["summary_chars"], serde_json::json!(13_i64));
+
+    let memory = call(
+        state,
+        request(
+            "GET",
+            &format!("/api/chats/{chat_id}/memory"),
+            Some(&auth),
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(memory.status(), StatusCode::OK);
+    let body = json(memory).await;
+    assert_eq!(body["summary"]["text"], "старая сводка");
+    let messages = body["messages"].as_array().unwrap();
+    assert_eq!(messages.len(), 1);
+    assert_eq!(messages[0]["text"], "привет");
+    assert_eq!(messages[0]["compacted"], false);
+    assert_eq!(messages[0]["forgotten"], false);
+}
+
+/// # Panics
+///
+/// When a chat memory write step returns an unexpected response.
+#[tokio::test]
+async fn chat_memory_writes_summary_forget_and_delete() {
+    let chat_id = -910_021_i64;
+    let (_dir, state, message_id) = seeded_chat(chat_id).await;
+    let auth = auth_value(1);
+
+    let replaced = call(
+        state.clone(),
+        request(
+            "PUT",
+            &format!("/api/chats/{chat_id}/memory"),
+            Some(&auth),
+            Some(r#"{"summary":"новая сводка"}"#),
+        ),
+    )
+    .await;
+    assert_eq!(replaced.status(), StatusCode::OK);
+    assert_eq!(json(replaced).await["summary"], "новая сводка");
+
+    let unsafe_summary = call(
+        state.clone(),
+        request(
+            "PUT",
+            &format!("/api/chats/{chat_id}/memory"),
+            Some(&auth),
+            Some(r#"{"summary":"см. https://example.org"}"#),
+        ),
+    )
+    .await;
+    assert_eq!(unsafe_summary.status(), StatusCode::BAD_REQUEST);
+
+    let forgotten = call(
+        state.clone(),
+        request(
+            "POST",
+            &format!("/api/chats/{chat_id}/forget"),
+            Some(&auth),
+            Some(&format!(r#"{{"id":{message_id}}}"#)),
+        ),
+    )
+    .await;
+    assert_eq!(forgotten.status(), StatusCode::OK);
+    assert_eq!(json(forgotten).await["forgotten"], true);
+    let flags: i64 = sqlx::query_scalar("SELECT flags FROM chat_messages WHERE id = ?")
+        .bind(message_id)
+        .fetch_one(&state.settings.database)
+        .await
+        .unwrap();
+    assert_eq!(flags & FLAG_FORGOTTEN, FLAG_FORGOTTEN);
+    let compacted: Option<i64> =
+        sqlx::query_scalar("SELECT compacted_at FROM chat_messages WHERE id = ?")
+            .bind(message_id)
+            .fetch_one(&state.settings.database)
+            .await
+            .unwrap();
+    assert!(compacted.is_some());
+
+    let compacted_id: i64 = sqlx::query_scalar(
+        "INSERT INTO chat_messages (chat_id, author_id, author_name, role, text, message_id, flags, created_at, compacted_at) \
+         VALUES (?, 1, 'Owner', 'user', 'уже в сводке', 11, 0, ?, ?) RETURNING id",
+    )
+    .bind(chat_id)
+    .bind(now())
+    .bind(now())
+    .fetch_one(&state.settings.database)
+    .await
+    .unwrap();
+    let in_summary = call(
+        state.clone(),
+        request(
+            "POST",
+            &format!("/api/chats/{chat_id}/forget"),
+            Some(&auth),
+            Some(&format!(r#"{{"id":{compacted_id}}}"#)),
+        ),
+    )
+    .await;
+    assert_eq!(
+        in_summary.status(),
+        StatusCode::CONFLICT,
+        "a compacted message is already in the summary"
+    );
+
+    let deleted = call(
+        state.clone(),
+        request(
+            "DELETE",
+            &format!("/api/chats/{chat_id}/memory"),
+            Some(&auth),
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(deleted.status(), StatusCode::OK);
+    assert_eq!(json(deleted).await["deleted"], true);
+    let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM chat_summaries")
+        .fetch_one(&state.settings.database)
+        .await
+        .unwrap();
+    assert_eq!(count, 0);
 }

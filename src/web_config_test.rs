@@ -1,7 +1,9 @@
-use crate::web_config::{ConfigEditor, ConfigWriteError, EDITABLE, EditKind, EditValue, effective};
+use crate::web_config::{ConfigEditor, ConfigWriteError};
+use crate::web_config_meta::{EditKind, is_secret, mask};
 use crate::*;
 #[cfg(unix)]
 use rustix::process::geteuid;
+use serde_json::json;
 
 fn no_env(_name: &str) -> Option<String> {
     None
@@ -13,6 +15,29 @@ fn media_env(name: &str) -> Option<String> {
 
 fn editor(path: PathBuf) -> ConfigEditor {
     ConfigEditor::new(path, no_env, true)
+}
+
+/// Mirrors the editor's leaf walk so the test counts paths independently.
+fn flatten(value: &Value, prefix: &str, out: &mut Vec<(String, Value)>) {
+    match value {
+        Value::Object(map) => {
+            for (name, child) in map {
+                let path = if prefix.is_empty() {
+                    name.clone()
+                } else {
+                    format!("{prefix}.{name}")
+                };
+                flatten(child, &path, out);
+            }
+        }
+        leaf @ (Value::Null
+        | Value::Bool(_)
+        | Value::Number(_)
+        | Value::String(_)
+        | Value::Array(_)) => {
+            out.push((prefix.to_owned(), leaf.clone()));
+        }
+    }
 }
 
 /// Editing one key keeps comments and unrelated keys.
@@ -29,8 +54,8 @@ async fn edit_preserves_comments_and_other_keys() {
         "# top comment\n[chat]\n# reply comment\nreply_max_chars = 3900  # inline\ntool_rounds = 8\n",
     )
     .unwrap();
-    editor(path.clone())
-        .write("chat.reply_max_chars", &EditValue::Int(3800))
+    let _echoed: Value = editor(path.clone())
+        .write("chat.reply_max_chars", Some(&json!(3800_i64)), false)
         .await
         .unwrap();
     let text = fs::read_to_string(&path).unwrap();
@@ -55,8 +80,8 @@ async fn edit_preserves_comments_and_other_keys() {
 async fn creates_a_missing_file_with_only_the_edited_section() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("config.toml");
-    editor(path.clone())
-        .write("memory.ignore_secs", &EditValue::Int(3600))
+    let _echoed: Value = editor(path.clone())
+        .write("memory.ignore_secs", Some(&json!(3600_i64)), false)
         .await
         .unwrap();
     let text = fs::read_to_string(&path).unwrap();
@@ -68,34 +93,333 @@ async fn creates_a_missing_file_with_only_the_edited_section() {
     );
 }
 
-/// Unknown keys, missing keys, and wrong types are rejected without a write.
+/// Every leaf kind round-trips through the document and the startup parser.
 ///
 /// # Panics
 ///
 /// Panics when a temp dir, file read, or assertion fails.
 #[tokio::test]
-async fn refuses_unknown_keys_and_wrong_types() {
+async fn writes_bools_floats_lists_and_optional_strings() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.toml");
+    let instance = editor(path.clone());
+    let _enabled: Value = instance
+        .write("voice.enabled", Some(&json!(false)), false)
+        .await
+        .unwrap();
+    let _confidence: Value = instance
+        .write(
+            "llm.reasoning.min_confidence",
+            Some(&json!(0.75_f64)),
+            false,
+        )
+        .await
+        .unwrap();
+    let _statuses: Value = instance
+        .write(
+            "retry.llm.retry_statuses",
+            Some(&json!([429_i64, 500_i64])),
+            false,
+        )
+        .await
+        .unwrap();
+    let _effort: Value = instance
+        .write("llm.reasoning_effort", Some(&json!("high")), false)
+        .await
+        .unwrap();
+    let _jar: Value = instance
+        .write("paths.cookies_file", Some(&json!("cookies.txt")), false)
+        .await
+        .unwrap();
+    let _window: Value = instance
+        .write("retry.llm.attempt_window_ms", Some(&json!(3000_i64)), false)
+        .await
+        .unwrap();
+    let text = fs::read_to_string(&path).unwrap();
+    let parsed = Config::parse(&text).unwrap();
+    assert!(!parsed.voice.enabled, "{text}");
+    assert!((parsed.llm.reasoning.min_confidence - 0.75).abs() < f64::EPSILON);
+    assert_eq!(parsed.retry.llm.retry_statuses, vec![429, 500], "{text}");
+    assert_eq!(parsed.llm.reasoning_effort.as_deref(), Some("high"));
+    assert_eq!(parsed.paths.cookies_file.as_deref(), Some("cookies.txt"));
+    assert_eq!(parsed.retry.llm.attempt_window_ms, Some(3000));
+
+    // JSON `null` is not a TOML value and must not silently unset a key;
+    // clearing is the explicit `reset` flag.
+    let null = instance
+        .write("paths.cookies_file", Some(&Value::Null), false)
+        .await;
+    assert!(matches!(null, Err(ConfigWriteError::Rejected(_))));
+    let null_window = instance
+        .write("retry.llm.attempt_window_ms", Some(&Value::Null), false)
+        .await;
+    assert!(matches!(null_window, Err(ConfigWriteError::Rejected(_))));
+
+    let _removed: Value = instance
+        .write("paths.cookies_file", None, true)
+        .await
+        .unwrap();
+    let _cleared: Value = instance
+        .write("retry.llm.attempt_window_ms", None, true)
+        .await
+        .unwrap();
+    let after = fs::read_to_string(&path).unwrap();
+    assert!(!after.contains("cookies_file"), "{after}");
+    assert!(!after.contains("attempt_window_ms"), "{after}");
+    let reparsed = Config::parse(&after).unwrap();
+    assert_eq!(reparsed.paths.cookies_file, None);
+    assert_eq!(reparsed.retry.llm.attempt_window_ms, None);
+}
+
+/// A reset removes the key so the built-in default applies again.
+///
+/// # Panics
+///
+/// Panics when a temp dir, file read, or assertion fails.
+#[tokio::test]
+async fn reset_removes_the_key_from_the_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.toml");
+    let instance = editor(path.clone());
+    let _echoed: Value = instance
+        .write("chat.tool_rounds", Some(&json!(9_i64)), false)
+        .await
+        .unwrap();
+    assert!(
+        fs::read_to_string(&path)
+            .unwrap()
+            .contains("tool_rounds = 9")
+    );
+    let echoed = instance
+        .write("chat.tool_rounds", None, true)
+        .await
+        .unwrap();
+    assert_eq!(echoed, Value::Null);
+    let text = fs::read_to_string(&path).unwrap();
+    assert!(!text.contains("tool_rounds"), "{text}");
+    assert_eq!(
+        Config::parse(&text).unwrap().chat.tool_rounds,
+        Config::default().chat.tool_rounds
+    );
+}
+
+/// The empty numeric retry lists can be edited, not only displayed: their
+/// default carries no element type, so the kind override makes them `int_list`.
+///
+/// # Panics
+///
+/// Panics when a temp dir, file read, or assertion fails.
+#[tokio::test]
+async fn writes_an_empty_numeric_retry_list() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.toml");
+    let instance = editor(path.clone());
+    // The list must stay empty (yt-dlp exposes no HTTP statuses), but the kind
+    // is now `int_list`, so an empty array round-trips instead of failing as a
+    // string list.
+    let _written: Value = instance
+        .write("retry.download.retry_statuses", Some(&json!([])), false)
+        .await
+        .unwrap();
+    let parsed = Config::parse(&fs::read_to_string(&path).unwrap()).unwrap();
+    assert_eq!(parsed.retry.download.retry_statuses, Vec::<u16>::new());
+
+    // A non-empty value now reaches validation and is refused for its meaning,
+    // not for its JSON type.
+    let rejected = instance
+        .write(
+            "retry.download.retry_statuses",
+            Some(&json!([429_i64])),
+            false,
+        )
+        .await
+        .unwrap_err();
+    assert!(
+        rejected.message().contains("not used"),
+        "{}",
+        rejected.message()
+    );
+}
+
+/// A required `[retry.<plan>]` leaf cannot simply be deleted: the table would
+/// lose a field `RetryPolicy` requires. Reset writes the default there, while
+/// the optional `attempt_window_ms` is still removed.
+///
+/// # Panics
+///
+/// Panics when a temp dir, file read, or assertion fails.
+#[tokio::test]
+async fn reset_restores_a_required_retry_leaf() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.toml");
+    let instance = editor(path.clone());
+    let _written: Value = instance
+        .write("retry.llm.attempts", Some(&json!(5_i64)), false)
+        .await
+        .unwrap();
+    let _reset: Value = instance
+        .write("retry.llm.attempts", None, true)
+        .await
+        .unwrap();
+    let text = fs::read_to_string(&path).unwrap();
+    let parsed = Config::parse(&text).unwrap();
+    assert_eq!(
+        parsed.retry.llm.attempts,
+        RetryPolicy::llm().attempts,
+        "{text}"
+    );
+    assert!(text.contains("attempts"), "{text}");
+
+    // Resetting a required leaf on a file that never had the table creates a
+    // complete table instead of an invalid fragment.
+    let second_dir = tempfile::tempdir().unwrap();
+    let second_path = second_dir.path().join("config.toml");
+    let second_editor = editor(second_path.clone());
+    let _second_reset: Value = second_editor
+        .write("retry.search.retry_statuses", None, true)
+        .await
+        .unwrap();
+    let after_required = Config::parse(&fs::read_to_string(&second_path).unwrap()).unwrap();
+    assert_eq!(
+        after_required.retry.search.retry_statuses,
+        RetryPolicy::search().retry_statuses
+    );
+
+    // The optional window is removed, and the table still parses.
+    let _removed: Value = second_editor
+        .write("retry.search.attempt_window_ms", None, true)
+        .await
+        .unwrap();
+    let after_optional = Config::parse(&fs::read_to_string(&second_path).unwrap()).unwrap();
+    assert_eq!(after_optional.retry.search.attempt_window_ms, None);
+}
+
+/// Masking is the single gate between a secret value and a response body.
+///
+/// # Panics
+///
+/// Panics when the helper keeps or drops a value unexpectedly.
+#[test]
+fn mask_hides_secret_values() {
+    assert_eq!(mask(Value::from("s3cret"), true), Value::from("***"));
+    assert_eq!(mask(Value::from("plain"), false), Value::from("plain"));
+}
+
+/// Resetting a retry leaf always yields the plan default, whether or not the
+/// table was already in the file.
+///
+/// `retry.download.attempt_window_ms` defaults to `Some(45_000)`; deleting the
+/// leaf would mean `None` inside an existing table but the plan default when
+/// the table is absent, so reset writes the default explicitly.
+///
+/// # Panics
+///
+/// Panics when a temp dir, file read, or assertion fails.
+#[tokio::test]
+async fn reset_restores_the_download_window_default() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.toml");
+    let instance = editor(path.clone());
+    let _set: Value = instance
+        .write(
+            "retry.download.attempt_window_ms",
+            Some(&json!(5000_i64)),
+            false,
+        )
+        .await
+        .unwrap();
+    let _reset: Value = instance
+        .write("retry.download.attempt_window_ms", None, true)
+        .await
+        .unwrap();
+    let text = fs::read_to_string(&path).unwrap();
+    assert_eq!(
+        Config::parse(&text)
+            .unwrap()
+            .retry
+            .download
+            .attempt_window_ms,
+        Some(45_000),
+        "{text}"
+    );
+
+    // An absent table must produce the same value, not `None`.
+    let empty_dir = tempfile::tempdir().unwrap();
+    let empty_path = empty_dir.path().join("config.toml");
+    let empty_editor = editor(empty_path.clone());
+    let _default: Value = empty_editor
+        .write("retry.download.attempt_window_ms", None, true)
+        .await
+        .unwrap();
+    let empty_text = fs::read_to_string(&empty_path).unwrap();
+    assert_eq!(
+        Config::parse(&empty_text)
+            .unwrap()
+            .retry
+            .download
+            .attempt_window_ms,
+        Some(45_000),
+        "{empty_text}"
+    );
+
+    // A hand-written table with only the optional leaf is completed first.
+    let legacy_dir = tempfile::tempdir().unwrap();
+    let legacy_path = legacy_dir.path().join("config.toml");
+    fs::write(&legacy_path, "[retry.download]\nattempt_window_ms = 5000\n").unwrap();
+    let legacy_editor = editor(legacy_path.clone());
+    let _cleared: Value = legacy_editor
+        .write("retry.download.attempt_window_ms", None, true)
+        .await
+        .unwrap();
+    let legacy_text = fs::read_to_string(&legacy_path).unwrap();
+    assert_eq!(
+        Config::parse(&legacy_text)
+            .unwrap()
+            .retry
+            .download
+            .attempt_window_ms,
+        Some(45_000),
+        "{legacy_text}"
+    );
+}
+
+/// Unknown keys, unknown enum names, and wrong types are rejected without a
+/// write.
+///
+/// # Panics
+///
+/// Panics when a temp dir, file read, or assertion fails.
+#[tokio::test]
+async fn refuses_unknown_keys_enum_names_and_wrong_types() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("config.toml");
     fs::write(&path, "[chat]\ntool_rounds = 8\n").unwrap();
-    let editor = editor(path.clone());
-    let unknown = editor
-        .write("paths.database_url", &EditValue::Str("x".into()))
+    let instance = editor(path.clone());
+    let unknown = instance
+        .write("chat.missing", Some(&json!(1_i64)), false)
         .await;
     assert!(matches!(unknown, Err(ConfigWriteError::Rejected(_))));
-    let missing = editor.write("chat.missing", &EditValue::Int(1)).await;
+    let missing = instance.write("nope.key", Some(&json!(1_i64)), false).await;
     assert!(matches!(missing, Err(ConfigWriteError::Rejected(_))));
-    let wrong_type = editor
-        .write("chat.tool_rounds", &EditValue::Str("8".into()))
+    let wrong_type = instance
+        .write("chat.tool_rounds", Some(&json!("8")), false)
         .await;
     assert!(matches!(wrong_type, Err(ConfigWriteError::Rejected(_))));
+    let bad_enum = instance
+        .write("router.mode", Some(&json!("wat")), false)
+        .await;
+    assert!(matches!(bad_enum, Err(ConfigWriteError::Rejected(_))));
+    let bad_element = instance
+        .write("retry.llm.retry_statuses", Some(&json!(["429"])), false)
+        .await;
+    assert!(matches!(bad_element, Err(ConfigWriteError::Rejected(_))));
     assert_eq!(
         fs::read_to_string(&path).unwrap(),
         "[chat]\ntool_rounds = 8\n"
     );
 }
 
-/// A key shadowed by the environment is rejected as a user error.
+/// A key shadowed by the environment is a conflict, not a silent no-op.
 ///
 /// # Panics
 ///
@@ -105,9 +429,9 @@ async fn refuses_a_key_that_the_environment_overrides() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("config.toml");
     fs::write(&path, "[media]\nmax_bytes = 45000000\n").unwrap();
-    let editor = ConfigEditor::new(path.clone(), media_env, false);
-    let error = editor
-        .write("media.max_bytes", &EditValue::Int(1_000_000))
+    let instance = ConfigEditor::new(path.clone(), media_env, false);
+    let error = instance
+        .write("media.max_bytes", Some(&json!(1_000_000_i64)), false)
         .await
         .unwrap_err();
     assert!(
@@ -115,6 +439,7 @@ async fn refuses_a_key_that_the_environment_overrides() {
         "{}",
         error.message()
     );
+    assert!(error.is_conflict());
     assert!(!error.is_internal());
     assert_eq!(
         fs::read_to_string(&path).unwrap(),
@@ -134,7 +459,7 @@ async fn refuses_a_value_that_fails_startup_validation() {
     let original = "[chat]\ntool_rounds = 8\n";
     fs::write(&path, original).unwrap();
     let error = editor(path.clone())
-        .write("chat.tool_rounds", &EditValue::Int(0))
+        .write("chat.tool_rounds", Some(&json!(0_i64)), false)
         .await
         .unwrap_err();
     assert!(
@@ -157,8 +482,8 @@ async fn keeps_a_backup_of_the_previous_file() {
     let path = dir.path().join("config.toml");
     let original = "[chat]\ntool_rounds = 8\n";
     fs::write(&path, original).unwrap();
-    editor(path.clone())
-        .write("chat.tool_rounds", &EditValue::Int(10))
+    let _echoed: Value = editor(path.clone())
+        .write("chat.tool_rounds", Some(&json!(10_i64)), false)
         .await
         .unwrap();
     assert_eq!(
@@ -180,8 +505,8 @@ async fn keeps_the_original_file_mode() {
     let path = dir.path().join("config.toml");
     fs::write(&path, "[chat]\ntool_rounds = 8\n").unwrap();
     fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
-    editor(path.clone())
-        .write("chat.tool_rounds", &EditValue::Int(9))
+    let _echoed: Value = editor(path.clone())
+        .write("chat.tool_rounds", Some(&json!(9_i64)), false)
         .await
         .unwrap();
     let mode = fs::metadata(&path).unwrap().permissions().mode() & 0o777;
@@ -198,7 +523,7 @@ async fn refuses_to_recreate_an_explicit_missing_config() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("custom.toml");
     let error = ConfigEditor::new(path.clone(), no_env, false)
-        .write("chat.tool_rounds", &EditValue::Int(10))
+        .write("chat.tool_rounds", Some(&json!(10_i64)), false)
         .await
         .unwrap_err();
     assert!(error.is_internal(), "{}", error.message());
@@ -219,30 +544,83 @@ async fn creates_a_new_config_owner_readable_only() {
     use std::os::unix::fs::PermissionsExt as _;
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("config.toml");
-    editor(path.clone())
-        .write("chat.tool_rounds", &EditValue::Int(10))
+    let _echoed: Value = editor(path.clone())
+        .write("chat.tool_rounds", Some(&json!(10_i64)), false)
         .await
         .unwrap();
     let mode = fs::metadata(&path).unwrap().permissions().mode() & 0o777;
     assert_eq!(mode, 0o600, "a fresh config must never be world-readable");
 }
 
-/// Every editable key resolves to a value; a non-editable key does not.
+/// The described tree covers every leaf of `Config::default()` exactly once,
+/// with its default value and a typed kind.
 ///
 /// # Panics
 ///
-/// Panics when an editable key has no effective value.
+/// Panics when a temp dir, serialization, or assertion fails.
 #[test]
-fn whitelist_entries_have_effective_values() {
-    let config = Config::default();
-    for entry in EDITABLE {
-        assert!(
-            effective(&config, entry.key).is_some(),
-            "{} has no effective value",
-            entry.key
-        );
+fn describe_covers_every_config_leaf() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.toml");
+    let sections = editor(path)
+        .describe(&Config::default(), &Config::default())
+        .expect("default config serializes");
+    assert_eq!(sections.len(), 23, "one section per top-level key");
+
+    let mut keys = Vec::new();
+    let mut kinds = Vec::new();
+    for section in &sections {
+        for key in &section.keys {
+            keys.push(key.key.clone());
+            kinds.push(key.kind);
+        }
     }
-    assert!(effective(&config, "paths.database_url").is_none());
+    let mut sorted = keys.clone();
+    sorted.sort();
+    let unique = sorted.len();
+    sorted.dedup();
+    assert_eq!(sorted.len(), unique, "a key is described twice");
+
+    let expected = serde_json::to_value(Config::default()).unwrap();
+    let mut leaves = Vec::new();
+    flatten(&expected, "", &mut leaves);
+    assert_eq!(keys.len(), leaves.len(), "the tree misses a leaf");
+    for (key, default) in leaves {
+        let described = sections
+            .iter()
+            .flat_map(|section| &section.keys)
+            .find(|view| view.key == key)
+            .unwrap_or_else(|| panic!("{key} is missing"));
+        assert_eq!(described.default, default, "{key}");
+        assert_eq!(described.value, default, "{key}");
+        assert_eq!(described.active, default, "{key}");
+    }
+    for kind in [
+        EditKind::Int,
+        EditKind::Float,
+        EditKind::Bool,
+        EditKind::Str,
+        EditKind::IntList,
+        EditKind::OptionalStr,
+        EditKind::OptionalInt,
+    ] {
+        assert!(kinds.contains(&kind), "{kind:?} never appears");
+    }
+    let lookup = |key: &str| {
+        sections
+            .iter()
+            .flat_map(|section| &section.keys)
+            .find(|view| view.key == key)
+            .unwrap_or_else(|| panic!("{key} is missing"))
+    };
+    assert_eq!(
+        lookup("retry.download.retry_statuses").kind,
+        EditKind::IntList
+    );
+    assert_eq!(
+        lookup("retry.download_fallback.retry_statuses").kind,
+        EditKind::IntList
+    );
 }
 
 /// `describe` marks environment-shadowed keys and their variable.
@@ -254,20 +632,48 @@ fn whitelist_entries_have_effective_values() {
 fn describe_marks_environment_shadowed_keys() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("config.toml");
-    let views = ConfigEditor::new(path, media_env, false).describe(&Config::default());
-    let media = views
+    let sections = ConfigEditor::new(path, media_env, false)
+        .describe(&Config::default(), &Config::default())
+        .unwrap();
+    let media = sections
         .iter()
+        .flat_map(|section| &section.keys)
         .find(|view| view.key == "media.max_bytes")
         .unwrap();
     assert!(media.env_shadowed);
-    assert_eq!(media.env_variable, Some("MAX_MEDIA_BYTES"));
+    assert_eq!(media.env, Some("MAX_MEDIA_BYTES"));
     assert!(media.restart_required);
-    let chat = views
+    let chat = sections
         .iter()
+        .flat_map(|section| &section.keys)
         .find(|view| view.key == "chat.tool_rounds")
         .unwrap();
     assert!(!chat.env_shadowed);
     assert_eq!(chat.kind, EditKind::Int);
+}
+
+/// `value` reflects the file even when the running process still holds the old
+/// configuration; `active` reflects what startup installed.
+///
+/// # Panics
+///
+/// Panics when a temp dir, file read, or assertion fails.
+#[tokio::test]
+async fn reports_the_file_value_and_the_active_value_separately() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.toml");
+    fs::write(&path, "[chat]\ntool_rounds = 9\n").unwrap();
+    let instance = editor(path);
+    let file = instance.current().await;
+    let sections = instance.describe(&Config::default(), &file).unwrap();
+    let entry = sections
+        .iter()
+        .flat_map(|section| &section.keys)
+        .find(|view| view.key == "chat.tool_rounds")
+        .unwrap();
+    assert_eq!(entry.value, json!(9_i64));
+    assert_eq!(entry.active, json!(8_i64));
+    assert_eq!(entry.default, json!(8_i64));
 }
 
 /// Web defaults validate, and each malformed public URL or bound is refused.
@@ -345,18 +751,21 @@ fn preview_rejects_a_candidate_that_startup_would_reject() {
     assert_eq!(loaded.chat.reply_max_chars, 3900);
 }
 
-/// The editable-key whitelist has no duplicates.
+/// Credential-looking paths are the only ones masked, and ordinary model
+/// names are not.
 ///
 /// # Panics
 ///
-/// Panics when two entries share a key.
+/// Panics when the classifier disagrees.
 #[test]
-fn every_editable_key_is_unique() {
-    let mut keys: Vec<&str> = EDITABLE.iter().map(|entry| entry.key).collect();
-    keys.sort_unstable();
-    let before = keys.len();
-    keys.dedup();
-    assert_eq!(keys.len(), before);
+fn secret_names_are_detected_by_word() {
+    assert!(is_secret("garage.access_key"));
+    assert!(is_secret("llm.api_token"));
+    assert!(is_secret("web.secret"));
+    assert!(is_secret("some.password"));
+    assert!(!is_secret("llm.model"));
+    assert!(!is_secret("paths.database_url"));
+    assert!(!is_secret("chat.keyboard"));
 }
 
 /// A write failure surfaces as an internal error, not a user error.
@@ -378,7 +787,7 @@ async fn classifies_a_write_failure_as_internal() {
     fs::write(&path, "[chat]\ntool_rounds = 8\n").unwrap();
     fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o500)).unwrap();
     let result = editor(path.clone())
-        .write("chat.tool_rounds", &EditValue::Int(9))
+        .write("chat.tool_rounds", Some(&json!(9_i64)), false)
         .await;
     fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o700)).unwrap();
     let error = result.unwrap_err();

@@ -1,6 +1,21 @@
 use crate::*;
-use teloxide::types::User;
+use teloxide::types::{Chat, User};
 use tokio::task::spawn_blocking;
+
+/// The stored chat kind for the `chats` table.
+fn chat_kind(chat: &Chat) -> &'static str {
+    if chat.is_private() {
+        "private"
+    } else if chat.is_supergroup() {
+        "supergroup"
+    } else if chat.is_group() {
+        "group"
+    } else if chat.is_channel() {
+        "channel"
+    } else {
+        ""
+    }
+}
 
 /// Returns the deadline `seconds` from now, logging when the clock cannot hold it.
 fn deadline_after(seconds: u64) -> time::Instant {
@@ -849,6 +864,20 @@ pub(crate) async fn handle_message(
     };
     let owner = sender.id == cfg.owner_id;
     let sender_name = display_author_name(sender);
+    let chat_title = message
+        .chat
+        .title()
+        .map_or_else(|| sender_name.clone(), String::from);
+    if let Err(error) = remember_chat(
+        &cfg.database,
+        message.chat.id,
+        &chat_title,
+        chat_kind(&message.chat),
+    )
+    .await
+    {
+        tracing::debug!(%error, "chat record failed");
+    }
     let now = unix_now();
     let reply_ignored = reply_ignored(&cfg.database, &message, cfg.owner_id, now).await;
     let sender_ignored = sender_ignored(&cfg.database, sender.id, owner, now).await;

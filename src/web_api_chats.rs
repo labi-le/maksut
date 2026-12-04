@@ -1,0 +1,392 @@
+//! `/api/chats` endpoints: inventory, router/group settings, and per-chat memory.
+
+use crate::chat_admin::ChatMemoryView;
+use crate::web::WebState;
+use crate::web_api::error;
+use crate::*;
+use axum::Json;
+use axum::extract::{Path, State};
+use axum::http::StatusCode;
+use axum::response::{IntoResponse as _, Response};
+
+#[derive(serde::Serialize)]
+/// Effective router settings and memory counters of one chat.
+struct ChatSettingsItem {
+    /// Chat identifier.
+    chat_id: i64,
+    /// Last seen chat title.
+    title: String,
+    /// `private`, `group`, `supergroup`, or `channel`.
+    kind: String,
+    /// Effective group toggle; `None` for a private chat.
+    enabled: Option<bool>,
+    /// Effective router mode name.
+    router_mode: &'static str,
+    /// Effective minimum confidence.
+    router_min_confidence: f64,
+    /// Stored messages, compacted ones included.
+    messages_total: i64,
+    /// Messages still replayed into the prompt.
+    messages_active: i64,
+    /// When the chat summary was last written.
+    summary_updated_at: Option<i64>,
+    /// Characters in the stored summary.
+    summary_chars: i64,
+}
+
+impl ChatSettingsItem {
+    /// Projects a stored overview into the wire shape.
+    fn from_overview(row: chat_admin::ChatOverview) -> Self {
+        Self {
+            chat_id: row.chat_id,
+            title: row.title,
+            kind: row.kind,
+            enabled: row.enabled,
+            router_mode: row.router.mode.as_str(),
+            router_min_confidence: row.router.min_confidence,
+            messages_total: row.messages_total,
+            messages_active: row.messages_active,
+            summary_updated_at: row.summary_updated_at,
+            summary_chars: row.summary_chars,
+        }
+    }
+}
+
+#[derive(serde::Serialize)]
+/// Global router defaults used when a chat has no row.
+struct ChatDefaults {
+    /// Global router mode name.
+    router_mode: &'static str,
+    /// Global minimum confidence.
+    router_min_confidence: f64,
+}
+
+#[derive(serde::Serialize)]
+/// Listing returned by the chat settings endpoint.
+struct ChatSettingsList {
+    /// Values applied to chats without stored overrides.
+    defaults: ChatDefaults,
+    /// Every known chat.
+    chats: Vec<ChatSettingsItem>,
+}
+
+/// Lists every known chat with its memory counters and effective settings.
+pub(crate) async fn list_chats(State(state): State<WebState>) -> Response {
+    match chat_admin::list_chat_overviews(&state.settings.database).await {
+        Ok(rows) => {
+            let global = ChatRouterSettings::global();
+            Json(ChatSettingsList {
+                defaults: ChatDefaults {
+                    router_mode: global.mode.as_str(),
+                    router_min_confidence: global.min_confidence,
+                },
+                chats: rows
+                    .into_iter()
+                    .map(ChatSettingsItem::from_overview)
+                    .collect(),
+            })
+            .into_response()
+        }
+        Err(failure) => {
+            tracing::warn!(%failure, "chat list read failed");
+            error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "не удалось прочитать чаты",
+            )
+        }
+    }
+}
+
+#[derive(serde::Deserialize)]
+/// Partial router settings and group toggle update for one chat.
+pub(crate) struct ChatEdit {
+    /// New router mode name; absent leaves the value unchanged.
+    #[serde(default)]
+    pub router_mode: Option<String>,
+    /// New minimum confidence; absent leaves the value unchanged.
+    #[serde(default)]
+    pub router_min_confidence: Option<f64>,
+    /// New group toggle; absent leaves the value unchanged.
+    #[serde(default)]
+    pub enabled: Option<bool>,
+}
+
+#[derive(serde::Serialize)]
+/// Result of one chat settings update.
+struct ChatUpdateReply {
+    /// Chat identifier.
+    chat_id: i64,
+    /// Effective router mode name after the update.
+    router_mode: &'static str,
+    /// Effective minimum confidence after the update.
+    router_min_confidence: f64,
+    /// Group toggle carried by this request, if any.
+    enabled: Option<bool>,
+}
+
+/// Validates a submitted chat update into the storage shape.
+///
+/// # Errors
+///
+/// Returns the rejection message when `router_mode` names no supported mode.
+fn chat_update(edit: &ChatEdit) -> Result<RouterSettingsUpdate, String> {
+    let mode = match edit.router_mode.as_deref().map(str::trim) {
+        None | Some("") => None,
+        Some(name) => Some(RouterMode::from_name(name).ok_or_else(|| {
+            format!(
+                "router_mode должен быть одним из: {}",
+                RouterMode::names().join(", ")
+            )
+        })?),
+    };
+    let update = RouterSettingsUpdate {
+        mode,
+        min_confidence: edit.router_min_confidence,
+    };
+    // Validate before any write: a rejected router value must not leave the
+    // group toggle changed by a request that answered 400.
+    update.validate(jev_available())?;
+    Ok(update)
+}
+
+/// Applies a partial router settings and group toggle update to one chat.
+pub(crate) async fn update_chat(
+    State(state): State<WebState>,
+    Path(chat_id): Path<i64>,
+    Json(edit): Json<ChatEdit>,
+) -> Response {
+    let update = match chat_update(&edit) {
+        Ok(update) => update,
+        Err(reason) => return error(StatusCode::BAD_REQUEST, reason),
+    };
+    let chat = ChatId(chat_id);
+    let settings = if update.is_empty() {
+        router_settings(&state.settings.database, chat).await
+    } else {
+        match chat_settings::set(&state.settings.database, chat, update).await {
+            Ok(settings) => settings,
+            Err(SettingsError::Refused(reason)) => {
+                return error(StatusCode::BAD_REQUEST, reason);
+            }
+            Err(failure) => {
+                return error(StatusCode::INTERNAL_SERVER_ERROR, failure.message());
+            }
+        }
+    };
+    if let Some(enabled) = edit.enabled
+        && let Err(failure) = set_group_enabled(&state.settings.database, chat, enabled).await
+    {
+        tracing::warn!(%failure, "group toggle write failed");
+        return error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "не удалось записать настройки чата",
+        );
+    }
+    Json(ChatUpdateReply {
+        chat_id,
+        router_mode: settings.mode.as_str(),
+        router_min_confidence: settings.min_confidence,
+        enabled: edit.enabled,
+    })
+    .into_response()
+}
+
+/// Resets one chat to the global router defaults.
+pub(crate) async fn delete_chat(
+    State(state): State<WebState>,
+    Path(chat_id): Path<i64>,
+) -> Response {
+    match chat_settings::reset(&state.settings.database, ChatId(chat_id)).await {
+        Ok(deleted) => {
+            Json(serde_json::json!({ "chat_id": chat_id, "deleted": deleted })).into_response()
+        }
+        Err(failure) => error(StatusCode::INTERNAL_SERVER_ERROR, failure.message()),
+    }
+}
+
+#[derive(serde::Serialize)]
+/// One stored summary rendered for the Mini App.
+struct SummaryWire {
+    /// Plain text reconstructed from the archive or legacy text.
+    text: String,
+    /// Unix timestamp of the last write.
+    updated_at: i64,
+    /// Characters in the stored value.
+    chars: i64,
+}
+
+#[derive(serde::Serialize)]
+/// The summary and recent messages of one chat.
+struct ChatMemoryWire {
+    /// Chat identifier.
+    chat_id: i64,
+    /// Stored summary, when the chat has one.
+    summary: Option<SummaryWire>,
+    /// Newest messages, oldest first.
+    messages: Vec<ChatMessageWire>,
+}
+
+#[derive(serde::Serialize)]
+/// One stored message with its flags expanded for the UI.
+struct ChatMessageWire {
+    /// `chat_messages.id`, accepted by `forget`.
+    id: i64,
+    /// Telegram id of the author, `0` for assistant turns.
+    author_id: i64,
+    /// Display name of the author.
+    author_name: String,
+    /// `user` or `assistant`.
+    role: String,
+    /// Stored body.
+    text: String,
+    /// Raw `chat_messages.flags` bitmask; the UI expands the badges.
+    flags: i64,
+    /// The owner manually forgot this message.
+    forgotten: bool,
+    /// Compaction or a manual forget hides this row from replay.
+    compacted: bool,
+    /// Unix timestamp of the message.
+    created_at: i64,
+    /// Unix timestamp of compaction or a manual forget.
+    compacted_at: Option<i64>,
+}
+
+impl ChatMessageWire {
+    /// Expands one stored row and its flag bitmask.
+    fn from_row(row: chat_admin::ChatMessageView) -> Self {
+        Self {
+            flags: row.flags,
+            forgotten: row.flags & FLAG_FORGOTTEN != 0,
+            compacted: row.compacted_at.is_some(),
+            id: row.id,
+            author_id: row.author_id,
+            author_name: row.author_name,
+            role: row.role,
+            text: row.text,
+            created_at: row.created_at,
+            compacted_at: row.compacted_at,
+        }
+    }
+}
+
+impl ChatMemoryWire {
+    /// Projects the stored view into the wire shape.
+    fn from_view(chat_id: i64, view: ChatMemoryView) -> Self {
+        Self {
+            chat_id,
+            summary: view.summary.map(|summary| SummaryWire {
+                text: summary.text,
+                updated_at: summary.updated_at,
+                chars: summary.chars,
+            }),
+            messages: view
+                .messages
+                .into_iter()
+                .map(ChatMessageWire::from_row)
+                .collect(),
+        }
+    }
+}
+
+/// Returns the summary and newest messages of one chat.
+pub(crate) async fn get_chat_memory(
+    State(state): State<WebState>,
+    Path(chat_id): Path<i64>,
+) -> Response {
+    match chat_admin::chat_memory(&state.settings.database, chat_id).await {
+        Ok(view) => Json(ChatMemoryWire::from_view(chat_id, view)).into_response(),
+        Err(failure) => {
+            tracing::warn!(%failure, "chat memory read failed");
+            error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "не удалось прочитать память чата",
+            )
+        }
+    }
+}
+
+#[derive(serde::Deserialize)]
+/// Replacement summary submitted for one chat.
+pub(crate) struct SummaryEdit {
+    /// New summary as plain text.
+    pub summary: String,
+}
+
+/// Replaces the summary of one chat with validated plain text.
+pub(crate) async fn put_chat_memory(
+    State(state): State<WebState>,
+    Path(chat_id): Path<i64>,
+    Json(edit): Json<SummaryEdit>,
+) -> Response {
+    match chat_admin::replace_chat_summary(&state.settings.database, chat_id, &edit.summary).await {
+        Ok(text) => {
+            Json(serde_json::json!({ "chat_id": chat_id, "summary": text })).into_response()
+        }
+        Err(failure) => {
+            let status = if failure.is_internal() {
+                StatusCode::INTERNAL_SERVER_ERROR
+            } else {
+                StatusCode::BAD_REQUEST
+            };
+            error(status, failure.message().to_owned())
+        }
+    }
+}
+
+/// Deletes the stored summary of one chat.
+pub(crate) async fn delete_chat_memory(
+    State(state): State<WebState>,
+    Path(chat_id): Path<i64>,
+) -> Response {
+    match chat_admin::delete_chat_summary(&state.settings.database, chat_id).await {
+        Ok(deleted) => {
+            Json(serde_json::json!({ "chat_id": chat_id, "deleted": deleted })).into_response()
+        }
+        Err(failure) => {
+            tracing::warn!(%failure, "chat summary delete failed");
+            error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "не удалось удалить сводку",
+            )
+        }
+    }
+}
+
+#[derive(serde::Deserialize)]
+/// One stored message the owner wants hidden from replay.
+pub(crate) struct ForgetRequest {
+    /// `chat_messages.id` of the row.
+    pub id: i64,
+}
+
+/// Soft-deletes one message: sets `FLAG_FORGOTTEN` and marks it compacted.
+pub(crate) async fn forget_chat_message(
+    State(state): State<WebState>,
+    Path(chat_id): Path<i64>,
+    Json(edit): Json<ForgetRequest>,
+) -> Response {
+    match chat_admin::forget_chat_message(&state.settings.database, chat_id, edit.id).await {
+        Ok(chat_admin::ForgetOutcome::Forgotten | chat_admin::ForgetOutcome::AlreadyForgotten) => {
+            Json(serde_json::json!({
+                "chat_id": chat_id,
+                "id": edit.id,
+                "forgotten": true,
+            }))
+            .into_response()
+        }
+        Ok(chat_admin::ForgetOutcome::InSummary) => error(
+            StatusCode::CONFLICT,
+            "сообщение уже в сводке чата; правьте сводку, а не сообщение",
+        ),
+        Ok(chat_admin::ForgetOutcome::Missing) => {
+            error(StatusCode::NOT_FOUND, "сообщение не найдено")
+        }
+        Err(failure) => {
+            tracing::warn!(%failure, "chat message forget failed");
+            error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "не удалось забыть сообщение",
+            )
+        }
+    }
+}
