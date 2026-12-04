@@ -1,0 +1,175 @@
+//! Bounded reader for the ZIP container of Office Open XML attachments.
+//!
+//! Only the central directory and the requested parts are touched, every read
+//! is capped, and both stored and deflated entries are supported.
+
+use core::cmp::min;
+use flate2::read::DeflateDecoder;
+use std::io::Read as _;
+
+/// Most central-directory entries inspected in one archive.
+const ARCHIVE_MAX_ENTRIES: usize = 4096;
+/// Most bytes taken from one archived part.
+const PART_MAX_BYTES: usize = 16 * 1024 * 1024;
+/// Most bytes inflated across every part of one attachment.
+pub(crate) const ARCHIVE_MAX_INFLATED: usize = 32 * 1024 * 1024;
+
+/// End-of-central-directory signature.
+const END_OF_DIRECTORY: [u8; 4] = [b'P', b'K', 5, 6];
+/// Central-directory file-header signature.
+const DIRECTORY_SIGNATURE: u32 = 0x0201_4b50;
+/// Local file-header signature.
+const LOCAL_SIGNATURE: u32 = 0x0403_4b50;
+
+/// One part of a ZIP archive with the bytes needed to read it.
+pub(crate) struct Part {
+    /// Part path inside the archive.
+    pub name: String,
+    /// Compression method: `0` stored, `8` deflate.
+    pub method: u16,
+    /// Uncompressed size recorded in the central directory.
+    pub size: usize,
+    /// Compressed bytes recorded in the central directory.
+    pub compressed: usize,
+    /// Offset of the local file header.
+    pub offset: usize,
+}
+
+/// ZIP archive opened over the downloaded attachment bytes.
+pub(crate) struct Archive<'zip> {
+    /// Whole archive as downloaded.
+    bytes: &'zip [u8],
+    /// Central-directory parts in archive order.
+    parts: Vec<Part>,
+}
+
+impl<'zip> Archive<'zip> {
+    /// Parses the central directory of `bytes`.
+    pub(crate) fn open(bytes: &'zip [u8]) -> Option<Self> {
+        Some(Self {
+            bytes,
+            parts: zip_entries(bytes)?,
+        })
+    }
+
+    /// Reads one part by its exact path, charging `budget`.
+    pub(crate) fn part(&self, name: &str, budget: &mut usize) -> Option<Vec<u8>> {
+        let entry = self.parts.iter().find(|part| part.name == name)?;
+        read_part(self.bytes, entry, budget)
+    }
+
+    /// Every part whose path starts with `prefix` and ends with `suffix`.
+    pub(crate) fn matching(&self, prefix: &str, suffix: &str) -> Vec<&Part> {
+        self.parts
+            .iter()
+            .filter(|part| part.name.starts_with(prefix) && part.name.ends_with(suffix))
+            .collect()
+    }
+
+    /// Reads one already listed part, charging `budget`.
+    pub(crate) fn read(&self, part: &Part, budget: &mut usize) -> Option<Vec<u8>> {
+        read_part(self.bytes, part, budget)
+    }
+}
+
+/// Parses the central directory into parts.
+fn zip_entries(zip: &[u8]) -> Option<Vec<Part>> {
+    let directory = last_signature(zip, END_OF_DIRECTORY)?;
+    let count = usize::from(u16_at(zip, directory.checked_add(10)?)?);
+    let start = usize::try_from(u32_at(zip, directory.checked_add(16)?)?).ok()?;
+    if count == 0 || count > ARCHIVE_MAX_ENTRIES {
+        return None;
+    }
+    let mut cursor = start;
+    let mut parts = Vec::with_capacity(count);
+    for _ in 0..count {
+        if u32_at(zip, cursor)? != DIRECTORY_SIGNATURE {
+            return None;
+        }
+        let method = u16_at(zip, cursor.checked_add(10)?)?;
+        let compressed = u32_at(zip, cursor.checked_add(20)?)?;
+        let size = u32_at(zip, cursor.checked_add(24)?)?;
+        let name_len = usize::from(u16_at(zip, cursor.checked_add(28)?)?);
+        let extra_len = usize::from(u16_at(zip, cursor.checked_add(30)?)?);
+        let comment_len = usize::from(u16_at(zip, cursor.checked_add(32)?)?);
+        let offset = u32_at(zip, cursor.checked_add(42)?)?;
+        if compressed == u32::MAX || size == u32::MAX || offset == u32::MAX {
+            return None;
+        }
+        let name_start = cursor.checked_add(46)?;
+        let name_end = name_start.checked_add(name_len)?;
+        let name = String::from_utf8_lossy(zip.get(name_start..name_end)?).into_owned();
+        parts.push(Part {
+            name,
+            method,
+            size: usize::try_from(size).ok()?,
+            compressed: usize::try_from(compressed).ok()?,
+            offset: usize::try_from(offset).ok()?,
+        });
+        cursor = name_end.checked_add(extra_len)?.checked_add(comment_len)?;
+    }
+    Some(parts)
+}
+
+/// Reads and, when needed, inflates one part of `zip`.
+fn read_part(zip: &[u8], part: &Part, budget: &mut usize) -> Option<Vec<u8>> {
+    if u32_at(zip, part.offset)? != LOCAL_SIGNATURE {
+        return None;
+    }
+    let name_len = usize::from(u16_at(zip, part.offset.checked_add(26)?)?);
+    let extra_len = usize::from(u16_at(zip, part.offset.checked_add(28)?)?);
+    let data_start = part
+        .offset
+        .checked_add(30)?
+        .checked_add(name_len)?
+        .checked_add(extra_len)?;
+    let raw = zip.get(data_start..data_start.checked_add(part.compressed)?)?;
+    let per_part = if part.size == 0 {
+        PART_MAX_BYTES
+    } else {
+        min(part.size, PART_MAX_BYTES)
+    };
+    let limit = min(per_part, *budget);
+    let bytes = match part.method {
+        0 => raw.get(..min(raw.len(), limit)).map(<[u8]>::to_vec)?,
+        8 => inflate(raw, limit)?,
+        _ => return None,
+    };
+    *budget = budget.saturating_sub(bytes.len());
+    Some(bytes)
+}
+
+/// Inflates a raw deflate stream, stopping one byte past `limit`.
+fn inflate(raw: &[u8], limit: usize) -> Option<Vec<u8>> {
+    let cap = u64::try_from(limit).ok()?.checked_add(1)?;
+    let mut out = Vec::new();
+    let read = DeflateDecoder::new(raw)
+        .take(cap)
+        .read_to_end(&mut out)
+        .ok()?;
+    if read == 0 {
+        return None;
+    }
+    Some(out)
+}
+
+/// Returns the offset of the last `signature` occurrence.
+fn last_signature(bytes: &[u8], signature: [u8; 4]) -> Option<usize> {
+    bytes
+        .windows(signature.len())
+        .rposition(|window| window == signature.as_slice())
+}
+
+/// Reads a little-endian `u16` at `at`.
+fn u16_at(bytes: &[u8], at: usize) -> Option<u16> {
+    let chunk = bytes.get(at..at.checked_add(2)?)?;
+    let fixed: [u8; 2] = chunk.try_into().ok()?;
+    Some(u16::from_le_bytes(fixed))
+}
+
+/// Reads a little-endian `u32` at `at`.
+fn u32_at(bytes: &[u8], at: usize) -> Option<u32> {
+    let chunk = bytes.get(at..at.checked_add(4)?)?;
+    let fixed: [u8; 4] = chunk.try_into().ok()?;
+    Some(u32::from_le_bytes(fixed))
+}

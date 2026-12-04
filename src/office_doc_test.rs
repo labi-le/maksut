@@ -1,0 +1,185 @@
+use crate::office_doc::{OfficeKind, detect, extract};
+use crate::test_support::{zip_archive, zip_archive_deflated};
+use core::fmt::Write as _;
+
+const SHEET: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
+<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>
+<row r="1"><c r="A1" t="inlineStr"><is><t>Gemini</t></is></c><c r="B1" t="inlineStr"><is><t>Цена</t></is></c></row>
+<row r="2"><c r="A2" t="s"><v>0</v></c><c r="B2"><v>4.12</v></c></row>
+</sheetData></worksheet>"#;
+
+const SHARED: &str = r#"<sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><si><t>gemini-2.5-flash</t></si></sst>"#;
+
+/// # Panics
+///
+/// Panics when the detection fixture violates the expected kind.
+#[test]
+fn office_kinds_are_recognized_by_name_and_mime() {
+    assert_eq!(
+        detect(Some("prices.XLSX"), None),
+        Some(OfficeKind::Xlsx),
+        "extension is matched case-insensitively"
+    );
+    assert_eq!(
+        detect(
+            None,
+            Some("application/vnd.openxmlformats-officedocument.wordprocessingml.document")
+        ),
+        Some(OfficeKind::Docx)
+    );
+    assert_eq!(
+        detect(
+            None,
+            Some("application/vnd.openxmlformats-officedocument.presentationml.presentation")
+        ),
+        Some(OfficeKind::Pptx)
+    );
+    assert_eq!(detect(Some("report.pdf"), Some("application/pdf")), None);
+}
+
+/// # Panics
+///
+/// Panics when the generated presentation fixture cannot be built or read.
+#[test]
+fn pptx_slide_parts_are_capped_with_a_marker() {
+    let mut owned: Vec<(String, Vec<u8>)> = Vec::new();
+    for index in 0_usize..40 {
+        let xml = format!(
+            "<p:sld><p:cSld><a:p><a:r><a:t>слайд {index}</a:t></a:r></a:p></p:cSld></p:sld>"
+        );
+        owned.push((format!("ppt/slides/slide{index}.xml"), xml.into_bytes()));
+    }
+    let entries: Vec<(&str, &[u8])> = owned
+        .iter()
+        .map(|(name, bytes)| (name.as_str(), bytes.as_slice()))
+        .collect();
+    let zip = zip_archive(&entries);
+    let text = extract(OfficeKind::Pptx, &zip, 12_000).expect("pptx text");
+    assert!(text.contains("слайд 0"), "{text}");
+    assert!(
+        !text.contains("слайд 39"),
+        "slide cap must cut the tail: {text}"
+    );
+    assert!(text.contains("...[усечено]"), "{text}");
+}
+
+/// # Panics
+///
+/// Panics when the stored xlsx fixture yields no expected text.
+#[test]
+fn xlsx_inline_and_shared_strings_become_rows() {
+    let zip = zip_archive(&[
+        ("xl/sharedStrings.xml", SHARED.as_bytes()),
+        ("xl/worksheets/sheet1.xml", SHEET.as_bytes()),
+    ]);
+    let text = extract(OfficeKind::Xlsx, &zip, 12_000).expect("xlsx text");
+    assert!(text.contains("Gemini\tЦена"), "{text}");
+    assert!(text.contains("gemini-2.5-flash\t4.12"), "{text}");
+}
+
+/// # Panics
+///
+/// Panics when the deflated xlsx fixture yields no expected text.
+#[test]
+fn xlsx_deflated_parts_are_inflated() {
+    let zip = zip_archive_deflated(&[
+        ("xl/sharedStrings.xml", SHARED.as_bytes()),
+        ("xl/worksheets/sheet1.xml", SHEET.as_bytes()),
+    ]);
+    let text = extract(OfficeKind::Xlsx, &zip, 12_000).expect("deflated xlsx text");
+    assert!(text.contains("gemini-2.5-flash\t4.12"), "{text}");
+}
+
+/// # Panics
+///
+/// Panics when the generated sheet fixture cannot be built or read.
+#[test]
+fn xlsx_large_sheet_is_truncated_with_a_marker() {
+    let mut rows = String::from("<worksheet><sheetData>");
+    for index in 0_usize..400 {
+        write!(
+            rows,
+            r#"<row r="{index}"><c r="A{index}" t="inlineStr"><is><t>row {index}</t></is></c></row>"#
+        )
+        .expect("infallible write to a String");
+    }
+    rows.push_str("</sheetData></worksheet>");
+    let zip = zip_archive(&[("xl/worksheets/sheet1.xml", rows.as_bytes())]);
+    let text = extract(OfficeKind::Xlsx, &zip, 12_000).expect("xlsx text");
+    assert!(text.contains("row 0"), "{text}");
+    assert!(
+        !text.contains("row 399"),
+        "row cap must cut the tail: {text}"
+    );
+    assert!(text.contains("...[усечено]"), "{text}");
+}
+
+/// # Panics
+///
+/// Panics when the sparse fixture loses its column positions.
+#[test]
+fn xlsx_sparse_cells_keep_their_columns() {
+    let sheet = r#"<worksheet><sheetData>
+<row r="1"><c r="A1" t="inlineStr"><is><t>left</t></is></c><c r="C1" t="inlineStr"><is><t>right</t></is></c></row>
+<row r="2"><c r="A2"><v>1</v></c><c r="B2"/><c r="C2"><v>3</v></c></row>
+</sheetData></worksheet>"#;
+    let zip = zip_archive(&[("xl/worksheets/sheet1.xml", sheet.as_bytes())]);
+    let text = extract(OfficeKind::Xlsx, &zip, 12_000).expect("xlsx text");
+    assert!(text.contains("left\t\tright"), "{text}");
+    assert!(text.contains("1\t\t3"), "{text}");
+}
+
+/// # Panics
+///
+/// Panics when an empty shared string shifts later cell indexes.
+#[test]
+fn xlsx_empty_shared_string_keeps_later_indexes() {
+    let shared = "<sst><si><t>first</t></si><si/><si><t>third</t></si></sst>";
+    let sheet = r#"<worksheet><sheetData><row r="1"><c r="A1" t="s"><v>0</v></c><c r="B1" t="s"><v>1</v></c><c r="C1" t="s"><v>2</v></c></row></sheetData></worksheet>"#;
+    let zip = zip_archive(&[
+        ("xl/sharedStrings.xml", shared.as_bytes()),
+        ("xl/worksheets/sheet1.xml", sheet.as_bytes()),
+    ]);
+    let text = extract(OfficeKind::Xlsx, &zip, 12_000).expect("xlsx text");
+    assert!(text.contains("first\t\tthird"), "{text}");
+}
+
+/// # Panics
+///
+/// Panics when the docx fixture yields no expected text.
+#[test]
+fn docx_paragraphs_and_entities_extract() {
+    let document = r#"<w:document><w:body><w:p><w:r><w:t>Первый</w:t></w:r><w:r><w:t xml:space="preserve"> абзац</w:t></w:r></w:p><w:p><w:r><w:t>Второй &amp; последний</w:t></w:r></w:p></w:body></w:document>"#;
+    let zip = zip_archive(&[("word/document.xml", document.as_bytes())]);
+    let text = extract(OfficeKind::Docx, &zip, 12_000).expect("docx text");
+    assert!(text.contains("Первый абзац"), "{text}");
+    assert!(text.contains("Второй & последний"), "{text}");
+}
+
+/// # Panics
+///
+/// Panics when the pptx fixture yields no expected text order.
+#[test]
+fn pptx_slides_extract_in_numeric_order() {
+    let slide_two = "<p:sld><p:cSld><a:p><a:r><a:t>Второй слайд</a:t></a:r></a:p></p:cSld></p:sld>";
+    let slide_ten =
+        "<p:sld><p:cSld><a:p><a:r><a:t>Десятый слайд</a:t></a:r></a:p></p:cSld></p:sld>";
+    let zip = zip_archive(&[
+        ("ppt/slides/slide10.xml", slide_ten.as_bytes()),
+        ("ppt/slides/slide2.xml", slide_two.as_bytes()),
+    ]);
+    let text = extract(OfficeKind::Pptx, &zip, 12_000).expect("pptx text");
+    let second = text.find("Второй слайд").expect("second slide");
+    let tenth = text.find("Десятый слайд").expect("tenth slide");
+    assert!(second < tenth, "slides follow their number: {text}");
+}
+
+/// # Panics
+///
+/// Panics when an unreadable archive yields text.
+#[test]
+fn broken_archives_and_empty_text_return_none() {
+    let zipped = zip_archive(&[("xl/worksheets/sheet1.xml", SHARED.as_bytes())]);
+    assert_eq!(extract(OfficeKind::Xlsx, &zipped, 12_000), None);
+    assert_eq!(extract(OfficeKind::Docx, b"not a zip at all", 12_000), None);
+}
