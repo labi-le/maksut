@@ -348,6 +348,10 @@ impl ChatSettings {
                 "chat.send_chat_media_calls_per_reply",
                 self.send_chat_media_calls_per_reply,
             ),
+            (
+                "chat.transcribe_image_calls_per_reply",
+                self.transcribe_image_calls_per_reply,
+            ),
         ] {
             usize_count(key, value, 1, 64)?;
         }

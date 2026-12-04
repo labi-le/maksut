@@ -145,6 +145,8 @@ pub(crate) struct ChatSettings {
     pub github_comment_calls_per_reply: usize,
     /// `send_chat_media` calls allowed per reply.
     pub send_chat_media_calls_per_reply: usize,
+    /// `transcribe_image` calls allowed per reply.
+    pub transcribe_image_calls_per_reply: usize,
 }
 
 /// The GitHub tools talk to exactly one repository.
@@ -551,6 +553,8 @@ pub(crate) struct GarageSettings {
     pub describe_model: String,
     /// Character cap for a generated image description.
     pub describe_max_chars: usize,
+    /// Character cap for an on-demand image transcription.
+    pub transcribe_max_chars: usize,
 }
 
 /// Limits for reading source and managing stored code facts.
@@ -775,6 +779,7 @@ defaults!(ChatSettings {
     github_calls_per_reply: 4,
     github_comment_calls_per_reply: 1,
     send_chat_media_calls_per_reply: 3,
+    transcribe_image_calls_per_reply: 2,
 });
 
 defaults!(GithubSettings {
@@ -945,6 +950,7 @@ defaults!(GarageSettings {
     timeout_secs: 20,
     describe_model: "deepseek-v4.1-flash".into(),
     describe_max_chars: 400,
+    transcribe_max_chars: 4000,
 });
 
 defaults!(CodeSettings {

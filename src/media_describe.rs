@@ -145,6 +145,32 @@ pub(crate) async fn describe_bytes(
     api_key: &str,
     base_url: &Url,
 ) -> Option<(String, Option<Usage>)> {
+    let (text, usage) = vision_request(
+        MEDIA_DESCRIBE_PROMPT,
+        bytes,
+        content_type,
+        api_key,
+        base_url,
+        300,
+    )
+    .await?;
+    let clamped = truncate_text(&text, config().garage.describe_max_chars);
+    Some((clamped, usage))
+}
+
+/// Sends one image and prompt to the vision endpoint and returns the trimmed
+/// reply with usage.
+///
+/// Descriptions and on-demand transcriptions share the request shape but keep
+/// their own prompt and output cap, so the cap is left to the caller.
+pub(crate) async fn vision_request(
+    prompt: &str,
+    bytes: &[u8],
+    content_type: &str,
+    api_key: &str,
+    base_url: &Url,
+    max_tokens: u32,
+) -> Option<(String, Option<Usage>)> {
     let settings = &config().garage;
     let model = settings.describe_model.trim();
     if model.is_empty() || bytes.is_empty() {
@@ -168,13 +194,13 @@ pub(crate) async fn describe_bytes(
     let mut body = json!({
         "model": model,
         "messages": [
-            {"role": "system", "content": MEDIA_DESCRIBE_PROMPT},
+            {"role": "system", "content": prompt},
             {"role": "user", "content": [{
                 "type": "image_url",
                 "image_url": {"url": ""}
             }]}
         ],
-        "max_tokens": 300_u32,
+        "max_tokens": max_tokens,
         "temperature": 0_u32,
         "reasoning_effort": "none"
     });
@@ -196,7 +222,7 @@ pub(crate) async fn describe_bytes(
         if matches!(code, 400 | 401 | 403 | 404) && !local {
             DESCRIBE_AUTH_FAILED.store(true, Ordering::Relaxed);
         }
-        tracing::warn!(status = code, "chat media description HTTP error");
+        tracing::warn!(status = code, "chat media vision HTTP error");
         return None;
     }
     let max_resp = config().llm.max_response_bytes.max(1024);
@@ -215,8 +241,7 @@ pub(crate) async fn describe_bytes(
     if trimmed.is_empty() {
         return None;
     }
-    let clamped = truncate_text(trimmed, settings.describe_max_chars);
-    Some((clamped, usage))
+    Some((trimmed.to_owned(), usage))
 }
 
 /// Per-Qdrant-instance cursor key, so switching backends restarts the scan.

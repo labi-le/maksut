@@ -84,9 +84,9 @@ pub(crate) use prompts::{COMMUNICATION_GUIDE, FEATURE_TITLE_PROMPT, SYSTEM_PROMP
 pub(crate) use prompts::{
     EXPLICIT_STICKER_PROMPT, FOLLOWUP_PROMPT, INSPECT_REMINDER_PROMPT, JEV_INSTRUCTIONS_PROMPT,
     JEV_REPLY_PROMPT, JEV_SILENT_PROMPT, JEV_STICKER_PROMPT, JEV_WAIT_PROMPT,
-    MEDIA_DESCRIBE_PROMPT, MEDIA_DIRECT_PROMPT, MEDIA_FOLLOWUP_PROMPT, MEMORY_FOOTER_PROMPT,
-    OWNER_CODE_PROMPT, OWNER_FEATURE_PROMPT, RESEARCH_MODE_PROMPT, SPEAKER_DIRECTIVE_HEADER,
-    STICKER_MODE_PROMPT,
+    MEDIA_DESCRIBE_PROMPT, MEDIA_DIRECT_PROMPT, MEDIA_FOLLOWUP_PROMPT, MEDIA_TRANSCRIBE_PROMPT,
+    MEMORY_FOOTER_PROMPT, OWNER_CODE_PROMPT, OWNER_FEATURE_PROMPT, RESEARCH_MODE_PROMPT,
+    SPEAKER_DIRECTIVE_HEADER, STICKER_MODE_PROMPT,
 };
 /// LLM chat turn orchestration.
 mod chat;
@@ -321,6 +321,8 @@ mod media_ingest;
 mod media_send;
 /// Media storage.
 mod media_store;
+/// On-demand vision transcription of archived images.
+mod media_transcribe;
 /// URL reading pipeline.
 mod read_url;
 /// URL attachment handling.
@@ -675,6 +677,8 @@ mod media_ingest_test;
 mod media_store_test;
 #[cfg(test)]
 mod media_test;
+#[cfg(test)]
+mod media_transcribe_test;
 #[cfg(test)]
 mod memory_test;
 #[cfg(test)]

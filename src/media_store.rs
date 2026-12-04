@@ -55,7 +55,7 @@ pub(crate) struct StoredChatMedia {
 /// Returns the SQLite error when a schema statement fails.
 pub(crate) async fn init_media_store(pool: &SqlitePool) -> Result<(), sqlx::Error> {
     let _blobs_table = sqlx::query(
-        "CREATE TABLE IF NOT EXISTS chat_media_blobs (sha256 TEXT PRIMARY KEY, kind TEXT NOT NULL, bytes INTEGER NOT NULL, created_at INTEGER NOT NULL, description TEXT NOT NULL DEFAULT '', described_at INTEGER NOT NULL DEFAULT 0)",
+        "CREATE TABLE IF NOT EXISTS chat_media_blobs (sha256 TEXT PRIMARY KEY, kind TEXT NOT NULL, bytes INTEGER NOT NULL, created_at INTEGER NOT NULL, description TEXT NOT NULL DEFAULT '', described_at INTEGER NOT NULL DEFAULT 0, transcription TEXT NOT NULL DEFAULT '', transcribed_at INTEGER NOT NULL DEFAULT 0)",
     )
     .execute(pool)
     .await?;
@@ -65,6 +65,16 @@ pub(crate) async fn init_media_store(pool: &SqlitePool) -> Result<(), sqlx::Erro
             .await;
     let _described_at_column = sqlx::query(
         "ALTER TABLE chat_media_blobs ADD COLUMN described_at INTEGER NOT NULL DEFAULT 0",
+    )
+    .execute(pool)
+    .await;
+    let _transcription_column = sqlx::query(
+        "ALTER TABLE chat_media_blobs ADD COLUMN transcription TEXT NOT NULL DEFAULT ''",
+    )
+    .execute(pool)
+    .await;
+    let _transcribed_at_column = sqlx::query(
+        "ALTER TABLE chat_media_blobs ADD COLUMN transcribed_at INTEGER NOT NULL DEFAULT 0",
     )
     .execute(pool)
     .await;
@@ -119,6 +129,45 @@ pub(crate) async fn set_blob_description(
     Ok(())
 }
 
+/// Returns the cached on-demand transcription of a blob, if it has one.
+///
+/// # Errors
+///
+/// Returns the SQLite error when the lookup fails.
+pub(crate) async fn blob_transcription(
+    pool: &SqlitePool,
+    sha256: &str,
+) -> Result<Option<String>, sqlx::Error> {
+    let found: Option<String> =
+        sqlx::query_scalar("SELECT transcription FROM chat_media_blobs WHERE sha256 = ?")
+            .bind(sha256)
+            .fetch_optional(pool)
+            .await?;
+    Ok(found.filter(|text| !text.trim().is_empty()))
+}
+
+/// Stores the transcription of a blob with the time it was produced.
+///
+/// # Errors
+///
+/// Returns the SQLite error when the update fails.
+pub(crate) async fn set_blob_transcription(
+    pool: &SqlitePool,
+    sha256: &str,
+    transcription: &str,
+    transcribed_at: i64,
+) -> Result<(), sqlx::Error> {
+    let _updated = sqlx::query(
+        "UPDATE chat_media_blobs SET transcription = ?, transcribed_at = ? WHERE sha256 = ?",
+    )
+    .bind(transcription)
+    .bind(transcribed_at)
+    .bind(sha256)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
 /// Resolves a binding by Telegram message id or by storage key.
 ///
 /// # Errors
@@ -161,16 +210,50 @@ pub(crate) async fn lookup_binding(
         }
         (None, None) => None,
     };
-    Ok(row.map(
-        |(row_chat_id, row_message_id, kind, file_id, row_storage_key, desc)| StoredChatMedia {
-            chat_id: row_chat_id,
-            message_id: row_message_id,
-            kind,
-            file_id,
-            storage_key: row_storage_key,
-            description: (!desc.trim().is_empty()).then_some(desc),
-        },
-    ))
+    Ok(row.map(stored_media))
+}
+
+/// Resolves the newest photo or sticker binding of one chat.
+///
+/// # Errors
+///
+/// Returns the SQLite error when the lookup fails.
+pub(crate) async fn latest_image_binding(
+    pool: &SqlitePool,
+    chat_id: i64,
+) -> Result<Option<StoredChatMedia>, sqlx::Error> {
+    let row: Option<(i64, i64, String, String, String, String)> = sqlx::query_as(
+        "SELECT c.chat_id, c.message_id, c.kind, c.file_id, c.storage_key, COALESCE(b.description, '') \
+         FROM chat_media c \
+         LEFT JOIN chat_media_blobs b ON b.sha256 = c.storage_key \
+         WHERE c.chat_id = ? AND c.kind IN ('photo', 'sticker') \
+         ORDER BY c.created_at DESC, c.message_id DESC LIMIT 1",
+    )
+    .bind(chat_id)
+    .fetch_optional(pool)
+    .await?;
+    Ok(row.map(stored_media))
+}
+
+/// Builds a stored media row from the six selected columns.
+fn stored_media(
+    (chat_id, message_id, kind, file_id, storage_key, desc): (
+        i64,
+        i64,
+        String,
+        String,
+        String,
+        String,
+    ),
+) -> StoredChatMedia {
+    StoredChatMedia {
+        chat_id,
+        message_id,
+        kind,
+        file_id,
+        storage_key,
+        description: (!desc.trim().is_empty()).then_some(desc),
+    }
 }
 
 /// Replaces the cached Telegram file id of one binding.
