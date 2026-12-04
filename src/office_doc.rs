@@ -208,11 +208,14 @@ fn trailing_number(name: &str) -> usize {
 
 /// Reads the shared-string table of a workbook, clipping each value.
 ///
-/// The flag is `true` when the table hit `SHARED_MAX_STRINGS`.
+/// Phonetic runs (`<rPh>`) are Excel's furigana annotations, not cell text, so
+/// their `<t>` content is skipped. The flag is `true` when the table hit
+/// `SHARED_MAX_STRINGS`.
 fn shared_strings(xml: &str, max_chars: usize) -> (Vec<String>, bool) {
     let mut values = Vec::new();
     let mut current = String::new();
     let mut capture = false;
+    let mut phonetic = false;
     let mut capped = false;
     let mut at = 0_usize;
     while let Some((token, next)) = next_token(xml, at) {
@@ -226,15 +229,18 @@ fn shared_strings(xml: &str, max_chars: usize) -> (Vec<String>, bool) {
             XmlToken::Open { tag, self_closing } => match local_name(tag) {
                 "si" => {
                     current.clear();
+                    phonetic = false;
                     if self_closing && push_shared(&mut values, "", max_chars) {
                         capped = true;
                     }
                 }
-                "t" if !self_closing => capture = true,
+                "rPh" => phonetic = !self_closing,
+                "t" if !self_closing && !phonetic => capture = true,
                 _ => {}
             },
             XmlToken::Close { tag } => match local_name(tag) {
                 "t" => capture = false,
+                "rPh" => phonetic = false,
                 "si" => {
                     capped = push_shared(&mut values, current.trim(), max_chars);
                     if capped {

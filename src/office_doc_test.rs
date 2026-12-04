@@ -135,6 +135,21 @@ fn docx_part_clipped_by_the_per_part_cap_keeps_the_marker() {
 
 /// # Panics
 ///
+/// Panics when phonetic runs leak into the cell value.
+#[test]
+fn xlsx_phonetic_runs_are_not_part_of_the_cell_value() {
+    let shared = r#"<sst><si><r><t>main</t></r><rPh sb="0" eb="2"><t>ph</t></rPh></si></sst>"#;
+    let sheet = r#"<worksheet><sheetData><row r="1"><c r="A1" t="s"><v>0</v></c></row></sheetData></worksheet>"#;
+    let zip = zip_archive(&[
+        ("xl/sharedStrings.xml", shared.as_bytes()),
+        ("xl/worksheets/sheet1.xml", sheet.as_bytes()),
+    ]);
+    let text = extract(OfficeKind::Xlsx, &zip, 12_000).expect("xlsx text");
+    assert_eq!(text.trim(), "main", "phonetic runs must stay out: {text}");
+}
+
+/// # Panics
+///
 /// Panics when single-quoted or tab-separated attributes lose their meaning.
 #[test]
 fn xlsx_single_quoted_attributes_keep_columns_and_shared_strings() {
