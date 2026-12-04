@@ -449,12 +449,14 @@ fn column_of(reference: &str) -> Option<usize> {
 /// the returned text never exceeds it. Returns whether the row was clipped and
 /// how many characters were written.
 fn push_row(out: &mut String, cells: &[String], budget: usize) -> (bool, usize) {
-    let mut written = if out.is_empty() {
-        0_usize
-    } else {
+    let separator = usize::from(!out.is_empty());
+    if separator > budget {
+        return (true, 0);
+    }
+    if separator == 1 {
         out.push('\n');
-        1
-    };
+    }
+    let mut written = separator;
     let mut first = true;
     for cell in cells {
         if !first {
