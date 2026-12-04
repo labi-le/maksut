@@ -6,6 +6,16 @@ use crate::usage::{KIND_MEDIA_DESCRIBE, UsageSite};
 use crate::{image_downscale, media_describe, memory, memory_guard};
 use tokio::fs as tokio_fs;
 
+/// Reads at most `cap + 1` bytes, so an oversized file is rejected without
+/// loading it whole into memory.
+async fn read_capped(path: &Path, cap: usize) -> Option<Vec<u8>> {
+    let mut file = tokio_fs::File::open(path).await.ok()?;
+    let limit = u64::try_from(cap).ok()?.saturating_add(1);
+    let mut bytes = Vec::new();
+    let _: usize = (&mut file).take(limit).read_to_end(&mut bytes).await.ok()?;
+    Some(bytes)
+}
+
 /// One bounded VLM pass over a prepared image.
 ///
 /// A missing key, a broken gateway, or a flagged description must never turn a
@@ -24,7 +34,7 @@ pub(crate) async fn describe(
     }
     let cap = usize::try_from(config().chat.image_max_bytes).unwrap_or(usize::MAX);
     let (bytes, mime) = if prepared.bytes <= u64::try_from(cap).unwrap_or(u64::MAX) {
-        let Some(bytes) = tokio_fs::read(&prepared.path).await.ok() else {
+        let Some(bytes) = read_capped(&prepared.path, cap).await else {
             unavailable(prepared, "read");
             return None;
         };
@@ -42,7 +52,7 @@ pub(crate) async fn describe(
             return None;
         };
         let preview_path: &Path = preview.as_ref();
-        let Some(bytes) = tokio_fs::read(preview_path).await.ok() else {
+        let Some(bytes) = read_capped(preview_path, cap).await else {
             unavailable(prepared, "read");
             return None;
         };

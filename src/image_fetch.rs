@@ -1,3 +1,4 @@
+use crate::user_errors::internal_reason;
 use crate::*;
 use core::iter::once;
 use reqwest::header::{CONTENT_TYPE, USER_AGENT};
@@ -61,7 +62,7 @@ async fn pinned_client_with(url: &Url, rotate: bool) -> Result<reqwest::Client, 
     let host = url.host_str().ok_or("Отсутствует имя HTTPS-хоста")?;
     let mut addresses: Vec<SocketAddr> = lookup_host((host, 443))
         .await
-        .map_err(|error| format!("Не удалось разрешить имя HTTPS-хоста: {error}"))?
+        .map_err(|error| internal_reason(error, "dns lookup failed", "Не удалось разрешить имя HTTPS-хоста"))?
         .filter(|address| permitted_ipv4(address.ip()))
         .collect();
     if rotate {
@@ -90,7 +91,7 @@ async fn pinned_client_with(url: &Url, rotate: bool) -> Result<reqwest::Client, 
         .connect_timeout(Duration::from_secs(5))
         .resolve_to_addrs(host, &addresses)
         .build()
-        .map_err(|error| format!("Не удалось настроить безопасное HTTPS-подключение: {error}"))?;
+        .map_err(|error| internal_reason(error, "pinned client build failed", "Не удалось настроить безопасное HTTPS-подключение"))?;
     if let Some(entries) = cache.as_mut() {
         entries.retain(|_, entry| entry.cached_at.elapsed() < ttl);
         if entries.len() >= config().image_fetch.max_pinned_clients && !entries.contains_key(&key) {
