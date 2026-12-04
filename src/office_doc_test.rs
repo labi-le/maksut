@@ -35,6 +35,11 @@ fn office_kinds_are_recognized_by_name_and_mime() {
         Some(OfficeKind::Pptx)
     );
     assert_eq!(detect(Some("report.pdf"), Some("application/pdf")), None);
+    assert_eq!(
+        detect(Some("xlsx"), None),
+        None,
+        "a name without a dot has no extension"
+    );
 }
 
 /// # Panics

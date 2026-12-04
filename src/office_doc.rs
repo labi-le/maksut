@@ -41,7 +41,7 @@ pub(crate) fn detect(name: Option<&str>, mime: Option<&str>) -> Option<OfficeKin
 /// Maps a file extension to its Office kind.
 fn extension_kind(name: &str) -> Option<OfficeKind> {
     let lower = name.trim().to_ascii_lowercase();
-    let extension = lower.rsplit('.').next().unwrap_or_default();
+    let (_, extension) = lower.rsplit_once('.')?;
     match extension {
         "xlsx" | "xlsm" => Some(OfficeKind::Xlsx),
         "docx" | "docm" => Some(OfficeKind::Docx),
