@@ -18,6 +18,8 @@ pub(crate) const ARCHIVE_MAX_INFLATED: usize = 32 * 1024 * 1024;
 const END_OF_DIRECTORY: [u8; 4] = [b'P', b'K', 5, 6];
 /// Central-directory file-header signature.
 const DIRECTORY_SIGNATURE: u32 = 0x0201_4b50;
+/// Smallest central-directory record: the fixed header, no name or extra.
+const DIRECTORY_MIN_BYTES: usize = 46;
 /// Local file-header signature.
 const LOCAL_SIGNATURE: u32 = 0x0403_4b50;
 
@@ -80,6 +82,12 @@ fn zip_entries(zip: &[u8]) -> Option<Vec<Part>> {
     let count = usize::from(u16_at(zip, directory.checked_add(10)?)?);
     let start = usize::try_from(u32_at(zip, directory.checked_add(16)?)?).ok()?;
     if count == 0 || count > ARCHIVE_MAX_ENTRIES {
+        return None;
+    }
+    // The entry count comes from the archive; require room for the smallest
+    // possible records before trusting it with an allocation.
+    let declared = count.checked_mul(DIRECTORY_MIN_BYTES)?;
+    if start.checked_add(declared)? > zip.len() {
         return None;
     }
     let mut cursor = start;
