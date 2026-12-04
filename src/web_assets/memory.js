@@ -101,32 +101,51 @@ function memoryRow(row, reload) {
   return item;
 }
 
-async function loadGlobal() {
-  setStatus("Загружаю память…", false);
+async function fetchGlobal() {
+  const rows = await api("/api/memory", { method: "GET" });
+  topicsEl.replaceChildren();
+  for (const row of rows) {
+    topicsEl.append(memoryRow(row, refresh));
+  }
+  memoryEmpty.hidden = rows.length > 0;
+}
+
+async function loadChatScope() {
+  const data = await loadChatList(true);
+  const stored = selectedChatId();
+  const present = data.chats.some((row) => row.chat_id === stored);
+  const active = present ? stored : data.chats.length ? data.chats[0].chat_id : null;
+  fillChatSelect(memoryChat, data.chats, active);
+  if (active !== null) {
+    rememberChatId(active);
+  }
+  await renderChatMemory(memoryChatView, active);
+}
+
+function loadCurrent() {
+  return chatScope.hidden ? fetchGlobal() : loadChatScope();
+}
+
+// Refetch after a mutation: the mutation already wrote the status line, so a
+// successful reload must not blank the confirmation it just reported.
+async function refresh() {
   try {
-    const rows = await api("/api/memory", { method: "GET" });
-    topicsEl.replaceChildren();
-    for (const row of rows) {
-      topicsEl.append(memoryRow(row, loadGlobal));
-    }
-    memoryEmpty.hidden = rows.length > 0;
-    setStatus("", false);
+    await loadCurrent();
   } catch (error) {
     reportError(error);
   }
 }
 
-async function loadChatScope() {
+// Tab and scope entry own the status line. The chat scope reports its own
+// errors while loading, so only the global tree announces and clears a load.
+async function loadMemory() {
+  if (!chatScope.hidden) {
+    return refresh();
+  }
+  setStatus("Загружаю память…", false);
   try {
-    const data = await loadChatList(true);
-    const stored = selectedChatId();
-    const present = data.chats.some((row) => row.chat_id === stored);
-    const active = present ? stored : data.chats.length ? data.chats[0].chat_id : null;
-    fillChatSelect(memoryChat, data.chats, active);
-    if (active !== null) {
-      rememberChatId(active);
-    }
-    await renderChatMemory(memoryChatView, active);
+    await fetchGlobal();
+    setStatus("", false);
   } catch (error) {
     reportError(error);
   }
@@ -137,11 +156,7 @@ function showScope(chat) {
   scopeChat.setAttribute("aria-pressed", chat ? "true" : "false");
   globalScope.hidden = chat;
   chatScope.hidden = !chat;
-  if (chat) {
-    loadChatScope();
-  } else {
-    loadGlobal();
-  }
+  loadMemory();
 }
 
 async function createRow() {
@@ -162,16 +177,12 @@ async function createRow() {
     newFact.value = "";
     newSource.value = "";
     setStatus("Создано: " + topic, false);
-    await loadGlobal();
+    await refresh();
   } catch (error) {
     reportError(error);
   } finally {
     newSave.disabled = false;
   }
-}
-
-function refresh() {
-  return chatScope.hidden ? loadGlobal() : loadChatScope();
 }
 
 export function initMemory() {
@@ -187,5 +198,5 @@ export function initMemory() {
     }
   });
   newSave.addEventListener("click", createRow);
-  return refresh;
+  return loadMemory;
 }

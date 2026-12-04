@@ -85,10 +85,15 @@ async function refresh(force) {
       ", порог " + data.defaults.router_min_confidence;
     emptyEl.hidden = chats.length > 0;
     await renderSelect();
-    setStatus("", false);
   } catch (error) {
     reportError(error);
   }
+}
+
+// Tab entry owns the status line: drop whatever the previous tab left behind.
+function enterChats() {
+  setStatus("", false);
+  return refresh(true);
 }
 
 function chatPath(id) {
@@ -174,5 +179,5 @@ export function initChats() {
       routerReset.disabled = false;
     }
   });
-  return () => refresh(true);
+  return enterChats;
 }

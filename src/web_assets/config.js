@@ -234,19 +234,30 @@ function render(reload) {
   emptyEl.hidden = shown > 0;
 }
 
+// Refetch after a mutation: the mutation already wrote the status line, so a
+// successful reload must not blank the confirmation it just reported.
+async function refresh() {
+  try {
+    sections = await api("/api/config", { method: "GET" });
+    render(refresh);
+  } catch (error) {
+    reportError(error);
+  }
+}
+
 async function loadConfig() {
   setStatus("Загружаю настройки…", false);
   try {
     sections = await api("/api/config", { method: "GET" });
     setStatus("", false);
-    render(loadConfig);
+    render(refresh);
   } catch (error) {
     reportError(error);
   }
 }
 
 export function initConfig() {
-  searchEl.addEventListener("input", () => render(loadConfig));
-  changedEl.addEventListener("change", () => render(loadConfig));
+  searchEl.addEventListener("input", () => render(refresh));
+  changedEl.addEventListener("change", () => render(refresh));
   return loadConfig;
 }
