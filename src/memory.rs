@@ -372,18 +372,18 @@ pub(crate) async fn load_router_history(
     .await?;
     let mut lines = Vec::new();
     let mut used = 0_usize;
-    for (author_name, role, text) in rows {
+    for (author_name, message_role, text) in rows {
         let flattened = text.replace('\n', " ");
         let body = flattened.trim();
         if body.is_empty() {
             continue;
         }
-        let speaker = if role == "assistant" {
-            "бот".to_owned()
+        let (role_label, speaker) = if message_role == "assistant" {
+            ("assistant", "бот".to_owned())
         } else {
-            author_name
+            ("user", author_name)
         };
-        let line: String = format!("{speaker}: {body}")
+        let line: String = format!("{role_label} {speaker}: {body}")
             .chars()
             .take(ROUTER_HISTORY_LINE_CHARS)
             .collect();

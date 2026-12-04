@@ -4,7 +4,7 @@ use crate::addressing::{
 use crate::chat_style::is_stop_followup;
 use crate::jev::JevClient;
 use crate::prelude::*;
-use crate::router::{Decision, Router, RouterInput, decide_rules};
+use crate::router::{Decision, Router, RouterInput, decide_rules, history_needed};
 use crate::test_support::{JevStub, jev_stub};
 use crate::{ChatConfig, ChatRouterSettings, ResolvedChatInput, RouterMode, SearchProvider};
 use core::sync::atomic::Ordering;
@@ -150,7 +150,7 @@ fn bare_wake_name_replies_without_content() {
 /// Panics when an assertion fails.
 #[tokio::test]
 async fn bare_wake_name_uses_history_and_falls_back_to_reply() {
-    let question_history = "Вадик: а правильно ли я понимаю?\nбот: предыдущий ответ";
+    let question_history = "user Вадик: а правильно ли я понимаю?\nassistant бот: предыдущий ответ";
     let stub = jev_stub("200 OK", choice_body("silent", 0.99), Duration::ZERO).await;
     let router = jev_router(&stub, Duration::from_secs(2));
     assert_eq!(
@@ -166,7 +166,19 @@ async fn bare_wake_name_uses_history_and_falls_back_to_reply() {
         "the recent-packet path must not need a classifier answer"
     );
 
-    let plain_history = "Вадик: просто реплика";
+    let live_question = "user Вадик: слуш а я правильно понимаю что если криптография рухнет то потеря вложений в биток это наименьшая из проблем…";
+    let live_stub = jev_stub("200 OK", choice_body("silent", 0.99), Duration::ZERO).await;
+    let live_router = jev_router(&live_stub, Duration::from_secs(2));
+    assert_eq!(
+        live_router
+            .decide(JEV, &wake("максууууут", live_question))
+            .await,
+        Decision::Reply,
+        "the live question has no '?' and must still count as a question"
+    );
+    assert_eq!(live_stub.requests.load(Ordering::SeqCst), 0);
+
+    let plain_history = "user Вадик: просто реплика";
     let silent_stub = jev_stub("200 OK", choice_body("silent", 0.99), Duration::ZERO).await;
     let silent_router = jev_router(&silent_stub, Duration::from_secs(2));
     assert_eq!(
@@ -181,6 +193,17 @@ async fn bare_wake_name_uses_history_and_falls_back_to_reply() {
     };
     assert!(body.contains("последние сообщения:"));
     assert!(body.contains("просто реплика"));
+
+    let user_bot_history = "user бот: просто реплика";
+    let user_bot_stub = jev_stub("200 OK", choice_body("silent", 0.99), Duration::ZERO).await;
+    let user_bot_router = jev_router(&user_bot_stub, Duration::from_secs(2));
+    assert_eq!(
+        user_bot_router
+            .decide(JEV, &wake("максут", user_bot_history))
+            .await,
+        Decision::Silent,
+        "a participant named бот must not be read as the assistant"
+    );
 
     let reply_stub = jev_stub("200 OK", choice_body("reply", 0.99), Duration::ZERO).await;
     let reply_router = jev_router(&reply_stub, Duration::from_secs(2));
@@ -197,6 +220,35 @@ async fn bare_wake_name_uses_history_and_falls_back_to_reply() {
         Decision::Reply,
         "a failed classifier must not swallow a wake word"
     );
+}
+
+/// # Panics
+///
+/// Panics when an assertion fails.
+#[test]
+fn history_needed_covers_candidate_shapes() {
+    let plain = resolved_input("просто реплика", false, AddressKind::None, None);
+    assert!(!history_needed(&plain, false));
+    let question = resolved_input(
+        "а что думаешь про видеокарты?",
+        false,
+        AddressKind::None,
+        None,
+    );
+    assert!(history_needed(&question, false));
+    assert!(!history_needed(&question, true));
+    let followup = resolved_input(
+        "а что думаешь про видеокарты?",
+        true,
+        AddressKind::None,
+        None,
+    );
+    assert!(!history_needed(&followup, false));
+    let bare = ResolvedChatInput {
+        wake_name: true,
+        ..resolved_input("максут", true, AddressKind::None, None)
+    };
+    assert!(history_needed(&bare, false));
 }
 
 /// # Panics
