@@ -657,6 +657,8 @@ mod memory_test;
 #[cfg(test)]
 mod office_doc_test;
 #[cfg(test)]
+mod office_zip_test;
+#[cfg(test)]
 mod process_test;
 #[cfg(test)]
 mod qdrant_test;

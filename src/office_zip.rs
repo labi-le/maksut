@@ -53,7 +53,9 @@ impl<'zip> Archive<'zip> {
     }
 
     /// Reads one part by its exact path, charging `budget`.
-    pub(crate) fn part(&self, name: &str, budget: &mut usize) -> Option<Vec<u8>> {
+    ///
+    /// The flag is `true` when the byte cap clipped the part.
+    pub(crate) fn part(&self, name: &str, budget: &mut usize) -> Option<(Vec<u8>, bool)> {
         let entry = self.parts.iter().find(|part| part.name == name)?;
         read_part(self.bytes, entry, budget)
     }
@@ -67,7 +69,9 @@ impl<'zip> Archive<'zip> {
     }
 
     /// Reads one already listed part, charging `budget`.
-    pub(crate) fn read(&self, part: &Part, budget: &mut usize) -> Option<Vec<u8>> {
+    ///
+    /// The flag is `true` when the byte cap clipped the part.
+    pub(crate) fn read(&self, part: &Part, budget: &mut usize) -> Option<(Vec<u8>, bool)> {
         read_part(self.bytes, part, budget)
     }
 }
@@ -112,7 +116,10 @@ fn zip_entries(zip: &[u8]) -> Option<Vec<Part>> {
 }
 
 /// Reads and, when needed, inflates one part of `zip`.
-fn read_part(zip: &[u8], part: &Part, budget: &mut usize) -> Option<Vec<u8>> {
+///
+/// Returns the bytes and whether the byte cap clipped them. A zero limit (an
+/// exhausted per-attachment budget) refuses the read instead of probing.
+fn read_part(zip: &[u8], part: &Part, budget: &mut usize) -> Option<(Vec<u8>, bool)> {
     if u32_at(zip, part.offset)? != LOCAL_SIGNATURE {
         return None;
     }
@@ -130,17 +137,23 @@ fn read_part(zip: &[u8], part: &Part, budget: &mut usize) -> Option<Vec<u8>> {
         min(part.size, PART_MAX_BYTES)
     };
     let limit = min(per_part, *budget);
-    let bytes = match part.method {
-        0 => raw.get(..min(raw.len(), limit)).map(<[u8]>::to_vec)?,
+    if limit == 0 {
+        return None;
+    }
+    let (bytes, clipped) = match part.method {
+        0 => {
+            let kept = raw.get(..min(raw.len(), limit))?;
+            (kept.to_vec(), raw.len() > limit)
+        }
         8 => inflate(raw, limit)?,
         _ => return None,
     };
     *budget = budget.saturating_sub(bytes.len());
-    Some(bytes)
+    Some((bytes, clipped))
 }
 
-/// Inflates a raw deflate stream, stopping one byte past `limit`.
-fn inflate(raw: &[u8], limit: usize) -> Option<Vec<u8>> {
+/// Inflates a raw deflate stream up to `limit`, reporting whether more remained.
+fn inflate(raw: &[u8], limit: usize) -> Option<(Vec<u8>, bool)> {
     let cap = u64::try_from(limit).ok()?.checked_add(1)?;
     let mut out = Vec::new();
     let read = DeflateDecoder::new(raw)
@@ -150,7 +163,10 @@ fn inflate(raw: &[u8], limit: usize) -> Option<Vec<u8>> {
     if read == 0 {
         return None;
     }
-    Some(out)
+    if out.len() > limit {
+        return out.get(..limit).map(|kept| (kept.to_vec(), true));
+    }
+    Some((out, false))
 }
 
 /// Returns the offset of the last `signature` occurrence.

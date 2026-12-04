@@ -107,19 +107,23 @@ fn xlsx_text(
     max_chars: usize,
     inflate: &mut usize,
 ) -> Option<(String, bool)> {
-    let (shared, shared_capped) = archive
-        .part("xl/sharedStrings.xml", inflate)
-        .map(|bytes| shared_strings(&String::from_utf8_lossy(&bytes), max_chars))
-        .unwrap_or_default();
+    let (shared, mut truncated) = match archive.part("xl/sharedStrings.xml", inflate) {
+        Some((bytes, clipped)) => {
+            let (values, capped) = shared_strings(&String::from_utf8_lossy(&bytes), max_chars);
+            (values, capped || clipped)
+        }
+        None => (Vec::new(), false),
+    };
     let mut sheets = archive.matching("xl/worksheets/", ".xml");
     sheets.sort_by_key(|part| trailing_number(part.name.as_str()));
     let mut out = String::new();
-    let mut truncated = shared_capped || sheets.len() > WORKBOOK_MAX_SHEETS;
+    truncated |= sheets.len() > WORKBOOK_MAX_SHEETS;
     for part in sheets.iter().take(WORKBOOK_MAX_SHEETS) {
-        let Some(bytes) = archive.read(part, inflate) else {
+        let Some((bytes, clipped)) = archive.read(part, inflate) else {
             truncated = true;
             continue;
         };
+        truncated |= clipped;
         let xml = String::from_utf8_lossy(&bytes);
         let remaining = max_chars.saturating_sub(out.chars().count());
         let (rows, cut) = sheet_text(&xml, &shared, remaining);
@@ -147,13 +151,13 @@ fn docx_text(
     max_chars: usize,
     inflate: &mut usize,
 ) -> Option<(String, bool)> {
-    let bytes = archive.part("word/document.xml", inflate)?;
+    let (bytes, clipped) = archive.part("word/document.xml", inflate)?;
     let xml = String::from_utf8_lossy(&bytes);
     let (text, truncated) = flow_text(&xml, max_chars);
     if text.trim().is_empty() {
         return None;
     }
-    Some((text, truncated))
+    Some((text, truncated || clipped))
 }
 
 /// Renders the text of every slide, in numeric file order.
@@ -167,10 +171,11 @@ fn pptx_text(
     let mut out = String::new();
     let mut truncated = slides.len() > SLIDES_MAX_PARTS;
     for part in slides.iter().take(SLIDES_MAX_PARTS) {
-        let Some(bytes) = archive.read(part, inflate) else {
+        let Some((bytes, clipped)) = archive.read(part, inflate) else {
             truncated = true;
             continue;
         };
+        truncated |= clipped;
         let xml = String::from_utf8_lossy(&bytes);
         let remaining = max_chars.saturating_sub(out.chars().count());
         let (text, cut) = flow_text(&xml, remaining);

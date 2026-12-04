@@ -116,6 +116,25 @@ fn xlsx_large_sheet_is_truncated_with_a_marker() {
 
 /// # Panics
 ///
+/// Panics when a part clipped by the per-part cap loses its truncation marker.
+#[test]
+fn docx_part_clipped_by_the_per_part_cap_keeps_the_marker() {
+    let mut document = String::from("<w:document><w:body><w:p><w:r><w:t>short</w:t></w:r></w:p>");
+    for _ in 0_usize..2_200_000 {
+        document.push_str("<!--c-->");
+    }
+    document.push_str("</w:body></w:document>");
+    let zip = zip_archive_deflated(&[("word/document.xml", document.as_bytes())]);
+    let text = extract(OfficeKind::Docx, &zip, 12_000).expect("docx text");
+    assert!(text.contains("short"), "{text}");
+    assert!(
+        text.contains("...[усечено]"),
+        "a clipped part must be marked: {text}"
+    );
+}
+
+/// # Panics
+///
 /// Panics when the sparse fixture loses its column positions.
 #[test]
 fn xlsx_sparse_cells_keep_their_columns() {
