@@ -145,15 +145,26 @@ function keyRow(entry, reload) {
     save.disabled = true;
     try {
       if (optional && control.value.trim() === "") {
-        if (entry.value === null) {
+        if (
+          entry.kind === "optional_string" &&
+          entry.default !== null &&
+          entry.default !== undefined
+        ) {
+          // An empty string is the explicit "off" value (for example
+          // `llm.reasoning_effort`); a reset would restore the non-null
+          // default and refill the field.
+          await send("/api/config", "PUT", { key: entry.key, value: "" });
+          setStatus("Значение очищено; применится после рестарта", false);
+        } else if (entry.value === null) {
           setStatus(
             "Поле не задано; действует default: " + displayValue(entry.default),
             false
           );
           return;
+        } else {
+          await send("/api/config", "PUT", { key: entry.key, reset: true });
+          setStatus(resetMessage(), false);
         }
-        await send("/api/config", "PUT", { key: entry.key, reset: true });
-        setStatus(resetMessage(), false);
       } else {
         const value = readValue(entry, control);
         await send("/api/config", "PUT", { key: entry.key, value: value });
