@@ -230,6 +230,11 @@ fn shared_strings(xml: &str, max_chars: usize) -> (Vec<String>, bool) {
                     unescape_into(&mut current, raw);
                 }
             }
+            XmlToken::Cdata(raw) => {
+                if capture {
+                    current.push_str(raw);
+                }
+            }
             XmlToken::Open { tag, self_closing } => match local_name(tag) {
                 "si" => {
                     current.clear();
@@ -337,6 +342,11 @@ fn sheet_text(xml: &str, shared: &[String], max_chars: usize) -> (String, bool) 
             XmlToken::Text(raw) => {
                 if capture {
                     unescape_into(&mut cell, raw);
+                }
+            }
+            XmlToken::Cdata(raw) => {
+                if capture {
+                    cell.push_str(raw);
                 }
             }
             XmlToken::Open { tag, self_closing } => match local_name(tag) {
@@ -494,6 +504,11 @@ fn flow_text(xml: &str, max_chars: usize) -> (String, bool) {
             XmlToken::Text(raw) => {
                 if capture {
                     unescape_into(&mut out, raw);
+                }
+            }
+            XmlToken::Cdata(raw) => {
+                if capture {
+                    out.push_str(raw);
                 }
             }
             XmlToken::Open { tag, self_closing } => match local_name(tag) {

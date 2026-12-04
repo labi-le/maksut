@@ -166,6 +166,17 @@ fn docx_part_clipped_by_the_per_part_cap_keeps_the_marker() {
 
 /// # Panics
 ///
+/// Panics when CDATA text is dropped or entity-decoded.
+#[test]
+fn xlsx_inline_cdata_text_is_kept() {
+    let sheet = r#"<worksheet><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t><![CDATA[a & b]]></t></is></c></row></sheetData></worksheet>"#;
+    let zip = zip_archive(&[("xl/worksheets/sheet1.xml", sheet.as_bytes())]);
+    let text = extract(OfficeKind::Xlsx, &zip, 12_000).expect("xlsx text");
+    assert_eq!(text, "a & b", "CDATA must arrive verbatim: {text}");
+}
+
+/// # Panics
+///
 /// Panics when text after an unclosed value leaks into the next cell.
 #[test]
 fn xlsx_unclosed_value_does_not_leak_into_the_next_cell() {

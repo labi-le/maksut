@@ -7,6 +7,8 @@
 pub(crate) enum XmlToken<'xml> {
     /// Character data between tags, still escaped.
     Text(&'xml str),
+    /// Literal character data from `<![CDATA[…]]>`, never escaped.
+    Cdata(&'xml str),
     /// Opening tag with its attributes.
     Open {
         /// Tag body between `<` and `>`.
@@ -22,32 +24,70 @@ pub(crate) enum XmlToken<'xml> {
 }
 
 /// Reads the token starting at or after `from`.
+///
+/// Comments, processing instructions, and declarations are skipped, CDATA is
+/// returned verbatim, and a `>` inside a quoted attribute does not end a tag.
 pub(crate) fn next_token(xml: &str, from: usize) -> Option<(XmlToken<'_>, usize)> {
-    let rest = xml.get(from..)?;
-    if rest.is_empty() {
-        return None;
+    let mut index = from;
+    loop {
+        let rest = xml.get(index..)?;
+        if rest.is_empty() {
+            return None;
+        }
+        if let Some(inner) = rest.strip_prefix("<!--") {
+            let close = inner.find("-->")?;
+            index = index.checked_add(4)?.checked_add(close)?.checked_add(3)?;
+            continue;
+        }
+        if let Some(inner) = rest.strip_prefix("<![CDATA[") {
+            let close = inner.find("]]>")?;
+            let text = inner.get(..close)?;
+            let next = index.checked_add(9)?.checked_add(close)?.checked_add(3)?;
+            return Some((XmlToken::Cdata(text), next));
+        }
+        if let Some(inner) = rest.strip_prefix("<?") {
+            let close = inner.find("?>")?;
+            index = index.checked_add(2)?.checked_add(close)?.checked_add(2)?;
+            continue;
+        }
+        if let Some(inner) = rest.strip_prefix("<!") {
+            let close = inner.find('>')?;
+            index = index.checked_add(2)?.checked_add(close)?.checked_add(1)?;
+            continue;
+        }
+        if let Some(inner) = rest.strip_prefix('<') {
+            let end = tag_end(inner)?;
+            let body = inner.get(..end)?;
+            let next = index.checked_add(1)?.checked_add(end)?.checked_add(1)?;
+            let token = body.strip_prefix('/').map_or_else(
+                || XmlToken::Open {
+                    tag: body,
+                    self_closing: body.trim_end().ends_with('/'),
+                },
+                |name| XmlToken::Close { tag: name },
+            );
+            return Some((token, next));
+        }
+        let end = rest.find('<').unwrap_or(rest.len());
+        return Some((XmlToken::Text(rest.get(..end)?), index.checked_add(end)?));
     }
-    if let Some(inner) = rest.strip_prefix('<') {
-        let end = inner.find('>')?;
-        let body = inner.get(..end)?;
-        let next = from.checked_add(1)?.checked_add(end)?.checked_add(1)?;
-        let token = if body.starts_with('!') || body.starts_with('?') {
-            XmlToken::Open {
-                tag: body,
-                self_closing: true,
-            }
-        } else if let Some(name) = body.strip_prefix('/') {
-            XmlToken::Close { tag: name }
-        } else {
-            XmlToken::Open {
-                tag: body,
-                self_closing: body.trim_end().ends_with('/'),
-            }
-        };
-        return Some((token, next));
+}
+
+/// Returns the offset of the `>` ending a tag body, ignoring quoted `>`.
+fn tag_end(inner: &str) -> Option<usize> {
+    let mut quote: Option<char> = None;
+    for (index, ch) in inner.char_indices() {
+        match quote {
+            Some(current) if ch == current => quote = None,
+            Some(_) => {}
+            None => match ch {
+                '"' | '\'' => quote = Some(ch),
+                '>' => return Some(index),
+                _ => {}
+            },
+        }
     }
-    let end = rest.find('<').unwrap_or(rest.len());
-    Some((XmlToken::Text(rest.get(..end)?), from.checked_add(end)?))
+    None
 }
 
 /// Returns the local part of a tag name, without namespace or attributes.
