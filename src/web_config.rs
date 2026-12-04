@@ -192,25 +192,23 @@ impl ConfigEditor {
         (self.env)(name).is_some()
     }
 
-    /// Reads the configuration currently in the file, the way startup would
-    /// (parse, environment overrides, validation). A missing implicit file is
-    /// the documented "run on defaults"; an unreadable or invalid file falls
+    /// Reads the values currently in the file, without environment overrides:
+    /// `value` is what a save would change, while `active` is the installed
+    /// configuration that already has those overrides. A missing implicit file
+    /// is the documented "run on defaults"; an unreadable or invalid file falls
     /// back to the installed configuration with a warning, because the editor
     /// already refuses to rewrite it.
     pub(crate) async fn current(&self) -> Config {
         match fs::read_to_string(&self.path).await {
-            Ok(text) => match Config::preview(&text) {
+            Ok(text) => match Config::parse(&text) {
                 Ok(loaded) => loaded,
                 Err(reason) => {
-                    tracing::warn!(reason = %reason, "config.toml preview failed");
+                    tracing::warn!(reason = %reason, "config.toml parse failed");
                     config().clone()
                 }
             },
             Err(error) if error.kind() == ErrorKind::NotFound && self.allow_missing => {
-                Config::preview("").unwrap_or_else(|reason| {
-                    tracing::warn!(reason = %reason, "default config env overrides failed");
-                    config().clone()
-                })
+                Config::default()
             }
             Err(_) => config().clone(),
         }

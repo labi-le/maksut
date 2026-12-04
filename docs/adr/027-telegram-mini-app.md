@@ -139,8 +139,8 @@ router overrides. This update supersedes decisions 4, 5 and 6 and the
    (`optional_string` / `optional_int`) instead of being inferred.
    `GET /api/config` returns `[{section, title, keys: [{key, label, kind,
    value, active, default, env, env_shadowed, restart_required, secret}]}]`:
-   `value` is read from the current `config.toml` on every request (parse,
-   environment overrides, missing file = defaults), `active` is the
+   `value` is read from the current `config.toml` on every request (parse
+   only, no environment overrides; missing file = defaults), `active` is the
    configuration the running process installed, and `default` is
    `Config::default()`; credential-looking values are masked in all three.
    `PUT /api/config` takes one `{key, value}`, or `{key, reset: true}` to
