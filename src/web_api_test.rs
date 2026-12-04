@@ -559,6 +559,7 @@ async fn exposes_every_config_leaf_with_types() {
         lookup("retry.llm.attempt_window_ms")["kind"],
         "optional_int"
     );
+    assert_eq!(lookup("retry.download.retry_statuses")["kind"], "int_list");
     assert_eq!(lookup("media.max_bytes")["env"], "MAX_MEDIA_BYTES");
     assert_eq!(lookup("router.mode")["default"], "off");
     assert_eq!(lookup("chat.tool_rounds")["restart_required"], true);

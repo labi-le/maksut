@@ -303,6 +303,10 @@ const KIND_OVERRIDES: &[(&str, EditKind)] = &[
         "retry.telegram_file.attempt_window_ms",
         EditKind::OptionalInt,
     ),
+    // An empty default reveals no element type; without these two entries the
+    // empty `Vec<u16>` lists are inferred as string lists and cannot be edited.
+    ("retry.download.retry_statuses", EditKind::IntList),
+    ("retry.download_fallback.retry_statuses", EditKind::IntList),
 ];
 
 /// Returns the explicit kind for an optional key, when one is needed.
@@ -314,6 +318,9 @@ fn kind_override(key: &str) -> Option<EditKind> {
 }
 
 /// Derives the value kind from a serialized default.
+///
+/// An empty array has no element type to inspect, so it is treated as a string
+/// list; the empty numeric defaults are named in [`KIND_OVERRIDES`].
 fn kind_of(value: &Value) -> EditKind {
     match value {
         Value::Bool(_) => EditKind::Bool,
@@ -417,7 +424,8 @@ fn complete_retry_table(
         if path == key || has_path(document, &path) || matches!(default, Value::Null) {
             continue;
         }
-        if let (Some(item), _) = normalize(kind_of(&default), &default)? {
+        let kind = kind_override(&path).unwrap_or_else(|| kind_of(&default));
+        if let (Some(item), _) = normalize(kind, &default)? {
             set_path(document, &path, item)?;
         }
     }

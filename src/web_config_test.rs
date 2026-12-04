@@ -202,6 +202,44 @@ async fn reset_removes_the_key_from_the_file() {
     );
 }
 
+/// The empty numeric retry lists can be edited, not only displayed: their
+/// default carries no element type, so the kind override makes them `int_list`.
+///
+/// # Panics
+///
+/// Panics when a temp dir, file read, or assertion fails.
+#[tokio::test]
+async fn writes_an_empty_numeric_retry_list() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.toml");
+    let instance = editor(path.clone());
+    // The list must stay empty (yt-dlp exposes no HTTP statuses), but the kind
+    // is now `int_list`, so an empty array round-trips instead of failing as a
+    // string list.
+    let _written: Value = instance
+        .write("retry.download.retry_statuses", Some(&json!([])), false)
+        .await
+        .unwrap();
+    let parsed = Config::parse(&fs::read_to_string(&path).unwrap()).unwrap();
+    assert_eq!(parsed.retry.download.retry_statuses, Vec::<u16>::new());
+
+    // A non-empty value now reaches validation and is refused for its meaning,
+    // not for its JSON type.
+    let rejected = instance
+        .write(
+            "retry.download.retry_statuses",
+            Some(&json!([429_i64])),
+            false,
+        )
+        .await
+        .unwrap_err();
+    assert!(
+        rejected.message().contains("not used"),
+        "{}",
+        rejected.message()
+    );
+}
+
 /// A required `[retry.<plan>]` leaf cannot simply be deleted: the table would
 /// lose a field `RetryPolicy` requires. Reset writes the default there, while
 /// the optional `attempt_window_ms` is still removed.
@@ -489,6 +527,21 @@ fn describe_covers_every_config_leaf() {
     ] {
         assert!(kinds.contains(&kind), "{kind:?} never appears");
     }
+    let lookup = |key: &str| {
+        sections
+            .iter()
+            .flat_map(|section| &section.keys)
+            .find(|view| view.key == key)
+            .unwrap_or_else(|| panic!("{key} is missing"))
+    };
+    assert_eq!(
+        lookup("retry.download.retry_statuses").kind,
+        EditKind::IntList
+    );
+    assert_eq!(
+        lookup("retry.download_fallback.retry_statuses").kind,
+        EditKind::IntList
+    );
 }
 
 /// `describe` marks environment-shadowed keys and their variable.
