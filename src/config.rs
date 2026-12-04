@@ -132,17 +132,6 @@ impl Config {
         Ok(loaded)
     }
 
-    /// Like [`Self::preview`], but without environment overrides.
-    ///
-    /// # Errors
-    ///
-    /// Returns any parse or validation failure of the candidate.
-    pub(crate) fn preview_file(text: &str) -> Result<Self, String> {
-        let loaded = Self::parse(text)?;
-        loaded.validate()?;
-        Ok(loaded)
-    }
-
     /// Parses TOML into a configuration without applying the environment.
     ///
     /// # Errors

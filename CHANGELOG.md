@@ -22,6 +22,9 @@
 
 ### Fixed
 
+- The Mini App settings view now shows the value written in `config.toml` instead of the environment-overridden running value, and reports an unreadable or invalid file instead of silently showing the installed configuration ([#153](https://github.com/labi-le/maksut/issues/153))
+- Creating a Mini App memory row for an existing topic now returns `409` instead of overwriting the stored fact; the edit action remains the way to change it ([#153](https://github.com/labi-le/maksut/issues/153))
+- Clearing an optional string in the Mini App now saves an explicit empty value, so `llm.reasoning_effort` can be turned off instead of being reset to its non-empty default ([#153](https://github.com/labi-le/maksut/issues/153))
 - A separate or stretched bot name in a group now wakes the router and answers the last question: the Jev classifier receives a bounded recent-chat packet instead of only the bare name ([#146](https://github.com/labi-le/maksut/issues/146))
 - A participant whose display name is `бот` no longer counts as the bot's own turn in the router history: display names are flattened and assistant lines are marked explicitly, so a standalone name after their remark is not forced into a reply ([#146](https://github.com/labi-le/maksut/issues/146))
 - A chat turn whose final synthesis round came back as provider tool-call markup alone no longer dies with «ллмка временно отвалилась»: the bot restores the tools for one round, lets the model make the call it printed, and delivers the re-synthesized answer ([#143](https://github.com/labi-le/maksut/issues/143))

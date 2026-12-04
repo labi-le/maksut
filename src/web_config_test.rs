@@ -715,6 +715,20 @@ async fn current_rejects_an_invalid_file() {
     assert!(failure.message().contains("config.toml"));
 }
 
+/// A range error is shown as the file value; startup validation is separate.
+///
+/// # Panics
+///
+/// Panics when a temp dir or assertion fails.
+#[tokio::test]
+async fn current_shows_an_out_of_range_file_without_validating() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.toml");
+    fs::write(&path, "[chat]\ntool_rounds = 0\n").unwrap();
+    let file = editor(path).current().await.unwrap();
+    assert_eq!(file.chat.tool_rounds, 0);
+}
+
 /// Web defaults validate, and each malformed public URL or bound is refused.
 ///
 /// # Panics

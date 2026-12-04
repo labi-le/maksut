@@ -199,12 +199,12 @@ impl ConfigEditor {
     ///
     /// # Errors
     ///
-    /// Returns `Internal` when the file cannot be read, parsed, or validated.
+    /// Returns `Internal` when the file cannot be read or parsed.
     pub(crate) async fn current(&self) -> Result<Config, ConfigWriteError> {
         match fs::read_to_string(&self.path).await {
-            Ok(text) => Config::preview_file(&text).map_err(|reason| {
-                tracing::warn!(%reason, "config.toml preview failed");
-                ConfigWriteError::internal("config.toml не разбирается или не проходит проверку")
+            Ok(text) => Config::parse(&text).map_err(|reason| {
+                tracing::warn!(%reason, "config.toml parse failed");
+                ConfigWriteError::internal("config.toml не разбирается")
             }),
             Err(error) if error.kind() == ErrorKind::NotFound && self.allow_missing => {
                 Ok(Config::default())
