@@ -150,8 +150,11 @@ function keyRow(entry, reload) {
       }
       await reload();
     } catch (error) {
-      save.disabled = false;
       reportError(error);
+    } finally {
+      // `reload` swallows its own failure, so a network error must still
+      // re-enable the button instead of leaving the row permanently disabled.
+      save.disabled = false;
     }
   });
   const reset = button("Сбросить к default", "secondary", async () => {
@@ -161,8 +164,9 @@ function keyRow(entry, reload) {
       setStatus("Ключ удалён из файла, действует default", false);
       await reload();
     } catch (error) {
-      reset.disabled = false;
       reportError(error);
+    } finally {
+      reset.disabled = false;
     }
   });
   save.disabled = entry.env_shadowed;
