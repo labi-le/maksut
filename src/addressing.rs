@@ -42,7 +42,8 @@ fn fold_repeats(value: &str) -> String {
 /// Whether a lowercased token names the bot, allowing stretched letters.
 fn is_name_form(word: &str, bot_name: Option<&str>) -> bool {
     let folded = fold_repeats(word);
-    BOT_NAME_FORMS.contains(&folded.as_str()) || bot_name.is_some_and(|name| folded == name)
+    BOT_NAME_FORMS.contains(&folded.as_str())
+        || bot_name.is_some_and(|name| folded == fold_repeats(name))
 }
 
 /// Whether the message is only a bot name, a wake word rather than content.
@@ -199,7 +200,7 @@ pub(crate) fn vocative_bot_address(text: &str, bot_username: &str) -> bool {
     if words.len() < 2 {
         return false;
     }
-    let bot_name = (!bot_username.is_empty()).then(|| bot_username.to_lowercase());
+    let bot_name = (!bot_username.is_empty()).then(|| fold_repeats(&bot_username.to_lowercase()));
     let is_vocative = |word: &str| {
         let folded = fold_repeats(word);
         BOT_VOCATIVE_FORMS.contains(&folded.as_str())
@@ -230,13 +231,14 @@ pub(crate) fn trim_name_edges(text: &str) -> &str {
 
 /// Strips one name word from `text`, reporting whether `name` was found.
 pub(crate) fn strip_name(text: &str, name: &str) -> (String, bool) {
+    let folded_name = fold_repeats(name);
     let words: Vec<&str> = text.split_whitespace().collect();
     let matches: Vec<usize> = words
         .iter()
         .enumerate()
         .filter_map(|(index, word)| {
             let core = word.trim_matches(|ch: char| !ch.is_alphanumeric());
-            (!core.is_empty() && fold_repeats(&core.to_lowercase()) == name).then_some(index)
+            (!core.is_empty() && fold_repeats(&core.to_lowercase()) == folded_name).then_some(index)
         })
         .collect();
     if matches.is_empty() {

@@ -474,11 +474,11 @@ fn has_question_or_request(lower: &str) -> bool {
             })
 }
 
-/// Whether an unaddressed message may wake the bot.
-fn can_wake_ambient(input: &RouterInput<'_>, text: &str) -> bool {
+/// Whether an unaddressed message has the shape that can wake the bot.
+pub(crate) fn ambient_question(text: &str, forwarded: bool, has_reply: bool) -> bool {
     let lower = text.to_lowercase();
-    input.reply_context.is_none()
-        && !input.forwarded
+    !has_reply
+        && !forwarded
         && !addresses_other(text)
         && !is_short_reaction(text)
         && !lower.starts_with("[переслано]")
@@ -488,6 +488,19 @@ fn can_wake_ambient(input: &RouterInput<'_>, text: &str) -> bool {
                     .iter()
                     .any(|stem| word.starts_with(stem))
             }))
+}
+
+/// Whether the router's ambient wake rule applies to one input.
+fn can_wake_ambient(input: &RouterInput<'_>, text: &str) -> bool {
+    ambient_question(text, input.forwarded, input.reply_context.is_some())
+}
+
+/// Whether the router needs the bounded recent history for this input.
+pub(crate) fn history_needed(input: &crate::ResolvedChatInput, forwarded: bool) -> bool {
+    input.address == AddressKind::None
+        && (input.wake_name
+            || (!input.followup
+                && ambient_question(&input.prompt, forwarded, input.reply_context.is_some())))
 }
 
 /// Whether the recent packet holds a question or a bot turn.

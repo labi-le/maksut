@@ -112,6 +112,7 @@ algorithm, and one that asks the TypeSafe System One (`Jev`) decisions API.
   classifier call; otherwise it is passed to the classifier, which may still
   choose `Silent`, and the rules table falls back to `Reply` if the classifier
   is unavailable.
-- The router itself still performs no database reads; `resolve_chat_input`
-  loads the packet once for a candidate it is about to route. The extra read is
-  bounded and is skipped for addressed messages and `mode = "off"`.
+- The router itself still performs no database reads; the admission path loads
+  the packet once after the group check for a candidate it is about to route.
+  The extra read is bounded and is skipped for addressed messages,
+  non-candidates, and `mode = "off"`.

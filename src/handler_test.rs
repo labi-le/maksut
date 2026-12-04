@@ -1,4 +1,5 @@
 use crate::feature_support::*;
+use crate::router::history_needed;
 use crate::*;
 use test_support::*;
 #[cfg(unix)]
@@ -1887,7 +1888,33 @@ async fn router_mode_turns_an_unaddressed_group_message_into_a_candidate() {
         .expect("a router mode must let the gate decide");
     assert!(!resolved.followup);
     assert_eq!(resolved.address, addressing::AddressKind::None);
-    assert!(resolved.router_history.contains("вопрос?"));
+    assert_eq!(
+        resolved.router_history, "",
+        "a plain remark must not query the router history"
+    );
+
+    let question: Message = serde_json::from_value(serde_json::json!({
+        "message_id": 3_i64,
+        "date": 1_700_000_002_i64,
+        "chat": {"id": -100_701_i64, "type": "supergroup"},
+        "from": {"id": 2_i64, "is_bot": false, "first_name": "Вадик"},
+        "text": "а что думаешь про видеокарты?"
+    }))
+    .unwrap();
+    let question_input = resolve_chat_input(
+        &question,
+        "а что думаешь про видеокарты?",
+        &cfg,
+        false,
+        RouterMode::Jev,
+    )
+    .await
+    .expect("an ambient question must reach the gate");
+    assert_eq!(
+        question_input.router_history, "",
+        "resolve_chat_input must not query history before admission"
+    );
+    assert!(history_needed(&question_input, false));
 
     let bare: Message = serde_json::from_value(serde_json::json!({
         "message_id": 2_i64,
@@ -1902,5 +1929,6 @@ async fn router_mode_turns_an_unaddressed_group_message_into_a_candidate() {
         .expect("a bare wake name must reach the router");
     assert!(bare_input.wake_name);
     assert_eq!(bare_input.address, addressing::AddressKind::None);
-    assert!(bare_input.router_history.contains("вопрос?"));
+    assert_eq!(bare_input.router_history, "");
+    assert!(history_needed(&bare_input, false));
 }
