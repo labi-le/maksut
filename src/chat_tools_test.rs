@@ -82,11 +82,13 @@ fn tool_context<'ctx>(
 }
 
 /// Regression for #147: «покажи память» must dump the table exactly, including
-/// rows the prompt budget would drop, and never a deleted topic.
+/// a fact longer than `code.memory_max_chars` (the prompt budget), and never a
+/// deleted topic.
 ///
 /// # Panics
 ///
-/// Panics when the dump drops a stored row or keeps a deleted one.
+/// Panics when the dump drops a stored row, truncates the long fact, or keeps
+/// a deleted one.
 #[tokio::test]
 async fn list_self_memory_dumps_every_stored_row_except_deleted() {
     let (_dir, pool) = test_pool().await;
@@ -115,6 +117,19 @@ async fn list_self_memory_dumps_every_stored_row_except_deleted() {
         .await
         .unwrap();
     }
+    // Older than every seeded row, so the prompt renderer would hit its
+    // `code.memory_max_chars` budget before reaching it.
+    let long_fact = "ж".repeat(config().code.memory_max_chars.saturating_add(1));
+    let _: SqliteQueryResult = sqlx::query(
+        "INSERT INTO bot_self_memory (topic, fact, source_url, updated_at) VALUES (?, ?, ?, ?)",
+    )
+    .bind("длинная")
+    .bind(&long_fact)
+    .bind("")
+    .bind(0_i64)
+    .execute(&pool)
+    .await
+    .unwrap();
     let _: SqliteQueryResult = sqlx::query(
         "INSERT INTO bot_self_memory (topic, fact, source_url, updated_at) VALUES (?, ?, ?, ?)",
     )
@@ -147,8 +162,8 @@ async fn list_self_memory_dumps_every_stored_row_except_deleted() {
     let call = json!({"function": {"name": "list_self_memory", "arguments": "{}"}});
     let output = run_tool_call(&call, &ctx, &mut state).await;
 
-    assert_eq!(output.lines().next(), Some("bot_self_memory: 7 rows"));
-    assert_eq!(output.lines().count(), 8);
+    assert_eq!(output.lines().next(), Some("bot_self_memory: 8 rows"));
+    assert_eq!(output.lines().count(), 9);
     for (topic, _, _) in stored {
         assert!(
             output.contains(&format!("\"topic\":\"{topic}\"")),
@@ -160,6 +175,11 @@ async fn list_self_memory_dumps_every_stored_row_except_deleted() {
             "\"source_url\":\"https://github.com/labi-le/maksut/blob/main/src/chat.rs#L1\""
         )
     );
+    assert!(
+        output.contains(&long_fact),
+        "dump truncated a fact longer than code.memory_max_chars"
+    );
+    assert!(!output.contains("truncated:"), "unexpected truncation");
     assert!(
         !output.contains("удалённая"),
         "dump resurrected a deleted row"
