@@ -63,7 +63,7 @@ use reqwest::Error;
 pub(crate) use retry::Plan;
 pub(crate) use retry::{AttemptCtx, AttemptFailure, Category, RetryDecision, RetryPolicy};
 use std::io::stderr;
-use std::process::exit;
+use std::process::ExitCode;
 use tokio::task::JoinHandle;
 
 /// Persistent cache of downloaded media.
@@ -466,27 +466,27 @@ pub(crate) fn telegram_bot(token: String) -> Result<Bot, Error> {
 ///
 /// Panics when the Tokio runtime cannot be built.
 #[tokio::main]
-async fn main() {
+async fn main() -> ExitCode {
     let mut cfg = match Settings::load().await {
         Ok(cfg) => cfg,
         Err(reason) => {
             writeln!(stderr(), "{reason}").unwrap_or_else(|error| {
                 tracing::error!(%error, "unable to report configuration error");
             });
-            exit(1);
+            return ExitCode::FAILURE;
         }
     };
     let token = match env::var("BOT_TOKEN") {
         Ok(token) if !token.trim().is_empty() => token,
         _ => {
             tracing::error!("BOT_TOKEN is required");
-            exit(1);
+            return ExitCode::FAILURE;
         }
     };
     cleanup_old_downloads(&cfg.download_dir);
     let Ok(bot) = telegram_bot(token.clone()) else {
         tracing::error!("Unable to initialize Telegram HTTP client");
-        exit(1);
+        return ExitCode::FAILURE;
     };
     cfg.bot_username = loop {
         match bot.get_me().await {
@@ -504,7 +504,7 @@ async fn main() {
             }
             Err(_) => {
                 tracing::error!(kind = "request", "unable to identify bot");
-                exit(1);
+                return ExitCode::FAILURE;
             }
         }
     };
@@ -543,6 +543,7 @@ async fn main() {
         .build()
         .dispatch()
         .await;
+    ExitCode::SUCCESS
 }
 
 /// Handles one incoming message update.
