@@ -150,26 +150,45 @@ fn bare_wake_name_replies_without_content() {
 /// Panics when an assertion fails.
 #[tokio::test]
 async fn bare_wake_name_uses_history_and_falls_back_to_reply() {
-    let history = "Вадик: а правильно ли я понимаю?\nбот: предыдущий ответ";
-    let stub = jev_stub("200 OK", choice_body("reply", 0.99), Duration::ZERO).await;
+    let question_history = "Вадик: а правильно ли я понимаю?\nбот: предыдущий ответ";
+    let stub = jev_stub("200 OK", choice_body("silent", 0.99), Duration::ZERO).await;
     let router = jev_router(&stub, Duration::from_secs(2));
     assert_eq!(
-        router.decide(JEV, &wake("максууууут", history)).await,
-        Decision::Reply
+        router
+            .decide(JEV, &wake("максууууут", question_history))
+            .await,
+        Decision::Reply,
+        "a recent question or bot turn must not end silent"
     );
-    let body = {
-        let bodies = stub.bodies.lock().unwrap();
-        bodies.first().cloned().expect("captured request body")
-    };
-    assert!(body.contains("имя отдельным сообщением: да"));
-    assert!(body.contains("последние сообщения:"));
-    assert!(body.contains("а правильно ли я понимаю?"));
+    assert_eq!(
+        stub.requests.load(Ordering::SeqCst),
+        0,
+        "the recent-packet path must not need a classifier answer"
+    );
 
+    let plain_history = "Вадик: просто реплика";
     let silent_stub = jev_stub("200 OK", choice_body("silent", 0.99), Duration::ZERO).await;
     let silent_router = jev_router(&silent_stub, Duration::from_secs(2));
     assert_eq!(
-        silent_router.decide(JEV, &wake("максут", history)).await,
+        silent_router
+            .decide(JEV, &wake("максут", plain_history))
+            .await,
         Decision::Silent
+    );
+    let body = {
+        let bodies = silent_stub.bodies.lock().unwrap();
+        bodies.first().cloned().expect("captured request body")
+    };
+    assert!(body.contains("последние сообщения:"));
+    assert!(body.contains("просто реплика"));
+
+    let reply_stub = jev_stub("200 OK", choice_body("reply", 0.99), Duration::ZERO).await;
+    let reply_router = jev_router(&reply_stub, Duration::from_secs(2));
+    assert_eq!(
+        reply_router
+            .decide(JEV, &wake("максут", plain_history))
+            .await,
+        Decision::Reply
     );
 
     let fallback = Router::new(None, None);

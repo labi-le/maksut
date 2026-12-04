@@ -107,10 +107,11 @@ algorithm, and one that asks the TypeSafe System One (`Jev`) decisions API.
 - An unaddressed group message in `jev` mode now carries a bounded recent-chat
   packet (the newest 6 unflagged messages from the last 10 minutes, capped at
   1200 characters) into the classifier state.
-- A standalone bot name (`максут`, `максуууут`) is a wake word: it is passed to
-  the classifier even when the followup window expired, and the rules table
-  falls back to `Reply` if the classifier is unavailable. The classifier may
-  still choose `Silent` when the recent packet shows no question or bot turn.
+- A standalone bot name (`максут`, `максуууут`) is a wake word: when the recent
+  packet holds a question or a bot turn, it resolves to `Reply` without a
+  classifier call; otherwise it is passed to the classifier, which may still
+  choose `Silent`, and the rules table falls back to `Reply` if the classifier
+  is unavailable.
 - The router itself still performs no database reads; `resolve_chat_input`
   loads the packet once for a candidate it is about to route. The extra read is
   bounded and is skipped for addressed messages and `mode = "off"`.

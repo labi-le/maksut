@@ -207,23 +207,7 @@ impl Router {
         }
         let rules = decide_rules(input);
         if input.wake_name {
-            let classified = self
-                .classify_with_slots(input, settings, rules, false, text)
-                .await;
-            let decision = if classified == Decision::Silent {
-                Decision::Silent
-            } else {
-                Decision::Reply
-            };
-            tracing::debug!(
-                mode = ?settings.mode,
-                decision = ?decision,
-                followup = input.followup,
-                wake_name = input.wake_name,
-                text_len = input.text.chars().count(),
-                "router decision"
-            );
-            return decision;
+            return self.decide_wake(input, settings, rules, text).await;
         }
         if !addressed && input.followup && matches!(rules, Decision::Reply | Decision::Silent) {
             return rules;
@@ -272,6 +256,38 @@ impl Router {
                     .await
             }
         }
+    }
+
+    /// Resolves a bare wake name; a recent question or bot turn replies without the classifier.
+    async fn decide_wake(
+        &self,
+        input: &RouterInput<'_>,
+        settings: ChatRouterSettings,
+        rules: Decision,
+        text: &str,
+    ) -> Decision {
+        let history_wake = history_expects_answer(input.history);
+        let decision = if history_wake {
+            Decision::Reply
+        } else {
+            let classified = self
+                .classify_with_slots(input, settings, rules, false, text)
+                .await;
+            match classified {
+                Decision::Silent => Decision::Silent,
+                Decision::Reply | Decision::Wait | Decision::Sticker => Decision::Reply,
+            }
+        };
+        tracing::debug!(
+            mode = ?settings.mode,
+            decision = ?decision,
+            followup = input.followup,
+            wake_name = input.wake_name,
+            history_wake,
+            text_len = input.text.chars().count(),
+            "router decision"
+        );
+        decision
     }
 
     /// Classifies the message with jev, folding its answer into `rules`.
@@ -472,6 +488,16 @@ fn can_wake_ambient(input: &RouterInput<'_>, text: &str) -> bool {
                     .iter()
                     .any(|stem| word.starts_with(stem))
             }))
+}
+
+/// Whether the recent packet holds a question or a bot turn.
+fn history_expects_answer(history: &str) -> bool {
+    history.lines().any(|line| {
+        let Some((speaker, body)) = line.split_once(": ") else {
+            return false;
+        };
+        speaker == "бот" || expects_answer(body)
+    })
 }
 
 /// Acknowledgements that need no reply.
