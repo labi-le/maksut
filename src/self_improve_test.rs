@@ -1,4 +1,6 @@
 use crate::feature_support::FeatureApi;
+use crate::improve_audit::{ChatAuditTask, queue_chat_audit, queued_fingerprint};
+use crate::improve_store::read_json;
 use crate::test_support::*;
 use crate::*;
 use serde_json::json;
@@ -1833,4 +1835,92 @@ fn status_snapshot_for_hides_other_users_tasks_from_non_owner() {
     assert_eq!(value["tasks"], json!([]), "{value}");
     assert_eq!(value["error"], json!("не найдено"), "{value}");
     assert!(!value.to_string().contains("закрытая цель"), "{value}");
+}
+/// A queued chat-audit task carries the auto-issue contract and skips Telegram.
+///
+/// # Panics
+///
+/// Panics when the queue fixture or an assertion fails.
+#[test]
+fn chat_audit_task_is_queued_with_auto_issue_contract() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::create_dir_all(dir.path().join("inbox")).unwrap();
+    fs::create_dir_all(dir.path().join("outbox")).unwrap();
+    let artifacts = vec!["message_id=227540".to_owned()];
+    let id = queue_chat_audit(&ChatAuditTask {
+        dir: dir.path(),
+        owner: UserId(42),
+        source_chat_id: -100,
+        fingerprint: "0123456789abcdef",
+        severity: "p1",
+        title: "chat: пустые ответы",
+        symptom: "бот молчит",
+        body: "## Что происходит\n\nбот молчит\n",
+        artifacts: &artifacts,
+    })
+    .unwrap();
+    assert!(id.starts_with("audit-0123456789abcdef-"), "{id}");
+    let value = read_json(&dir.path().join("inbox").join(format!("{id}.json"))).unwrap();
+    assert_eq!(value["chat_id"], 0_i64);
+    assert_eq!(value["source"], "chat_audit");
+    assert_eq!(value["auto_issue"], true);
+    assert_eq!(value["fingerprint"], "0123456789abcdef");
+    assert_eq!(value["severity"], "p1");
+    assert_eq!(value["artifacts"][0], "message_id=227540");
+    assert!(
+        value["goal"]
+            .as_str()
+            .unwrap()
+            .starts_with("[p1] chat: пустые ответы")
+    );
+    assert!(queued_fingerprint(dir.path(), "0123456789abcdef"));
+    assert!(!queued_fingerprint(dir.path(), "ffffffffffffffff"));
+
+    let invalid = queue_chat_audit(&ChatAuditTask {
+        dir: dir.path(),
+        owner: UserId(42),
+        source_chat_id: -100,
+        fingerprint: "XYZ",
+        severity: "p1",
+        title: "chat: bad",
+        symptom: "x",
+        body: "x",
+        artifacts: &[],
+    });
+    let error = invalid.unwrap_err();
+    assert!(error.to_string().contains("invalid"));
+}
+
+/// `chat_id = 0` keeps audit issues out of the Telegram notifier.
+///
+/// # Panics
+///
+/// Panics when the outbox fixture does not round-trip.
+#[test]
+fn chat_audit_task_stays_out_of_telegram_updates() {
+    let dir = tempfile::tempdir().unwrap();
+    write_outbox(
+        dir.path(),
+        "audit-0123456789abcdef-20261204",
+        json!({
+            "id": "audit-0123456789abcdef-20261204",
+            "chat_id": 0_i64,
+            "status": "issue_created",
+            "goal": "g"
+        }),
+    );
+    write_outbox(
+        dir.path(),
+        "propose-bob",
+        json!({
+            "id": "propose-bob",
+            "chat_id": 7_i64,
+            "status": "proposed",
+            "goal": "g"
+        }),
+    );
+    assert_eq!(
+        self_improve::notifiable_ids(dir.path()),
+        vec!["propose-bob".to_owned()]
+    );
 }

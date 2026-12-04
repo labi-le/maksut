@@ -1,0 +1,180 @@
+//! GitHub lookup used before a chat-audit finding reaches the queue.
+//!
+//! A fingerprint that already has a `self-audit` issue is not filed again. New
+//! artifacts are appended as a comment; a failure closed as completed is
+//! reopened because the same failure came back.
+
+use crate::chat_audit_render::comment_chunks;
+use crate::github_tools::fetch;
+use crate::*;
+use serde_json::json;
+
+/// Label that marks bot-created audit issues.
+pub(crate) const LABEL: &str = "self-audit";
+/// Comments read per duplicate check, matching the issue tool's bound.
+const COMMENTS_PER_PAGE: u64 = 20;
+
+/// Result of looking one fingerprint up on GitHub.
+#[derive(Debug)]
+pub(crate) enum Lookup {
+    /// No issue with this fingerprint exists.
+    NotFound,
+    /// The issue exists and nothing new was observed.
+    Unchanged(u64),
+    /// The issue exists and received a comment with new artifacts.
+    Updated(u64),
+}
+
+/// Looks `fingerprint` up and appends only artifacts the issue lacks.
+///
+/// # Errors
+///
+/// Returns a secret-free reason when the token is missing or an API call fails;
+/// the caller then queues the finding and leaves deduplication to the
+/// orchestrator's defensive check.
+pub(crate) async fn lookup(
+    settings: &GithubSettings,
+    token: Option<&str>,
+    fingerprint: &str,
+    artifacts: &[String],
+    date: &str,
+) -> Result<Lookup, String> {
+    let Some(auth) = token else {
+        return Err("GITHUB_TOKEN не настроен".to_owned());
+    };
+    let Some(found) = find_issue(settings, auth, fingerprint).await? else {
+        return Ok(Lookup::NotFound);
+    };
+    let number = found;
+    let path = format!("/repos/{}/issues/{number}", settings.repo);
+    let issue = fetch(settings, Some(auth), reqwest::Method::GET, &path, &[], None).await?;
+    let mut corpus = String::new();
+    for field in ["title", "body"] {
+        if let Some(text) = issue.get(field).and_then(Value::as_str) {
+            corpus.push_str(text);
+            corpus.push('\n');
+        }
+    }
+    if !corpus.contains(fingerprint) {
+        return Ok(Lookup::NotFound);
+    }
+    let total = issue
+        .get("comments")
+        .and_then(Value::as_u64)
+        .unwrap_or_default();
+    let page = total.div_ceil(COMMENTS_PER_PAGE).max(1);
+    let comments_path = format!("/repos/{}/issues/{number}/comments", settings.repo);
+    let query = [
+        ("per_page", COMMENTS_PER_PAGE.to_string()),
+        ("page", page.to_string()),
+    ];
+    if let Ok(Value::Array(comments)) = fetch(
+        settings,
+        Some(auth),
+        reqwest::Method::GET,
+        &comments_path,
+        &query,
+        None,
+    )
+    .await
+    {
+        for comment in comments {
+            if let Some(body) = comment.get("body").and_then(Value::as_str) {
+                corpus.push_str(body);
+                corpus.push('\n');
+            }
+        }
+    }
+    let normalized_corpus = normalize(&corpus);
+    let fresh: Vec<String> = artifacts
+        .iter()
+        .map(|artifact| artifact.trim().to_owned())
+        .filter(|artifact| !artifact.is_empty())
+        .filter(|artifact| !normalized_corpus.contains(&normalize(artifact)))
+        .collect();
+    if fresh.is_empty() {
+        return Ok(Lookup::Unchanged(number));
+    }
+    reopen_if_completed(settings, auth, &path, &issue).await;
+    for chunk in comment_chunks(date, &fresh) {
+        let payload = json!({"body": chunk});
+        let _posted = fetch(
+            settings,
+            Some(auth),
+            reqwest::Method::POST,
+            &comments_path,
+            &[],
+            Some(&payload),
+        )
+        .await?;
+    }
+    Ok(Lookup::Updated(number))
+}
+
+/// Finds the issue number carrying `fingerprint`, preferring issues over PRs.
+///
+/// # Errors
+///
+/// Returns the GitHub API failure.
+async fn find_issue(
+    settings: &GithubSettings,
+    token: &str,
+    fingerprint: &str,
+) -> Result<Option<u64>, String> {
+    let query = format!("{fingerprint} in:body label:{LABEL} repo:{}", settings.repo);
+    let params = [("q", query), ("per_page", "10".to_owned())];
+    let value = fetch(
+        settings,
+        Some(token),
+        reqwest::Method::GET,
+        "/search/issues",
+        &params,
+        None,
+    )
+    .await?;
+    Ok(value
+        .get("items")
+        .and_then(Value::as_array)
+        .and_then(|items| {
+            items.iter().find_map(|item| {
+                let number = item.get("number").and_then(Value::as_u64)?;
+                if item.get("pull_request").is_some() {
+                    return None;
+                }
+                Some(number)
+            })
+        }))
+}
+
+/// Reopens an issue closed as completed; `not_planned` stays closed.
+async fn reopen_if_completed(settings: &GithubSettings, token: &str, path: &str, issue: &Value) {
+    let state = issue.get("state").and_then(Value::as_str).unwrap_or("");
+    let state_reason = issue
+        .get("state_reason")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    if state != "closed" || state_reason != "completed" {
+        return;
+    }
+    let payload = json!({"state": "open"});
+    if let Err(failure) = fetch(
+        settings,
+        Some(token),
+        reqwest::Method::PATCH,
+        path,
+        &[],
+        Some(&payload),
+    )
+    .await
+    {
+        tracing::warn!(%failure, "chat audit reopen failed");
+    }
+}
+
+/// Lowercases text and collapses whitespace for artifact comparison.
+fn normalize(text: &str) -> String {
+    text.split_whitespace()
+        .map(str::to_lowercase)
+        .collect::<Vec<_>>()
+        .join(" ")
+}

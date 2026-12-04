@@ -420,6 +420,9 @@ async fn command_turn(turn: &mut RoutedMessage<'_>, log_text: &str) -> ResponseR
     if self_improve::handle_improve(turn.bot, turn.message, turn.cfg, turn.typed).await {
         return Ok(());
     }
+    if chat_audit::handle_command(turn.bot, turn.message, turn.cfg, turn.typed).await {
+        return Ok(());
+    }
     if web::handle_settings_command(turn.bot, turn.message, turn.cfg).await {
         return Ok(());
     }

@@ -49,6 +49,8 @@ services:
       - data:/data
       # Bind the directory so atomic replacement of cookies.txt stays visible.
       - ${MAKSUT_COOKIES_DIR:-/home/eden/.local/share/maksut/cookies}:/run/secrets/maksut/:ro
+      # Local zone for the daily chat audit hour; the bot never hardcodes one.
+      - /etc/localtime:/etc/localtime:ro
       - ./self-improve:/var/lib/maksut/self-improve:rw
       # Deploys point these at a `git archive` export of the deployed commit so
       # `inspect_code` never reads the developer's working tree; manual runs

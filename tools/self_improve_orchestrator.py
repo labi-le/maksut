@@ -108,10 +108,25 @@ def status(task: dict, state: str, summary: str = "", **extra) -> None:
         "created_at": int(task.get("created_at") or extra.get("created_at") or time.time()),
         "updated_at": int(time.time()),
     }
-    for name in ("requested_by", "parent", "feedback", "username"):
+    for name in (
+        "requested_by",
+        "parent",
+        "feedback",
+        "username",
+        "title",
+        "body",
+        "fingerprint",
+        "source",
+        "severity",
+    ):
         found = extra[name] if name in extra else task.get(name)
         if found is not None:
             value[name] = found
+    value["auto_issue"] = bool(pick("auto_issue", False))
+    artifacts = pick("artifacts", [])
+    value["artifacts"] = (
+        [str(item) for item in artifacts][:200] if isinstance(artifacts, list) else []
+    )
     atomic_json(QUEUE / "outbox" / f"{task['id']}.json", value)
     log(f"task {task['id']}: {state}")
 
@@ -120,6 +135,10 @@ TITLE_LIMIT = 120
 
 
 def issue_title(task: dict) -> str:
+    if task.get("source") == "chat_audit":
+        audit_title = " ".join(str(task.get("title") or "").split())
+        if audit_title:
+            return audit_title[:250].rstrip(" .,:;—-")
     title = " ".join(str(task.get("title") or "").split())
     if not title:
         goal = " ".join(str(task.get("goal") or "").split())
@@ -166,38 +185,50 @@ def issue_failure_reason(proc) -> str:
 def create_issue(task: dict) -> str:
     body_path = QUEUE / "tmp" / f"{task['id']}-issue.md"
     body_path.parent.mkdir(parents=True, exist_ok=True)
+    source = str(task.get("source") or "")
+    fingerprint = str(task.get("fingerprint") or "").strip()
+    body_text = str(task.get("body") or "").strip()
     username = str(task.get("username") or "").strip()
     proposed_by = int(task.get("proposed_by", 0) or 0)
-    lines = [f"<!-- maksut-self-improve: {task['id']} -->"]
-    if username:
-        lines.append(f"предложение от @{username}")
-    elif proposed_by:
-        lines.append(f"предложение от {proposed_by}")
-    created = int(task.get("created_at") or 0)
-    if created:
-        lines.append(
-            "время: " + time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime(created))
-        )
-    lines.append(f"Цель: {task.get('goal', '')}")
-    feedback = str(task.get("feedback") or "").strip()
-    if feedback and feedback != str(task.get("goal") or "").strip():
-        lines.append(f"\nУточнение: {feedback}")
+    if source == "chat_audit" and body_text:
+        lines = [body_text]
+        if fingerprint:
+            lines.append("")
+            lines.append(f"self-audit-fingerprint: {fingerprint}")
+    else:
+        lines = [f"<!-- maksut-self-improve: {task['id']} -->"]
+        if username:
+            lines.append(f"предложение от @{username}")
+        elif proposed_by:
+            lines.append(f"предложение от {proposed_by}")
+        created = int(task.get("created_at") or 0)
+        if created:
+            lines.append(
+                "время: " + time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime(created))
+            )
+        lines.append(f"Цель: {task.get('goal', '')}")
+        feedback = str(task.get("feedback") or "").strip()
+        if feedback and feedback != str(task.get("goal") or "").strip():
+            lines.append(f"\nУточнение: {feedback}")
     body_path.write_text("\n".join(lines) + "\n")
     body_path.chmod(0o600)
     title = issue_title(task)
+    args = [
+        GH,
+        "issue",
+        "create",
+        "--repo",
+        GITHUB_REPO,
+        "--title",
+        title,
+        "--body-file",
+        str(body_path),
+    ]
+    if source == "chat_audit":
+        args.extend(["--label", "self-audit"])
     try:
         proc = run(
-            [
-                GH,
-                "issue",
-                "create",
-                "--repo",
-                GITHUB_REPO,
-                "--title",
-                title,
-                "--body-file",
-                str(body_path),
-            ],
+            args,
             timeout=60,
             check=False,
             env=gh_env(),
@@ -227,6 +258,77 @@ def propose(task: dict) -> None:
         stage="plan",
         chat_id=task.get("chat_id", 0),
     )
+
+
+def ensure_label() -> None:
+    try:
+        proc = run(
+            [
+                GH,
+                "label",
+                "create",
+                "self-audit",
+                "--repo",
+                GITHUB_REPO,
+                "--force",
+                "--color",
+                "B60205",
+                "--description",
+                "Автоматический аудит чата",
+            ],
+            timeout=30,
+            check=False,
+            env=gh_env(),
+        )
+    except (OSError, subprocess.SubprocessError) as error:
+        log(f"self-audit label setup error: {type(error).__name__}")
+        return
+    if proc.returncode != 0:
+        log(f"self-audit label setup failed rc={proc.returncode}")
+
+
+def duplicate_issue(task: dict) -> int | None:
+    fingerprint = str(task.get("fingerprint") or "").strip()
+    if not fingerprint:
+        return None
+    try:
+        proc = run(
+            [
+                GH,
+                "issue",
+                "list",
+                "--repo",
+                GITHUB_REPO,
+                "--state",
+                "all",
+                "--label",
+                "self-audit",
+                "--search",
+                fingerprint,
+                "--json",
+                "number",
+                "--limit",
+                "5",
+            ],
+            timeout=30,
+            check=False,
+            env=gh_env(),
+        )
+    except (OSError, subprocess.SubprocessError) as error:
+        log(f"duplicate lookup error: {type(error).__name__}")
+        return None
+    if proc.returncode != 0:
+        log(f"duplicate lookup failed rc={proc.returncode}")
+        return None
+    try:
+        items = json.loads(proc.stdout or "[]")
+    except json.JSONDecodeError:
+        return None
+    for item in items if isinstance(items, list) else []:
+        number = item.get("number") if isinstance(item, dict) else None
+        if isinstance(number, int):
+            return number
+    return None
 
 
 def valid_approval_marker(approval: dict, task_id: str) -> bool:
@@ -279,6 +381,11 @@ def process_approvals() -> None:
         title = str(approved.get("title") or "").strip()
         if title:
             task["title"] = title
+        if task.get("source") == "chat_audit":
+            duplicate = duplicate_issue(task)
+            if duplicate is not None:
+                status(value, "rejected", f"дубликат #{duplicate}")
+                continue
         try:
             issue_url = create_issue(task)
         except IssueError as error:
@@ -298,7 +405,7 @@ def process_approvals() -> None:
 
 
 def valid_task(value: dict) -> bool:
-    return (
+    if not (
         isinstance(value, dict)
         and isinstance(value.get("id"), str)
         and re.fullmatch(r"[A-Za-z0-9_-]{1,80}", value["id"]) is not None
@@ -307,7 +414,69 @@ def valid_task(value: dict) -> bool:
         and 0 < len(value["goal"]) <= 2000
         and value.get("stage", "") in ("", "plan")
         and isinstance(value.get("chat_id", 0), int)
+    ):
+        return False
+    source = value.get("source", "")
+    body = value.get("body", "")
+    fingerprint = value.get("fingerprint", "")
+    severity = value.get("severity", "")
+    auto_issue = value.get("auto_issue", False)
+    artifacts = value.get("artifacts", [])
+    return (
+        (not body or (isinstance(body, str) and len(body) <= 20000))
+        and (
+            not fingerprint
+            or (
+                isinstance(fingerprint, str)
+                and re.fullmatch(r"[a-f0-9]{16,64}", fingerprint) is not None
+            )
+        )
+        and source in ("", "chat_audit")
+        and severity in ("", "p0", "p1", "p2")
+        and (not auto_issue or source == "chat_audit")
+        and isinstance(artifacts, list)
     )
+
+
+def process_inbox(processed: dict[str, None]) -> None:
+    for path in sorted((QUEUE / "inbox").glob("*.json"), key=queue_sort_key):
+        process_approvals()
+        try:
+            task = json.loads(path.read_text())
+        except (OSError, json.JSONDecodeError):
+            path.unlink(missing_ok=True)
+            continue
+        if not valid_task(task) or task["id"] in processed:
+            path.unlink(missing_ok=True)
+            continue
+        processed[task["id"]] = None
+        if len(processed) > MAX_PROCESSED:
+            del processed[next(iter(processed))]
+        path.unlink(missing_ok=True)
+        if task.get("source") == "chat_audit" and task.get("auto_issue"):
+            try:
+                duplicate = duplicate_issue(task)
+                if duplicate is not None:
+                    status(task, "rejected", f"дубликат #{duplicate}")
+                    continue
+                issue_url = create_issue(task)
+            except IssueError as error:
+                status(
+                    task,
+                    "failed",
+                    f"не удалось создать issue на GitHub ({error.reason})",
+                )
+            except Exception as error:
+                log(f"task {task.get('id', '?')}: {type(error).__name__}")
+                status(task, "failed", f"orchestrator error: {type(error).__name__}")
+            else:
+                status(task, "issue_created", "issue создана", issue_url=issue_url)
+            continue
+        try:
+            propose(task)
+        except Exception as error:
+            log(f"task {task.get('id', '?')}: {type(error).__name__}")
+            status(task, "failed", f"orchestrator error: {type(error).__name__}")
 
 
 def main() -> int:
@@ -318,6 +487,7 @@ def main() -> int:
     QUEUE.mkdir(parents=True, exist_ok=True)
     for name in ("inbox", "outbox", "approvals", "rejections", "tmp", "notified"):
         (QUEUE / name).mkdir(parents=True, exist_ok=True)
+    ensure_label()
     processed: dict[str, None] = {}
     fingerprint = source_fingerprint()
     while True:
@@ -328,25 +498,7 @@ def main() -> int:
             time.sleep(POLL_SECONDS)
             continue
         process_approvals()
-        for path in sorted((QUEUE / "inbox").glob("*.json"), key=queue_sort_key):
-            process_approvals()
-            try:
-                task = json.loads(path.read_text())
-            except (OSError, json.JSONDecodeError):
-                path.unlink(missing_ok=True)
-                continue
-            if not valid_task(task) or task["id"] in processed:
-                path.unlink(missing_ok=True)
-                continue
-            processed[task["id"]] = None
-            if len(processed) > MAX_PROCESSED:
-                del processed[next(iter(processed))]
-            path.unlink(missing_ok=True)
-            try:
-                propose(task)
-            except Exception as error:
-                log(f"task {task.get('id', '?')}: {type(error).__name__}")
-                status(task, "failed", f"orchestrator error: {type(error).__name__}")
+        process_inbox(processed)
         time.sleep(POLL_SECONDS)
 
 

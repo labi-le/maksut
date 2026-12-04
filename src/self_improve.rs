@@ -422,6 +422,22 @@ fn collect_updates(dir: &Path) -> Vec<QueuedUpdate> {
     updates
 }
 
+/// Ids that the notifier would deliver, for tests that assert `chat_id = 0`
+/// stays out of Telegram.
+#[cfg(test)]
+pub(crate) fn notifiable_ids(dir: &Path) -> Vec<String> {
+    collect_updates(dir)
+        .into_iter()
+        .filter_map(|update| {
+            update
+                .value
+                .get("id")
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+        })
+        .collect()
+}
+
 /// Polls the outbox and sends proposal/issue updates to the chat that started
 /// the task. The orchestrator never talks to Telegram directly.
 #[expect(

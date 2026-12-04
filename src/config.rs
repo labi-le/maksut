@@ -53,6 +53,8 @@ pub(crate) struct Config {
     pub cookies: CookieSettings,
     /// Image fetch client and TTL limits.
     pub image_fetch: ImageFetchSettings,
+    /// Daily chat audit schedule and bounds.
+    pub chat_audit: ChatAuditSettings,
     /// Cleanup retention.
     pub cleanup: CleanupSettings,
     /// Usage accounting retention and prices.

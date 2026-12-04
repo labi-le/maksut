@@ -78,7 +78,7 @@ pub(crate) async fn deliver_chat_reply(
             return;
         }
     }
-    let mut delivered = deliver_sticker(bot, message, cfg, &reply).await;
+    let mut delivered = deliver_sticker_with_incident(bot, message, cfg, &reply).await;
     let delivered_text_present = deliver_text(bot, message, cfg, &reply).await;
     if delivered_text_present {
         delivered = true;
@@ -114,6 +114,31 @@ async fn deliver_sticker(bot: &Bot, message: &Message, cfg: &Settings, reply: &C
     )
     .await;
     true
+}
+
+/// Sends the sticker and records a requested sticker that never arrived.
+async fn deliver_sticker_with_incident(
+    bot: &Bot,
+    message: &Message,
+    cfg: &Settings,
+    reply: &ChatReply,
+) -> bool {
+    let expected = reply.sticker.is_some();
+    let delivered = deliver_sticker(bot, message, cfg, reply).await;
+    if expected && !delivered {
+        chat_incidents::record(
+            &cfg.database,
+            chat_incidents::Incident {
+                chat_id: message.chat.id.0,
+                message_id: message.id.0,
+                kind: "sticker_nothing_delivered",
+                detail: "telegram",
+                value: i64::from(message.id.0),
+            },
+        )
+        .await;
+    }
+    delivered
 }
 
 /// Sends the reply text and records what was published.

@@ -2,6 +2,7 @@ import importlib.util
 import json
 import os
 import pathlib
+import subprocess
 import tempfile
 import unittest
 from unittest import mock
@@ -425,3 +426,131 @@ class SourceReloadTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+class ChatAuditContractTests(unittest.TestCase):
+    def audit_task(self, module, task_id="audit-0123456789abcdef-20261204"):
+        return {
+            "id": task_id,
+            "requested_by": 42,
+            "chat_id": 0,
+            "source_chat_id": -1002045081420,
+            "proposed_by": 42,
+            "goal": "[p1] chat: empty replies\n\nбот молчит",
+            "title": "chat: empty replies",
+            "source": "chat_audit",
+            "auto_issue": True,
+            "severity": "p1",
+            "fingerprint": "0123456789abcdef",
+            "body": "## Что происходит\n\nбот молчит\n",
+            "artifacts": ["message_id=227540"],
+            "stage": "plan",
+        }
+
+    def test_valid_task_accepts_audit_fields(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            module = load(tmp)
+            self.assertTrue(module.valid_task(self.audit_task(module)))
+
+    def test_valid_task_rejects_bad_fingerprint_and_unanchored_auto(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            module = load(tmp)
+            bad_fingerprint = self.audit_task(module)
+            bad_fingerprint["fingerprint"] = "XYZ"
+            self.assertFalse(module.valid_task(bad_fingerprint))
+            unanchored = self.audit_task(module)
+            unanchored["source"] = ""
+            self.assertFalse(module.valid_task(unanchored))
+            too_long = self.audit_task(module)
+            too_long["body"] = "x" * 20001
+            self.assertFalse(module.valid_task(too_long))
+
+    def test_create_issue_uses_body_and_self_audit_label(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            module = load(tmp)
+            captured = {}
+
+            def fake_run(args, **kwargs):
+                body_path = pathlib.Path(args[args.index("--body-file") + 1])
+                captured["args"] = args
+                captured["body"] = body_path.read_text()
+                return subprocess.CompletedProcess(
+                    args, 0, "https://github.com/labi-le/maksut/issues/9\n", ""
+                )
+
+            module.run = fake_run
+            url = module.create_issue(self.audit_task(module))
+            self.assertEqual(url, "https://github.com/labi-le/maksut/issues/9")
+            self.assertIn("--label", captured["args"])
+            self.assertIn("self-audit", captured["args"])
+            self.assertIn("## Что происходит", captured["body"])
+            self.assertIn(
+                "self-audit-fingerprint: 0123456789abcdef", captured["body"]
+            )
+            self.assertNotIn("предложение от", captured["body"])
+
+    def test_legacy_task_keeps_goal_body_without_label(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            module = load(tmp)
+            captured = {}
+
+            def fake_run(args, **kwargs):
+                body_path = pathlib.Path(args[args.index("--body-file") + 1])
+                captured["args"] = args
+                captured["body"] = body_path.read_text()
+                return subprocess.CompletedProcess(
+                    args, 0, "https://github.com/labi-le/maksut/issues/10\n", ""
+                )
+
+            module.run = fake_run
+            module.create_issue(
+                {
+                    "id": "propose-bob",
+                    "requested_by": 42,
+                    "chat_id": 10,
+                    "goal": "сделай кнопку",
+                    "created_at": 1_700_000_000,
+                }
+            )
+            self.assertNotIn("--label", captured["args"])
+            self.assertTrue(captured["body"].startswith("<!-- maksut-self-improve:"))
+
+    def test_auto_issue_created_without_approval(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            module = load(tmp)
+            task = self.audit_task(module)
+            (pathlib.Path(tmp) / "queue" / "inbox" / f"{task['id']}.json").write_text(
+                json.dumps(task)
+            )
+            module.duplicate_issue = lambda value: None
+            module.create_issue = (
+                lambda value: "https://github.com/labi-le/maksut/issues/11"
+            )
+            module.process_inbox({})
+            value = json.loads(
+                (pathlib.Path(tmp) / "queue" / "outbox" / f"{task['id']}.json").read_text()
+            )
+            self.assertEqual(value["status"], "issue_created")
+            self.assertEqual(
+                value["issue_url"], "https://github.com/labi-le/maksut/issues/11"
+            )
+            self.assertEqual(value["chat_id"], 0)
+            self.assertEqual(value["fingerprint"], task["fingerprint"])
+
+    def test_defensive_duplicate_rejects_without_create(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            module = load(tmp)
+            task = self.audit_task(module)
+            (pathlib.Path(tmp) / "queue" / "inbox" / f"{task['id']}.json").write_text(
+                json.dumps(task)
+            )
+            module.duplicate_issue = lambda value: 7
+            module.create_issue = lambda value: self.fail(
+                "duplicate fingerprint must not create a second issue"
+            )
+            module.process_inbox({})
+            value = json.loads(
+                (pathlib.Path(tmp) / "queue" / "outbox" / f"{task['id']}.json").read_text()
+            )
+            self.assertEqual(value["status"], "rejected")
+            self.assertEqual(value["summary"], "дубликат #7")
+

@@ -1,5 +1,6 @@
-use crate::attachment_image::{AttachmentOrigin, prepare};
+use crate::attachment_image::{AttachmentError, AttachmentOrigin, prepare};
 use crate::attachment_vision::describe;
+use crate::chat_incidents;
 use crate::chat_tools::{ToolContext, ToolState, ack_lookup};
 use crate::media::MediaKind;
 use crate::prelude::*;
@@ -103,6 +104,7 @@ pub(crate) async fn queue(
         }
         Err(error) => {
             state.attachment_budget = Some(allowed.saturating_sub(started.elapsed()));
+            record_attachment_failure(ctx, &error).await;
             tracing::warn!(
                 category = error.category(),
                 reason = %error.user_reason(),
@@ -119,4 +121,19 @@ pub(crate) async fn queue(
             )
         }
     }
+}
+
+/// Records one rejected attachment without the URL or its path.
+async fn record_attachment_failure(ctx: &ToolContext<'_>, error: &AttachmentError) {
+    chat_incidents::record(
+        ctx.pool,
+        chat_incidents::Incident {
+            chat_id: ctx.chat_id.0,
+            message_id: ctx.message_id,
+            kind: "attachment_fetch_failed",
+            detail: error.category(),
+            value: i64::from(error.status.unwrap_or(0)),
+        },
+    )
+    .await;
 }

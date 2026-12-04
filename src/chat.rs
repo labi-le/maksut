@@ -207,6 +207,19 @@ async fn finish_chat_turn(
                 elapsed_ms = elapsed_ms(turn_started),
                 "Chat reply failed"
             );
+            if reason == "empty" {
+                chat_incidents::record(
+                    &cfg.database,
+                    chat_incidents::Incident {
+                        chat_id: turn.chat_id.0,
+                        message_id: turn.message_id,
+                        kind: "empty_reply",
+                        detail: "empty",
+                        value: i64::try_from(elapsed_ms(turn_started)).unwrap_or(i64::MAX),
+                    },
+                )
+                .await;
+            }
             send_turn_error_reply(bot, message, turn.followup, &reason).await;
         }
     }
@@ -554,7 +567,7 @@ async fn run_chat_rounds(
         let Completion {
             message: mut reply,
             usage,
-        } = complete_round(chat, &request, force_synthesis, &mut state).await?;
+        } = complete_or_record(ctx, chat, turn, &request, force_synthesis, &mut state).await?;
         usage_site
             .record(ctx.pool, &chat.model, KIND_CHAT, usage)
             .await;
@@ -608,6 +621,7 @@ async fn run_chat_rounds(
         round = round.saturating_add(1);
     }
     tracing::warn!(rounds = config().chat.tool_rounds, "tool rounds exhausted");
+    record_tool_rounds(ctx, turn, max_rounds).await;
     state.cleanup_prepared().await;
     Err("tools".into())
 }
@@ -671,6 +685,53 @@ async fn complete_round(
         Err(error) => {
             state.cleanup_prepared().await;
             Err(error.reason())
+        }
+    }
+}
+
+/// Records a turn that spent its whole tool-round budget.
+async fn record_tool_rounds(ctx: &ToolContext<'_>, turn: &ChatTurn<'_>, max_rounds: usize) {
+    chat_incidents::record(
+        ctx.pool,
+        chat_incidents::Incident {
+            chat_id: turn.chat_id.0,
+            message_id: turn.message_id,
+            kind: "tool_rounds_exhausted",
+            detail: "rounds",
+            value: i64::try_from(max_rounds).unwrap_or(i64::MAX),
+        },
+    )
+    .await;
+}
+
+/// Runs one model round and records a provider failure as an incident.
+///
+/// # Errors
+///
+/// Returns the model failure reason after cleaning prepared attachments.
+async fn complete_or_record(
+    ctx: &ToolContext<'_>,
+    chat: &ChatConfig,
+    turn: &ChatTurn<'_>,
+    request: &CompletionRequest<'_>,
+    force_synthesis: bool,
+    state: &mut ToolState,
+) -> Result<Completion, String> {
+    match complete_round(chat, request, force_synthesis, state).await {
+        Ok(completion) => Ok(completion),
+        Err(reason) => {
+            chat_incidents::record(
+                ctx.pool,
+                chat_incidents::Incident {
+                    chat_id: turn.chat_id.0,
+                    message_id: turn.message_id,
+                    kind: "llm_error",
+                    detail: &reason,
+                    value: 0,
+                },
+            )
+            .await;
+            Err(reason)
         }
     }
 }
@@ -784,6 +845,19 @@ async fn finalize_round(
     messages: &mut Vec<Value>,
 ) -> Result<ChatReply, String> {
     let content = chat_urls::apply_inline_sticker_and_clean(raw_content, ctx, state);
+    if !raw_content.trim().is_empty() && content.is_empty() && !is_pass_reply(raw_content) {
+        chat_incidents::record(
+            ctx.pool,
+            chat_incidents::Incident {
+                chat_id: turn.chat_id.0,
+                message_id: turn.message_id,
+                kind: "sanitizer_stripped_all",
+                detail: "provider_tool_markup",
+                value: i64::try_from(raw_content.chars().count()).unwrap_or(i64::MAX),
+            },
+        )
+        .await;
+    }
     ctx.chat
         .remember_urls(turn.chat_id, &state.discovered_urls)
         .await;
