@@ -10,6 +10,8 @@ use crate::office_xml::{
 
 /// Most shared strings kept for cell lookups.
 const SHARED_MAX_STRINGS: usize = 50_000;
+/// Longest shared-string index kept from a `<v>` element.
+const SHARED_INDEX_MAX_CHARS: usize = 20;
 /// Most rows taken from one worksheet.
 const SHEET_MAX_ROWS: usize = 200;
 /// Most cells taken from one worksheet row.
@@ -139,7 +141,13 @@ impl SheetReader {
             return;
         }
         let before = self.captured;
-        let limit = self.row_room.saturating_sub(self.row_used);
+        // A shared-string cell holds an index, not display text: clipping it to
+        // the remaining row room would resolve a different entry.
+        let limit = if self.cell_type.as_deref() == Some("s") {
+            SHARED_INDEX_MAX_CHARS
+        } else {
+            self.row_room.saturating_sub(self.row_used)
+        };
         self.cell_capped |=
             capture_cell_text(&mut self.cell, &mut self.captured, limit, raw, literal);
         self.row_used = self

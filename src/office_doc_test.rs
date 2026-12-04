@@ -359,6 +359,34 @@ fn xlsx_row_budget_caps_cells_in_aggregate() {
 
 /// # Panics
 ///
+/// Panics when a shared-string index is clipped by the row budget.
+#[test]
+fn xlsx_shared_index_is_not_clipped_by_the_row_budget() {
+    let mut shared = String::from("<sst>");
+    for index in 0_usize..=100 {
+        let text = match index {
+            10 => "X",
+            100 => "Y",
+            _ => ".",
+        };
+        write!(shared, "<si><t>{text}</t></si>").expect("infallible write to a String");
+    }
+    shared.push_str("</sst>");
+    let sheet = r#"<worksheet><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>01234567</t></is></c><c r="B1" t="s"><v>100</v></c></row></sheetData></worksheet>"#;
+    let zip = zip_archive(&[
+        ("xl/sharedStrings.xml", shared.as_bytes()),
+        ("xl/worksheets/sheet1.xml", sheet.as_bytes()),
+    ]);
+    let text = extract(OfficeKind::Xlsx, &zip, 10).expect("xlsx text");
+    assert!(text.contains('Y'), "{text}");
+    assert!(
+        !text.contains('X'),
+        "the index must not resolve entry 10: {text}"
+    );
+}
+
+/// # Panics
+///
 /// Panics when shared strings bypass the row budget.
 #[test]
 fn xlsx_shared_cells_respect_the_row_budget() {
