@@ -181,3 +181,42 @@ printf '%s\n' '{{"photos":[],"description":null,"has_video":true}}'
     assert_eq!(error, "Не удалось подготовить cookies");
     assert!(!error.contains("synthetic"));
 }
+
+/// Reports a static reason when the jar is not valid UTF-8.
+///
+/// # Panics
+///
+/// Panics when the fixture jar cannot be written.
+#[test]
+fn page_cookie_errors_hide_the_utf8_cause() {
+    let dir = tempfile::tempdir().unwrap();
+    let jar = dir.path().join("cookies.txt");
+    fs::write(&jar, b"# Netscape HTTP Cookie File\n\xff\xfe\n").unwrap();
+    let page = Url::parse("https://www.tiktok.com/@user/video/111").unwrap();
+
+    let error = tiktok_page_cookies(Some(&jar), &page).unwrap_err();
+    assert_eq!(error, "Не удалось подготовить cookies");
+}
+
+/// Reports a static reason when the copy target cannot be created.
+///
+/// # Panics
+///
+/// Panics when the fixture jar cannot be written.
+#[test]
+fn cookie_copy_errors_hide_the_io_cause() {
+    let dir = tempfile::tempdir().unwrap();
+    let jar = dir.path().join("cookies.txt");
+    fs::write(
+        &jar,
+        concat!(
+            "# Netscape HTTP Cookie File\n",
+            ".tiktok.com\tTRUE\t/\tTRUE\t4102444800\tsessionid\tsynthetic\n",
+        ),
+    )
+    .unwrap();
+    let missing = dir.path().join("absent");
+
+    let error = cookies::process_cookies(Some(&jar), &missing).unwrap_err();
+    assert_eq!(error, "Не удалось подготовить cookies");
+}

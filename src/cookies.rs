@@ -4,6 +4,11 @@ use std::io;
 use tokio::task::spawn_blocking;
 
 use crate::prelude::*;
+use crate::user_errors::internal_reason;
+
+/// Static text returned for every cookie preparation failure; the cause is
+/// logged, never returned, because this string can reach a chat.
+const COOKIE_REASON: &str = "Не удалось подготовить cookies";
 
 /// Which jar rows may be sent for one request. `subdomain_hosts` receives
 /// `Domain=TRUE` rows; `exact_hosts` receives `Domain=FALSE` rows.
@@ -51,15 +56,15 @@ pub(crate) fn page_cookies(
     let Some(bytes) = read_cookie_jar(source)? else {
         return Ok(None);
     };
-    let error = || "Не удалось подготовить cookies".to_owned();
-    let jar = from_utf8(&bytes).map_err(|cause| format!("{}: {cause}", error()))?;
+    let jar = from_utf8(&bytes)
+        .map_err(|cause| internal_reason(cause, "cookie jar is not valid utf-8", COOKIE_REASON))?;
     let mut lines = jar.lines();
     if lines.next().map(|line| line.trim_end_matches('\r')) != Some("# Netscape HTTP Cookie File") {
-        return Err(error());
+        return Err(COOKIE_REASON.to_owned());
     }
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .map_err(|cause| format!("{}: {cause}", error()))?
+        .map_err(|cause| internal_reason(cause, "system clock is before the epoch", COOKIE_REASON))?
         .as_secs();
     let mut header = String::new();
     let mut cookie_count = 0_usize;
@@ -73,7 +78,7 @@ pub(crate) fn page_cookies(
         let cookie = match scoped_cookie_row(row, page, scope) {
             Ok(Some(cookie)) => cookie,
             Ok(None) => continue,
-            Err(()) => return Err(error()),
+            Err(()) => return Err(COOKIE_REASON.to_owned()),
         };
         found = true;
         if cookie.secure && page.scheme() != "https"
@@ -91,7 +96,7 @@ pub(crate) fn page_cookies(
             .saturating_add(cookie.value.len())
             .saturating_add(separator);
         if header.len().saturating_add(extra) > config().cookies.max_header_bytes {
-            return Err(error());
+            return Err(COOKIE_REASON.to_owned());
         }
         if !header.is_empty() {
             header.push_str("; ");
@@ -102,7 +107,7 @@ pub(crate) fn page_cookies(
         cookie_count = cookie_count.saturating_add(1);
     }
     if !found || !auth_found {
-        return Err(error());
+        return Err(COOKIE_REASON.to_owned());
     }
     tracing::debug!(
         cookies = cookie_count,
@@ -121,20 +126,20 @@ fn read_cookie_jar(source: Option<&Path>) -> Result<Option<Vec<u8>>, String> {
     let Some(jar_source) = source else {
         return Ok(None);
     };
-    let error = || "Не удалось подготовить cookies".to_owned();
     if fs::metadata(jar_source)
-        .map_err(|cause| format!("{}: {cause}", error()))?
+        .map_err(|cause| internal_reason(cause, "cookie jar metadata failed", COOKIE_REASON))?
         .len()
         > config().cookies.max_jar_bytes
     {
-        return Err(error());
+        return Err(COOKIE_REASON.to_owned());
     }
-    let file = fs::File::open(jar_source).map_err(|cause| format!("{}: {cause}", error()))?;
+    let file = fs::File::open(jar_source)
+        .map_err(|cause| internal_reason(cause, "cookie jar open failed", COOKIE_REASON))?;
     let mut bytes = Vec::new();
     let _: usize = file
         .take(config().cookies.max_jar_bytes)
         .read_to_end(&mut bytes)
-        .map_err(|cause| format!("{}: {cause}", error()))?;
+        .map_err(|cause| internal_reason(cause, "cookie jar read failed", COOKIE_REASON))?;
     Ok(Some(bytes))
 }
 
@@ -272,22 +277,22 @@ pub(crate) fn validate_cookie_jar(source: &Path) -> Result<(), String> {
 ///
 /// Returns an error when the jar is unreadable, malformed, or contains no rows.
 fn count_valid_cookie_rows(source: &Path) -> Result<usize, String> {
-    let error = || "Не удалось подготовить cookies".to_owned();
-    let file = fs::File::open(source).map_err(|cause| format!("{}: {cause}", error()))?;
+    let file = fs::File::open(source)
+        .map_err(|cause| internal_reason(cause, "cookie jar open failed", COOKIE_REASON))?;
     let mut reader = BufReader::new(file);
     let mut line = String::new();
     let _: usize = reader
         .read_line(&mut line)
-        .map_err(|cause| format!("{}: {cause}", error()))?;
+        .map_err(|cause| internal_reason(cause, "cookie jar read failed", COOKIE_REASON))?;
     if line.trim_end_matches(['\r', '\n']) != "# Netscape HTTP Cookie File" {
-        return Err(error());
+        return Err(COOKIE_REASON.to_owned());
     }
     let mut cookies = 0_usize;
     loop {
         line.clear();
         if reader
             .read_line(&mut line)
-            .map_err(|cause| format!("{}: {cause}", error()))?
+            .map_err(|cause| internal_reason(cause, "cookie jar read failed", COOKIE_REASON))?
             == 0
         {
             break;
@@ -315,7 +320,7 @@ fn count_valid_cookie_rows(source: &Path) -> Result<usize, String> {
             fields.next(),
         )
         else {
-            return Err(error());
+            return Err(COOKIE_REASON.to_owned());
         };
         if fields.next().is_some()
             || host.is_empty()
@@ -325,12 +330,12 @@ fn count_valid_cookie_rows(source: &Path) -> Result<usize, String> {
             || !matches!(secure, "TRUE" | "FALSE")
             || expiry.parse::<u64>().is_err()
         {
-            return Err(error());
+            return Err(COOKIE_REASON.to_owned());
         }
         cookies = cookies.saturating_add(1);
     }
     if cookies == 0 {
-        return Err(error());
+        return Err(COOKIE_REASON.to_owned());
     }
     Ok(cookies)
 }
@@ -427,18 +432,19 @@ pub(crate) fn process_cookies(
         return Ok(None);
     };
     validate_cookie_jar(jar_source)?;
-    let error = || "Не удалось подготовить cookies".to_owned();
-    let mut file = fs::File::open(jar_source).map_err(|cause| format!("{}: {cause}", error()))?;
+    let mut file = fs::File::open(jar_source)
+        .map_err(|cause| internal_reason(cause, "cookie jar open failed", COOKIE_REASON))?;
     let temp = tempfile::Builder::new()
         .prefix("cookies-")
         .tempdir_in(dir)
-        .map_err(|cause| format!("{}: {cause}", error()))?;
+        .map_err(|cause| internal_reason(cause, "cookie temp dir failed", COOKIE_REASON))?;
     let path = temp.path().join("cookies.txt");
     let mut copy = fs::OpenOptions::new()
         .write(true)
         .create_new(true)
         .open(&path)
-        .map_err(|cause| format!("{}: {cause}", error()))?;
-    let _: u64 = io::copy(&mut file, &mut copy).map_err(|cause| format!("{}: {cause}", error()))?;
+        .map_err(|cause| internal_reason(cause, "cookie copy open failed", COOKIE_REASON))?;
+    let _: u64 = io::copy(&mut file, &mut copy)
+        .map_err(|cause| internal_reason(cause, "cookie copy failed", COOKIE_REASON))?;
     Ok(Some((temp, path)))
 }
