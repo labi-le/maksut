@@ -18,6 +18,7 @@
 
 ### Fixed
 
+- A chat turn whose final synthesis round came back as provider tool-call markup alone no longer dies with «ллмка временно отвалилась»: the bot restores the tools for one round, lets the model make the call it printed, and delivers the re-synthesized answer ([#143](https://github.com/labi-le/maksut/issues/143))
 - A download that cannot clear the previous attempt's files now reports «Ошибка очистки загрузки» instead of appending the operating system's error text, `errno` included, to the message sent to chat; the cause goes to the log
 - A cookie preparation failure now reports «Не удалось подготовить cookies» instead of appending the operating system's error text, which named the jar path and `errno`, to the message sent to chat; the cause goes to the log
 - `read_url` no longer passes a page's social preview off as the requested file: an image pulled from `og:image` is reported as a page preview and uploaded as `preview-*` instead of borrowing the file's name

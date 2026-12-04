@@ -525,9 +525,11 @@ async fn run_chat_rounds(
         turn.effort
     };
     let max_rounds = config().chat.tool_rounds;
-    for round in 0..max_rounds {
+    let mut round_limit = max_rounds;
+    let mut round = 0;
+    while round < round_limit {
         let max_tokens = round_max_tokens(&state);
-        let force_synthesis = max_rounds > 1 && round.saturating_add(1) == max_rounds;
+        let force_synthesis = round_limit > 1 && round.saturating_add(1) == round_limit;
         let mut request = round_request(
             ctx,
             &messages,
@@ -562,6 +564,11 @@ async fn run_chat_rounds(
                 .and_then(Value::as_str)
                 .unwrap_or("")
                 .trim();
+            if recover_markup_synthesis(raw_content, force_synthesis, round_limit, max_rounds) {
+                round_limit = round_limit.saturating_add(2);
+                round = round.saturating_add(1);
+                continue;
+            }
             return finalize_round(ctx, turn, prompt, raw_content, &mut state, &mut messages).await;
         }
         let raw = push_tool_round(
@@ -587,10 +594,37 @@ async fn run_chat_rounds(
             state.research.announced = true;
             messages.push(json!({"role": "system", "content": RESEARCH_MODE_PROMPT}));
         }
+        round = round.saturating_add(1);
     }
     tracing::warn!(rounds = config().chat.tool_rounds, "tool rounds exhausted");
     state.cleanup_prepared().await;
     Err("tools".into())
+}
+
+/// Grants one recovery round when a forced synthesis carried only tool markup.
+///
+/// The model printed the call it wanted as text, so the tools come back and the
+/// loop re-synthesizes. The `max_rounds` comparison keeps this a one-shot
+/// recovery, and a fullwidth bar never occurs in prose, so the probe is free for
+/// an ordinary answer.
+fn recover_markup_synthesis(
+    raw_content: &str,
+    force_synthesis: bool,
+    round_limit: usize,
+    max_rounds: usize,
+) -> bool {
+    if !force_synthesis || round_limit != max_rounds {
+        return false;
+    }
+    if !raw_content.contains('\u{FF5C}')
+        || !chat_sanitize::strip_raw_tool_call_tags(raw_content)
+            .0
+            .is_empty()
+    {
+        return false;
+    }
+    tracing::warn!("synthesis reply was only tool markup; restoring tools");
+    true
 }
 
 /// Token cap for the round, widened when research or a status fallback is in
@@ -743,13 +777,26 @@ async fn finalize_round(
         .remember_urls(turn.chat_id, &state.discovered_urls)
         .await;
     let bare_prompt = turn.prompt.trim().is_empty();
-    let can_pass =
-        turn.followup || bare_prompt || state.sticker.is_some() || is_pass_reply(raw_content);
+    let explicit_pass = is_pass_reply(raw_content);
+    let can_pass = turn.followup || bare_prompt || state.sticker.is_some() || explicit_pass;
     let no_extra = !state.allow_sticker
         && state.status_fallback.is_none()
         && state.research.attachments.is_empty()
         && state.send_chat_media_calls == 0;
-    if can_pass && content.is_empty() && no_extra {
+    // An explicit PASS with nothing else to deliver is a pass reply even when a
+    // sticker was allowed. Without this, a sticker-mode follow-up PASS falls
+    // through as an empty non-pass reply, which skips `settle_followup`'s window
+    // refresh and logs the turn as an undelivered message. The `[стикер]`
+    // placeholder shares `is_pass_reply` but means "send a sticker", so it must
+    // still reach `pick_reply_sticker`.
+    let silent_pass = explicit_pass && !is_sticker_placeholder(raw_content);
+    let pass_without_output = silent_pass
+        && state.sticker.is_none()
+        && state.decision.is_none()
+        && state.status_fallback.is_none()
+        && state.research.attachments.is_empty()
+        && state.send_chat_media_calls == 0;
+    if can_pass && content.is_empty() && (no_extra || pass_without_output) {
         tracing::debug!("model chose PASS");
         return Ok(ChatReply {
             sticker: state.sticker.take(),
