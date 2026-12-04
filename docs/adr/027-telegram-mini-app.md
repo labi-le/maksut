@@ -144,9 +144,10 @@ router overrides. This update supersedes decisions 4, 5 and 6 and the
    configuration the running process installed, and `default` is
    `Config::default()`; credential-looking values are masked in all three.
    `PUT /api/config` takes one `{key, value}`, or `{key, reset: true}` to
-   delete the key and let the default apply; a required `[retry.<plan>]` leaf is
-   rewritten to its default instead, because that table cannot omit a field.
-   TOML has no `null`, so a JSON
+   delete the key and let the default apply; a `[retry.<plan>]` leaf whose
+   default is not `None` is rewritten to that default (the download plans'
+   `attempt_window_ms` included), because the table cannot omit a field and an
+   absent table falls back to the plan's `Default`. TOML has no `null`, so a JSON
    `null` is a type error and never unsets a key; only `reset` does. A partial
    `[retry.<plan>]` table is materialized from defaults on the first leaf edit
    because `RetryPolicy` has no container-level serde default. Environment-

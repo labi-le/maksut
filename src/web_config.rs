@@ -27,10 +27,12 @@ use toml_edit::{DocumentMut, Item};
 
 /// Builds the replacement item for a reset.
 ///
-/// A `[retry.<plan>]` table cannot omit a required field, so resetting one of
-/// those leaves writes the default value instead of deleting the key; the
-/// optional `attempt_window_ms` is still removed. Every other section uses a
-/// container-level serde default, so deleting the key is enough there.
+/// A `[retry.<plan>]` table cannot omit a required field, and a plan's own
+/// `Default` is what applies when the table is absent. Reset therefore writes
+/// the leaf's default whenever that default is a value (including the download
+/// plans' `attempt_window_ms = 45_000`) and removes the leaf only when the
+/// default is `None`; every other section uses a container-level serde default,
+/// so deleting the key is enough there.
 ///
 /// # Errors
 ///
@@ -41,12 +43,6 @@ fn reset_retry_leaf(
     defaults: &Value,
 ) -> Result<Option<Item>, ConfigWriteError> {
     if !key.starts_with("retry.") {
-        return Ok(None);
-    }
-    // An optional leaf is removed so `None` applies; writing its default back
-    // would keep a value the owner asked to clear (`attempt_window_ms` on the
-    // download plans defaults to `Some(45_000)`).
-    if matches!(kind, EditKind::OptionalStr | EditKind::OptionalInt) {
         return Ok(None);
     }
     let Some(default) = lookup(defaults, key) else {
@@ -302,11 +298,12 @@ impl ConfigEditor {
         let defaults = default_json().map_err(config_read_error)?;
         // A retry table has no container-level serde default: one named field
         // without the rest is a hard parse error, so a first edit materializes
-        // the plan's defaults before changing its leaf. Resetting an optional
-        // leaf only deletes it, so it must not create the table.
-        let optional_reset =
-            reset && matches!(meta.kind, EditKind::OptionalStr | EditKind::OptionalInt);
-        if key.starts_with("retry.") && !optional_reset {
+        // the plan's defaults before changing its leaf. A reset that only
+        // deletes a `None` default leaves the file untouched; one that writes a
+        // default needs the complete table first.
+        let removes_only =
+            reset && lookup(&defaults, key).is_none_or(|default| matches!(default, Value::Null));
+        if key.starts_with("retry.") && !removes_only {
             complete_retry_table(&mut document, key, &defaults)?;
         }
         let (replacement, echo) = if reset {

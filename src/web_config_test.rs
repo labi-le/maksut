@@ -305,16 +305,18 @@ fn mask_hides_secret_values() {
     assert_eq!(mask(Value::from("plain"), false), Value::from("plain"));
 }
 
-/// Resetting an optional retry leaf removes it so `None` applies.
+/// Resetting a retry leaf always yields the plan default, whether or not the
+/// table was already in the file.
 ///
-/// Even when the plan's default is `Some`, the reset must not materialize a
-/// table that was not in the file, and an empty table left behind is pruned.
+/// `retry.download.attempt_window_ms` defaults to `Some(45_000)`; deleting the
+/// leaf would mean `None` inside an existing table but the plan default when
+/// the table is absent, so reset writes the default explicitly.
 ///
 /// # Panics
 ///
 /// Panics when a temp dir, file read, or assertion fails.
 #[tokio::test]
-async fn reset_clears_the_download_window() {
+async fn reset_restores_the_download_window_default() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("config.toml");
     let instance = editor(path.clone());
@@ -326,39 +328,41 @@ async fn reset_clears_the_download_window() {
         )
         .await
         .unwrap();
-    assert!(
-        fs::read_to_string(&path)
-            .unwrap()
-            .contains("attempt_window_ms")
-    );
     let _reset: Value = instance
         .write("retry.download.attempt_window_ms", None, true)
         .await
         .unwrap();
     let text = fs::read_to_string(&path).unwrap();
-    assert!(!text.contains("attempt_window_ms"), "{text}");
     assert_eq!(
         Config::parse(&text)
             .unwrap()
             .retry
             .download
             .attempt_window_ms,
-        None
+        Some(45_000),
+        "{text}"
     );
 
-    // No table in the file: reset must not create one.
+    // An absent table must produce the same value, not `None`.
     let empty_dir = tempfile::tempdir().unwrap();
     let empty_path = empty_dir.path().join("config.toml");
     let empty_editor = editor(empty_path.clone());
-    let _nothing: Value = empty_editor
+    let _default: Value = empty_editor
         .write("retry.download.attempt_window_ms", None, true)
         .await
         .unwrap();
     let empty_text = fs::read_to_string(&empty_path).unwrap();
-    assert!(!empty_text.contains("retry.download"), "{empty_text}");
-    let _parsed = Config::parse(&empty_text).unwrap();
+    assert_eq!(
+        Config::parse(&empty_text)
+            .unwrap()
+            .retry
+            .download
+            .attempt_window_ms,
+        Some(45_000),
+        "{empty_text}"
+    );
 
-    // A hand-written table with only the optional leaf is pruned entirely.
+    // A hand-written table with only the optional leaf is completed first.
     let legacy_dir = tempfile::tempdir().unwrap();
     let legacy_path = legacy_dir.path().join("config.toml");
     fs::write(&legacy_path, "[retry.download]\nattempt_window_ms = 5000\n").unwrap();
@@ -368,8 +372,15 @@ async fn reset_clears_the_download_window() {
         .await
         .unwrap();
     let legacy_text = fs::read_to_string(&legacy_path).unwrap();
-    assert!(!legacy_text.contains("retry.download"), "{legacy_text}");
-    let _legacy_parsed = Config::parse(&legacy_text).unwrap();
+    assert_eq!(
+        Config::parse(&legacy_text)
+            .unwrap()
+            .retry
+            .download
+            .attempt_window_ms,
+        Some(45_000),
+        "{legacy_text}"
+    );
 }
 
 /// Unknown keys, unknown enum names, and wrong types are rejected without a
