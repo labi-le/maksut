@@ -227,15 +227,23 @@ impl SheetReader {
     fn close_cell(&mut self, shared: &[SharedValue], scan: &mut SheetScan) {
         if !self.skip_row {
             let (value, shared_clipped) = cell_value(self.cell_type.as_deref(), &self.cell, shared);
-            scan.truncated |= shared_clipped || (self.cell_capped && !value.is_empty());
-            if value.is_empty() {
-                // Whitespace-only cells spend nothing of the row budget.
-                self.row_used = self.row_used.saturating_sub(self.captured);
-            }
+            // A shared string is longer than the index that captured it, so the
+            // row budget is charged with the resolved length, not `captured`.
+            let base = self.row_used.saturating_sub(self.captured);
+            let room = self.row_room.saturating_sub(base);
+            let too_long = value.chars().count() > room;
+            let clipped = (self.cell_capped || too_long) && !value.is_empty();
+            let fitted = if too_long {
+                clip_chars(&value, room)
+            } else {
+                value
+            };
+            self.row_used = base.saturating_add(fitted.chars().count());
+            scan.truncated |= shared_clipped || (clipped && !fitted.is_empty());
             place_cell(
                 &mut self.cells,
                 self.cell_column,
-                value,
+                fitted,
                 &mut scan.truncated,
             );
         }

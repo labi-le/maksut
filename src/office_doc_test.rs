@@ -359,6 +359,22 @@ fn xlsx_row_budget_caps_cells_in_aggregate() {
 
 /// # Panics
 ///
+/// Panics when shared strings bypass the row budget.
+#[test]
+fn xlsx_shared_cells_respect_the_row_budget() {
+    let shared = "<sst><si><t>0123456789</t></si><si><t>abcdefghij</t></si></sst>";
+    let sheet = r#"<worksheet><sheetData><row r="1"><c r="A1" t="s"><v>0</v></c><c r="B1" t="s"><v>1</v></c></row></sheetData></worksheet>"#;
+    let zip = zip_archive(&[
+        ("xl/sharedStrings.xml", shared.as_bytes()),
+        ("xl/worksheets/sheet1.xml", sheet.as_bytes()),
+    ]);
+    let text = extract(OfficeKind::Xlsx, &zip, 15).expect("xlsx text");
+    assert!(text.starts_with("0123456789\tabcd"), "{text}");
+    assert!(text.contains("...[усечено]"), "{text}");
+}
+
+/// # Panics
+///
 /// Panics when a whitespace-only cell clipped by the budget sets the marker.
 #[test]
 fn xlsx_whitespace_only_over_budget_has_no_marker() {
