@@ -516,7 +516,7 @@ async fn append_parent_replies(
         .unwrap_or(None);
         if let Some((nid, role, name, flags, created_at, text)) = next
             && role == "assistant"
-            && flags & FLAG_FORGOTTEN == 0
+            && flags == 0
             && !text.trim().is_empty()
             && created_at.abs_diff(parent_at) <= 120
         {

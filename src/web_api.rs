@@ -738,7 +738,7 @@ pub(crate) struct ForgetRequest {
     pub id: i64,
 }
 
-/// Soft-deletes one message: sets the junk flag and marks it compacted.
+/// Soft-deletes one message: sets `FLAG_FORGOTTEN` and marks it compacted.
 pub(crate) async fn forget_chat_message(
     State(state): State<WebState>,
     Path(chat_id): Path<i64>,

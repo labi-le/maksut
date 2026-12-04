@@ -128,9 +128,13 @@ pub(crate) async fn list_chat_overviews(
              UNION SELECT chat_id FROM chat_summaries \
              UNION SELECT chat_id FROM chat_messages \
          ), stats AS ( \
-             SELECT chat_id, COUNT(*) AS total, \
-                    SUM(CASE WHEN compacted_at IS NULL AND (flags & 16) = 0 THEN 1 ELSE 0 END) AS active \
-             FROM chat_messages GROUP BY chat_id \
+             SELECT m.chat_id, COUNT(*) AS total, \
+                    SUM(CASE WHEN m.compacted_at IS NULL \
+                                  AND (m.flags = 0 OR (m.flags = 4 AND c.message_id IS NOT NULL)) \
+                             THEN 1 ELSE 0 END) AS active \
+             FROM chat_messages m \
+             LEFT JOIN chat_media c ON c.chat_id = m.chat_id AND c.message_id = m.message_id \
+             GROUP BY m.chat_id \
          ) \
          SELECT i.chat_id, COALESCE(c.title, ''), COALESCE(c.kind, ''), g.enabled, \
                 s.router_mode, s.router_min_confidence, \

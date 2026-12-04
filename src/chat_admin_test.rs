@@ -76,6 +76,44 @@ async fn lists_every_known_chat_once() {
     assert_eq!(summary.summary_updated_at, Some(1));
 }
 
+/// `messages_active` mirrors `load_memory`: flagged rows and compacted rows are
+/// not replayed, so they must not be counted as active.
+///
+/// # Panics
+///
+/// Panics when the fixture or an assertion fails.
+#[tokio::test]
+async fn active_count_excludes_flagged_and_compacted_messages() {
+    let (_dir, pool) = test_pool().await;
+    let id = -910_106_i64;
+    record_message(
+        &pool,
+        RecordMessage::new(chat(id), 1, "Owner", "user", "видно"),
+    )
+    .await
+    .unwrap();
+    record_message(
+        &pool,
+        RecordMessage::new(chat(id), 1, "Owner", "user", "секрет").with_flags(FLAG_SECRET),
+    )
+    .await
+    .unwrap();
+    record_message(
+        &pool,
+        RecordMessage::new(chat(id), 1, "Owner", "user", "старое"),
+    )
+    .await
+    .unwrap();
+    let _marked = sqlx::query("UPDATE chat_messages SET compacted_at = 1 WHERE text = 'старое'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let rows = chat_admin::list_chat_overviews(&pool).await.unwrap();
+    let row = rows.iter().find(|row| row.chat_id == id).unwrap();
+    assert_eq!(row.messages_total, 3);
+    assert_eq!(row.messages_active, 1);
+}
+
 /// A private chat never reports the group toggle.
 ///
 /// # Panics

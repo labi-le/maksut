@@ -360,6 +360,34 @@ fn has_path(document: &DocumentMut, key: &str) -> bool {
     table.contains_key(last)
 }
 
+/// Builds the replacement item for a reset.
+///
+/// A `[retry.<plan>]` table cannot omit a required field, so resetting one of
+/// those leaves writes the default value instead of deleting the key; the
+/// optional `attempt_window_ms` is still removed. Every other section uses a
+/// container-level serde default, so deleting the key is enough there.
+///
+/// # Errors
+///
+/// Returns `Rejected` when a default is not a value of the expected kind.
+fn reset_retry_leaf(
+    key: &str,
+    kind: EditKind,
+    defaults: &Value,
+) -> Result<Option<Item>, ConfigWriteError> {
+    if !key.starts_with("retry.") {
+        return Ok(None);
+    }
+    let Some(default) = lookup(defaults, key) else {
+        return Ok(None);
+    };
+    if matches!(default, Value::Null) {
+        return Ok(None);
+    }
+    let (item, _) = normalize(kind, default)?;
+    Ok(item)
+}
+
 /// Fills a `[retry.<plan>]` table from defaults before a leaf edit.
 ///
 /// Existing leaves are kept, so a second edit only touches the requested key.
@@ -536,7 +564,10 @@ impl ConfigEditor {
                 }
             },
             Err(error) if error.kind() == ErrorKind::NotFound && self.allow_missing => {
-                Config::default()
+                Config::preview("").unwrap_or_else(|reason| {
+                    tracing::warn!(reason = %reason, "default config env overrides failed");
+                    config().clone()
+                })
             }
             Err(_) => config().clone(),
         }
@@ -588,7 +619,8 @@ impl ConfigEditor {
         Ok(sections)
     }
 
-    /// Writes one key, or removes it so the default applies, after parsing and
+    /// Writes one key, or resets it to the default (removing the key where the
+    /// section has a container-level serde default), after parsing and
     /// validating the candidate.
     ///
     /// # Errors
@@ -614,14 +646,15 @@ impl ConfigEditor {
             )));
         }
         let mut document = self.document().await?;
+        let defaults = default_json()?;
         // A retry table has no container-level serde default: one named field
         // without the rest is a hard parse error, so a first edit materializes
         // the plan's defaults before changing its leaf.
         if key.starts_with("retry.") {
-            complete_retry_table(&mut document, key, &default_json()?)?;
+            complete_retry_table(&mut document, key, &defaults)?;
         }
         let (replacement, echo) = if reset {
-            (None, Value::Null)
+            (reset_retry_leaf(key, meta.kind, &defaults)?, Value::Null)
         } else {
             let submitted = value.ok_or_else(|| ConfigWriteError::rejected("нужно поле value"))?;
             normalize(meta.kind, submitted)?
@@ -635,7 +668,7 @@ impl ConfigEditor {
         // the next start fail instead of applying the edit.
         let _preview: Config = Config::preview(&text).map_err(ConfigWriteError::rejected)?;
         self.persist(&text).await?;
-        Ok(echo)
+        Ok(mask(echo, meta.secret))
     }
 
     /// Loads the current document, or an empty one for an allow-missing default.
@@ -721,7 +754,7 @@ impl ConfigEditor {
 }
 
 /// Masks a secret value before it leaves the process.
-fn mask(value: Value, secret: bool) -> Value {
+pub(crate) fn mask(value: Value, secret: bool) -> Value {
     if secret {
         Value::String("***".to_owned())
     } else {

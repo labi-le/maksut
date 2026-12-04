@@ -1,4 +1,4 @@
-use crate::web_config::{ConfigEditor, ConfigWriteError, EditKind, is_secret};
+use crate::web_config::{ConfigEditor, ConfigWriteError, EditKind, is_secret, mask};
 use crate::*;
 #[cfg(unix)]
 use rustix::process::geteuid;
@@ -200,6 +200,70 @@ async fn reset_removes_the_key_from_the_file() {
         Config::parse(&text).unwrap().chat.tool_rounds,
         Config::default().chat.tool_rounds
     );
+}
+
+/// A required `[retry.<plan>]` leaf cannot simply be deleted: the table would
+/// lose a field `RetryPolicy` requires. Reset writes the default there, while
+/// the optional `attempt_window_ms` is still removed.
+///
+/// # Panics
+///
+/// Panics when a temp dir, file read, or assertion fails.
+#[tokio::test]
+async fn reset_restores_a_required_retry_leaf() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.toml");
+    let instance = editor(path.clone());
+    let _written: Value = instance
+        .write("retry.llm.attempts", Some(&json!(5_i64)), false)
+        .await
+        .unwrap();
+    let _reset: Value = instance
+        .write("retry.llm.attempts", None, true)
+        .await
+        .unwrap();
+    let text = fs::read_to_string(&path).unwrap();
+    let parsed = Config::parse(&text).unwrap();
+    assert_eq!(
+        parsed.retry.llm.attempts,
+        RetryPolicy::llm().attempts,
+        "{text}"
+    );
+    assert!(text.contains("attempts"), "{text}");
+
+    // Resetting a required leaf on a file that never had the table creates a
+    // complete table instead of an invalid fragment.
+    let second_dir = tempfile::tempdir().unwrap();
+    let second_path = second_dir.path().join("config.toml");
+    let second_editor = editor(second_path.clone());
+    let _second_reset: Value = second_editor
+        .write("retry.search.retry_statuses", None, true)
+        .await
+        .unwrap();
+    let after_required = Config::parse(&fs::read_to_string(&second_path).unwrap()).unwrap();
+    assert_eq!(
+        after_required.retry.search.retry_statuses,
+        RetryPolicy::search().retry_statuses
+    );
+
+    // The optional window is removed, and the table still parses.
+    let _removed: Value = second_editor
+        .write("retry.search.attempt_window_ms", None, true)
+        .await
+        .unwrap();
+    let after_optional = Config::parse(&fs::read_to_string(&second_path).unwrap()).unwrap();
+    assert_eq!(after_optional.retry.search.attempt_window_ms, None);
+}
+
+/// Masking is the single gate between a secret value and a response body.
+///
+/// # Panics
+///
+/// Panics when the helper keeps or drops a value unexpectedly.
+#[test]
+fn mask_hides_secret_values() {
+    assert_eq!(mask(Value::from("s3cret"), true), Value::from("***"));
+    assert_eq!(mask(Value::from("plain"), false), Value::from("plain"));
 }
 
 /// Unknown keys, unknown enum names, and wrong types are rejected without a
