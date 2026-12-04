@@ -61,10 +61,13 @@ pub(crate) fn remaining(host: &str) -> Option<Duration> {
     let mut entries = COOLDOWNS.lock().ok()?;
     entries.retain(|_, deadline| *deadline > now);
     // The direct lookup covers every production caller; only a mixed-case host
-    // pays for the lowercased retry.
+    // pays for the lowercased retry, so a miss on an already-lowercased host
+    // allocates nothing.
     let until = entries.get(host).copied().or_else(|| {
-        let lowered = host.to_ascii_lowercase();
-        entries.get(&lowered).copied()
+        if !host.bytes().any(|byte| byte.is_ascii_uppercase()) {
+            return None;
+        }
+        entries.get(&host.to_ascii_lowercase()).copied()
     });
     drop(entries);
     Some(until?.saturating_duration_since(now))
