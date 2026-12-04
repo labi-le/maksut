@@ -147,6 +147,17 @@ fn xlsx_empty_row_after_the_row_cap_is_not_marked_truncated() {
 
 /// # Panics
 ///
+/// Panics when a document that ends exactly at the budget is marked as cut.
+#[test]
+fn docx_exact_budget_with_a_trailing_paragraph_is_not_marked_truncated() {
+    let document = "<w:document><w:body><w:p><w:r><w:t>0123456789</w:t></w:r></w:p><w:p/></w:body></w:document>";
+    let zip = zip_archive(&[("word/document.xml", document.as_bytes())]);
+    let text = extract(OfficeKind::Docx, &zip, 10).expect("docx text");
+    assert_eq!(text, "0123456789");
+}
+
+/// # Panics
+///
 /// Panics when a part clipped by the per-part cap loses its truncation marker.
 #[test]
 fn docx_part_clipped_by_the_per_part_cap_keeps_the_marker() {

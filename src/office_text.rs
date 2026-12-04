@@ -107,31 +107,17 @@ fn flow_text(xml: &str, max_chars: usize) -> (String, bool) {
                 // not break the tab-separated row the cell belongs to.
                 "p" => {
                     let separator = if cell_depth == 0 { '\n' } else { ' ' };
-                    if push_separator(&mut out, separator) {
-                        captured = captured.saturating_add(1);
-                    }
+                    add_separator(&mut out, separator, &mut captured, max_chars);
                 }
-                "tr" | "br" | "cr" => {
-                    if push_separator(&mut out, '\n') {
-                        captured = captured.saturating_add(1);
-                    }
-                }
+                "tr" | "br" | "cr" => add_separator(&mut out, '\n', &mut captured, max_chars),
                 "tc" if self_closing => {
-                    if push_separator(&mut out, '\t') {
-                        captured = captured.saturating_add(1);
-                    }
+                    add_separator(&mut out, '\t', &mut captured, max_chars);
                 }
                 "tc" => {
                     cell_depth = cell_depth.saturating_add(1);
-                    if push_separator(&mut out, '\t') {
-                        captured = captured.saturating_add(1);
-                    }
+                    add_separator(&mut out, '\t', &mut captured, max_chars);
                 }
-                "tab" => {
-                    if push_separator(&mut out, '\t') {
-                        captured = captured.saturating_add(1);
-                    }
-                }
+                "tab" => add_separator(&mut out, '\t', &mut captured, max_chars),
                 "t" if !self_closing => capture = true,
                 _ => {}
             },
@@ -141,9 +127,19 @@ fn flow_text(xml: &str, max_chars: usize) -> (String, bool) {
                 _ => {}
             },
         }
-        if clipped || captured > max_chars {
+        if clipped {
             return (out, true);
         }
     }
     (out, false)
+}
+
+/// Appends one structural separator while the character budget has room.
+///
+/// Separators that would overflow the budget are formatting only: dropping
+/// them is not content loss, so they never raise the truncation flag.
+fn add_separator(out: &mut String, separator: char, captured: &mut usize, max_chars: usize) {
+    if *captured < max_chars && push_separator(out, separator) {
+        *captured = (*captured).saturating_add(1);
+    }
 }
