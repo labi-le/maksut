@@ -60,12 +60,60 @@ pub(crate) fn local_name(tag: &str) -> &str {
 }
 
 /// Reads one attribute value from a tag body.
+///
+/// Both quote styles are accepted, as is any XML whitespace before the name,
+/// around `=`, and between attributes.
 pub(crate) fn attr<'tag>(tag: &'tag str, key: &str) -> Option<&'tag str> {
-    let pattern = format!(" {key}=\"");
-    let start = tag.find(&pattern)?.checked_add(pattern.len())?;
-    let rest = tag.get(start..)?;
-    let end = rest.find('"')?;
-    rest.get(..end)
+    let mut index = scan_until(tag, 0, |ch| ch.is_whitespace() || ch == '/');
+    loop {
+        index = skip_whitespace(tag, index);
+        let name_start = index;
+        let name_end = scan_until(tag, name_start, |ch| {
+            ch.is_whitespace() || matches!(ch, '=' | '/')
+        });
+        if name_end == name_start {
+            return None;
+        }
+        let name = tag.get(name_start..name_end)?;
+        index = skip_whitespace(tag, name_end);
+        if !tag.get(index..)?.starts_with('=') {
+            return None;
+        }
+        index = skip_whitespace(tag, index.checked_add(1)?);
+        let quote = tag.get(index..)?.chars().next()?;
+        if quote != '"' && quote != '\'' {
+            return None;
+        }
+        let value_start = index.checked_add(quote.len_utf8())?;
+        let value_end = tag
+            .get(value_start..)?
+            .find(quote)?
+            .checked_add(value_start)?;
+        if name == key {
+            return tag.get(value_start..value_end);
+        }
+        index = value_end.checked_add(quote.len_utf8())?;
+    }
+}
+
+/// Advances `from` past XML whitespace.
+fn skip_whitespace(text: &str, from: usize) -> usize {
+    scan_until(text, from, |ch| !ch.is_whitespace())
+}
+
+/// Advances `from` to the first character satisfying `stop`, or to the end.
+fn scan_until<Stop>(text: &str, from: usize, stop: Stop) -> usize
+where
+    Stop: Fn(char) -> bool,
+{
+    let mut index = from;
+    while let Some(ch) = text.get(index..).and_then(|rest| rest.chars().next()) {
+        if stop(ch) {
+            break;
+        }
+        index = index.saturating_add(ch.len_utf8());
+    }
+    index
 }
 
 /// Appends `raw` to `out`, decoding XML entities.

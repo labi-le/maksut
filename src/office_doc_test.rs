@@ -135,6 +135,21 @@ fn docx_part_clipped_by_the_per_part_cap_keeps_the_marker() {
 
 /// # Panics
 ///
+/// Panics when single-quoted or tab-separated attributes lose their meaning.
+#[test]
+fn xlsx_single_quoted_attributes_keep_columns_and_shared_strings() {
+    let shared = "<sst><si><t>xlsx-string</t></si></sst>";
+    let sheet = "<worksheet><sheetData><row r='1'><c r='A1' t='inlineStr'><is><t>left</t></is></c><c r='C1'\tt='s'><v>0</v></c></row></sheetData></worksheet>";
+    let zip = zip_archive(&[
+        ("xl/sharedStrings.xml", shared.as_bytes()),
+        ("xl/worksheets/sheet1.xml", sheet.as_bytes()),
+    ]);
+    let text = extract(OfficeKind::Xlsx, &zip, 12_000).expect("xlsx text");
+    assert!(text.contains("left\t\txlsx-string"), "{text}");
+}
+
+/// # Panics
+///
 /// Panics when the sparse fixture loses its column positions.
 #[test]
 fn xlsx_sparse_cells_keep_their_columns() {
