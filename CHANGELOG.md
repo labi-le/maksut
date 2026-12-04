@@ -4,6 +4,7 @@
 
 ### Added
 
+- The bot now reads attached `.xlsx`, `.docx`, and `.pptx` files: worksheet rows arrive as tab-separated cells (shared and inline strings included, first 200 rows × 64 columns, `усечено` marker) and document/slide text as plain paragraphs, up to 10 MiB per file and 12,000 characters of extracted text
 - Added owner-only `/settings` Telegram Mini App for editing code facts in bot memory and whitelisted `config.toml` settings ([#117](https://github.com/labi-le/maksut/pull/117) by [@int8-ptr](https://github.com/int8-ptr))
 - Research replies can now attach files: for media questions the bot searches rutracker and The Pirate Bay, shows release name, size and swarm in the dossier, and sends the found `.torrent` files plus direct file links after the answer ([#121](https://github.com/labi-le/maksut/issues/121))
 - Added per-chat router settings: the bot owner can set `router_mode` (`off`/`jev`) and `router_min_confidence` for one chat through the `chat_settings` tool or the Mini App's «Чаты» tab, with the global `[router]` section as the fallback ([#123](https://github.com/labi-le/maksut/issues/123))
@@ -19,6 +20,8 @@
 ### Fixed
 
 - A chat turn whose final synthesis round came back as provider tool-call markup alone no longer dies with «ллмка временно отвалилась»: the bot restores the tools for one round, lets the model make the call it printed, and delivers the re-synthesized answer ([#143](https://github.com/labi-le/maksut/issues/143))
+- A reply image whose source answers `429` is now left alone for the interval it asks for: the attachment fetch honours `Retry-After`, retries after that wait instead of the fixed backoff, and skips the host until the window expires instead of dialling it again ([#145](https://github.com/labi-le/maksut/issues/145))
+- An attached file the bot cannot read is no longer invisible to the model: every document on the message or its replied-to message now contributes an `[файл <name>, <mime>, <size>, содержимое не извлечено: <reason>]` line, so the bot says it sees the file and cannot read the format instead of «файла в этом сообщении нет» ([#144](https://github.com/labi-le/maksut/issues/144))
 - A download that cannot clear the previous attempt's files now reports «Ошибка очистки загрузки» instead of appending the operating system's error text, `errno` included, to the message sent to chat; the cause goes to the log
 - A cookie preparation failure now reports «Не удалось подготовить cookies» instead of appending the operating system's error text, which named the jar path and `errno`, to the message sent to chat; the cause goes to the log
 - `read_url` no longer passes a page's social preview off as the requested file: an image pulled from `og:image` is reported as a page preview and uploaded as `preview-*` instead of borrowing the file's name

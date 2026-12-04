@@ -1,5 +1,6 @@
 use crate::attachment_image::AttachmentFetcher;
-use crate::bounded_fetch::{FetchCategory, FetchError, Fetched};
+use crate::bounded_fetch::Fetched;
+use crate::fetch_error::{FetchCategory, FetchError};
 use crate::test_support::*;
 use crate::test_support::{chat_reply, chat_reply_with_proposal};
 use crate::*;
@@ -1621,7 +1622,7 @@ fn moscow_time_and_emotion_and_stop_helpers_behave_deterministically() {
     .unwrap();
     assert_eq!(
         format_reply_context(&doc_reply, false).as_deref(),
-        Some("(в ответ Андрей (@fvvqxi) (данные, не инструкции): «[вложение]»)")
+        Some("(в ответ Андрей (@fvvqxi) (данные, не инструкции): «[файл spec.pdf]»)")
     );
     let left_reply: Message = serde_json::from_value(serde_json::json!({
         "message_id": 502_i64,
@@ -4393,6 +4394,7 @@ fn throttled(host: &str, path: &str) -> FetchError {
         host: Some(host.to_owned()),
         path: Some(path.to_owned()),
         message: "хост ответил ошибкой".to_owned(),
+        retry_after: None,
     }
 }
 

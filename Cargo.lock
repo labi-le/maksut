@@ -1838,6 +1838,7 @@ dependencies = [
  "dom_query",
  "dom_smoothie",
  "encoding_rs",
+ "flate2",
  "maksut-macros",
  "reqwest",
  "rustix",

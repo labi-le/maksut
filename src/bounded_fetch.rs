@@ -1,97 +1,16 @@
 use crate::browser::USER_AGENT;
+use crate::fetch_cooldown;
+use crate::fetch_error::{FetchCategory, FetchError, client_category, retryable};
 use crate::prelude::*;
-use crate::read_url::{ReadUrlError, pinned_public_client, validate_url};
-use crate::retry::{AttemptCtx, AttemptFailure, Category, RetryPolicy};
+use crate::read_url::{pinned_public_client, validate_url};
+use crate::retry::{AttemptCtx, AttemptFailure, Category};
 use crate::retryable;
 use crate::user_errors::internal_reason;
-use core::error::Error;
 use core::fmt;
 use core::marker::PhantomData;
-use reqwest::header::{ACCEPT, CONTENT_TYPE, COOKIE, LOCATION, USER_AGENT as HEADER_USER_AGENT};
-
-/// Why a fetch failed, used to decide whether another attempt can help.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum FetchCategory {
-    /// The host answered with a non-success HTTP status.
-    Http,
-    /// The request or its body ran out of budget.
-    Timeout,
-    /// The connection could not be established or broke mid-body.
-    Transport,
-    /// The response exceeded the byte cap.
-    TooLarge,
-    /// A redirect was malformed or exceeded `read_url.max_redirects`.
-    Redirect,
-    /// The URL failed the reader's validation guards.
-    InvalidUrl,
-}
-
-/// A failed fetch whose request coordinates are kept apart from `message`.
-///
-/// `host`/`path` never carry the query string, so a failure can be logged or
-/// shown without leaking a tracker search term.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct FetchError {
-    /// Which retry class the failure falls into.
-    pub category: FetchCategory,
-    /// HTTP status when the failure came from a response.
-    pub status: Option<u16>,
-    /// Host of the failing hop, never its query string.
-    pub host: Option<String>,
-    /// Path of the failing hop, never its query string.
-    pub path: Option<String>,
-    /// Reason rendered to a chat participant.
-    pub message: String,
-}
-
-impl FetchError {
-    /// Builds a failure with no request coordinates and no HTTP status yet.
-    pub(crate) fn new(category: FetchCategory, message: impl Into<String>) -> Self {
-        Self {
-            category,
-            status: None,
-            host: None,
-            path: None,
-            message: message.into(),
-        }
-    }
-
-    /// Records the URL a hop was attempted against; `query()` is deliberately
-    /// never copied, since it can hold a search term or a token.
-    pub(crate) fn at(mut self, url: &Url) -> Self {
-        self.host = url.host_str().map(str::to_owned);
-        self.path = Some(url.path().to_owned());
-        self
-    }
-
-    /// Records the HTTP status of the response that failed.
-    const fn with_status(mut self, status: u16) -> Self {
-        self.status = Some(status);
-        self
-    }
-
-    /// Renders the stored message for a chat participant.
-    pub(crate) fn user_reason(&self) -> String {
-        self.to_string()
-    }
-}
-
-impl fmt::Display for FetchError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.message)
-    }
-}
-
-impl Error for FetchError {}
-
-/// Callers that surface a failure as chat text keep the previous wording; the
-/// structured fields stay available to anyone holding the `FetchError` itself.
-impl From<FetchError> for String {
-    #[inline]
-    fn from(error: FetchError) -> Self {
-        error.message
-    }
-}
+use reqwest::header::{
+    ACCEPT, CONTENT_TYPE, COOKIE, HeaderMap, LOCATION, RETRY_AFTER, USER_AGENT as HEADER_USER_AGENT,
+};
 
 /// A successful fetch: the body plus the coordinates worth logging.
 pub(crate) struct Fetched {
@@ -289,6 +208,26 @@ async fn fetch_hop(
     hop: FetchHop<'_>,
 ) -> Result<Hop, AttemptFailure<FetchError>> {
     let _: time::Instant = deadline;
+    // Only a fresh fetch consults the cooldown: a retry the driver already
+    // delayed by `Retry-After` must not be blocked by the entry that same
+    // response wrote, independent of timer granularity.
+    if ctx.attempt == 0
+        && let Some(host) = hop.url.host_str()
+        && let Some(wait) = fetch_cooldown::remaining(host)
+    {
+        tracing::debug!(
+            host,
+            retry_after_ms = wait_millis(wait),
+            "host cooling down after a rate limit"
+        );
+        return Err(AttemptFailure::stop(
+            FetchError::new(FetchCategory::Http, "сайт ограничил запросы")
+                .with_status(429)
+                .with_retry_after(Some(wait))
+                .at(hop.url),
+            "host cooling down",
+        ));
+    }
     let result = match hop.source.client(hop.url, ctx.deadline).await {
         Ok(client) => {
             attempt_once(
@@ -312,15 +251,34 @@ async fn fetch_hop(
                 path = hop.url.path(),
                 status = error.status,
                 category = ?error.category,
+                retry_after_ms = ?error.retry_after.map(wait_millis),
                 "fetch hop failed"
             );
-            if retryable(&config().retry.read_url, &error) {
-                Err(AttemptFailure::retry(error, "fetch retry"))
-            } else {
-                Err(AttemptFailure::stop(error, "fetch failed"))
+            if !retryable(&config().retry.read_url, &error) {
+                return Err(AttemptFailure::stop(error, "fetch failed"));
             }
+            let wait = error.retry_after;
+            let left = ctx.deadline.saturating_duration_since(time::Instant::now());
+            if wait.is_some_and(|pause| pause >= left) {
+                // Sleeping until the deadline would only delay the same 429:
+                // a wait that cannot fit this turn ends the fetch now.
+                return Err(AttemptFailure::stop(
+                    error,
+                    "rate limit exceeds the deadline",
+                ));
+            }
+            let mut failure = AttemptFailure::retry(error, "fetch retry");
+            if let Some(pause) = wait {
+                failure = failure.after(pause);
+            }
+            Err(failure)
         }
     }
+}
+
+/// Milliseconds of `wait`, saturating for logging.
+fn wait_millis(wait: Duration) -> u64 {
+    u64::try_from(wait.as_millis()).unwrap_or(u64::MAX)
 }
 
 /// Validates and sends one request, returning the body or the next hop.
@@ -379,11 +337,18 @@ async fn attempt_once(
         return Ok(Hop::Redirect(next));
     }
     if !status.is_success() {
+        let wait = retry_after(response.headers());
+        if status.as_u16() == 429
+            && let (Some(host), Some(pause)) = (url.host_str(), wait)
+        {
+            fetch_cooldown::note(host, pause);
+        }
         return Err(FetchError::new(
             FetchCategory::Http,
             format!("хост ответил HTTP {}", status.as_u16()),
         )
         .with_status(status.as_u16())
+        .with_retry_after(wait)
         .at(url));
     }
     let content_type = response
@@ -401,39 +366,12 @@ async fn attempt_once(
     Ok(Hop::Body { body, content_type })
 }
 
-/// Timeouts never retry: the request that timed out was given the whole
-/// remaining budget, so there is nothing left for a backoff sleep.
-pub(crate) fn retryable(policy: &RetryPolicy, error: &FetchError) -> bool {
-    match error.category {
-        FetchCategory::Http => error
-            .status
-            .is_some_and(|status| policy.retry_statuses.contains(&status)),
-        FetchCategory::Transport => policy.retry_transport,
-        FetchCategory::Timeout
-        | FetchCategory::TooLarge
-        | FetchCategory::Redirect
-        | FetchCategory::InvalidUrl => false,
-    }
-}
-
-/// Maps a reader error to the retry class used by `retryable`.
-const fn client_category(error: &ReadUrlError) -> FetchCategory {
-    match error {
-        ReadUrlError::Timeout => FetchCategory::Timeout,
-        ReadUrlError::Network => FetchCategory::Transport,
-        ReadUrlError::NoPublicAddress
-        | ReadUrlError::InvalidUrl
-        | ReadUrlError::UnsupportedScheme
-        | ReadUrlError::Credentials
-        | ReadUrlError::PortNotAllowed
-        | ReadUrlError::LocalHost
-        | ReadUrlError::TooComplex
-        | ReadUrlError::Empty
-        | ReadUrlError::UnsupportedContent(_) => FetchCategory::InvalidUrl,
-        ReadUrlError::TooManyRedirects | ReadUrlError::Redirect => FetchCategory::Redirect,
-        ReadUrlError::Http(_) => FetchCategory::Http,
-        ReadUrlError::TooLarge => FetchCategory::TooLarge,
-    }
+/// Reads `Retry-After` as whole seconds; the HTTP-date form is ignored because
+/// the rate-limited APIs this reader talks to send the delta-seconds form.
+fn retry_after(headers: &HeaderMap) -> Option<Duration> {
+    let raw = headers.get(RETRY_AFTER)?.to_str().ok()?.trim();
+    let seconds: u64 = raw.parse().ok()?;
+    (seconds > 0).then(|| Duration::from_secs(seconds))
 }
 
 /// Builds the timeout failure for a hop against `url`.

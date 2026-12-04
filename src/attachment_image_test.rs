@@ -2,7 +2,8 @@ use crate::attachment_image::{
     AttachmentErrorKind, AttachmentOrigin, ImageFormat, PreparedAttachment, image_candidates,
     looks_like_html, prepare, sniff_image,
 };
-use crate::bounded_fetch::{FetchCategory, FetchError, Fetched};
+use crate::bounded_fetch::Fetched;
+use crate::fetch_error::{FetchCategory, FetchError};
 use crate::media::MediaKind;
 use crate::prelude::*;
 use crate::test_support::MockAttachmentFetcher;
@@ -207,6 +208,7 @@ fn fetch_error(category: FetchCategory, status: Option<u16>, host: &str) -> Fetc
         host: Some(host.to_owned()),
         path: Some("/blocked".to_owned()),
         message: "хост ответил ошибкой".to_owned(),
+        retry_after: None,
     }
 }
 

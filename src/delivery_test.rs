@@ -1,6 +1,7 @@
 use crate::attachment_image::{AttachmentOrigin, PreparedAttachment};
-use crate::bounded_fetch::{FetchCategory, FetchError, Fetched};
+use crate::bounded_fetch::Fetched;
 use crate::feature_support::*;
+use crate::fetch_error::{FetchCategory, FetchError};
 use crate::research_attachments::ResearchAttachment;
 use crate::test_support::*;
 use crate::*;
@@ -1574,6 +1575,7 @@ async fn throttled_photo_fails_without_leaving_a_file() {
         host: Some("cdn.example.com".to_owned()),
         path: Some("/cat.jpg".to_owned()),
         message: "слишком много запросов".to_owned(),
+        retry_after: None,
     }));
     let attachment = planned_attachment("https://cdn.example.com/cat.jpg", "cat.jpg");
     let result = attachment_send::resolve_attachment(root.path(), 0, &attachment, &fetcher).await;
