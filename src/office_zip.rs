@@ -158,7 +158,8 @@ fn inflate(raw: &[u8], limit: usize) -> Option<(Vec<u8>, bool)> {
         return None;
     }
     if out.len() > limit {
-        return out.get(..limit).map(|kept| (kept.to_vec(), true));
+        out.truncate(limit);
+        return Some((out, true));
     }
     Some((out, false))
 }
