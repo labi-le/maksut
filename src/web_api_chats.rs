@@ -160,6 +160,12 @@ pub(crate) async fn update_chat(
         Err(reason) => return error(StatusCode::BAD_REQUEST, reason),
     };
     let chat = ChatId(chat_id);
+    if update.is_empty() && edit.enabled.is_none() {
+        return error(
+            StatusCode::BAD_REQUEST,
+            "укажи router_mode, router_min_confidence или enabled",
+        );
+    }
     let settings = if update.is_empty() {
         router_settings(&state.settings.database, chat).await
     } else {

@@ -905,6 +905,45 @@ async fn chats_crud_roundtrip_and_reset() {
 
 /// # Panics
 ///
+/// When a request that names no field is accepted.
+#[tokio::test]
+async fn rejects_an_empty_chat_update() {
+    let (_dir, state) = fixture().await;
+    let auth = auth_value(1);
+    let chat_id = -910_031_i64;
+    let empty = call(
+        state.clone(),
+        request(
+            "PUT",
+            &format!("/api/chats/{chat_id}"),
+            Some(&auth),
+            Some("{}"),
+        ),
+    )
+    .await;
+    assert_eq!(empty.status(), StatusCode::BAD_REQUEST);
+
+    let enabled_only = call(
+        state.clone(),
+        request(
+            "PUT",
+            &format!("/api/chats/{chat_id}"),
+            Some(&auth),
+            Some(r#"{"enabled":true}"#),
+        ),
+    )
+    .await;
+    assert_eq!(enabled_only.status(), StatusCode::OK);
+    let rows: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM group_settings WHERE chat_id = ?")
+        .bind(chat_id)
+        .fetch_one(&state.settings.database)
+        .await
+        .unwrap();
+    assert_eq!(rows, 1);
+}
+
+/// # Panics
+///
 /// When a rejected router update still writes the group toggle.
 #[tokio::test]
 async fn rejects_a_chat_update_before_writing_the_group_toggle() {
