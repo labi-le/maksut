@@ -264,13 +264,14 @@ pub(crate) async fn update_self_fact(
     old_topic: &str,
     new_topic: &str,
     fact_in: &str,
-    source_url_in: &str,
+    source_url_in: Option<&str>,
 ) -> Result<(), MemoryWriteError> {
     let existing = get_self_fact(pool, old_topic)
         .await
         .map_err(|error| storage_failure(&error))?
         .ok_or(MemoryWriteError::NotFound)?;
-    let (topic, fact, source_url) = normalize_fact(new_topic, fact_in, source_url_in);
+    let source_input = source_url_in.unwrap_or(existing.source_url.as_str());
+    let (topic, fact, source_url) = normalize_fact(new_topic, fact_in, source_input);
     if topic.is_empty() {
         return Err(MemoryWriteError::Rejected("укажи topic".into()));
     }

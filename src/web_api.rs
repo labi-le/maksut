@@ -246,20 +246,6 @@ pub(crate) async fn update_memory(
             "правка памяти недоступна: LLM не настроен",
         );
     };
-    let existing = match self_memory::get_self_fact(&state.settings.database, key).await {
-        Ok(Some(row)) => row,
-        Ok(None) => return error(StatusCode::NOT_FOUND, "запись не найдена"),
-        Err(_) => {
-            return error(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "не удалось прочитать память",
-            );
-        }
-    };
-    let source_url = edit
-        .source_url
-        .as_deref()
-        .map_or(existing.source_url.as_str(), str::trim);
     let new_topic = match edit.new_topic.as_deref() {
         None => key,
         Some(raw) => match topic_key(raw) {
@@ -279,7 +265,7 @@ pub(crate) async fn update_memory(
         key,
         new_topic,
         &edit.fact,
-        source_url,
+        edit.source_url.as_deref(),
     )
     .await
     {
