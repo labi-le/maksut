@@ -295,6 +295,24 @@ impl SheetScan {
     }
 }
 
+/// Appends one text run of a cell, reporting whether it had to be clipped.
+fn capture_cell_text(
+    cell: &mut String,
+    captured: &mut usize,
+    max_chars: usize,
+    raw: &str,
+    literal: bool,
+) -> bool {
+    let room = max_chars.saturating_sub(*captured);
+    let (written, full) = if literal {
+        push_literal_capped(cell, raw, room)
+    } else {
+        unescape_capped(cell, raw, room)
+    };
+    *captured = captured.saturating_add(written);
+    full
+}
+
 /// Renders worksheet rows as tab-separated cells.
 fn sheet_text(xml: &str, shared: &[String], max_chars: usize) -> (String, bool) {
     let mut out = String::new();
@@ -306,6 +324,7 @@ fn sheet_text(xml: &str, shared: &[String], max_chars: usize) -> (String, bool) 
     let mut capture = false;
     let mut in_cell = false;
     let mut phonetic = false;
+    let mut cell_capped = false;
     let mut scan = SheetScan {
         rows: 0,
         out_chars: 0,
@@ -319,22 +338,14 @@ fn sheet_text(xml: &str, shared: &[String], max_chars: usize) -> (String, bool) 
         match token {
             XmlToken::Text(raw) => {
                 if capture {
-                    let room = max_chars.saturating_sub(captured);
-                    let (written, full) = unescape_capped(&mut cell, raw, room);
-                    captured = captured.saturating_add(written);
-                    if full {
-                        scan.truncated = true;
-                    }
+                    cell_capped |=
+                        capture_cell_text(&mut cell, &mut captured, max_chars, raw, false);
                 }
             }
             XmlToken::Cdata(raw) => {
                 if capture {
-                    let room = max_chars.saturating_sub(captured);
-                    let (written, full) = push_literal_capped(&mut cell, raw, room);
-                    captured = captured.saturating_add(written);
-                    if full {
-                        scan.truncated = true;
-                    }
+                    cell_capped |=
+                        capture_cell_text(&mut cell, &mut captured, max_chars, raw, true);
                 }
             }
             XmlToken::Open { tag, self_closing } => match local_name(tag) {
@@ -347,6 +358,7 @@ fn sheet_text(xml: &str, shared: &[String], max_chars: usize) -> (String, bool) 
                     capture = false;
                     in_cell = false;
                     phonetic = false;
+                    cell_capped = false;
                 }
                 "c" => {
                     cell.clear();
@@ -356,6 +368,7 @@ fn sheet_text(xml: &str, shared: &[String], max_chars: usize) -> (String, bool) 
                     capture = false;
                     in_cell = true;
                     phonetic = false;
+                    cell_capped = false;
                     if self_closing {
                         place_cell(&mut cells, cell_column, String::new(), &mut scan.truncated);
                         cell_type = None;
@@ -371,12 +384,16 @@ fn sheet_text(xml: &str, shared: &[String], max_chars: usize) -> (String, bool) 
                 "rPh" => phonetic = false,
                 "c" => {
                     let value = cell_value(cell_type.as_deref(), &cell, shared);
+                    if cell_capped && !value.is_empty() {
+                        scan.truncated = true;
+                    }
                     place_cell(&mut cells, cell_column, value, &mut scan.truncated);
                     cell.clear();
                     cell_type = None;
                     capture = false;
                     in_cell = false;
                     phonetic = false;
+                    cell_capped = false;
                 }
                 "row" => {
                     capture = false;

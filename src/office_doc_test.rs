@@ -289,6 +289,21 @@ fn docx_table_rows_stay_on_one_line() {
 
 /// # Panics
 ///
+/// Panics when a whitespace-only cell clipped by the budget sets the marker.
+#[test]
+fn xlsx_whitespace_only_over_budget_has_no_marker() {
+    let padded = " ".repeat(20);
+    let sheet = format!(
+        r#"<worksheet><sheetData><row r="1"><c r="A1"><v>{padded}</v></c><c r="B1"><v>7</v></c></row></sheetData></worksheet>"#
+    );
+    let zip = zip_archive(&[("xl/worksheets/sheet1.xml", sheet.as_bytes())]);
+    let text = extract(OfficeKind::Xlsx, &zip, 10).expect("xlsx text");
+    assert!(text.contains('7'), "{text}");
+    assert!(!text.contains("...[усечено]"), "{text}");
+}
+
+/// # Panics
+///
 /// Panics when a clipped shared string loses its truncation marker.
 #[test]
 fn xlsx_shared_string_over_the_budget_keeps_the_marker() {
