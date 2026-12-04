@@ -322,6 +322,23 @@ pub(crate) async fn forget_chat_message(
     chat_id: i64,
     id: i64,
 ) -> Result<ForgetOutcome, sqlx::Error> {
+    // One conditional update decides the outcome: a message the compactor
+    // folded into the summary between a read and the write stays untouched
+    // instead of gaining the forgotten bit inside the summary.
+    let updated = sqlx::query(
+        "UPDATE chat_messages SET flags = flags | ?, compacted_at = ? \
+         WHERE chat_id = ? AND id = ? AND compacted_at IS NULL AND (flags & ?) = 0",
+    )
+    .bind(FLAG_FORGOTTEN)
+    .bind(unix_now())
+    .bind(chat_id)
+    .bind(id)
+    .bind(FLAG_FORGOTTEN)
+    .execute(pool)
+    .await?;
+    if updated.rows_affected() > 0 {
+        return Ok(ForgetOutcome::Forgotten);
+    }
     let row: Option<(i64, Option<i64>)> = sqlx::query_as(
         "SELECT flags, compacted_at FROM chat_messages WHERE chat_id = ? AND id = ?",
     )
@@ -329,23 +346,9 @@ pub(crate) async fn forget_chat_message(
     .bind(id)
     .fetch_optional(pool)
     .await?;
-    let Some((flags, compacted_at)) = row else {
-        return Ok(ForgetOutcome::Missing);
-    };
-    if flags & FLAG_FORGOTTEN != 0 {
-        return Ok(ForgetOutcome::AlreadyForgotten);
-    }
-    if compacted_at.is_some() {
-        return Ok(ForgetOutcome::InSummary);
-    }
-    let _updated = sqlx::query(
-        "UPDATE chat_messages SET flags = flags | ?, compacted_at = ? WHERE chat_id = ? AND id = ?",
-    )
-    .bind(FLAG_FORGOTTEN)
-    .bind(unix_now())
-    .bind(chat_id)
-    .bind(id)
-    .execute(pool)
-    .await?;
-    Ok(ForgetOutcome::Forgotten)
+    Ok(match row {
+        None => ForgetOutcome::Missing,
+        Some((flags, _)) if flags & FLAG_FORGOTTEN != 0 => ForgetOutcome::AlreadyForgotten,
+        Some(_) => ForgetOutcome::InSummary,
+    })
 }
