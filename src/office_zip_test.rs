@@ -48,6 +48,36 @@ fn deflated_part_ignores_an_understated_size_hint() {
     assert!(!clipped, "a header size hint must not clip the part");
 }
 
+/// Appends a ZIP archive comment and points the EOCD at it.
+///
+/// # Panics
+///
+/// Panics when the fixture archive is shorter than its own EOCD.
+fn with_comment(mut zip: Vec<u8>, comment: &[u8]) -> Vec<u8> {
+    let length = u16::try_from(comment.len()).unwrap();
+    let end = zip.len().saturating_sub(22);
+    zip[end.saturating_add(20)..end.saturating_add(22)].copy_from_slice(&length.to_le_bytes());
+    zip.extend_from_slice(comment);
+    zip
+}
+
+/// # Panics
+///
+/// Panics when a signature inside the archive comment hides the real EOCD.
+#[test]
+fn comment_containing_the_end_signature_still_opens() {
+    let mut comment = b"PK\x05\x06".to_vec();
+    comment.extend_from_slice(&[0_u8; 10]);
+    let zip = with_comment(zip_archive(&[("part.xml", PAYLOAD)]), &comment);
+    let archive = archive_with_one_part(&zip);
+    let parts = archive.matching("", ".xml");
+    let part = parts.first().expect("fixture part");
+    let mut budget = 64_usize;
+    let (bytes, clipped) = archive.read(part, &mut budget).expect("full read");
+    assert_eq!(bytes.as_slice(), PAYLOAD);
+    assert!(!clipped, "a commented archive reads the same part");
+}
+
 /// # Panics
 ///
 /// Panics when a stored part larger than the budget is not reported as clipped.

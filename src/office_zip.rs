@@ -78,7 +78,7 @@ impl<'zip> Archive<'zip> {
 
 /// Parses the central directory into parts.
 fn zip_entries(zip: &[u8]) -> Option<Vec<Part>> {
-    let directory = last_signature(zip, END_OF_DIRECTORY)?;
+    let directory = end_of_directory(zip)?;
     let count = usize::from(u16_at(zip, directory.checked_add(10)?)?);
     let start = usize::try_from(u32_at(zip, directory.checked_add(16)?)?).ok()?;
     if count == 0 || count > ARCHIVE_MAX_ENTRIES {
@@ -172,11 +172,33 @@ fn inflate(raw: &[u8], limit: usize) -> Option<(Vec<u8>, bool)> {
     Some((out, false))
 }
 
-/// Returns the offset of the last `signature` occurrence.
-fn last_signature(bytes: &[u8], signature: [u8; 4]) -> Option<usize> {
-    bytes
-        .windows(signature.len())
-        .rposition(|window| window == signature.as_slice())
+/// Finds the end-of-central-directory record whose comment ends the archive.
+///
+/// The signature may also occur inside the archive comment, so only a record
+/// whose declared comment length reaches the end of the buffer is accepted.
+fn end_of_directory(zip: &[u8]) -> Option<usize> {
+    let size = END_OF_DIRECTORY.len();
+    for (index, window) in zip.windows(size).enumerate().rev() {
+        if window != END_OF_DIRECTORY.as_slice() {
+            continue;
+        }
+        let Some(comment_at) = index.checked_add(20) else {
+            continue;
+        };
+        let Some(comment_len) = u16_at(zip, comment_at) else {
+            continue;
+        };
+        let Some(end) = index
+            .checked_add(22)
+            .and_then(|tail| tail.checked_add(usize::from(comment_len)))
+        else {
+            continue;
+        };
+        if end == zip.len() {
+            return Some(index);
+        }
+    }
+    None
 }
 
 /// Reads a little-endian `u16` at `at`.
