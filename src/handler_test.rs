@@ -1903,4 +1903,28 @@ async fn router_mode_turns_an_unaddressed_group_message_into_a_candidate() {
     assert!(bare_input.wake_name);
     assert_eq!(bare_input.address, addressing::AddressKind::None);
     assert!(bare_input.router_history.contains("вопрос?"));
+
+    let replied_name: Message = serde_json::from_value(serde_json::json!({
+        "message_id": 3_i64,
+        "date": 1_700_000_002_i64,
+        "chat": {"id": -100_701_i64, "type": "supergroup"},
+        "from": {"id": 2_i64, "is_bot": false, "first_name": "Вадик"},
+        "text": "максут",
+        "reply_to_message": {
+            "message_id": 2_i64,
+            "date": 1_700_000_001_i64,
+            "chat": {"id": -100_701_i64, "type": "supergroup"},
+            "from": {"id": 999_i64, "is_bot": true, "first_name": "Maksut", "username": "MyBot"},
+            "text": "привет"
+        }
+    }))
+    .unwrap();
+    let replied_input = resolve_chat_input(&replied_name, "максут", &cfg, false, RouterMode::Jev)
+        .await
+        .expect("a reply to the bot must reach the router");
+    assert_eq!(replied_input.address, addressing::AddressKind::Explicit);
+    assert!(
+        !replied_input.wake_name,
+        "an explicit reply to the bot is not a bare wake name"
+    );
 }

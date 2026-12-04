@@ -447,7 +447,11 @@ pub(crate) async fn resolve_chat_input(
     } else {
         address_kind(message, text, &cfg.bot_username)
     };
-    let wake_name = !message.chat.is_private() && is_bare_bot_name(text, &cfg.bot_username);
+    // A bare name only wakes the bot when nothing else addresses it: a reply to
+    // the bot (`Explicit`) is never silenced by the wake classifier.
+    let wake_name = address == AddressKind::None
+        && !message.chat.is_private()
+        && is_bare_bot_name(text, &cfg.bot_username);
     let router_history = router_history_packet(cfg, message, address, router_mode).await;
     let (addressed, bare_sticker_reply) =
         resolve_addressed_chat(message, text, &cfg.bot_username, media.is_some());
