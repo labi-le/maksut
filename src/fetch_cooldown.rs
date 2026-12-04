@@ -21,6 +21,9 @@ static COOLDOWNS: LazyLock<Mutex<HashMap<String, time::Instant>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
 /// Records that `host` asked for `wait` before the next request.
+///
+/// Domain names are stored lowercased; `Url::host_str` already returns that
+/// form, so production callers never pay for the case conversion.
 pub(crate) fn note(host: &str, wait: Duration) {
     let pause = wait.min(MAX_WAIT);
     if pause.is_zero() {
@@ -35,16 +38,21 @@ pub(crate) fn note(host: &str, wait: Duration) {
         Err(_poisoned) => return,
     };
     entries.retain(|_, deadline| *deadline > now);
-    if entries.len() >= MAX_HOSTS && !entries.contains_key(host) {
+    let key = if host.bytes().any(|byte| byte.is_ascii_uppercase()) {
+        host.to_ascii_lowercase()
+    } else {
+        host.to_owned()
+    };
+    if entries.len() >= MAX_HOSTS && !entries.contains_key(&key) {
         let oldest = entries
             .iter()
             .min_by_key(|(_, deadline)| **deadline)
-            .map(|(key, _)| key.clone());
-        if let Some(key) = oldest {
-            let _removed: Option<time::Instant> = entries.remove(&key);
+            .map(|(entry, _)| entry.clone());
+        if let Some(victim) = oldest {
+            let _removed: Option<time::Instant> = entries.remove(&victim);
         }
     }
-    let _previous: Option<time::Instant> = entries.insert(host.to_owned(), until);
+    let _previous: Option<time::Instant> = entries.insert(key, until);
 }
 
 /// How long `host` is still cooling down, if it is.
@@ -52,7 +60,12 @@ pub(crate) fn remaining(host: &str) -> Option<Duration> {
     let now = time::Instant::now();
     let mut entries = COOLDOWNS.lock().ok()?;
     entries.retain(|_, deadline| *deadline > now);
-    let until = entries.get(host).copied();
+    // The direct lookup covers every production caller; only a mixed-case host
+    // pays for the lowercased retry.
+    let until = entries.get(host).copied().or_else(|| {
+        let lowered = host.to_ascii_lowercase();
+        entries.get(&lowered).copied()
+    });
     drop(entries);
     Some(until?.saturating_duration_since(now))
 }

@@ -16,6 +16,16 @@ fn a_note_is_visible_as_a_remaining_wait() {
 
 /// # Panics
 ///
+/// Panics when a host recorded in one case is missed in another.
+#[test]
+fn a_host_is_matched_regardless_of_case() {
+    fetch_cooldown::note("Mixed.Example", Duration::from_secs(30));
+    assert!(fetch_cooldown::remaining("mixed.example").is_some());
+    assert!(fetch_cooldown::remaining("MIXED.EXAMPLE").is_some());
+}
+
+/// # Panics
+///
 /// Panics when a zero wait is remembered.
 #[test]
 fn a_zero_wait_is_not_remembered() {
