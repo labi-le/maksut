@@ -137,12 +137,23 @@ function keyRow(entry, reload) {
 
   const actions = element("div", "actions");
   const optional = entry.kind === "optional_string" || entry.kind === "optional_int";
+  const resetMessage = () =>
+    entry.default === null || entry.default === undefined
+      ? "Ключ удалён из файла, действует default"
+      : "Сброшено к default: " + displayValue(entry.default);
   const save = button("Сохранить", "", async () => {
     save.disabled = true;
     try {
       if (optional && control.value.trim() === "") {
+        if (entry.value === null) {
+          setStatus(
+            "Поле не задано; действует default: " + displayValue(entry.default),
+            false
+          );
+          return;
+        }
         await send("/api/config", "PUT", { key: entry.key, reset: true });
-        setStatus("Ключ удалён из файла, действует default", false);
+        setStatus(resetMessage(), false);
       } else {
         const value = readValue(entry, control);
         await send("/api/config", "PUT", { key: entry.key, value: value });
@@ -161,7 +172,7 @@ function keyRow(entry, reload) {
     reset.disabled = true;
     try {
       await send("/api/config", "PUT", { key: entry.key, reset: true });
-      setStatus("Ключ удалён из файла, действует default", false);
+      setStatus(resetMessage(), false);
       await reload();
     } catch (error) {
       reportError(error);
