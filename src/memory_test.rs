@@ -80,7 +80,8 @@ async fn router_history_keeps_recent_unanswered_packet() {
     .unwrap();
     record_message(
         &pool,
-        RecordMessage::new(ChatId(1), 3, "бот", "user", "это человек").with_message_id(Some(8_i32)),
+        RecordMessage::new(ChatId(1), 2, "Вадик", "user", "максууууут")
+            .with_message_id(Some(11_i32)),
     )
     .await
     .unwrap();
@@ -98,6 +99,15 @@ async fn router_history_keeps_recent_unanswered_packet() {
     )
     .await
     .unwrap();
+    let current_rows: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM chat_messages WHERE message_id = 11")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        current_rows, 1,
+        "the current message must be stored for the exclusion to be exercised"
+    );
     let history = load_router_history(&pool, ChatId(1), 11).await.unwrap();
     assert!(history.contains("user Вадик: вопрос?"));
     assert!(history.contains("assistant бот: ответ"));
