@@ -135,6 +135,10 @@ async fn a_host_that_asked_to_wait_is_skipped_until_retry_after() {
     .err()
     .expect("a 30 s Retry-After cannot fit the 2 s deadline");
     assert_eq!(first.status, Some(429));
+    assert_eq!(
+        first.message, "сайт ограничил запросы",
+        "a direct 429 must report the rate limit, not the status line"
+    );
     let second = fetch_until_with(
         Url::parse("http://cooldown.example/second").unwrap(),
         "*/*",
@@ -147,6 +151,10 @@ async fn a_host_that_asked_to_wait_is_skipped_until_retry_after() {
     .err()
     .expect("the host is still cooling down");
     assert_eq!(second.status, Some(429));
+    assert_eq!(
+        second.message, first.message,
+        "the cooldown rejection and the direct 429 must read the same"
+    );
     let remaining = second
         .retry_after
         .expect("the cooldown rejection must carry the remaining wait");

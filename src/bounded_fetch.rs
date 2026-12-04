@@ -338,18 +338,23 @@ async fn attempt_once(
     }
     if !status.is_success() {
         let wait = retry_after(response.headers());
-        if status.as_u16() == 429
+        let code = status.as_u16();
+        if code == 429
             && let (Some(host), Some(pause)) = (url.host_str(), wait)
         {
             fetch_cooldown::note(host, pause);
         }
-        return Err(FetchError::new(
-            FetchCategory::Http,
-            format!("хост ответил HTTP {}", status.as_u16()),
-        )
-        .with_status(status.as_u16())
-        .with_retry_after(wait)
-        .at(url));
+        // Every 429, direct or served from the cooldown, reads the same to a
+        // caller: the rate limit is the reason, not the status line.
+        let reason = if code == 429 {
+            "сайт ограничил запросы".to_owned()
+        } else {
+            format!("хост ответил HTTP {code}")
+        };
+        return Err(FetchError::new(FetchCategory::Http, reason)
+            .with_status(code)
+            .with_retry_after(wait)
+            .at(url));
     }
     let content_type = response
         .headers()
