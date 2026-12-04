@@ -1,3 +1,4 @@
+use crate::user_errors::internal_reason;
 use crate::*;
 use core::slice;
 use core::str::from_utf8;
@@ -302,7 +303,11 @@ pub(crate) async fn extract_tiktok_images(
     };
     let invalid_url = |error: url::ParseError| {
         DownloadFailure::new(
-            format!("Некорректная ссылка на фото TikTok: {error}"),
+            internal_reason(
+                error,
+                "tiktok photo url parse failed",
+                "Некорректная ссылка на фото TikTok",
+            ),
             "photo-page",
             "Photo metadata failed",
         )
@@ -401,7 +406,7 @@ async fn fetch_tiktok_page(
         }
         let html = from_utf8(&bytes).map_err(|error| {
             failure(
-                &format!("Некорректная страница TikTok: {error}"),
+                &internal_reason(error, "tiktok page decode failed", "Некорректная страница TikTok"),
                 "Photo metadata failed",
             )
         })?;
@@ -411,10 +416,8 @@ async fn fetch_tiktok_page(
     })
     .await
     .map_err(|error| {
-        failure(
-            &format!("Время извлечения фото TikTok истекло: {error}"),
-            "Timeout",
-        )
+        tracing::warn!(%error, "tiktok page fetch timed out");
+        failure("Время извлечения фото TikTok истекло", "Timeout")
     })?
 }
 
@@ -494,13 +497,13 @@ pub(crate) async fn extract_images(
     let mut cmd = metadata_command(cfg, url, cookie.as_ref().map(|(_, path)| path.as_path()));
     let child = cmd.spawn().map_err(|error| {
         failure(
-            &format!("Не удалось запустить yt-dlp для метаданных: {error}"),
+            &internal_reason(error, "yt-dlp metadata spawn failed", "Не удалось запустить yt-dlp для метаданных"),
             "Launch failed",
         )
     })?;
     let mut process = DownloadProcess::new(child).map_err(|error| {
         failure(
-            &format!("Не удалось запустить yt-dlp для метаданных: {error}"),
+            &internal_reason(error, "yt-dlp metadata spawn failed", "Не удалось запустить yt-dlp для метаданных"),
             "Launch failed",
         )
     })?;
@@ -508,7 +511,7 @@ pub(crate) async fn extract_images(
         .take_stdout(config().media.max_metadata_bytes.saturating_add(1))
         .map_err(|error| {
             failure(
-                &format!("Не удалось запустить yt-dlp для метаданных: {error}"),
+                &internal_reason(error, "yt-dlp metadata spawn failed", "Не удалось запустить yt-dlp для метаданных"),
                 "Launch failed",
             )
         })?;
@@ -516,7 +519,7 @@ pub(crate) async fn extract_images(
         let mut bytes = Vec::new();
         let _: usize = stdout.read_to_end(&mut bytes).await.map_err(|error| {
             failure(
-                &format!("Ошибка чтения метаданных: {error}"),
+                &internal_reason(error, "metadata read failed", "Ошибка чтения метаданных"),
                 "Metadata failed",
             )
         })?;
@@ -525,7 +528,7 @@ pub(crate) async fn extract_images(
         }
         let status = process.wait().await.map_err(|error| {
             failure(
-                &format!("Ошибка процесса yt-dlp: {error}"),
+                &internal_reason(error, "yt-dlp metadata wait failed", "Ошибка процесса yt-dlp"),
                 "Attempt failed",
             )
         })?;
@@ -534,7 +537,7 @@ pub(crate) async fn extract_images(
     .await
     .map_err(|error| {
         failure(
-            &format!("Время извлечения метаданных истекло: {error}"),
+            &internal_reason(error, "metadata extraction timed out", "Время извлечения метаданных истекло"),
             "Timeout",
         )
     })??;
@@ -546,7 +549,7 @@ pub(crate) async fn extract_images(
     }
     let info: Value = serde_json::from_slice(&bytes).map_err(|error| {
         failure(
-            &format!("yt-dlp вернул некорректные JSON метаданные: {error}"),
+            &internal_reason(error, "metadata json parse failed", "yt-dlp вернул некорректные JSON метаданные"),
             "Metadata failed",
         )
     })?;

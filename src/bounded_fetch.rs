@@ -3,6 +3,7 @@ use crate::prelude::*;
 use crate::read_url::{ReadUrlError, pinned_public_client, validate_url};
 use crate::retry::{AttemptCtx, AttemptFailure, Category, RetryPolicy};
 use crate::retryable;
+use crate::user_errors::internal_reason;
 use core::error::Error;
 use core::fmt;
 use core::marker::PhantomData;
@@ -371,7 +372,7 @@ async fn attempt_once(
         let next = url.join(location).map_err(|error| {
             FetchError::new(
                 FetchCategory::Redirect,
-                format!("некорректный редирект: {error}"),
+                internal_reason(error, "redirect target rejected", "некорректный редирект"),
             )
             .at(url)
         })?;
