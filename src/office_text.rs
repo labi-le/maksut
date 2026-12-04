@@ -79,6 +79,7 @@ pub(crate) fn pptx_text(
 fn flow_text(xml: &str, max_chars: usize) -> (String, bool) {
     let mut out = String::new();
     let mut captured = 0_usize;
+    let mut clipped = false;
     let mut capture = false;
     let mut cell_depth = 0_usize;
     let mut at = 0_usize;
@@ -88,13 +89,17 @@ fn flow_text(xml: &str, max_chars: usize) -> (String, bool) {
             XmlToken::Text(raw) => {
                 if capture {
                     let room = max_chars.saturating_sub(captured);
-                    captured = captured.saturating_add(unescape_capped(&mut out, raw, room));
+                    let (written, full) = unescape_capped(&mut out, raw, room);
+                    captured = captured.saturating_add(written);
+                    clipped |= full;
                 }
             }
             XmlToken::Cdata(raw) => {
                 if capture {
                     let room = max_chars.saturating_sub(captured);
-                    captured = captured.saturating_add(push_literal_capped(&mut out, raw, room));
+                    let (written, full) = push_literal_capped(&mut out, raw, room);
+                    captured = captured.saturating_add(written);
+                    clipped |= full;
                 }
             }
             XmlToken::Open { tag, self_closing } => match local_name(tag) {
@@ -136,7 +141,7 @@ fn flow_text(xml: &str, max_chars: usize) -> (String, bool) {
                 _ => {}
             },
         }
-        if captured > max_chars {
+        if clipped || captured > max_chars {
             return (out, true);
         }
     }

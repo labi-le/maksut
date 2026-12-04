@@ -158,59 +158,63 @@ where
 
 /// Appends decoded `raw` to `out`, keeping at most `room` characters.
 ///
-/// Returns how many characters were added, so callers can track a budget
-/// without rescanning the buffer.
-pub(crate) fn unescape_capped(out: &mut String, raw: &str, room: usize) -> usize {
+/// Returns how many characters were added and whether `raw` held more, so
+/// callers can track a budget without rescanning the buffer.
+pub(crate) fn unescape_capped(out: &mut String, raw: &str, room: usize) -> (usize, bool) {
     let mut added = 0_usize;
     let mut rest = raw;
-    while added < room {
+    while !rest.is_empty() {
+        if added >= room {
+            return (added, true);
+        }
         let Some(amp) = rest.find('&') else {
-            return added.saturating_add(push_literal_capped(
-                out,
-                rest,
-                room.saturating_sub(added),
-            ));
+            let (written, clipped) = push_literal_capped(out, rest, room.saturating_sub(added));
+            return (added.saturating_add(written), clipped);
         };
         let Some(head) = rest.get(..amp) else {
-            return added;
+            return (added, true);
         };
-        added = added.saturating_add(push_literal_capped(out, head, room.saturating_sub(added)));
-        if added >= room {
-            return added;
+        if !head.is_empty() {
+            let (written, clipped) = push_literal_capped(out, head, room.saturating_sub(added));
+            added = added.saturating_add(written);
+            if clipped {
+                return (added, true);
+            }
         }
         let tail = rest.get(amp..).unwrap_or_default();
         let Some(end) = tail.find(';') else {
-            return added.saturating_add(push_literal_capped(
-                out,
-                tail,
-                room.saturating_sub(added),
-            ));
+            let (written, clipped) = push_literal_capped(out, tail, room.saturating_sub(added));
+            return (added.saturating_add(written), clipped);
         };
-        let entity = tail.get(1..end).unwrap_or_default();
-        added = match decode_entity(entity) {
-            Some(decoded) => {
-                out.push(decoded);
-                added.saturating_add(1)
+        if let Some(decoded) = decode_entity(tail.get(1..end).unwrap_or_default()) {
+            if added >= room {
+                return (added, true);
             }
-            None => added.saturating_add(push_literal_capped(
-                out,
-                tail.get(..=end).unwrap_or_default(),
-                room.saturating_sub(added),
-            )),
-        };
+            out.push(decoded);
+            added = added.saturating_add(1);
+        } else {
+            let original = tail.get(..=end).unwrap_or_default();
+            let (written, clipped) = push_literal_capped(out, original, room.saturating_sub(added));
+            added = added.saturating_add(written);
+            if clipped {
+                return (added, true);
+            }
+        }
         rest = tail.get(end.saturating_add(1)..).unwrap_or_default();
     }
-    added
+    (added, false)
 }
 
-/// Appends at most `room` literal characters of `text`, returning the count.
-pub(crate) fn push_literal_capped(out: &mut String, text: &str, room: usize) -> usize {
+/// Appends at most `room` literal characters of `text`.
+///
+/// Returns the count and whether `text` held more characters than `room`.
+pub(crate) fn push_literal_capped(out: &mut String, text: &str, room: usize) -> (usize, bool) {
     if let Some((index, _)) = text.char_indices().nth(room) {
         out.push_str(text.get(..index).unwrap_or_default());
-        return room;
+        return (room, true);
     }
     out.push_str(text);
-    text.chars().count()
+    (text.chars().count(), false)
 }
 
 /// Decodes one XML entity name or numeric reference.

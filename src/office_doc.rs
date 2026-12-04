@@ -186,14 +186,17 @@ fn shared_strings(xml: &str, max_chars: usize) -> (Vec<String>, bool) {
             XmlToken::Text(raw) => {
                 if capture {
                     let room = max_chars.saturating_sub(captured);
-                    captured = captured.saturating_add(unescape_capped(&mut current, raw, room));
+                    let (written, full) = unescape_capped(&mut current, raw, room);
+                    captured = captured.saturating_add(written);
+                    capped |= full;
                 }
             }
             XmlToken::Cdata(raw) => {
                 if capture {
                     let room = max_chars.saturating_sub(captured);
-                    captured =
-                        captured.saturating_add(push_literal_capped(&mut current, raw, room));
+                    let (written, full) = push_literal_capped(&mut current, raw, room);
+                    captured = captured.saturating_add(written);
+                    capped |= full;
                 }
             }
             XmlToken::Open { tag, self_closing } => match local_name(tag) {
@@ -313,13 +316,21 @@ fn sheet_text(xml: &str, shared: &[String], max_chars: usize) -> (String, bool) 
             XmlToken::Text(raw) => {
                 if capture {
                     let room = max_chars.saturating_sub(captured);
-                    captured = captured.saturating_add(unescape_capped(&mut cell, raw, room));
+                    let (written, full) = unescape_capped(&mut cell, raw, room);
+                    captured = captured.saturating_add(written);
+                    if full {
+                        scan.truncated = true;
+                    }
                 }
             }
             XmlToken::Cdata(raw) => {
                 if capture {
                     let room = max_chars.saturating_sub(captured);
-                    captured = captured.saturating_add(push_literal_capped(&mut cell, raw, room));
+                    let (written, full) = push_literal_capped(&mut cell, raw, room);
+                    captured = captured.saturating_add(written);
+                    if full {
+                        scan.truncated = true;
+                    }
                 }
             }
             XmlToken::Open { tag, self_closing } => match local_name(tag) {
