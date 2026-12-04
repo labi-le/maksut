@@ -312,6 +312,8 @@ fn sheet_text(xml: &str, shared: &[String], max_chars: usize) -> (String, bool) 
     let mut cell_type: Option<String> = None;
     let mut cell_column: Option<usize> = None;
     let mut capture = false;
+    let mut in_cell = false;
+    let mut phonetic = false;
     let mut scan = SheetScan {
         rows: 0,
         row_capped: false,
@@ -333,31 +335,42 @@ fn sheet_text(xml: &str, shared: &[String], max_chars: usize) -> (String, bool) 
                     cell.clear();
                     cell_column = None;
                     capture = false;
+                    in_cell = false;
+                    phonetic = false;
                 }
                 "c" => {
                     cell.clear();
                     cell_type = attr(tag, "t").map(str::to_owned);
                     cell_column = attr(tag, "r").and_then(column_of);
                     capture = false;
+                    in_cell = true;
+                    phonetic = false;
                     if self_closing {
                         place_cell(&mut cells, cell_column, String::new(), &mut scan.truncated);
                         cell_type = None;
+                        in_cell = false;
                     }
                 }
-                "v" | "t" if !self_closing => capture = true,
+                "rPh" => phonetic = !self_closing,
+                "v" | "t" if !self_closing && in_cell && !phonetic => capture = true,
                 _ => {}
             },
             XmlToken::Close { tag } => match local_name(tag) {
                 "v" | "t" => capture = false,
+                "rPh" => phonetic = false,
                 "c" => {
                     let value = cell_value(cell_type.as_deref(), &cell, shared);
                     place_cell(&mut cells, cell_column, value, &mut scan.truncated);
                     cell.clear();
                     cell_type = None;
                     capture = false;
+                    in_cell = false;
+                    phonetic = false;
                 }
                 "row" => {
                     capture = false;
+                    in_cell = false;
+                    phonetic = false;
                     let stop = scan.close_row(&mut out, &cells, max_chars);
                     cells.clear();
                     if stop {
