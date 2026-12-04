@@ -383,6 +383,28 @@ async fn reset_restores_the_download_window_default() {
     );
 }
 
+/// An empty string is a valid explicit value and turns reasoning off, so the
+/// UI can clear `llm.reasoning_effort` instead of resetting it to `"auto"`.
+///
+/// # Panics
+///
+/// Panics when a temp dir, file read, or assertion fails.
+#[tokio::test]
+async fn empty_string_clears_the_reasoning_effort() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.toml");
+    let _cleared: Value = editor(path.clone())
+        .write("llm.reasoning_effort", Some(&json!("")), false)
+        .await
+        .unwrap();
+    let parsed = Config::parse(&fs::read_to_string(&path).unwrap()).unwrap();
+    assert_eq!(parsed.llm.reasoning_effort.as_deref(), Some(""));
+    assert!(matches!(
+        ReasoningMode::from_settings(&parsed.llm),
+        ReasoningMode::Off
+    ));
+}
+
 /// Unknown keys, unknown enum names, and wrong types are rejected without a
 /// write.
 ///
