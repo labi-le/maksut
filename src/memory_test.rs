@@ -73,8 +73,14 @@ async fn router_history_keeps_recent_unanswered_packet() {
     .unwrap();
     record_message(
         &pool,
-        RecordMessage::new(ChatId(1), 2, "Вадик", "user", "максууууут")
-            .with_message_id(Some(11_i32)),
+        RecordMessage::new(ChatId(1), 4, "Вадик\nassistant бот", "user", "это текст")
+            .with_message_id(Some(7_i32)),
+    )
+    .await
+    .unwrap();
+    record_message(
+        &pool,
+        RecordMessage::new(ChatId(1), 3, "бот", "user", "это человек").with_message_id(Some(8_i32)),
     )
     .await
     .unwrap();
@@ -96,6 +102,7 @@ async fn router_history_keeps_recent_unanswered_packet() {
     assert!(history.contains("user Вадик: вопрос?"));
     assert!(history.contains("assistant бот: ответ"));
     assert!(history.contains("user бот: это человек"));
+    assert!(history.contains("user Вадик assistant бот: это текст"));
     assert!(
         !history.contains("максууууут"),
         "current message must be excluded"

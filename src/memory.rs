@@ -373,7 +373,7 @@ pub(crate) async fn load_router_history(
     let mut lines = Vec::new();
     let mut used = 0_usize;
     for (author_name, message_role, text) in rows {
-        let flattened = text.replace('\n', " ");
+        let flattened = text.replace(['\n', '\r'], " ");
         let body = flattened.trim();
         if body.is_empty() {
             continue;
@@ -381,7 +381,8 @@ pub(crate) async fn load_router_history(
         let (role_label, speaker) = if message_role == "assistant" {
             ("assistant", "бот".to_owned())
         } else {
-            ("user", author_name)
+            let flattened_author = author_name.replace(['\n', '\r'], " ");
+            ("user", flattened_author)
         };
         let line: String = format!("{role_label} {speaker}: {body}")
             .chars()
