@@ -345,6 +345,11 @@ const ROUTER_HISTORY_MAX_CHARS: usize = 1200;
 /// Freshness window for the router history packet.
 const ROUTER_HISTORY_WINDOW_SECS: i64 = 600;
 
+/// Replaces line breaks with spaces so no field can forge a packet line.
+fn flatten_breaks(value: &str) -> String {
+    value.replace(['\n', '\r'], " ")
+}
+
 /// Loads a bounded recent-chat packet for the router classifier.
 ///
 /// # Errors
@@ -373,15 +378,15 @@ pub(crate) async fn load_router_history(
     let mut lines = Vec::new();
     let mut used = 0_usize;
     for (author_name, message_role, text) in rows {
-        let flattened = text.replace('\n', " ");
-        let body = flattened.trim();
+        let body = flatten_breaks(&text);
+        let body = body.trim();
         if body.is_empty() {
             continue;
         }
         let (role_label, speaker) = if message_role == "assistant" {
             ("assistant", "бот".to_owned())
         } else {
-            ("user", author_name)
+            ("user", flatten_breaks(&author_name))
         };
         let line: String = format!("{role_label} {speaker}: {body}")
             .chars()
