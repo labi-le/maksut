@@ -381,7 +381,11 @@ pub(crate) async fn load_router_history(
         let (role_label, speaker) = if message_role == "assistant" {
             ("assistant", "бот".to_owned())
         } else {
-            let flattened_author = author_name.replace(['\n', '\r'], " ");
+            // `history_expects_answer` splits speaker from body at the first
+            // ": ", so a colon inside a display name would move that boundary
+            // into the message body and make the name's own words count as the
+            // message's question.
+            let flattened_author = author_name.replace(['\n', '\r'], " ").replace(':', "");
             ("user", flattened_author)
         };
         let line: String = format!("{role_label} {speaker}: {body}")

@@ -123,6 +123,31 @@ async fn router_history_keeps_recent_unanswered_packet() {
     );
 }
 
+/// A colon in a display name must not shift the speaker/body boundary the
+/// router parser splits on.
+///
+/// # Panics
+///
+/// Panics when an assertion fails.
+#[tokio::test]
+async fn router_history_keeps_the_author_colon_out_of_the_body() {
+    let (_dir, pool) = test_pool().await;
+    record_message(
+        &pool,
+        RecordMessage::new(ChatId(1), 2, "Вадик: что?", "user", "спасибо")
+            .with_message_id(Some(9_i32)),
+    )
+    .await
+    .unwrap();
+    let history = load_router_history(&pool, ChatId(1), 10).await.unwrap();
+    assert_eq!(history, "user Вадик что?: спасибо");
+    assert_eq!(
+        history.split_once(": ").map(|(_, body)| body),
+        Some("спасибо"),
+        "the delimiter must stay between speaker and body"
+    );
+}
+
 /// Flags detect injections, secrets, and junk.
 ///
 /// # Panics
