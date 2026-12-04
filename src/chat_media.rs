@@ -1,6 +1,7 @@
 use crate::RouterMode;
-use crate::addressing::{AddressKind, address_kind};
+use crate::addressing::{AddressKind, address_kind, is_bare_bot_name};
 use crate::chat_style::{format_reply_context, resolve_addressed_chat};
+use crate::memory::load_router_history;
 use crate::prelude::*;
 use crate::retry::{AttemptCtx, AttemptFailure, Category, RetryPolicy};
 use crate::retryable;
@@ -354,6 +355,10 @@ pub(crate) struct ResolvedChatInput {
     pub followup: bool,
     /// How the message addressed the bot.
     pub address: AddressKind,
+    /// The message is only a bot name, a wake word.
+    pub wake_name: bool,
+    /// Recent chat messages supplied to the router classifier.
+    pub router_history: String,
     /// Image to describe with the prompt.
     pub pending_media: Option<(FileId, String)>,
     /// Whether a missing image warrants a warning.
@@ -380,6 +385,24 @@ pub(crate) fn message_has_attachment(message: &Message) -> bool {
         || message.audio().is_some()
         || message.voice().is_some()
         || message.video_note().is_some()
+}
+
+/// Loads the bounded history for a candidate the router will classify.
+async fn router_history_packet(
+    cfg: &crate::Settings,
+    message: &Message,
+    address: AddressKind,
+    router_mode: RouterMode,
+) -> String {
+    if router_mode == RouterMode::Off || message.chat.is_private() || address != AddressKind::None {
+        return String::new();
+    }
+    load_router_history(&cfg.database, message.chat.id, message.id.0)
+        .await
+        .unwrap_or_else(|error| {
+            tracing::debug!(%error, "router history unavailable");
+            String::new()
+        })
 }
 
 /// Resolves the prompt, addressing, and media of a chat message.
@@ -424,6 +447,8 @@ pub(crate) async fn resolve_chat_input(
     } else {
         address_kind(message, text, &cfg.bot_username)
     };
+    let wake_name = !message.chat.is_private() && is_bare_bot_name(text, &cfg.bot_username);
+    let router_history = router_history_packet(cfg, message, address, router_mode).await;
     let (addressed, bare_sticker_reply) =
         resolve_addressed_chat(message, text, &cfg.bot_username, media.is_some());
     let is_addressed = addressed.is_some();
@@ -481,6 +506,8 @@ pub(crate) async fn resolve_chat_input(
         prompt,
         followup,
         address,
+        wake_name,
+        router_history,
         pending_media,
         warn_missing_image,
         reply_context,

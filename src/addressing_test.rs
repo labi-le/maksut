@@ -1,5 +1,5 @@
 use crate::addressing::{
-    AddressKind, address_kind, explicit_mention, named_content_left, reply_to_bot,
+    AddressKind, address_kind, explicit_mention, is_bare_bot_name, named_content_left, reply_to_bot,
 };
 use crate::chat_style::resolve_addressed_chat;
 use crate::feature_support::feature_message;
@@ -27,6 +27,21 @@ fn bare_name_has_no_content() {
     assert!(!named_content_left("maksut", "MyBot"));
     assert!(!named_content_left("максут ?", "MyBot"));
     assert!(!named_content_left("максут, ...", "MyBot"));
+}
+
+/// # Panics
+///
+/// Panics when a stretched name cannot be matched.
+#[test]
+fn stretched_name_is_a_wake_word() {
+    assert!(is_bare_bot_name("максууууут", "MyBot"));
+    assert!(is_bare_bot_name("Максууууут!", "MyBot"));
+    assert!(!is_bare_bot_name("максут, что нового?", "MyBot"));
+    assert!(named_content_left("максууууут, что нового?", "MyBot"));
+    assert_eq!(
+        kind("supergroup", "максууууут что нового?"),
+        AddressKind::Named
+    );
 }
 
 /// # Panics

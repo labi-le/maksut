@@ -19,8 +19,8 @@ pub(crate) enum Decision {
 
 /// Everything the decision may look at.
 ///
-/// No database reads: the router runs on every candidate message and must stay
-/// O(1) plus one bounded HTTP call.
+/// The caller supplies bounded history; the router itself does no database
+/// reads and stays O(1) plus one bounded HTTP call.
 #[expect(
     clippy::struct_excessive_bools,
     reason = "independent routing facts read as named flags at the decision boundary"
@@ -40,6 +40,10 @@ pub(crate) struct RouterInput<'text> {
     pub forwarded: bool,
     /// Text of the message being replied to, if any.
     pub reply_context: Option<&'text str>,
+    /// The message is only a bot name, a wake word.
+    pub wake_name: bool,
+    /// Recent chat messages for the classifier, oldest first.
+    pub history: &'text str,
 }
 /// The jev client is built whenever its credentials exist, not only when the
 /// global mode is `jev`: a single chat can turn the router on while every other
@@ -119,6 +123,7 @@ impl Router {
         let cross_speaker_followup = settings.mode != RouterMode::Off
             && input.followup
             && input.address == AddressKind::None
+            && !input.wake_name
             && active_speaker.is_some_and(|sp| sp.is_some() && sp != sender_id);
         let decision = if !stop
             && cross_speaker_followup
@@ -144,6 +149,8 @@ impl Router {
                     private: message.chat.is_private(),
                     forwarded: message.forward_origin().is_some(),
                     reply_context: input.reply_context.as_deref(),
+                    wake_name: input.wake_name,
+                    history: &input.router_history,
                 },
             )
             .await
@@ -156,6 +163,7 @@ impl Router {
                 address = ?input.address,
                 followup = input.followup,
                 stop,
+                wake_name = input.wake_name,
                 decision = ?decision,
                 "router decision"
             );
@@ -198,6 +206,25 @@ impl Router {
             return Decision::Silent;
         }
         let rules = decide_rules(input);
+        if input.wake_name {
+            let classified = self
+                .classify_with_slots(input, settings, rules, false, text)
+                .await;
+            let decision = if classified == Decision::Silent {
+                Decision::Silent
+            } else {
+                Decision::Reply
+            };
+            tracing::debug!(
+                mode = ?settings.mode,
+                decision = ?decision,
+                followup = input.followup,
+                wake_name = input.wake_name,
+                text_len = input.text.chars().count(),
+                "router decision"
+            );
+            return decision;
+        }
         if !addressed && input.followup && matches!(rules, Decision::Reply | Decision::Silent) {
             return rules;
         }
@@ -208,7 +235,31 @@ impl Router {
         if !addressed && !input.followup && !can_wake_ambient(input, text) {
             return Decision::Silent;
         }
-        let decision = match &self.jev_slots {
+        let decision = self
+            .classify_with_slots(input, settings, rules, addressed, text)
+            .await;
+        tracing::debug!(
+            mode = ?settings.mode,
+            decision = ?decision,
+            followup = input.followup,
+            address = ?input.address,
+            wake_name = input.wake_name,
+            text_len = input.text.chars().count(),
+            "router decision"
+        );
+        decision
+    }
+
+    /// Runs the classifier under the shared cap, falling back to `rules` when saturated.
+    async fn classify_with_slots(
+        &self,
+        input: &RouterInput<'_>,
+        settings: ChatRouterSettings,
+        rules: Decision,
+        addressed: bool,
+        text: &str,
+    ) -> Decision {
+        match &self.jev_slots {
             Some(slots) => match slots.try_acquire() {
                 Ok(_permit) => {
                     self.classify_jev(input, settings, rules, addressed, text)
@@ -220,16 +271,7 @@ impl Router {
                 self.classify_jev(input, settings, rules, addressed, text)
                     .await
             }
-        };
-        tracing::debug!(
-            mode = ?settings.mode,
-            decision = ?decision,
-            followup = input.followup,
-            address = ?input.address,
-            text_len = input.text.chars().count(),
-            "router decision"
-        );
-        decision
+        }
     }
 
     /// Classifies the message with jev, folding its answer into `rules`.
@@ -284,11 +326,14 @@ pub(crate) fn jev_available() -> bool {
     jev_endpoint(&config().router).is_ok()
 }
 
-/// The deterministic table. It never answers a message nobody addressed to the
-/// bot, so enabling it cannot add replies where the bot was silent before.
+/// The deterministic table. A bare wake name is the only unaddressed message
+/// it answers; everything else must be addressed.
 pub(crate) fn decide_rules(input: &RouterInput<'_>) -> Decision {
     if input.stop {
         return Decision::Silent;
+    }
+    if input.wake_name {
+        return Decision::Reply;
     }
     match input.address {
         AddressKind::Explicit => return Decision::Reply,
@@ -485,10 +530,17 @@ fn jev_state(input: &RouterInput<'_>) -> String {
         AddressKind::None => "нет",
     };
     let followup = if input.followup { "да" } else { "нет" };
+    let wake_name = if input.wake_name { "да" } else { "нет" };
     let message = clamp_state(input.text.trim());
     let mut state = format!(
-        "чат: {chat}\nобращение: {address}\nокно продолжения: {followup}\nсообщение: {message}"
+        "чат: {chat}\nобращение: {address}\nокно продолжения: {followup}\nимя отдельным сообщением: {wake_name}"
     );
+    if !input.history.is_empty() {
+        state.push_str("\nпоследние сообщения:\n");
+        state.push_str(&clamp_state(input.history));
+    }
+    state.push_str("\nсообщение: ");
+    state.push_str(&message);
     if let Some(context) = input.reply_context {
         state.push_str("\nконтекст ответа: ");
         state.push_str(&clamp_state(context));

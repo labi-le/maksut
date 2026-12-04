@@ -336,6 +336,68 @@ pub(crate) async fn load_memory(
     Ok((trimmed_summary, selected))
 }
 
+/// Recent messages the router may inspect.
+const ROUTER_HISTORY_LIMIT: i64 = 6;
+/// Characters of one router history line.
+const ROUTER_HISTORY_LINE_CHARS: usize = 400;
+/// Characters of the whole router history packet.
+const ROUTER_HISTORY_MAX_CHARS: usize = 1200;
+/// Freshness window for the router history packet.
+const ROUTER_HISTORY_WINDOW_SECS: i64 = 600;
+
+/// Loads a bounded recent-chat packet for the router classifier.
+///
+/// # Errors
+///
+/// Returns the SQLite error when the query fails.
+pub(crate) async fn load_router_history(
+    pool: &SqlitePool,
+    chat_id: ChatId,
+    current_id: i32,
+) -> Result<String, sqlx::Error> {
+    let rows: Vec<(String, String, String)> = sqlx::query_as(
+        "SELECT author_name, role, text FROM chat_messages \
+         WHERE chat_id = ? AND flags = 0 \
+           AND compacted_at IS NULL AND trim(text) <> '' \
+           AND (message_id IS NULL OR message_id != ?) \
+           AND created_at >= unixepoch() - ? \
+           AND text NOT LIKE '%<tool_call>%' \
+         ORDER BY id DESC LIMIT ?",
+    )
+    .bind(chat_id.0)
+    .bind(i64::from(current_id))
+    .bind(ROUTER_HISTORY_WINDOW_SECS)
+    .bind(ROUTER_HISTORY_LIMIT)
+    .fetch_all(pool)
+    .await?;
+    let mut lines = Vec::new();
+    let mut used = 0_usize;
+    for (author_name, role, text) in rows {
+        let flattened = text.replace('\n', " ");
+        let body = flattened.trim();
+        if body.is_empty() {
+            continue;
+        }
+        let speaker = if role == "assistant" {
+            "бот".to_owned()
+        } else {
+            author_name
+        };
+        let line: String = format!("{speaker}: {body}")
+            .chars()
+            .take(ROUTER_HISTORY_LINE_CHARS)
+            .collect();
+        let cost = line.chars().count().saturating_add(1);
+        if used.saturating_add(cost) > ROUTER_HISTORY_MAX_CHARS && !lines.is_empty() {
+            break;
+        }
+        used = used.saturating_add(cost);
+        lines.push(line);
+    }
+    lines.reverse();
+    Ok(lines.join("\n"))
+}
+
 /// Whether this message belongs to a user burst that already got an answer in
 /// the last minute.
 pub(crate) async fn burst_already_answered(

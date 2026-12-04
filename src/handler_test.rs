@@ -1875,9 +1875,32 @@ async fn router_mode_turns_an_unaddressed_group_message_into_a_candidate() {
             .is_none(),
         "off must keep the historical silence for an unaddressed group message"
     );
+    record_message(
+        &cfg.database,
+        RecordMessage::new(ChatId(-100_701), 2, "Вадик", "user", "вопрос?")
+            .with_message_id(Some(9_i32)),
+    )
+    .await
+    .unwrap();
     let resolved = resolve_chat_input(&message, "просто реплика", &cfg, false, RouterMode::Jev)
         .await
         .expect("a router mode must let the gate decide");
     assert!(!resolved.followup);
     assert_eq!(resolved.address, addressing::AddressKind::None);
+    assert!(resolved.router_history.contains("вопрос?"));
+
+    let bare: Message = serde_json::from_value(serde_json::json!({
+        "message_id": 2_i64,
+        "date": 1_700_000_001_i64,
+        "chat": {"id": -100_701_i64, "type": "supergroup"},
+        "from": {"id": 2_i64, "is_bot": false, "first_name": "Вадик"},
+        "text": "максууууут"
+    }))
+    .unwrap();
+    let bare_input = resolve_chat_input(&bare, "максууууут", &cfg, false, RouterMode::Jev)
+        .await
+        .expect("a bare wake name must reach the router");
+    assert!(bare_input.wake_name);
+    assert_eq!(bare_input.address, addressing::AddressKind::None);
+    assert!(bare_input.router_history.contains("вопрос?"));
 }

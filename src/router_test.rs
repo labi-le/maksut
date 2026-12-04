@@ -37,6 +37,16 @@ fn input(text: &str, address: AddressKind) -> RouterInput<'_> {
         private: false,
         forwarded: false,
         reply_context: None,
+        wake_name: false,
+        history: "",
+    }
+}
+
+fn wake<'text>(text: &'text str, history: &'text str) -> RouterInput<'text> {
+    RouterInput {
+        wake_name: true,
+        history,
+        ..input(text, AddressKind::None)
     }
 }
 
@@ -121,6 +131,55 @@ fn name_forms_reply_only_with_content() {
         AddressKind::None
     );
 }
+
+/// # Panics
+///
+/// Panics when an assertion fails.
+#[test]
+fn bare_wake_name_replies_without_content() {
+    assert_eq!(decide_rules(&wake("максууууут", "")), Decision::Reply);
+    assert_eq!(
+        decide_rules(&input("максууууут", AddressKind::None)),
+        Decision::Silent,
+        "the wake flag, not the address kind, turns a bare name into a reply"
+    );
+}
+
+/// # Panics
+///
+/// Panics when an assertion fails.
+#[tokio::test]
+async fn bare_wake_name_uses_history_and_falls_back_to_reply() {
+    let history = "Вадик: а правильно ли я понимаю?\nбот: предыдущий ответ";
+    let stub = jev_stub("200 OK", choice_body("reply", 0.99), Duration::ZERO).await;
+    let router = jev_router(&stub, Duration::from_secs(2));
+    assert_eq!(
+        router.decide(JEV, &wake("максууууут", history)).await,
+        Decision::Reply
+    );
+    let body = {
+        let bodies = stub.bodies.lock().unwrap();
+        bodies.first().cloned().expect("captured request body")
+    };
+    assert!(body.contains("имя отдельным сообщением: да"));
+    assert!(body.contains("последние сообщения:"));
+    assert!(body.contains("а правильно ли я понимаю?"));
+
+    let silent_stub = jev_stub("200 OK", choice_body("silent", 0.99), Duration::ZERO).await;
+    let silent_router = jev_router(&silent_stub, Duration::from_secs(2));
+    assert_eq!(
+        silent_router.decide(JEV, &wake("максут", history)).await,
+        Decision::Silent
+    );
+
+    let fallback = Router::new(None, None);
+    assert_eq!(
+        fallback.decide(JEV, &wake("максут", "")).await,
+        Decision::Reply,
+        "a failed classifier must not swallow a wake word"
+    );
+}
+
 /// # Panics
 ///
 /// Panics when an assertion fails.
@@ -588,6 +647,8 @@ fn resolved_input(
         prompt: prompt.into(),
         followup,
         address,
+        wake_name: false,
+        router_history: String::new(),
         pending_media: None,
         warn_missing_image: false,
         reply_context: reply_context.map(str::to_owned),
