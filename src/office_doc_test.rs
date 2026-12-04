@@ -116,6 +116,37 @@ fn xlsx_large_sheet_is_truncated_with_a_marker() {
 
 /// # Panics
 ///
+/// Panics when a sheet that ends exactly at the budget is marked as cut.
+#[test]
+fn xlsx_exact_budget_is_not_marked_truncated() {
+    let sheet = r#"<worksheet><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>0123456789</t></is></c></row></sheetData></worksheet>"#;
+    let zip = zip_archive(&[("xl/worksheets/sheet1.xml", sheet.as_bytes())]);
+    let text = extract(OfficeKind::Xlsx, &zip, 10).expect("xlsx text");
+    assert_eq!(text, "0123456789");
+}
+
+/// # Panics
+///
+/// Panics when an empty row past the row cap is reported as dropped content.
+#[test]
+fn xlsx_empty_row_after_the_row_cap_is_not_marked_truncated() {
+    let mut sheet = String::from("<worksheet><sheetData>");
+    for index in 0_usize..200 {
+        write!(
+            sheet,
+            r#"<row r="{index}"><c r="A{index}" t="inlineStr"><is><t>row {index}</t></is></c></row>"#
+        )
+        .expect("infallible write to a String");
+    }
+    sheet.push_str("<row r=\"201\"></row></sheetData></worksheet>");
+    let zip = zip_archive(&[("xl/worksheets/sheet1.xml", sheet.as_bytes())]);
+    let text = extract(OfficeKind::Xlsx, &zip, 12_000).expect("xlsx text");
+    assert!(text.contains("row 199"), "{text}");
+    assert!(!text.contains("усечено"), "nothing was dropped: {text}");
+}
+
+/// # Panics
+///
 /// Panics when a part clipped by the per-part cap loses its truncation marker.
 #[test]
 fn docx_part_clipped_by_the_per_part_cap_keeps_the_marker() {

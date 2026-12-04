@@ -135,9 +135,6 @@ fn xlsx_text(
             out.push_str("\n\n");
         }
         out.push_str(rows.trim_end());
-        if out.chars().count() >= max_chars {
-            return Some((out, true));
-        }
     }
     if out.trim().is_empty() {
         return None;
@@ -187,9 +184,6 @@ fn pptx_text(
             out.push_str("\n\n");
         }
         out.push_str(text.trim_end());
-        if out.chars().count() >= max_chars {
-            return Some((out, true));
-        }
     }
     if out.trim().is_empty() {
         return None;
@@ -263,6 +257,51 @@ fn push_shared(values: &mut Vec<String>, value: &str, max_chars: usize) -> bool 
     false
 }
 
+/// Row-level budget of one worksheet scan.
+struct SheetScan {
+    /// Rows closed so far.
+    rows: usize,
+    /// Whether the row cap is reached; later rows only prove an omission.
+    row_capped: bool,
+    /// Whether the character budget is spent; later rows only prove an omission.
+    exhausted: bool,
+    /// Whether content was actually dropped.
+    truncated: bool,
+}
+
+impl SheetScan {
+    /// Closes one row, reporting whether the scan must stop.
+    ///
+    /// The row cap and the character budget mark truncation only when a later
+    /// row still had content, so a sheet that ends exactly at a limit is not
+    /// reported as cut.
+    fn close_row(&mut self, out: &mut String, cells: &[String], max_chars: usize) -> bool {
+        let has_content = cells.iter().any(|cell| !cell.is_empty());
+        if self.row_capped || self.exhausted {
+            if has_content {
+                self.truncated = true;
+                return true;
+            }
+            return false;
+        }
+        if has_content {
+            let remaining = max_chars.saturating_sub(out.chars().count());
+            if push_row(out, cells, remaining) {
+                self.truncated = true;
+                return true;
+            }
+        }
+        self.rows = self.rows.saturating_add(1);
+        if self.rows >= SHEET_MAX_ROWS {
+            self.row_capped = true;
+        }
+        if out.chars().count() >= max_chars {
+            self.exhausted = true;
+        }
+        false
+    }
+}
+
 /// Renders worksheet rows as tab-separated cells.
 fn sheet_text(xml: &str, shared: &[String], max_chars: usize) -> (String, bool) {
     let mut out = String::new();
@@ -271,8 +310,12 @@ fn sheet_text(xml: &str, shared: &[String], max_chars: usize) -> (String, bool) 
     let mut cell_type: Option<String> = None;
     let mut cell_column: Option<usize> = None;
     let mut capture = false;
-    let mut rows = 0_usize;
-    let mut truncated = false;
+    let mut scan = SheetScan {
+        rows: 0,
+        row_capped: false,
+        exhausted: false,
+        truncated: false,
+    };
     let mut at = 0_usize;
     while let Some((token, next)) = next_token(xml, at) {
         at = next;
@@ -293,7 +336,7 @@ fn sheet_text(xml: &str, shared: &[String], max_chars: usize) -> (String, bool) 
                     cell_type = attr(tag, "t").map(str::to_owned);
                     cell_column = attr(tag, "r").and_then(column_of);
                     if self_closing {
-                        place_cell(&mut cells, cell_column, String::new(), &mut truncated);
+                        place_cell(&mut cells, cell_column, String::new(), &mut scan.truncated);
                         cell_type = None;
                     }
                 }
@@ -304,27 +347,14 @@ fn sheet_text(xml: &str, shared: &[String], max_chars: usize) -> (String, bool) 
                 "v" | "t" => capture = false,
                 "c" => {
                     let value = cell_value(cell_type.as_deref(), &cell, shared);
-                    place_cell(&mut cells, cell_column, value, &mut truncated);
+                    place_cell(&mut cells, cell_column, value, &mut scan.truncated);
                     cell.clear();
                     cell_type = None;
                 }
                 "row" => {
-                    rows = rows.saturating_add(1);
-                    if rows > SHEET_MAX_ROWS {
-                        truncated = true;
-                        break;
-                    }
-                    if !cells.is_empty() {
-                        let remaining = max_chars.saturating_sub(out.chars().count());
-                        if push_row(&mut out, &cells, remaining) {
-                            truncated = true;
-                            cells.clear();
-                            break;
-                        }
-                    }
+                    let stop = scan.close_row(&mut out, &cells, max_chars);
                     cells.clear();
-                    if out.chars().count() >= max_chars {
-                        truncated = true;
+                    if stop {
                         break;
                     }
                 }
@@ -332,7 +362,7 @@ fn sheet_text(xml: &str, shared: &[String], max_chars: usize) -> (String, bool) 
             },
         }
     }
-    (out, truncated)
+    (out, scan.truncated)
 }
 
 /// Resolves one cell, dereferencing shared strings.
@@ -353,7 +383,9 @@ fn cell_value(cell_type: Option<&str>, cell: &str, shared: &[String]) -> String 
 fn place_cell(cells: &mut Vec<String>, column: Option<usize>, value: String, truncated: &mut bool) {
     let target = column.unwrap_or(cells.len());
     if target >= SHEET_MAX_COLUMNS {
-        *truncated = true;
+        if !value.is_empty() {
+            *truncated = true;
+        }
         return;
     }
     while cells.len() < target {
@@ -382,28 +414,34 @@ fn column_of(reference: &str) -> Option<usize> {
 }
 
 /// Appends one tab-separated row to `out`, reporting whether it was clipped.
+///
+/// The leading newline and the tab separators count against `budget` too, so
+/// the returned text never exceeds it.
 fn push_row(out: &mut String, cells: &[String], budget: usize) -> bool {
-    if !out.is_empty() {
+    let mut written = if out.is_empty() {
+        0_usize
+    } else {
         out.push('\n');
-    }
-    let mut written = 0_usize;
+        1
+    };
     let mut first = true;
     for cell in cells {
+        if !first {
+            if written.saturating_add(1) > budget {
+                return true;
+            }
+            out.push('\t');
+            written = written.saturating_add(1);
+        }
         let width = cell.chars().count();
         if written.saturating_add(width) > budget {
             let remaining = budget.saturating_sub(written);
-            if !first {
-                out.push('\t');
-            }
             out.push_str(&clip_chars(cell, remaining));
             return true;
         }
-        if !first {
-            out.push('\t');
-        }
-        first = false;
         out.push_str(cell.as_str());
         written = written.saturating_add(width);
+        first = false;
     }
     false
 }
