@@ -536,6 +536,23 @@ async fn remember_self_tool(ctx: &ToolContext<'_>, state: &mut ToolState, args: 
     }
 }
 
+/// Dumps the exact `bot_self_memory` rows for the owner.
+///
+/// The prompt copy can stop at `code.memory_max_chars`, so the dump reads the
+/// table through `self_memory::dump_self_memory` instead of reusing it.
+async fn list_self_memory_tool(ctx: &ToolContext<'_>) -> String {
+    if !ctx.owner {
+        return "list_self_memory доступен только владельцу бота".to_owned();
+    }
+    match self_memory::dump_self_memory(ctx.pool).await {
+        Ok(dump) => dump,
+        Err(error) => {
+            tracing::warn!(error = %error, "self memory dump failed");
+            "self_memory недоступна: запрос к БД не удался".to_owned()
+        }
+    }
+}
+
 /// Cancels a running research job.
 async fn research_cancel_tool(
     ctx: &ToolContext<'_>,
@@ -632,8 +649,8 @@ fn unavailable_answer(ctx: &ToolContext<'_>, name: &str) -> String {
         )
     {
         json!({"error": "доступно только владельцу"}).to_string()
-    } else if !ctx.owner && name == "remember_self" {
-        "remember_self доступен только владельцу бота".to_owned()
+    } else if !ctx.owner && matches!(name, "remember_self" | "list_self_memory") {
+        format!("{name} доступен только владельцу бота")
     } else {
         "Инструмент недоступен.".to_owned()
     }
@@ -747,6 +764,7 @@ pub(crate) async fn run_tool_call(
             @ (ToolKind::GithubIssue | ToolKind::GithubSearch | ToolKind::GithubComment),
         ) => github_dispatch::run(github_kind, &args, ctx, state).await,
         Some(ToolKind::RememberSelf) => remember_self_tool(ctx, state, &args).await,
+        Some(ToolKind::ListSelfMemory) => list_self_memory_tool(ctx).await,
         Some(ToolKind::ReadUrl) => read_url_tool(ctx, state, &args).await,
         Some(ToolKind::WebSearch) => web_search_tool(ctx, state, &args).await,
         Some(ToolKind::Research) => research_tool(ctx, state, &args).await,

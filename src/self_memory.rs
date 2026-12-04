@@ -11,6 +11,7 @@
 use crate::qdrant::QdrantClient;
 use crate::*;
 use core::{iter::repeat_n, slice};
+use serde_json::json;
 
 /// Storage failures keep these exact strings: `src/web_api.rs` maps them to a
 /// 500, and every other error is a rejected value. Hoisted so a reword is a
@@ -560,6 +561,36 @@ pub(crate) async fn list_self_facts(
             updated_at,
         })
         .collect())
+}
+
+/// Upper bound on one owner memory dump. Rows stay in the table until
+/// eviction, so the dump must not inherit `code.memory_max_rows`; the prompt
+/// budget `code.memory_max_chars` does not apply either.
+pub(crate) const SELF_MEMORY_DUMP_LIMIT: i64 = 1000;
+
+/// Exact stored rows for the owner's `list_self_memory` tool.
+///
+/// Deliberately separate from [`render_self_memory`]: the prompt copy stops at
+/// `code.memory_max_chars` and can drop any trailing row, while this dump has
+/// to equal the table content the owner asked about. `[owner]` is defanged as
+/// in the prompt copy so a stored note cannot pose as a directive marker.
+///
+/// # Errors
+///
+/// Returns the database error when the query fails.
+pub(crate) async fn dump_self_memory(pool: &SqlitePool) -> Result<String, sqlx::Error> {
+    let rows = list_self_facts(pool, SELF_MEMORY_DUMP_LIMIT).await?;
+    let mut lines = Vec::with_capacity(rows.len().saturating_add(1));
+    lines.push(format!("bot_self_memory: {} rows", rows.len()));
+    lines.extend(rows.into_iter().map(|row| {
+        json!({
+            "topic": row.topic.replace("[owner]", "[ owner ]"),
+            "fact": row.fact.replace("[owner]", "[ owner ]"),
+            "source_url": row.source_url.replace("[owner]", "[ owner ]"),
+        })
+        .to_string()
+    }));
+    Ok(lines.join("\n"))
 }
 
 /// Reads one fact by its exact topic key.

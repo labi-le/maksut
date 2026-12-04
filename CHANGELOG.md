@@ -14,6 +14,7 @@
 - The Mini App can now create, edit (topic, fact and `source_url`), rename and delete any `bot_self_memory` row, owner directives included; the global memory listing is bounded at 1000 rows instead of `code.memory_max_rows`, so lowering eviction no longer hides stored rows ([#153](https://github.com/labi-le/maksut/issues/153))
 - The Mini App settings tab now edits every leaf of `config.toml` — all 23 sections, bools, floats, arrays, optional strings/integers and enum names — with types, defaults, the value in the file versus the running value, search, a changed-only filter and reset to default; credentials are masked, keys shadowed by environment variables stay read-only, and JSON `null` never unsets a key ([#153](https://github.com/labi-le/maksut/issues/153))
 - The Mini App chat tab now lists every known chat with its title and memory counters, and the selected chat shows its summary and newest messages with a replace-summary action, soft-delete «забыть» (a separate forgotten flag keeps the row out of `load_memory` and `chat_search`; a message already folded into the summary asks to edit the summary instead), the group toggle and `router_mode`/`router_min_confidence` ([#153](https://github.com/labi-le/maksut/issues/153))
+- The owner can ask the bot to show what it remembers: the owner-only `list_self_memory` tool dumps every stored `bot_self_memory` row exactly as saved (topic, fact, `source_url`) instead of the model paraphrasing the prompt block ([#147](https://github.com/labi-le/maksut/issues/147))
 
 ### Changed
 
