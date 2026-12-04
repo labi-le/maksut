@@ -12,6 +12,8 @@ use crate::test_support::offline_chat;
 use std::fs;
 #[cfg(unix)]
 use std::os::unix::fs::symlink;
+#[cfg(unix)]
+use std::process::Command;
 use teloxide::types::Message;
 
 /// # Panics
@@ -322,4 +324,27 @@ fn document_blocks_and_reply_styling_follow_the_expected_rules() {
         "   ab",
         "truncate_text must not return empty string when only leading whitespace precedes a long token"
     );
+}
+
+/// A FIFO with an allowed extension is never listed as an inspectable file.
+///
+/// # Panics
+///
+/// Panics when the fixture files cannot be written or an assertion fails.
+#[cfg(unix)]
+#[test]
+fn inspect_skips_non_regular_files() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::create_dir_all(dir.path().join("src")).unwrap();
+    fs::write(dir.path().join("src/lib.rs"), "fn needle() {}\n").unwrap();
+    let fifo = dir.path().join("src/pipe.rs");
+    let made = Command::new("mkfifo").arg(&fifo).status();
+    if !made.is_ok_and(|status| status.success()) {
+        return;
+    }
+
+    let listed = inspect(dir.path(), "", Some("src"));
+
+    assert!(listed.contains("src/lib.rs"), "{listed}");
+    assert!(!listed.contains("src/pipe.rs"), "{listed}");
 }

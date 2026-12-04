@@ -107,7 +107,11 @@ fn collect_files(root: &Path, files: &mut Vec<PathBuf>) {
                 continue;
             }
             collect_files(&path, files);
-        } else if allowed(&path) {
+        } else if entry
+            .metadata()
+            .is_ok_and(|metadata| metadata.is_file())
+            && allowed(&path)
+        {
             files.push(path);
         } else {
             // Everything else is out of scope.
@@ -121,6 +125,10 @@ fn collect_files(root: &Path, files: &mut Vec<PathBuf>) {
 /// Reads a file when it is under the configured size limit.
 fn read_text(path: &Path) -> Option<String> {
     let metadata = fs::metadata(path).ok()?;
+    // A FIFO or device would block the reader instead of failing.
+    if !metadata.is_file() {
+        return None;
+    }
     if metadata.len() > config().code.max_file_bytes {
         tracing::warn!(bytes = metadata.len(), "code file rejected");
         return None;
