@@ -206,8 +206,9 @@ fn shared_strings(xml: &str, max_chars: usize) -> (Vec<String>, bool) {
                     phonetic = false;
                     capture = false;
                     if self_closing {
-                        capped = push_shared(&mut values, "");
-                        if capped {
+                        let full = push_shared(&mut values, "");
+                        capped |= full;
+                        if full {
                             break;
                         }
                     }
@@ -220,9 +221,10 @@ fn shared_strings(xml: &str, max_chars: usize) -> (Vec<String>, bool) {
                 "t" => capture = false,
                 "rPh" => phonetic = false,
                 "si" => {
-                    capped = push_shared(&mut values, current.trim());
+                    let full = push_shared(&mut values, current.trim());
+                    capped |= full;
                     capture = false;
-                    if capped {
+                    if full {
                         break;
                     }
                 }

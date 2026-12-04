@@ -289,6 +289,22 @@ fn docx_table_rows_stay_on_one_line() {
 
 /// # Panics
 ///
+/// Panics when a clipped shared string loses its truncation marker.
+#[test]
+fn xlsx_shared_string_over_the_budget_keeps_the_marker() {
+    let shared = "<sst><si><t>0123456789abcdef</t></si></sst>";
+    let sheet = r#"<worksheet><sheetData><row r="1"><c r="A1" t="s"><v>0</v></c></row></sheetData></worksheet>"#;
+    let zip = zip_archive(&[
+        ("xl/sharedStrings.xml", shared.as_bytes()),
+        ("xl/worksheets/sheet1.xml", sheet.as_bytes()),
+    ]);
+    let text = extract(OfficeKind::Xlsx, &zip, 10).expect("xlsx text");
+    assert!(text.starts_with("0123456789"), "{text}");
+    assert!(text.contains("...[усечено]"), "{text}");
+}
+
+/// # Panics
+///
 /// Panics when a single oversized cell loses its truncation marker.
 #[test]
 fn xlsx_single_cell_over_the_budget_keeps_the_marker() {
