@@ -122,7 +122,12 @@ pub(crate) fn strip_provider_tool_markup(text: &str) -> String {
     if !removed {
         return out;
     }
-    tracing::warn!("stripped provider tool-call markup from message text");
+    let raw_len = text.chars().count();
+    tracing::warn!(
+        raw_len,
+        removed_chars = raw_len.saturating_sub(out.chars().count()),
+        "stripped provider tool-call markup from message text"
+    );
     collapse_blank_lines(out)
 }
 

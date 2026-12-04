@@ -3648,11 +3648,12 @@ async fn sticker_mode_text_rules(
     llm_text_only.task.abort();
 }
 
-/// Asserts an explicit `PASS` on a follow-up sticker turn stays silent.
+/// Asserts an explicit `PASS` on a follow-up sticker turn stays silent and is
+/// classified as a pass reply.
 ///
 /// # Panics
 ///
-/// When the reply leaks text or picks a fallback sticker.
+/// When the reply leaks text, picks a fallback sticker, or is not a pass.
 async fn sticker_mode_followup_pass(
     pool: &SqlitePool,
     catalog: &StickerCatalog,
@@ -3680,6 +3681,10 @@ async fn sticker_mode_followup_pass(
     assert!(
         followup_pass_reply.sticker.is_none() && followup_pass_reply.text.is_empty(),
         "followup sticker_mode PASS must stay silent without picking a fallback sticker"
+    );
+    assert!(
+        followup_pass_reply.pass,
+        "an explicit PASS must be classified as a pass reply even when a sticker is allowed"
     );
     llm_followup_pass.task.abort();
 }
@@ -4107,6 +4112,158 @@ async fn forced_synthesis_sends_none_and_never_retries_the_same_non_reasoning_ca
         "forced synthesis must explicitly disable reasoning_effort: {last_body}"
     );
     assert!(last_body.get("tools").is_none(), "{last_body}");
+    llm.task.abort();
+}
+
+/// Provider-native tool markup the model prints as text when tools are absent.
+const PROVIDER_TOOL_MARKUP: &str = "<｜｜DSML｜｜ calls>\n<｜｜DSML｜｜ invoke name=\"inspect_code\">\n<｜｜DSML｜｜ parameter name=\"query\" string=\"true\">nonexistent_xyz</｜｜DSML｜｜ parameter>\n</｜｜DSML｜｜ invoke>\n</｜｜DSML｜｜ calls>";
+
+/// Queues the tool rounds that precede a forced synthesis.
+fn exhausted_tool_rounds(max_rounds: usize) -> Vec<String> {
+    (0..max_rounds.saturating_sub(1))
+        .map(|idx| {
+            format!(
+                r#"{{"choices":[{{"message":{{"role":"assistant","content":null,"tool_calls":[{{"id":"c{idx}","type":"function","function":{{"name":"inspect_code","arguments":"{{\"query\":\"nonexistent_xyz\"}}"}}}}]}}}}]}}"#
+            )
+        })
+        .collect()
+}
+
+/// # Panics
+///
+/// When a markup-only forced synthesis loses the turn instead of restoring the
+/// tools for one recovery round.
+#[tokio::test]
+async fn provider_markup_on_forced_synthesis_restores_tools_and_delivers_a_reply() {
+    let dir = tempfile::tempdir().unwrap();
+    let pool = open_database(&format!(
+        "sqlite://{}",
+        dir.path().join("state.db").display()
+    ))
+    .await
+    .unwrap();
+    let max_rounds = config().chat.tool_rounds;
+    let mut responses = exhausted_tool_rounds(max_rounds);
+    responses.push(reply_response(PROVIDER_TOOL_MARKUP));
+    responses.push(tool_response(
+        "inspect_code",
+        serde_json::json!({"query": "nonexistent_xyz"}),
+    ));
+    responses.push(reply_response("ответ после восстановления тулов"));
+    let llm = mock_server(responses).await;
+    let config = ChatConfig::new(
+        llm.url.clone(),
+        "key".into(),
+        "deepseek-v4.1-flash".into(),
+        llm.url.clone(),
+        SearchProvider::DuckDuckGo,
+        None,
+    );
+    let turn = ChatTurn {
+        chat_id: ChatId(1),
+        user_id: UserId(1),
+        sender_name: "Денис",
+        username: None,
+        message_id: 1,
+        reply_user_id: None,
+        owner: true,
+        prompt: "покажи персонажа",
+        image: None,
+        effort: None,
+        followup: false,
+        sticker_mode: false,
+        router_mode: RouterMode::Off,
+        reply_context: None,
+        bot: None,
+    };
+    let reply = chat_reply_with_proposal(
+        &config,
+        &pool,
+        &StickerReplies::for_tests(),
+        &StickerCatalog::default(),
+        &turn,
+        None,
+    )
+    .await
+    .expect("markup-only synthesis must not fail the turn");
+    assert_eq!(reply.text, "ответ после восстановления тулов");
+    let requests = llm.requests.lock().unwrap();
+    assert_eq!(
+        requests.len(),
+        max_rounds + 2,
+        "markup-only synthesis must restore one tool round and re-synthesize"
+    );
+    let lost_synthesis = body_of(&requests[max_rounds - 1]);
+    let recovery = body_of(&requests[max_rounds]);
+    drop(requests);
+    assert!(lost_synthesis.get("tools").is_none(), "{lost_synthesis}");
+    assert!(
+        recovery.get("tools").is_some(),
+        "the recovery round must expose tools again: {recovery}"
+    );
+    llm.task.abort();
+}
+
+/// # Panics
+///
+/// When the recovery round is granted more than once.
+#[tokio::test]
+async fn provider_markup_recovery_is_granted_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let pool = open_database(&format!(
+        "sqlite://{}",
+        dir.path().join("state.db").display()
+    ))
+    .await
+    .unwrap();
+    let max_rounds = config().chat.tool_rounds;
+    let mut responses = exhausted_tool_rounds(max_rounds);
+    responses.push(reply_response(PROVIDER_TOOL_MARKUP));
+    responses.push(reply_response(PROVIDER_TOOL_MARKUP));
+    let llm = mock_server(responses).await;
+    let config = ChatConfig::new(
+        llm.url.clone(),
+        "key".into(),
+        "deepseek-v4.1-flash".into(),
+        llm.url.clone(),
+        SearchProvider::DuckDuckGo,
+        None,
+    );
+    let turn = ChatTurn {
+        chat_id: ChatId(1),
+        user_id: UserId(1),
+        sender_name: "Денис",
+        username: None,
+        message_id: 1,
+        reply_user_id: None,
+        owner: true,
+        prompt: "покажи персонажа",
+        image: None,
+        effort: None,
+        followup: false,
+        sticker_mode: false,
+        router_mode: RouterMode::Off,
+        reply_context: None,
+        bot: None,
+    };
+    let result = chat_reply_with_proposal(
+        &config,
+        &pool,
+        &StickerReplies::for_tests(),
+        &StickerCatalog::default(),
+        &turn,
+        None,
+    )
+    .await;
+    match result {
+        Err(reason) => assert_eq!(reason, "empty"),
+        Ok(_) => panic!("a second markup-only round must not produce a reply"),
+    }
+    assert_eq!(
+        llm.requests.lock().unwrap().len(),
+        max_rounds + 1,
+        "the extra tool round is granted once, not per markup-only reply"
+    );
     llm.task.abort();
 }
 
