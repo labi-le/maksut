@@ -64,6 +64,12 @@ pub(crate) async fn describe(
         unavailable(prepared, "bytes");
         return None;
     }
+    // `describe_bytes` base64-encodes the image and builds the request body
+    // before its first await, so an expired deadline must stop it here.
+    if time::Instant::now() >= deadline {
+        unavailable(prepared, "deadline");
+        return None;
+    }
     let described = time::timeout_at(
         deadline,
         media_describe::describe_bytes(&bytes, mime, &ctx.chat.api_key, &ctx.chat.base_url),
