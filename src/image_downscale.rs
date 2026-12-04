@@ -12,6 +12,40 @@ const PREVIEW_QUALITY: &str = "4";
 /// Decoder bound for a compressed image bomb; a 33-megapixel 8K frame and a
 /// 4697×3120 wallpaper both pass.
 const MAX_PREVIEW_PIXELS: u64 = 40_000_000;
+/// How often the growing preview file is checked against `max_bytes`.
+const PREVIEW_SIZE_POLL: Duration = Duration::from_millis(300);
+
+/// Waits for ffmpeg while polling the output size, so a preview that grows past
+/// `max_bytes` is stopped mid-write instead of after it fills the directory.
+#[expect(
+    clippy::integer_division_remainder_used,
+    reason = "tokio::select! expansion uses modulo on an internal counter"
+)]
+pub(crate) async fn wait_for_preview(
+    process: &mut DownloadProcess,
+    output_path: &Path,
+    max_bytes: u64,
+    deadline: time::Instant,
+) -> bool {
+    let interval_start = time::Instant::now()
+        .checked_add(PREVIEW_SIZE_POLL)
+        .unwrap_or_else(time::Instant::now);
+    let mut interval = time::interval_at(interval_start, PREVIEW_SIZE_POLL);
+    loop {
+        tokio::select! {
+            result = process.wait() => return result.is_ok_and(|status| status.success()),
+            () = time::sleep_until(deadline) => return false,
+            _ = interval.tick() => {
+                // A missing file only means ffmpeg has not created it yet.
+                if let Ok(meta) = metadata(output_path).await
+                    && meta.len() > max_bytes
+                {
+                    return false;
+                }
+            }
+        }
+    }
+}
 
 /// Produces one ffmpeg pass into a temp JPEG next to the source file.
 ///
@@ -72,13 +106,10 @@ pub(crate) async fn jpeg_preview(
     let _: &mut StdCommand = cmd.as_std_mut().process_group(0);
     let child = cmd.spawn().ok()?;
     let mut process = DownloadProcess::new(child).ok()?;
-    match time::timeout_at(deadline, process.wait()).await {
-        Ok(Ok(status)) if status.success() => {}
-        _ => {
-            process.stop();
-            drop(process.wait().await);
-            return None;
-        }
+    if !wait_for_preview(&mut process, output_path, max_bytes, deadline).await {
+        process.stop();
+        drop(process.wait().await);
+        return None;
     }
     let bytes = metadata(output_path).await.ok()?.len();
     if bytes == 0 || bytes > max_bytes {

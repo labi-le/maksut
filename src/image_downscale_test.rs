@@ -1,7 +1,9 @@
-use crate::image_downscale::jpeg_preview;
+use crate::image_downscale::{jpeg_preview, wait_for_preview};
 use crate::prelude::*;
+use crate::process::DownloadProcess;
 use crate::test_support::ONE_PIXEL_PNG;
 use std::process::Command;
+use tokio::process::Command as TokioCommand;
 
 /// # Panics
 ///
@@ -56,4 +58,44 @@ async fn an_expired_deadline_does_not_spawn_ffmpeg() {
             .await
             .is_none()
     );
+}
+
+/// Stops the writer as soon as the preview outgrows the byte cap.
+///
+/// # Panics
+///
+/// Panics when the fixture process cannot be spawned or an assertion fails.
+#[cfg(unix)]
+#[tokio::test]
+async fn an_oversized_preview_is_stopped_while_the_writer_runs() {
+    if Command::new("sh").arg("-c").arg("exit 0").status().is_err() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let output = dir.path().join("preview.jpg");
+    let child = TokioCommand::new("sh")
+        .arg("-c")
+        .arg("dd if=/dev/zero of=\"$1\" bs=2048 count=1 2>/dev/null; sleep 10")
+        .arg("sh")
+        .arg(&output)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .process_group(0)
+        .spawn()
+        .unwrap();
+    let mut process = DownloadProcess::new(child).unwrap();
+    let deadline = time::Instant::now()
+        .checked_add(Duration::from_secs(30))
+        .unwrap_or_else(time::Instant::now);
+    let started = time::Instant::now();
+
+    let finished = wait_for_preview(&mut process, &output, 1024, deadline).await;
+
+    assert!(!finished, "a preview above the cap must be rejected");
+    assert!(
+        started.elapsed() < Duration::from_secs(5),
+        "the writer must be stopped mid-write, not waited on"
+    );
+    process.stop();
+    drop(process.wait().await);
 }
