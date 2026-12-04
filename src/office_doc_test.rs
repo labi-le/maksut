@@ -274,6 +274,21 @@ fn xlsx_empty_shared_string_keeps_later_indexes() {
 
 /// # Panics
 ///
+/// Panics when Word table cells are split onto separate lines.
+#[test]
+fn docx_table_rows_stay_on_one_line() {
+    let document = "<w:document><w:body><w:p><w:r><w:t>before</w:t></w:r></w:p><w:tbl><w:tr><w:tc><w:p><w:r><w:t>a</w:t></w:r></w:p><w:p><w:r><w:t>a2</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>b</w:t></w:r></w:p></w:tc></w:tr></w:tbl></w:body></w:document>";
+    let zip = zip_archive(&[("word/document.xml", document.as_bytes())]);
+    let text = extract(OfficeKind::Docx, &zip, 12_000).expect("docx text");
+    assert_eq!(
+        text.trim(),
+        "before\na a2\tb",
+        "cells stay on the row: {text}"
+    );
+}
+
+/// # Panics
+///
 /// Panics when the docx fixture yields no expected text.
 #[test]
 fn docx_paragraphs_and_entities_extract() {

@@ -526,6 +526,7 @@ fn flow_text(xml: &str, max_chars: usize) -> (String, bool) {
     let mut out = String::new();
     let mut captured = 0_usize;
     let mut capture = false;
+    let mut cell_depth = 0_usize;
     let mut at = 0_usize;
     while let Some((token, next)) = next_token(xml, at) {
         at = next;
@@ -543,12 +544,31 @@ fn flow_text(xml: &str, max_chars: usize) -> (String, bool) {
                 }
             }
             XmlToken::Open { tag, self_closing } => match local_name(tag) {
-                "p" | "tr" | "br" | "cr" => {
+                // A paragraph inside a table cell separates its text, but must
+                // not break the tab-separated row the cell belongs to.
+                "p" => {
+                    let separator = if cell_depth == 0 { '\n' } else { ' ' };
+                    if push_separator(&mut out, separator) {
+                        captured = captured.saturating_add(1);
+                    }
+                }
+                "tr" | "br" | "cr" => {
                     if push_separator(&mut out, '\n') {
                         captured = captured.saturating_add(1);
                     }
                 }
-                "tc" | "tab" => {
+                "tc" if self_closing => {
+                    if push_separator(&mut out, '\t') {
+                        captured = captured.saturating_add(1);
+                    }
+                }
+                "tc" => {
+                    cell_depth = cell_depth.saturating_add(1);
+                    if push_separator(&mut out, '\t') {
+                        captured = captured.saturating_add(1);
+                    }
+                }
+                "tab" => {
                     if push_separator(&mut out, '\t') {
                         captured = captured.saturating_add(1);
                     }
@@ -556,11 +576,11 @@ fn flow_text(xml: &str, max_chars: usize) -> (String, bool) {
                 "t" if !self_closing => capture = true,
                 _ => {}
             },
-            XmlToken::Close { tag } => {
-                if local_name(tag) == "t" {
-                    capture = false;
-                }
-            }
+            XmlToken::Close { tag } => match local_name(tag) {
+                "t" => capture = false,
+                "tc" => cell_depth = cell_depth.saturating_sub(1),
+                _ => {}
+            },
         }
         if captured > max_chars {
             return (out, true);

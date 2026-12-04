@@ -241,6 +241,7 @@ fn decode_entity(entity: &str) -> Option<char> {
 pub(crate) fn push_separator(out: &mut String, separator: char) -> bool {
     let push = match out.chars().last() {
         None => false,
+        Some(' ' | '\n' | '\t') if separator == ' ' => false,
         Some('\n' | '\t') => separator == '\n',
         Some(_) => true,
     };
