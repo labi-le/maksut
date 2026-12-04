@@ -413,12 +413,13 @@ pub(crate) async fn turn(
             return no_document();
         }
     };
+    let from_reply = cand.from_reply;
+    let foreign = from_reply || (cand.author_id.is_some() && cand.author_id != sender_id);
     let body = match notice_reason(&cand) {
         Some(reason) => attachment_notice(&cand, reason),
-        None => render_downloaded(bot, &cand).await,
+        None => render_downloaded(bot, cand).await,
     };
-    let foreign = cand.from_reply || (cand.author_id.is_some() && cand.author_id != sender_id);
-    if foreign && !cand.from_reply && (detect_flags(&body) & (FLAG_INJECTION | FLAG_SECRET)) != 0 {
+    if foreign && !from_reply && (detect_flags(&body) & (FLAG_INJECTION | FLAG_SECRET)) != 0 {
         return no_document();
     }
     let merged = if typed.trim().is_empty() {
@@ -433,14 +434,16 @@ pub(crate) async fn turn(
 }
 
 /// Downloads one readable document and renders it, or reports why it failed.
-async fn render_downloaded(bot: &Bot, cand: &DocCandidate) -> String {
+///
+/// The candidate moves into the blocking task; only the small fallback notice
+/// is cloned, because the rendered block replaces it on success.
+async fn render_downloaded(bot: &Bot, cand: DocCandidate) -> String {
     let Some(bytes) = download_raw_file(bot, &cand.file_id, DOC_MAX_BYTES).await else {
-        return attachment_notice(cand, NoticeReason::Unreadable);
+        return attachment_notice(&cand, NoticeReason::Unreadable);
     };
-    let owned = cand.clone();
-    let rendered = spawn_blocking(move || render(&owned, &bytes))
+    let notice = attachment_notice(&cand, NoticeReason::Unreadable);
+    let backup = notice.clone();
+    spawn_blocking(move || render(&cand, &bytes).unwrap_or(notice))
         .await
-        .ok()
-        .flatten();
-    rendered.unwrap_or_else(|| attachment_notice(cand, NoticeReason::Unreadable))
+        .unwrap_or(backup)
 }
