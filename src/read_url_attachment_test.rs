@@ -145,9 +145,9 @@ async fn duplicate_url_is_not_downloaded_twice() {
 
 /// # Panics
 ///
-/// Panics when the rejected prepared file is not removed.
+/// Panics when a full budget still downloads the file.
 #[tokio::test]
-async fn a_full_attachment_budget_removes_the_prepared_file() {
+async fn a_full_attachment_budget_skips_the_download() {
     let (_dir, pool) = test_pool().await;
     let url = Url::parse("http://127.0.0.1:1/v1").unwrap();
     let mut chat = ChatConfig::new(
@@ -182,18 +182,7 @@ async fn a_full_attachment_budget_removes_the_prepared_file() {
 
     assert_eq!(output, "лимит вложений на ответ");
     assert_eq!(state.research.attachments, Vec::<ResearchAttachment>::new());
-    let dir = PathBuf::from(&config().paths.download_dir);
-    if let Ok(entries) = fs::read_dir(dir) {
-        for entry in entries.flatten() {
-            if entry.file_name().to_string_lossy().starts_with("attach-") {
-                assert_ne!(
-                    fs::read(entry.path()).unwrap_or_default(),
-                    jpeg(),
-                    "the rejected prepared file must be removed"
-                );
-            }
-        }
-    }
+    assert_eq!(fetcher.calls(), 0, "a full queue must not download");
 }
 
 /// # Panics

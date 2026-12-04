@@ -4,7 +4,6 @@ use crate::chat_tools::{ToolContext, ToolState, ack_lookup};
 use crate::media::MediaKind;
 use crate::prelude::*;
 use crate::research_attachments::{ResearchAttachment, push_bounded};
-use tokio::fs::remove_file;
 
 /// Resolves one `read_url` attachment for the reply.
 ///
@@ -88,12 +87,8 @@ pub(crate) async fn queue(
             // Description time counts too: the turn budget bounds every
             // attachment step that holds the chat turn, not only the download.
             state.attachment_budget = Some(allowed.saturating_sub(started.elapsed()));
-            let path = prepared.path.clone();
             attachment.prepared = Some(prepared);
-            if !push_bounded(&mut state.research.attachments, attachment, limit) {
-                drop(remove_file(&path).await);
-                return "лимит вложений на ответ".to_owned();
-            }
+            state.research.attachments.push(attachment);
             let mut message = match origin {
                 AttachmentOrigin::Direct => format!("картинка {filename} готова к отправке"),
                 AttachmentOrigin::Page => format!(
