@@ -133,15 +133,20 @@ fn xlsx_text(
         };
         truncated |= clipped;
         let xml = String::from_utf8_lossy(&bytes);
-        let remaining = max_chars.saturating_sub(out_chars);
+        // A non-empty output gains a two-character block separator, so the
+        // sheet text must fit the budget without it.
+        let separator = if out.is_empty() { 0_usize } else { 2 };
+        let remaining = max_chars
+            .saturating_sub(out_chars)
+            .saturating_sub(separator);
         let (rows, cut) = sheet_text(&xml, &shared, remaining);
         truncated |= cut;
         if rows.trim().is_empty() {
             continue;
         }
-        if !out.is_empty() {
+        if separator > 0 {
             out.push_str("\n\n");
-            out_chars = out_chars.saturating_add(2);
+            out_chars = out_chars.saturating_add(separator);
         }
         let body = rows.trim_end();
         out.push_str(body);
