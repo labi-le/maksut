@@ -174,11 +174,6 @@ fn is_visual_mime(mime: &str) -> bool {
     mime.starts_with("image/")
 }
 
-/// Checks whether `doc` is a text/code/log/CSV document.
-pub(crate) fn is_text_document(doc: &Document) -> bool {
-    is_text_mime(&mime_essence(doc), doc.file_name.as_deref())
-}
-
 /// Checks whether a MIME essence and file name denote a text document.
 fn is_text_mime(mime: &str, name: Option<&str>) -> bool {
     if mime.starts_with("image/") || mime.starts_with("video/") || mime.starts_with("audio/") {
