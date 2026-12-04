@@ -201,20 +201,63 @@ async fn store_fact(
     fact: &str,
     source_url: &str,
 ) -> Result<(), String> {
-    let now = unix_now();
     let _written = sqlx::query(
         "INSERT INTO bot_self_memory (topic, fact, source_url, updated_at) VALUES (?, ?, ?, ?) ON CONFLICT(topic) DO UPDATE SET fact = excluded.fact, source_url = excluded.source_url, updated_at = excluded.updated_at",
     )
     .bind(topic)
     .bind(fact)
     .bind(source_url)
-    .bind(now)
+    .bind(unix_now())
     .execute(pool)
     .await
     .map_err(|error| {
         tracing::warn!(error = %error, "self memory store failed");
         STORE_FACT_FAILURE.to_owned()
     })?;
+    evict_and_mirror(chat, pool, topic, fact, source_url).await;
+    Ok(())
+}
+
+/// Inserts the row only when its topic is free.
+///
+/// `ON CONFLICT DO NOTHING` makes the existence check and the insert one
+/// statement: two concurrent creates for one topic cannot overwrite the stored
+/// fact, and the loser sees `rows_affected == 0`.
+///
+/// # Errors
+///
+/// Returns the storage failure message when the insert fails.
+async fn insert_fact(
+    pool: &SqlitePool,
+    topic: &str,
+    fact: &str,
+    source_url: &str,
+) -> Result<bool, String> {
+    let inserted = sqlx::query(
+        "INSERT INTO bot_self_memory (topic, fact, source_url, updated_at) VALUES (?, ?, ?, ?) ON CONFLICT(topic) DO NOTHING",
+    )
+    .bind(topic)
+    .bind(fact)
+    .bind(source_url)
+    .bind(unix_now())
+    .execute(pool)
+    .await
+    .map_err(|error| {
+        tracing::warn!(error = %error, "self memory store failed");
+        STORE_FACT_FAILURE.to_owned()
+    })?
+    .rows_affected();
+    Ok(inserted == 1)
+}
+
+/// Evicts old rows and mirrors the write to Qdrant.
+async fn evict_and_mirror(
+    chat: &ChatConfig,
+    pool: &SqlitePool,
+    topic: &str,
+    fact: &str,
+    source_url: &str,
+) {
     // Eviction is part of the write, so the index must drop the same topics;
     // otherwise a later read could still surface an evicted fact from Qdrant.
     let evicted: Vec<String> = sqlx::query_scalar(
@@ -242,6 +285,45 @@ async fn store_fact(
             tracing::warn!(stage = "self-memory-index", "self memory write timed out");
         }
     }
+}
+
+/// Creates one new owner fact, refusing a topic that already exists.
+///
+/// The existence check and the insert are one `INSERT ... ON CONFLICT DO
+/// NOTHING` statement, so two concurrent creates for one topic cannot overwrite
+/// the stored fact; the loser gets [`MemoryWriteError::Conflict`]. Validation
+/// and the Qdrant mirror stay on the same path as [`record_self_fact`].
+///
+/// # Errors
+///
+/// Returns [`MemoryWriteError::Rejected`] for an empty or refused value,
+/// [`MemoryWriteError::Conflict`] when the topic is taken, and
+/// [`MemoryWriteError::Storage`] when the row cannot be written.
+pub(crate) async fn create_self_fact(
+    chat: &ChatConfig,
+    pool: &SqlitePool,
+    base: &Path,
+    topic_in: &str,
+    fact_in: &str,
+    source_url_in: &str,
+) -> Result<(), MemoryWriteError> {
+    let (topic, fact, source_url) = normalize_fact(topic_in, fact_in, source_url_in);
+    if topic.is_empty() {
+        return Err(MemoryWriteError::Rejected("укажи topic".into()));
+    }
+    if fact.is_empty() {
+        return Err(MemoryWriteError::Rejected("укажи fact".into()));
+    }
+    validate_fact(&topic, &fact, &source_url, base).map_err(MemoryWriteError::Rejected)?;
+    let created = insert_fact(pool, &topic, &fact, &source_url)
+        .await
+        .map_err(classify_write)?;
+    if !created {
+        return Err(MemoryWriteError::Conflict(
+            "topic уже существует; используйте PUT".into(),
+        ));
+    }
+    evict_and_mirror(chat, pool, &topic, &fact, &source_url).await;
     Ok(())
 }
 

@@ -383,6 +383,28 @@ async fn reset_restores_the_download_window_default() {
     );
 }
 
+/// An empty string is a valid explicit value and turns reasoning off, so the
+/// UI can clear `llm.reasoning_effort` instead of resetting it to `"auto"`.
+///
+/// # Panics
+///
+/// Panics when a temp dir, file read, or assertion fails.
+#[tokio::test]
+async fn empty_string_clears_the_reasoning_effort() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.toml");
+    let _cleared: Value = editor(path.clone())
+        .write("llm.reasoning_effort", Some(&json!("")), false)
+        .await
+        .unwrap();
+    let parsed = Config::parse(&fs::read_to_string(&path).unwrap()).unwrap();
+    assert_eq!(parsed.llm.reasoning_effort.as_deref(), Some(""));
+    assert!(matches!(
+        ReasoningMode::from_settings(&parsed.llm),
+        ReasoningMode::Off
+    ));
+}
+
 /// Unknown keys, unknown enum names, and wrong types are rejected without a
 /// write.
 ///
@@ -664,7 +686,7 @@ async fn reports_the_file_value_and_the_active_value_separately() {
     let path = dir.path().join("config.toml");
     fs::write(&path, "[chat]\ntool_rounds = 9\n").unwrap();
     let instance = editor(path);
-    let file = instance.current().await;
+    let file = instance.current().await.unwrap();
     let sections = instance.describe(&Config::default(), &file).unwrap();
     let entry = sections
         .iter()
@@ -674,6 +696,37 @@ async fn reports_the_file_value_and_the_active_value_separately() {
     assert_eq!(entry.value, json!(9_i64));
     assert_eq!(entry.active, json!(8_i64));
     assert_eq!(entry.default, json!(8_i64));
+}
+
+/// An invalid file is reported instead of showing installed values.
+///
+/// # Panics
+///
+/// Panics when a temp dir or assertion fails.
+#[tokio::test]
+async fn current_rejects_an_invalid_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.toml");
+    fs::write(&path, "[chat]\ntool_rounds = \"x\"\n").unwrap();
+    let failure = editor(path)
+        .current()
+        .await
+        .expect_err("invalid TOML must be reported");
+    assert!(failure.message().contains("config.toml"));
+}
+
+/// A range error is shown as the file value; startup validation is separate.
+///
+/// # Panics
+///
+/// Panics when a temp dir or assertion fails.
+#[tokio::test]
+async fn current_shows_an_out_of_range_file_without_validating() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.toml");
+    fs::write(&path, "[chat]\ntool_rounds = 0\n").unwrap();
+    let file = editor(path).current().await.unwrap();
+    assert_eq!(file.chat.tool_rounds, 0);
 }
 
 /// Web defaults validate, and each malformed public URL or bound is refused.

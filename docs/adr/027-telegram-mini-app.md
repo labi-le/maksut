@@ -123,11 +123,13 @@ router overrides. This update supersedes decisions 4, 5 and 6 and the
    exist. `POST /api/memory` creates a row; `PUT /api/memory/{topic}` edits
    `fact`/`source_url` and accepts an optional `new_topic`; `DELETE` removes the
    exact topic. All writes still go through `src/self_memory.rs`
-   (`record_self_fact`, `update_self_fact`, `delete_self_topic_any`), keeping
+   (`create_self_fact`, `record_self_fact`, `update_self_fact`,
+   `delete_self_topic_any`), keeping
    the security filter, eviction, and Qdrant mirror on one path. Owner
    directives are editable and deletable; their `source_url` stays empty and a
    code fact cannot lose its source. A rename is one transaction and a taken
-   target answers 409.
+   target answers 409; a create is one `INSERT ... ON CONFLICT DO NOTHING`, so
+   two concurrent `POST`s for one topic cannot overwrite the stored fact either.
 2. **The settings editor is derived from the type.** Keys, kinds, defaults and
    the environment map come from serialized `Config` / `Config::default()`, so
    all 23 sections and every leaf — bools, floats, arrays, optional strings and
@@ -139,9 +141,9 @@ router overrides. This update supersedes decisions 4, 5 and 6 and the
    (`optional_string` / `optional_int`) instead of being inferred.
    `GET /api/config` returns `[{section, title, keys: [{key, label, kind,
    value, active, default, env, env_shadowed, restart_required, secret}]}]`:
-   `value` is read from the current `config.toml` on every request (parse,
-   environment overrides, missing file = defaults), `active` is the
-   configuration the running process installed, and `default` is
+   `value` is read from the current `config.toml` on every request (parse
+   only, missing file = defaults; environment overrides are visible in
+   `active`), `active` is the configuration the running process installed, and `default` is
    `Config::default()`; credential-looking values are masked in all three.
    `PUT /api/config` takes one `{key, value}`, or `{key, reset: true}` to
    delete the key and let the default apply; a `[retry.<plan>]` leaf whose

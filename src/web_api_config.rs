@@ -11,7 +11,13 @@ use axum::response::{IntoResponse as _, Response};
 /// Returns the whole config tree with current values and defaults.
 pub(crate) async fn get_config() -> Response {
     let editor = web_config::ConfigEditor::resolve();
-    let file = editor.current().await;
+    let file = match editor.current().await {
+        Ok(file) => file,
+        Err(failure) => {
+            tracing::warn!(reason = failure.message(), "config.toml read failed");
+            return error(StatusCode::INTERNAL_SERVER_ERROR, failure.message());
+        }
+    };
     match editor.describe(config(), &file) {
         Ok(sections) => Json(sections).into_response(),
         Err(failure) => {

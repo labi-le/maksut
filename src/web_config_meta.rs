@@ -73,7 +73,7 @@ pub(crate) struct KeyView {
     pub label: String,
     /// Accepted value kind.
     pub kind: EditKind,
-    /// Value in `config.toml` (with environment overrides), read fresh on
+    /// Value in `config.toml` without environment overrides, read fresh on
     /// every request; `"***"` for a secret.
     pub value: Value,
     /// Value the running process installed at startup; `"***"` for a secret.
