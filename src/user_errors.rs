@@ -1,6 +1,17 @@
 use crate::config::config;
 use crate::{FailureDiagnostic, sanitize_text};
+use core::fmt::Display;
 use teloxide::{ApiError, RequestError};
+
+/// Logs an internal failure and returns the static text a participant may see.
+pub(crate) fn internal_reason(
+    error: impl Display,
+    context: &'static str,
+    reason: &'static str,
+) -> String {
+    tracing::warn!(%error, "{}", context);
+    reason.to_owned()
+}
 
 /// Describes an HTTP status for user-facing diagnostics.
 pub(crate) const fn http_detail(status: u16) -> &'static str {

@@ -1,3 +1,4 @@
+use crate::user_errors::internal_reason;
 use crate::*;
 use core::str::from_utf8;
 use std::io::Result as IoResult;
@@ -46,12 +47,12 @@ pub(crate) async fn video_dimensions(
     let _: &mut StdCommand = cmd.as_std_mut().process_group(0);
     let child = cmd
         .spawn()
-        .map_err(|error| format!("Не удалось запустить ffprobe: {error}"))?;
+        .map_err(|error| internal_reason(error, "ffprobe spawn failed", "Не удалось запустить ffprobe"))?;
     let mut process = DownloadProcess::new(child)
-        .map_err(|error| format!("Не удалось запустить ffprobe: {error}"))?;
+        .map_err(|error| internal_reason(error, "ffprobe spawn failed", "Не удалось запустить ffprobe"))?;
     let mut stdout = process
         .take_stdout(128)
-        .map_err(|error| format!("Не удалось запустить ffprobe: {error}"))?;
+        .map_err(|error| internal_reason(error, "ffprobe spawn failed", "Не удалось запустить ffprobe"))?;
     let mut output = Vec::new();
     let result = time::timeout_at(deadline, async {
         let _: usize = stdout.read_to_end(&mut output).await?;
@@ -64,17 +65,17 @@ pub(crate) async fn video_dimensions(
                 return Ok(None);
             }
             let text = from_utf8(&output)
-                .map_err(|error| format!("Некорректные размеры видео: {error}"))?;
+                .map_err(|error| internal_reason(error, "invalid video dimensions", "Некорректные размеры видео"))?;
             let (width, height) = text
                 .trim()
                 .split_once(',')
                 .ok_or("Некорректные размеры видео")?;
             let parsed_width = width
                 .parse::<u32>()
-                .map_err(|error| format!("Некорректные размеры видео: {error}"))?;
+                .map_err(|error| internal_reason(error, "invalid video dimensions", "Некорректные размеры видео"))?;
             let parsed_height = height
                 .parse::<u32>()
-                .map_err(|error| format!("Некорректные размеры видео: {error}"))?;
+                .map_err(|error| internal_reason(error, "invalid video dimensions", "Некорректные размеры видео"))?;
             if parsed_width == 0 || parsed_height == 0 {
                 return Err("Некорректные размеры видео".into());
             }
@@ -113,12 +114,12 @@ pub(crate) async fn require_video_audio(
     let _: &mut StdCommand = cmd.as_std_mut().process_group(0);
     let child = cmd
         .spawn()
-        .map_err(|error| format!("Не удалось запустить ffprobe: {error}"))?;
+        .map_err(|error| internal_reason(error, "ffprobe spawn failed", "Не удалось запустить ffprobe"))?;
     let mut process = DownloadProcess::new(child)
-        .map_err(|error| format!("Не удалось запустить ffprobe: {error}"))?;
+        .map_err(|error| internal_reason(error, "ffprobe spawn failed", "Не удалось запустить ffprobe"))?;
     let mut stdout = process
         .take_stdout(128)
-        .map_err(|error| format!("Не удалось запустить ffprobe: {error}"))?;
+        .map_err(|error| internal_reason(error, "ffprobe spawn failed", "Не удалось запустить ffprobe"))?;
     let mut output = Vec::new();
     let result = time::timeout_at(deadline, async {
         let _: usize = stdout.read_to_end(&mut output).await?;
@@ -219,7 +220,7 @@ pub(crate) async fn convert_video(
     }
     let size = metadata(output_path)
         .await
-        .map_err(|error| format!("Ошибка проверки размера видео: {error}"))?
+        .map_err(|error| internal_reason(error, "video size check failed", "Ошибка проверки размера видео"))?
         .len();
     if size == 0 || size > max_bytes {
         return Err("Видео после конвертации пустое или превышает лимит размера".into());
@@ -249,8 +250,8 @@ async fn create_output(parent: &Path) -> Result<tempfile::TempPath, String> {
             .map(tempfile::NamedTempFile::into_temp_path)
     })
     .await
-    .map_err(|error| format!("Не удалось подготовить конвертацию: {error}"))?
-    .map_err(|error| format!("Не удалось подготовить конвертацию: {error}"))
+    .map_err(|error| internal_reason(error, "conversion preparation failed", "Не удалось подготовить конвертацию"))?
+    .map_err(|error| internal_reason(error, "conversion preparation failed", "Не удалось подготовить конвертацию"))
 }
 
 /// Starts ffmpeg writing to `output_path`.
@@ -276,8 +277,8 @@ fn spawn_ffmpeg(path: &Path, output_path: &Path) -> Result<DownloadProcess, Stri
     let _: &mut StdCommand = cmd.as_std_mut().process_group(0);
     let child = cmd
         .spawn()
-        .map_err(|error| format!("Не удалось запустить ffmpeg: {error}"))?;
-    DownloadProcess::new(child).map_err(|error| format!("Не удалось запустить ffmpeg: {error}"))
+        .map_err(|error| internal_reason(error, "ffmpeg spawn failed", "Не удалось запустить ffmpeg"))?;
+    DownloadProcess::new(child).map_err(|error| internal_reason(error, "ffmpeg spawn failed", "Не удалось запустить ffmpeg"))
 }
 
 /// Waits for ffmpeg, the deadline, or an oversized output.

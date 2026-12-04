@@ -1,3 +1,4 @@
+use crate::user_errors::internal_reason;
 use crate::*;
 use std::process::ExitStatus;
 
@@ -280,7 +281,7 @@ fn spawn_download_process(
     let mut cmd = download_command(cfg, url, output, manifest, cookie_path, selected_format);
     let child = cmd
         .spawn()
-        .map_err(|error| format!("Не удалось запустить yt-dlp: {error}"))?;
+        .map_err(|error| internal_reason(error, "yt-dlp spawn failed", "Не удалось запустить yt-dlp"))?;
     let binary = cfg
         .ytdlp_bin
         .file_name()
@@ -288,7 +289,7 @@ fn spawn_download_process(
         .unwrap_or("yt-dlp");
     tracing::debug!(binary, "download process spawned");
     let mut process = DownloadProcess::new(child)
-        .map_err(|error| format!("Не удалось запустить yt-dlp: {error}"))?;
+        .map_err(|error| internal_reason(error, "yt-dlp spawn failed", "Не удалось запустить yt-dlp"))?;
     process.capture_stdout();
     Ok(process)
 }
@@ -307,7 +308,7 @@ async fn collect_attempt_media(
 ) -> Result<(Selection, Vec<(PathBuf, String)>), String> {
     let selection = select_media_async(dir, manifest, max_media_bytes)
         .await
-        .map_err(|error| format!("Ошибка чтения загруженных файлов: {error}"))?;
+        .map_err(|error| internal_reason(error, "reading downloaded files failed", "Ошибка чтения загруженных файлов"))?;
     let file_descriptions = process
         .stdout_records(deadline)
         .await
@@ -499,11 +500,11 @@ async fn drain_download(
     let mut interrupted = false;
     let status = loop {
         tokio::select! {
-            result = process.wait() => break result.map_err(|error| format!("Ошибка процесса yt-dlp: {error}"))?,
+            result = process.wait() => break result.map_err(|error| internal_reason(error, "yt-dlp wait failed", "Ошибка процесса yt-dlp"))?,
             () = &mut timeout => {
                 interrupted = true;
                 process.stop();
-                break process.wait().await.map_err(|error| format!("Ошибка процесса yt-dlp: {error}"))?;
+                break process.wait().await.map_err(|error| internal_reason(error, "yt-dlp wait failed", "Ошибка процесса yt-dlp"))?;
             }
             _ = interval.tick() => {
                 let Ok(usage) = disk_usage_async(dir).await else {
@@ -517,7 +518,7 @@ async fn drain_download(
                 {
                     limited = true;
                     process.stop();
-                    break process.wait().await.map_err(|error| format!("Ошибка процесса yt-dlp: {error}"))?;
+                    break process.wait().await.map_err(|error| internal_reason(error, "yt-dlp wait failed", "Ошибка процесса yt-dlp"))?;
                 }
             }
         }
