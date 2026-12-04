@@ -8,6 +8,8 @@ use crate::office_xml::{
     XmlToken, attr, local_name, next_token, push_literal_capped, unescape_capped,
 };
 
+/// Most shared strings kept for cell lookups.
+const SHARED_MAX_STRINGS: usize = 50_000;
 /// Most rows taken from one worksheet.
 const SHEET_MAX_ROWS: usize = 200;
 /// Most cells taken from one worksheet row.
@@ -204,7 +206,7 @@ impl SheetReader {
         &mut self,
         tag: &str,
         out: &mut String,
-        shared: &[String],
+        shared: &[SharedValue],
         scan: &mut SheetScan,
         max_chars: usize,
     ) -> bool {
@@ -219,10 +221,10 @@ impl SheetReader {
     }
 
     /// Places the finished cell value into the current row.
-    fn close_cell(&mut self, shared: &[String], scan: &mut SheetScan) {
+    fn close_cell(&mut self, shared: &[SharedValue], scan: &mut SheetScan) {
         if !self.skip_row {
-            let value = cell_value(self.cell_type.as_deref(), &self.cell, shared);
-            scan.truncated |= self.cell_capped && !value.is_empty();
+            let (value, shared_clipped) = cell_value(self.cell_type.as_deref(), &self.cell, shared);
+            scan.truncated |= shared_clipped || (self.cell_capped && !value.is_empty());
             if value.is_empty() {
                 // Whitespace-only cells spend nothing of the row budget.
                 self.row_used = self.row_used.saturating_sub(self.captured);
@@ -255,7 +257,7 @@ impl SheetReader {
 }
 
 /// Renders worksheet rows as tab-separated cells.
-pub(crate) fn sheet_text(xml: &str, shared: &[String], max_chars: usize) -> (String, bool) {
+pub(crate) fn sheet_text(xml: &str, shared: &[SharedValue], max_chars: usize) -> (String, bool) {
     let mut out = String::new();
     let mut reader = SheetReader::default();
     let mut scan = SheetScan {
@@ -291,16 +293,18 @@ pub(crate) fn sheet_text(xml: &str, shared: &[String], max_chars: usize) -> (Str
 }
 
 /// Resolves one cell, dereferencing shared strings.
-fn cell_value(cell_type: Option<&str>, cell: &str, shared: &[String]) -> String {
+fn cell_value(cell_type: Option<&str>, cell: &str, shared: &[SharedValue]) -> (String, bool) {
     match cell_type {
         Some("s") => cell
             .trim()
             .parse::<usize>()
             .ok()
             .and_then(|index| shared.get(index))
-            .cloned()
-            .unwrap_or_default(),
-        _ => cell.trim().to_owned(),
+            .map_or_else(
+                || (String::new(), true),
+                |value| (value.text.clone(), value.clipped),
+            ),
+        _ => (cell.trim().to_owned(), false),
     }
 }
 
@@ -382,4 +386,90 @@ fn clip_chars(value: &str, max_chars: usize) -> String {
         Some((index, _)) => value.get(..index).unwrap_or_default().to_owned(),
         None => value.to_owned(),
     }
+}
+
+/// One shared string and whether the budget clipped it.
+pub(crate) struct SharedValue {
+    /// Text kept for cells that reference it.
+    text: String,
+    /// Whether the source string was longer than the budget.
+    clipped: bool,
+}
+
+/// Reads the shared-string table of a workbook, clipping each value.
+///
+/// Phonetic runs (`<rPh>`) are Excel's furigana annotations, not cell text, so
+/// their `<t>` content is skipped. The clipped flag stays per entry: it is only
+/// reported when a shown cell references that entry.
+pub(crate) fn shared_strings(xml: &str, max_chars: usize) -> Vec<SharedValue> {
+    let mut values = Vec::new();
+    let mut current = String::new();
+    let mut captured = 0_usize;
+    let mut capture = false;
+    let mut phonetic = false;
+    let mut clipped_value = false;
+    let mut at = 0_usize;
+    while let Some((token, next)) = next_token(xml, at) {
+        at = next;
+        match token {
+            XmlToken::Text(raw) => {
+                if capture {
+                    let room = max_chars.saturating_sub(captured);
+                    let (written, full) = unescape_capped(&mut current, raw, room);
+                    captured = captured.saturating_add(written);
+                    clipped_value |= full;
+                }
+            }
+            XmlToken::Cdata(raw) => {
+                if capture {
+                    let room = max_chars.saturating_sub(captured);
+                    let (written, full) = push_literal_capped(&mut current, raw, room);
+                    captured = captured.saturating_add(written);
+                    clipped_value |= full;
+                }
+            }
+            XmlToken::Open { tag, self_closing } => match local_name(tag) {
+                "si" => {
+                    current.clear();
+                    captured = 0;
+                    phonetic = false;
+                    capture = false;
+                    clipped_value = false;
+                    if self_closing && push_shared(&mut values, "", false) {
+                        break;
+                    }
+                }
+                "rPh" => phonetic = !self_closing,
+                "t" if !self_closing && !phonetic => capture = true,
+                _ => {}
+            },
+            XmlToken::Close { tag } => match local_name(tag) {
+                "t" => capture = false,
+                "rPh" => phonetic = false,
+                "si" => {
+                    let full = push_shared(&mut values, current.trim(), clipped_value);
+                    capture = false;
+                    if full {
+                        break;
+                    }
+                }
+                _ => {}
+            },
+        }
+    }
+    values
+}
+
+/// Appends one shared string, reporting whether the table is full.
+///
+/// Values are already clipped to the prompt budget while they are captured.
+fn push_shared(values: &mut Vec<SharedValue>, value: &str, clipped: bool) -> bool {
+    if values.len() >= SHARED_MAX_STRINGS {
+        return true;
+    }
+    values.push(SharedValue {
+        text: value.to_owned(),
+        clipped,
+    });
+    false
 }

@@ -4,9 +4,8 @@
 //! bounded; this module dispatches by format: worksheet tables are parsed here,
 //! Word and PowerPoint flow text in `office_text`.
 
-use crate::office_sheet::sheet_text;
+use crate::office_sheet::{shared_strings, sheet_text};
 use crate::office_text::{docx_text, pptx_text};
-use crate::office_xml::{XmlToken, local_name, next_token, push_literal_capped, unescape_capped};
 use crate::office_zip::{ARCHIVE_MAX_INFLATED, Archive};
 
 /// Office Open XML formats the chat can read.
@@ -22,8 +21,6 @@ pub(crate) enum OfficeKind {
 
 /// Most worksheets read from one workbook.
 const WORKBOOK_MAX_SHEETS: usize = 16;
-/// Most shared strings kept for cell lookups.
-const SHARED_MAX_STRINGS: usize = 50_000;
 
 /// Recognizes an Office Open XML attachment by name or MIME type.
 pub(crate) fn detect(name: Option<&str>, mime: Option<&str>) -> Option<OfficeKind> {
@@ -105,10 +102,10 @@ fn xlsx_text(
     inflate: &mut usize,
 ) -> Option<(String, bool)> {
     let (shared, mut truncated) = match archive.part("xl/sharedStrings.xml", inflate) {
-        Some((bytes, clipped)) => {
-            let (values, capped) = shared_strings(&String::from_utf8_lossy(&bytes), max_chars);
-            (values, capped || clipped)
-        }
+        Some((bytes, clipped)) => (
+            shared_strings(&String::from_utf8_lossy(&bytes), max_chars),
+            clipped,
+        ),
         // A listed but unreadable table blanks every `t="s"` cell.
         None if archive.has("xl/sharedStrings.xml") => (Vec::new(), true),
         None => (Vec::new(), false),
@@ -162,83 +159,4 @@ pub(crate) fn trailing_number(name: &str) -> usize {
         .next()
         .and_then(|digits| digits.parse().ok())
         .unwrap_or(usize::MAX)
-}
-
-/// Reads the shared-string table of a workbook, clipping each value.
-///
-/// Phonetic runs (`<rPh>`) are Excel's furigana annotations, not cell text, so
-/// their `<t>` content is skipped. The flag is `true` when the table hit
-/// `SHARED_MAX_STRINGS`.
-fn shared_strings(xml: &str, max_chars: usize) -> (Vec<String>, bool) {
-    let mut values = Vec::new();
-    let mut current = String::new();
-    let mut captured = 0_usize;
-    let mut capture = false;
-    let mut phonetic = false;
-    let mut capped = false;
-    let mut at = 0_usize;
-    while let Some((token, next)) = next_token(xml, at) {
-        at = next;
-        match token {
-            XmlToken::Text(raw) => {
-                if capture {
-                    let room = max_chars.saturating_sub(captured);
-                    let (written, full) = unescape_capped(&mut current, raw, room);
-                    captured = captured.saturating_add(written);
-                    capped |= full;
-                }
-            }
-            XmlToken::Cdata(raw) => {
-                if capture {
-                    let room = max_chars.saturating_sub(captured);
-                    let (written, full) = push_literal_capped(&mut current, raw, room);
-                    captured = captured.saturating_add(written);
-                    capped |= full;
-                }
-            }
-            XmlToken::Open { tag, self_closing } => match local_name(tag) {
-                "si" => {
-                    current.clear();
-                    captured = 0;
-                    phonetic = false;
-                    capture = false;
-                    if self_closing {
-                        let full = push_shared(&mut values, "");
-                        capped |= full;
-                        if full {
-                            break;
-                        }
-                    }
-                }
-                "rPh" => phonetic = !self_closing,
-                "t" if !self_closing && !phonetic => capture = true,
-                _ => {}
-            },
-            XmlToken::Close { tag } => match local_name(tag) {
-                "t" => capture = false,
-                "rPh" => phonetic = false,
-                "si" => {
-                    let full = push_shared(&mut values, current.trim());
-                    capped |= full;
-                    capture = false;
-                    if full {
-                        break;
-                    }
-                }
-                _ => {}
-            },
-        }
-    }
-    (values, capped)
-}
-
-/// Appends one shared string, reporting whether the table is full.
-///
-/// Values are already clipped to the prompt budget while they are captured.
-fn push_shared(values: &mut Vec<String>, value: &str) -> bool {
-    if values.len() >= SHARED_MAX_STRINGS {
-        return true;
-    }
-    values.push(value.to_owned());
-    false
 }
