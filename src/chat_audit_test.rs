@@ -446,3 +446,41 @@ async fn empty_digest_is_marked_empty() {
     assert!(digest.text.contains("<chat_digest"), "{}", digest.text);
     assert!(digest.text.contains("</chat_digest>"), "{}", digest.text);
 }
+/// Forgotten and ignored rows never reach the digest quotes.
+///
+/// # Panics
+///
+/// Panics when the database fixture or the assertion fails.
+#[cfg(unix)]
+#[tokio::test]
+async fn digest_skips_forgotten_and_ignored_messages() {
+    let dir = tempfile::tempdir().unwrap();
+    let settings = fake_settings(dir.path(), "#!/bin/sh\nexit 1\n").await;
+    let now = unix_now();
+    for (message_id, role, flags, text) in [
+        (1_i64, "assistant", 0_i64, "ответ"),
+        (2_i64, "user", FLAG_FORGOTTEN, "бот не работает забытое"),
+        (3_i64, "assistant", 0_i64, "ответ"),
+        (4_i64, "user", FLAG_IGNORED, "бот не работает игнор"),
+    ] {
+        let author = i64::from(role != "assistant");
+        let _row = sqlx::query(
+            "INSERT INTO chat_messages (chat_id, author_id, author_name, role, text, message_id, flags, created_at) \
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        )
+        .bind(0_i64)
+        .bind(author)
+        .bind(if role == "assistant" { "максут" } else { "u" })
+        .bind(role)
+        .bind(text)
+        .bind(message_id)
+        .bind(flags)
+        .bind(now)
+        .execute(&settings.database)
+        .await
+        .unwrap();
+    }
+    let digest = chat_audit_digest::build_digest(&settings, 0).await.unwrap();
+    assert!(!digest.text.contains("забытое"), "{}", digest.text);
+    assert!(!digest.text.contains("игнор"), "{}", digest.text);
+}
