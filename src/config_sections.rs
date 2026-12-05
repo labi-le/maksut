@@ -607,6 +607,24 @@ pub(crate) struct ImproveSettings {
     pub result_max_chars: usize,
 }
 
+/// Daily chat audit schedule and digest bounds.
+#[derive(Clone, Debug, serde::Deserialize, serde::Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub(crate) struct ChatAuditSettings {
+    /// Whether the daily audit task runs.
+    pub enabled: bool,
+    /// Chat whose messages and incidents are audited.
+    pub chat_id: i64,
+    /// Local hour of the container when the daily run fires.
+    pub hour: u8,
+    /// Window read by one run.
+    pub lookback_hours: u64,
+    /// Fewest incidents that still spend one model call.
+    pub min_incidents: usize,
+    /// Character cap for the digest sent to the model.
+    pub max_digest_chars: usize,
+}
+
 /// Size caps for cookie jars and headers.
 #[derive(Clone, Debug, serde::Deserialize, serde::Serialize)]
 #[serde(default, deny_unknown_fields)]
@@ -976,6 +994,15 @@ defaults!(ImproveSettings {
     result_files: 20,
     result_tasks: 20,
     result_max_chars: 6000,
+});
+
+defaults!(ChatAuditSettings {
+    enabled: false,
+    chat_id: 0,
+    hour: 10,
+    lookback_hours: 24,
+    min_incidents: 3,
+    max_digest_chars: 40_000,
 });
 
 defaults!(CookieSettings {

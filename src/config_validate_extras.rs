@@ -1,8 +1,8 @@
 use crate::config_validate::{count, non_empty, signed, usize_count};
 use crate::{
-    CleanupSettings, CodeSettings, CookieSettings, GithubSettings, ImageFetchSettings,
-    ImproveSettings, RetryPolicy, RetrySettings, RouterMode, RouterSettings, SocketAddr,
-    UsageSettings, VoiceSettings, WebSettings, parse_http_endpoint,
+    ChatAuditSettings, CleanupSettings, CodeSettings, CookieSettings, GithubSettings,
+    ImageFetchSettings, ImproveSettings, RetryPolicy, RetrySettings, RouterMode, RouterSettings,
+    SocketAddr, UsageSettings, VoiceSettings, WebSettings, parse_http_endpoint,
 };
 
 impl VoiceSettings {
@@ -336,5 +336,27 @@ impl RouterSettings {
             drop(parse_http_endpoint(&self.jev_url, "router.jev_url")?);
         }
         Ok(())
+    }
+}
+
+impl ChatAuditSettings {
+    /// Checks the audit schedule and digest bounds.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error naming the offending key when a value is invalid.
+    pub(crate) fn validate(&self) -> Result<(), String> {
+        if self.enabled && self.chat_id == 0 {
+            return Err("chat_audit.chat_id must be set when chat_audit.enabled = true".to_owned());
+        }
+        count("chat_audit.hour", u64::from(self.hour), 0, 23)?;
+        count("chat_audit.lookback_hours", self.lookback_hours, 1, 720)?;
+        usize_count("chat_audit.min_incidents", self.min_incidents, 0, 1000)?;
+        usize_count(
+            "chat_audit.max_digest_chars",
+            self.max_digest_chars,
+            1000,
+            200_000,
+        )
     }
 }

@@ -1020,6 +1020,20 @@ pub(crate) fn empty_parameters() -> Value {
     serde_json::json!({"type": "object", "properties": {}})
 }
 
+/// Ids that the improvement notifier would deliver from `dir`.
+pub(crate) fn notifiable_ids(dir: &Path) -> Vec<String> {
+    self_improve::collect_updates(dir)
+        .into_iter()
+        .filter_map(|update| {
+            update
+                .value
+                .get("id")
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+        })
+        .collect()
+}
+
 /// Creates a temporary SQLite database for a test.
 ///
 /// # Panics

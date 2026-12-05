@@ -83,7 +83,7 @@ pub(crate) fn truncate_utf16(text: &str, max_units: usize) -> (&str, bool) {
 
 /// Serializes id allocation with the inbox write, so two proposals from the
 /// same author cannot pick the same file name.
-static ID_ALLOC: Mutex<()> = Mutex::new(());
+pub(crate) static ID_ALLOC: Mutex<()> = Mutex::new(());
 
 /// `propose-<handle>` is both the queue key and the id the owner types back, so
 /// the handle is the proposer's username (case-folded) or their numeric id.
@@ -101,7 +101,7 @@ fn proposal_handle(username: Option<&str>, user_id: UserId) -> String {
 }
 
 /// Reports whether `id` already exists in any queue stage.
-fn id_taken(dir: &Path, id: &str) -> bool {
+pub(crate) fn id_taken(dir: &Path, id: &str) -> bool {
     ["inbox", "outbox", "approvals", "rejections"]
         .iter()
         .any(|name| dir.join(name).join(format!("{id}.json")).exists())

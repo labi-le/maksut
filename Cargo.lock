@@ -1835,6 +1835,7 @@ dependencies = [
  "aws-smithy-http-client",
  "axum",
  "chardetng",
+ "chrono",
  "dom_query",
  "dom_smoothie",
  "encoding_rs",

@@ -43,19 +43,19 @@ mod telegram_file_retry;
 pub(crate) use config::config;
 pub(crate) use config::{Config, config_path, explicit_config_path, install, parse_http_endpoint};
 pub(crate) use config_sections::{
-    ChatSettings, CleanupSettings, CodeSettings, CookieSettings, GarageSettings, GithubSettings,
-    ImageFetchSettings, ImproveSettings, LlmSettings, LogSettings, MediaCacheSettings,
-    MediaSettings, MemorySettings, PathSettings, ReadUrlSettings, ReasoningSettings,
-    ResearchSettings, RetrySettings, RouterMode, RouterSettings, SearchSettings, TelegramSettings,
-    UsageSettings, VoiceSettings, WebSettings,
+    ChatAuditSettings, ChatSettings, CleanupSettings, CodeSettings, CookieSettings, GarageSettings,
+    GithubSettings, ImageFetchSettings, ImproveSettings, LlmSettings, LogSettings,
+    MediaCacheSettings, MediaSettings, MemorySettings, PathSettings, ReadUrlSettings,
+    ReasoningSettings, ResearchSettings, RetrySettings, RouterMode, RouterSettings, SearchSettings,
+    TelegramSettings, UsageSettings, VoiceSettings, WebSettings,
 };
 pub(crate) use log_fields::{
     chat_context, chat_reply_delivered, code_inspect_finished, content_kind, delivery_batch,
     download_failed, elapsed_ms, llm_request_built, llm_response, llm_round, media_finished,
     media_not_selected, queue_write_failed, read_url_extracted, read_url_response_type,
-    sanitize_json_text, sanitize_text, search_failed, search_finished, search_request,
-    search_response, telegraph_fallback, telegraph_finished, telegraph_start, tool_call_args,
-    tool_finished, tool_outcome,
+    sanitize_json_text, sanitize_text, sanitize_text_with_limit, search_failed, search_finished,
+    search_request, search_response, telegraph_fallback, telegraph_finished, telegraph_start,
+    tool_call_args, tool_finished, tool_outcome,
 };
 pub(crate) use maksut_macros::retryable;
 use reqwest::Error;
@@ -79,15 +79,17 @@ pub(crate) use media_cache::{
 mod addressing;
 /// Compile-time embedded prompt catalog.
 mod prompts;
-#[cfg(test)]
-pub(crate) use prompts::{COMMUNICATION_GUIDE, FEATURE_TITLE_PROMPT, SYSTEM_PROMPT, trim_prompt};
 pub(crate) use prompts::{
-    EXPLICIT_STICKER_PROMPT, FOLLOWUP_PROMPT, INSPECT_REMINDER_PROMPT, JEV_INSTRUCTIONS_PROMPT,
-    JEV_REPLY_PROMPT, JEV_SILENT_PROMPT, JEV_STICKER_PROMPT, JEV_WAIT_PROMPT,
-    MEDIA_DESCRIBE_PROMPT, MEDIA_DIRECT_PROMPT, MEDIA_FOLLOWUP_PROMPT, MEDIA_TRANSCRIBE_PROMPT,
+    CHAT_AUDIT_PROMPT, EXPLICIT_STICKER_PROMPT, FOLLOWUP_PROMPT, INSPECT_REMINDER_PROMPT,
+    JEV_INSTRUCTIONS_PROMPT, JEV_REPLY_PROMPT, JEV_SILENT_PROMPT, JEV_STICKER_PROMPT,
+    JEV_WAIT_PROMPT, MEDIA_DESCRIBE_PROMPT, MEDIA_DIRECT_PROMPT, MEDIA_FOLLOWUP_PROMPT,
+    MEDIA_TRANSCRIBE_PROMPT,
     MEMORY_FOOTER_PROMPT, OWNER_CODE_PROMPT, OWNER_FEATURE_PROMPT, RESEARCH_MODE_PROMPT,
     SPEAKER_DIRECTIVE_HEADER, STICKER_MODE_PROMPT,
 };
+#[cfg(test)]
+pub(crate) use prompts::{COMMUNICATION_GUIDE, FEATURE_TITLE_PROMPT, SYSTEM_PROMPT, trim_prompt};
+
 /// LLM chat turn orchestration.
 mod chat;
 #[cfg(test)]
@@ -263,8 +265,22 @@ pub(crate) use usage::{
     KIND_CHAT, KIND_CHAT_RETRY, KIND_FEATURE_TITLE, KIND_MEDIA_DESCRIBE, KIND_STATUS_REPAIR,
     KIND_VOICE_STT, Usage, UsageQuery, UsageSite, prune, report,
 };
+/// Daily chat audit.
+mod chat_audit;
+/// Bounded digest for the daily chat audit.
+mod chat_audit_digest;
+/// Chat audit GitHub duplicate lookup.
+mod chat_audit_github;
+/// Chat audit model call and JSONL parser.
+mod chat_audit_llm;
+/// Chat audit deterministic rendering.
+mod chat_audit_render;
+/// Runtime chat incidents.
+mod chat_incidents;
 /// Repository inspection tool.
 mod code_inspect;
+/// Chat-audit queue writer.
+mod improve_audit;
 /// Self-improvement commands.
 mod improve_commands;
 /// Self-improvement persistence.
@@ -558,6 +574,7 @@ async fn main() -> ExitCode {
         bot.clone(),
         Arc::clone(&settings),
     ));
+    let _audit_task: JoinHandle<()> = tokio::spawn(chat_audit::daily(Arc::clone(&settings)));
     tracing::info!("background tasks started");
     web::start(Arc::clone(&settings), token);
     let handler = dptree::entry()
@@ -612,9 +629,15 @@ mod caption_test;
 #[cfg(test)]
 mod chat_admin_test;
 #[cfg(test)]
+mod chat_audit_github_test;
+#[cfg(test)]
+mod chat_audit_test;
+#[cfg(test)]
 mod chat_doc_test;
 #[cfg(test)]
 mod chat_embeddings_test;
+#[cfg(test)]
+mod chat_incidents_test;
 #[cfg(test)]
 mod chat_profile_test;
 #[cfg(test)]

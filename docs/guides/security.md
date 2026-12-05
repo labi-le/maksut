@@ -52,3 +52,4 @@ Every URL from a chat message, redirect header, metadata payload, or search resu
 - **Self-improve approval isolation.**
   - Neither `feature_status` nor `feature_confirmation` can approve, reject, or mutate queue state. Only an owner inline-button callback (`handle_callback`) or an explicit owner command in a private chat (never forwarded, never in a group) writes to `approvals/` or `rejections/`.
   - When approved, `tools/self_improve_orchestrator.py` opens a GitHub issue via `gh issue create` using a temp body file (`--body-file`), never passing user text through a shell.
+  - The only exception is a chat-audit task (`source = "chat_audit"` with `auto_issue = true`): the bot queues it with `chat_id = 0`, and the orchestrator creates the issue immediately with `--label self-audit` after its defensive fingerprint check. Ordinary `propose_feature` requests still wait for the owner button.

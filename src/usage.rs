@@ -20,6 +20,8 @@ pub(crate) const KIND_FEATURE_TITLE: &str = "feature_title";
 pub(crate) const KIND_VOICE_STT: &str = "voice_stt";
 /// Usage kind for media description.
 pub(crate) const KIND_MEDIA_DESCRIBE: &str = "media_describe";
+/// Usage kind for the daily chat audit completion.
+pub(crate) const KIND_CHAT_AUDIT: &str = "chat_audit";
 /// Usage kind for on-demand media transcription.
 pub(crate) const KIND_MEDIA_TRANSCRIBE: &str = "media_transcribe";
 

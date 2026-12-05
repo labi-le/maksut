@@ -133,7 +133,7 @@ fn cache_clear(settings: &GithubSettings, number: u64) {
 ///
 /// Returns an error when the base URL is invalid, the request fails or times
 /// out, or GitHub answers with a non-success status.
-async fn fetch(
+pub(crate) async fn fetch(
     settings: &GithubSettings,
     token: Option<&str>,
     method: reqwest::Method,
@@ -164,13 +164,19 @@ async fn fetch(
     }
     let response = time::timeout(Duration::from_secs(settings.timeout_secs), request.send())
         .await
-        .map_err(|err| internal_reason(err, "github request timed out", "GitHub не ответил вовремя"))?
+        .map_err(|err| {
+            internal_reason(err, "github request timed out", "GitHub не ответил вовремя")
+        })?
         .map_err(|err| internal_reason(err, "github request failed", "GitHub недоступен"))?;
     let status = response.status().as_u16();
     let body = read_body(response, settings.max_response_bytes).await?;
     match status {
         200..=299 => serde_json::from_slice(&body).map_err(|err| {
-            internal_reason(err, "github response parse failed", "GitHub вернул неожиданный ответ")
+            internal_reason(
+                err,
+                "github response parse failed",
+                "GitHub вернул неожиданный ответ",
+            )
         }),
         404 => Err("не найдено: проверь номер issue или PR".to_owned()),
         401 | 403 => Err(format!(

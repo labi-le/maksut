@@ -4,8 +4,10 @@ use crate::addressing::{AddressKind, address_kind};
 use crate::chat_doc_block::{
     DOC_MAX_BYTES, DocFormat, NoticeReason, attachment_notice, notice_reason, render,
 };
+use crate::chat_incidents;
 use crate::chat_media::download_raw_file;
 use crate::chat_style::display_author_name;
+use crate::improve_store::truncate_chars;
 use crate::memory::{FLAG_INJECTION, FLAG_SECRET};
 use crate::memory_guard::detect_flags;
 use crate::office_doc;
@@ -261,6 +263,17 @@ pub(crate) fn candidate(message: &Message, reply_ignored: bool) -> Option<DocCan
     )
 }
 
+/// Returns the MIME type and size of a document this build cannot read.
+fn unsupported_document(message: &Message, reply_ignored: bool) -> Option<(String, u64)> {
+    let candidate = candidate(message, reply_ignored)?;
+    match notice_reason(&candidate) {
+        Some(NoticeReason::Unsupported | NoticeReason::TooLarge) => {
+            Some((candidate.mime, candidate.size))
+        }
+        Some(NoticeReason::Unreadable) | None => None,
+    }
+}
+
 /// Reports whether the message carries a document attachment.
 pub(crate) fn pending(message: &Message) -> bool {
     candidate(message, false).is_some()
@@ -388,6 +401,25 @@ pub(crate) async fn turn(
     let addressed = doc_addressed(message, cfg, typed).await;
     if !addressed {
         return no_document();
+    }
+    if let Some((mime, size)) = unsupported_document(message, reply_ignored) {
+        let mime_detail = truncate_chars(&crate::sanitize_text(&mime), 60);
+        let mime_label = if mime_detail.is_empty() {
+            "unknown".to_owned()
+        } else {
+            mime_detail
+        };
+        chat_incidents::record(
+            &cfg.database,
+            chat_incidents::Incident {
+                chat_id: message.chat.id.0,
+                message_id: message.id.0,
+                kind: "doc_unsupported",
+                detail: &mime_label,
+                value: i64::try_from(size).unwrap_or(i64::MAX),
+            },
+        )
+        .await;
     }
     let sender_id = message.from.as_ref().map(|user| user.id);
     let cand = match direct_cand {

@@ -23,6 +23,19 @@ The self-improvement intake is split across two isolated processes so the Telegr
    - The bot notifies the chat with the created GitHub issue URL so users can continue discussion in the issue.
    - Rejecting a proposal removes the marker and marks the task `rejected` without creating an issue.
 
+## Chat audit: the only auto-issue path (`src/chat_audit.rs`)
+
+The daily chat audit is a second producer feeding the same queue. It is the single exception to the owner-button gate, and only for its own tasks:
+
+- `chat_audit::daily` wakes every 5 minutes, compares the container's local hour from `/etc/localtime` with `chat_audit.hour`, and runs once per local day; `state.json` in `self-improve/audit/` stores `last_run_at` and `last_day`. The owner can run `/audit` or `/audit force` in private chat.
+- The bot gathers `chat_incidents` rows, empty bot replies, undescribed photos, bot-addressed bursts, post-reply complaints, `download_failures`, and `llm_usage` for `lookback_hours`, redacts handles, phones, query strings, and long quotes, and wraps the digest in `<chat_digest type="data">`. A run with fewer than `min_incidents` incidents and no burst spends no model call.
+- One run processes at most 20 findings; extra lines are logged and dropped so a single model answer cannot exhaust GitHub rate limits or flood the repository.
+- One completion returns JSONL findings. Each finding becomes a queue task through `improve_audit::queue_chat_audit` with `requested_by = owner`, `chat_id = 0`, `source = "chat_audit"`, `auto_issue = true`, `severity`, `fingerprint`, `body` (≤20 000 chars), and id `audit-<fp16>-<YYYYMMDD>`.
+- Before queueing, the bot checks `inbox`/`outbox` for the same fingerprint and queries GitHub for `self-audit` issues. A known issue with new artifacts gets one or more comments, chunked at 1900 characters; with no new artifacts it is left alone; a `closed/completed` issue is reopened, a `closed/not_planned` issue only gets the comment.
+- The orchestrator creates a `source = "chat_audit"` task immediately with `gh issue create --label self-audit`, writes the supplied `body`, appends `self-audit-fingerprint: <fp>`, and records `issue_created`. It still performs a defensive `gh issue list` check and records `rejected` with `дубликат #N` instead of creating a duplicate.
+- `chat_id = 0` means `improvement_notifier` skips the task: audit issues notify through GitHub email, not Telegram. A failed auto-issue writes `failed` with a log line and does not block the next day's run.
+- `/improve off` stops the audit too, and `chat_audit.enabled = false` is the second switch. Ordinary `propose_feature` requests keep the owner-button gate.
+
 ## Task IDs, priority, and cancellation (`src/improve_commands.rs`)
 
 - **Task IDs:** new requests get `propose-<username>` (`propose-<user_id>` when the proposer has no username). The id is also the queue file name, so a repeat proposal from the same author gets `-2`, `-3`, and so on; the first one keeps the bare `propose-<username>` form. Legacy `plan-<unix>-<chat_id>-<message_id>` tasks stay valid and still display as their trailing message id (`short_task_id`). Owner commands accept the full id or any unique fragment of it; ambiguous fragments return the candidate list instead of guessing or claiming the task is missing.

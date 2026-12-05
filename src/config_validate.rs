@@ -32,6 +32,7 @@ impl Config {
         self.garage.validate()?;
         self.code.validate()?;
         self.improve.validate()?;
+        self.chat_audit.validate()?;
         self.cookies.validate()?;
         self.image_fetch.validate()?;
         self.cleanup.validate()?;

@@ -55,6 +55,9 @@ const SCHEMA: &[&str] = &[
     "CREATE TABLE IF NOT EXISTS llm_usage (id INTEGER PRIMARY KEY AUTOINCREMENT, chat_id INTEGER NOT NULL, user_id INTEGER NOT NULL, author_name TEXT NOT NULL, model TEXT NOT NULL, kind TEXT NOT NULL, input_tokens INTEGER NOT NULL, output_tokens INTEGER NOT NULL, cached_tokens INTEGER NOT NULL DEFAULT 0, reasoning_tokens INTEGER NOT NULL DEFAULT 0, cost_microdollars INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL)",
     "CREATE INDEX IF NOT EXISTS llm_usage_chat_time ON llm_usage(chat_id, created_at)",
     "CREATE INDEX IF NOT EXISTS llm_usage_time ON llm_usage(created_at)",
+    "CREATE TABLE IF NOT EXISTS chat_incidents (id INTEGER PRIMARY KEY AUTOINCREMENT, chat_id INTEGER NOT NULL, message_id INTEGER NOT NULL, created_at INTEGER NOT NULL, kind TEXT NOT NULL, detail TEXT NOT NULL DEFAULT '', value INTEGER NOT NULL DEFAULT 0)",
+    "CREATE INDEX IF NOT EXISTS chat_incidents_chat_time ON chat_incidents(chat_id, created_at)",
+    "CREATE INDEX IF NOT EXISTS chat_incidents_kind_time ON chat_incidents(kind, created_at)",
 ];
 
 /// Creates the SQLite schema and runs one-time migrations.
