@@ -362,3 +362,62 @@ async fn list_self_memory_is_limited_to_one_call_per_reply() {
     );
     assert_eq!(state.self_memory_calls, 1);
 }
+
+/// The owner is still the owner in a group, but everyone there reads the reply,
+/// so the dump hides `source_url`-less directives and reports how many.
+///
+/// # Panics
+///
+/// Panics when a group dump lists an owner directive.
+#[tokio::test]
+async fn list_self_memory_hides_owner_directives_in_a_group() {
+    let (_dir, pool) = test_pool().await;
+    for (topic, fact, source_url) in [
+        ("кирилл", "зовут Кирилл", ""),
+        (
+            "память чата",
+            "SQLite bot_self_memory",
+            "https://github.com/labi-le/maksut/blob/main/src/self_memory.rs#L1",
+        ),
+    ] {
+        let _: SqliteQueryResult = sqlx::query(
+            "INSERT INTO bot_self_memory (topic, fact, source_url, updated_at) VALUES (?, ?, ?, ?)",
+        )
+        .bind(topic)
+        .bind(fact)
+        .bind(source_url)
+        .bind(1_i64)
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+    let url = Url::parse("http://127.0.0.1:1/v1").unwrap();
+    let chat = ChatConfig::new(
+        url.clone(),
+        "key".into(),
+        "deepseek-v4.1-flash".into(),
+        url,
+        SearchProvider::DuckDuckGo,
+        None,
+    );
+    let stickers = StickerReplies::for_tests();
+    let catalog = StickerCatalog::for_tests(&[]);
+    let mut ctx = tool_context(&chat, &pool, &stickers, &catalog, true);
+    ctx.chat_id = ChatId(-1_002_045_081_420);
+    let mut state = ToolState::new(false, false);
+    let call = json!({"function": {"name": "list_self_memory", "arguments": "{}"}});
+    let output = run_tool_call(&call, &ctx, &mut state).await;
+
+    assert!(
+        output.starts_with("bot_self_memory: 1 rows, 1 owner directive hidden in a group chat"),
+        "unexpected header: {output}"
+    );
+    assert!(
+        !output.contains("кирилл"),
+        "directive leaked into a group: {output}"
+    );
+    assert!(
+        output.contains("\"topic\":\"память чата\""),
+        "code fact missing: {output}"
+    );
+}

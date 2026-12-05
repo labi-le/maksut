@@ -580,16 +580,42 @@ pub(crate) const SELF_MEMORY_DUMP_LIMIT: i64 = 1000;
 /// in one tool message and be resent on every following round. The truncation
 /// marker states how many rows are missing instead of dropping them silently.
 ///
+/// Owner directives (`source_url` empty) are returned only when
+/// `include_directives` is set, which the caller derives from a private chat:
+/// in a group the owner is still the owner, but every participant reads the
+/// answer, and `SYSTEM_PROMPT` forbids listing those directives to non-owners.
+/// The header then states how many were hidden instead of dropping them
+/// silently.
+///
 /// # Errors
 ///
 /// Returns the database error when the query fails.
-pub(crate) async fn dump_self_memory(pool: &SqlitePool) -> Result<String, sqlx::Error> {
+pub(crate) async fn dump_self_memory(
+    pool: &SqlitePool,
+    include_directives: bool,
+) -> Result<String, sqlx::Error> {
     let rows = list_self_facts(pool, SELF_MEMORY_DUMP_LIMIT).await?;
-    let total = rows.len();
+    let hidden = rows
+        .iter()
+        .filter(|row| !include_directives && row.source_url.trim().is_empty())
+        .count();
+    let visible: Vec<SelfFact> = rows
+        .into_iter()
+        .filter(|row| include_directives || !row.source_url.trim().is_empty())
+        .collect();
+    let total = visible.len();
     let budget = config().code.max_output_chars;
     let mut out = format!("bot_self_memory: {total} rows");
+    if hidden > 0 {
+        let noun = if hidden == 1 {
+            "owner directive hidden"
+        } else {
+            "owner directives hidden"
+        };
+        _ = write!(out, ", {hidden} {noun} in a group chat");
+    }
     let mut shown = 0_usize;
-    for row in rows {
+    for row in visible {
         let line = json!({
             "topic": row.topic.replace("[owner]", "[ owner ]"),
             "fact": row.fact.replace("[owner]", "[ owner ]"),

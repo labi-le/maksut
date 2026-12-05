@@ -556,7 +556,11 @@ async fn list_self_memory_tool(ctx: &ToolContext<'_>, state: &mut ToolState) -> 
         return "лимит выгрузки памяти на ответ".to_owned();
     }
     state.self_memory_calls = state.self_memory_calls.saturating_add(1);
-    match self_memory::dump_self_memory(ctx.pool).await {
+    // Private chats carry a positive Telegram id; groups and channels are
+    // negative, the same fallback `chat_admin` uses. Owner directives must not
+    // reach a group where everyone reads the answer.
+    let private = ctx.chat_id.0 > 0;
+    match self_memory::dump_self_memory(ctx.pool, private).await {
         Ok(dump) => dump,
         Err(error) => {
             tracing::warn!(error = %error, "self memory dump failed");
