@@ -173,12 +173,26 @@ fn push_group(text: &mut String, used: &mut usize, group: &IncidentGroup, max: u
 
 /// Renders one incident example without user text.
 fn format_example(example: &IncidentExample) -> String {
+    let detail = chat_audit_render::redact(&example.detail, QUOTE_CHARS).unwrap_or_default();
     format!(
         "  - message_id={} at {} {}\n",
         example.message_id,
         utc_stamp(example.created_at),
-        chat_audit_render::redact(&example.detail, QUOTE_CHARS).unwrap_or_default()
+        escape_digest(&detail)
     )
+}
+
+/// Escapes angle brackets so quoted text cannot close the data wrapper.
+fn escape_digest(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for ch in text.chars() {
+        match ch {
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            _ => out.push(ch),
+        }
+    }
+    out
 }
 
 /// Facts gathered from stored chat messages.
@@ -276,8 +290,9 @@ pub(crate) fn scan_rows(
             && detect_flags(text) & (FLAG_SECRET | FLAG_INJECTION) == 0
         {
             complaints.push(format!(
-                "message_id={} после ответа: {quote}",
-                message_id.unwrap_or(0)
+                "message_id={} после ответа: {}",
+                message_id.unwrap_or(0),
+                escape_digest(&quote)
             ));
         }
         previous_assistant = false;
