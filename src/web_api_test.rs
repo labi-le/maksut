@@ -1370,3 +1370,32 @@ async fn chat_memory_writes_summary_forget_and_delete() {
         .unwrap();
     assert_eq!(count, 0);
 }
+
+/// # Panics
+///
+/// When the media endpoint answers without a session or outside a missing binding.
+#[tokio::test]
+async fn chat_media_requires_auth_and_404s_on_a_missing_binding() {
+    let chat_id = -910_022_i64;
+    let (_dir, state, _message_id) = seeded_chat(chat_id).await;
+
+    let unauthenticated = call(
+        state.clone(),
+        request("GET", &format!("/api/chats/{chat_id}/media/10"), None, None),
+    )
+    .await;
+    assert_eq!(unauthenticated.status(), StatusCode::UNAUTHORIZED);
+
+    let auth = auth_cookie(&state).await;
+    let missing = call(
+        state,
+        request(
+            "GET",
+            &format!("/api/chats/{chat_id}/media/999"),
+            Some(&auth),
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(missing.status(), StatusCode::NOT_FOUND);
+}

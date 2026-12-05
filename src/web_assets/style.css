@@ -308,6 +308,28 @@ textarea:focus {
   word-break: break-word;
 }
 
+.chat-media {
+  display: block;
+  max-width: 100%;
+  max-height: 320px;
+  margin: 8px 0;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  object-fit: contain;
+}
+
+.chat-media-link {
+  color: var(--accent);
+}
+
+.chat-media-desc {
+  margin: 4px 0 8px;
+  color: var(--muted);
+  font-size: 13px;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
 textarea,
 input,
 select {

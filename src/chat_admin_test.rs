@@ -170,6 +170,67 @@ async fn chat_memory_renders_summary_and_messages() {
     assert_eq!(view.messages[0].flags & FLAG_SECRET, FLAG_SECRET);
 }
 
+/// A media binding surfaces the stored kind, description, size, and availability.
+///
+/// # Panics
+///
+/// Panics when the fixture or an assertion fails.
+#[tokio::test]
+async fn chat_memory_exposes_stored_media() {
+    let (_dir, pool) = test_pool().await;
+    let id = -910_113_i64;
+    record_message(
+        &pool,
+        RecordMessage::new(chat(id), 1, "Owner", "user", "[вложение]")
+            .with_message_id(Some(120_i32)),
+    )
+    .await
+    .unwrap();
+    record_message(
+        &pool,
+        RecordMessage::new(chat(id), 1, "Owner", "user", "просто текст"),
+    )
+    .await
+    .unwrap();
+    let key = "a".repeat(64);
+    let _blob: SqliteQueryResult = sqlx::query(
+        "INSERT INTO chat_media_blobs (sha256, kind, bytes, created_at, description) \
+         VALUES (?, 'photo', 2048, 1, 'кот на столе')",
+    )
+    .bind(key.as_str())
+    .execute(&pool)
+    .await
+    .unwrap();
+    let _media: SqliteQueryResult = sqlx::query(
+        "INSERT INTO chat_media (chat_id, message_id, kind, file_unique_id, file_id, storage_key, created_at) \
+         VALUES (?, 120, 'photo', 'unique', 'file', ?, 1)",
+    )
+    .bind(id)
+    .bind(key.as_str())
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let view = chat_admin::chat_memory(&pool, id).await.unwrap();
+    let photo = view
+        .messages
+        .iter()
+        .find(|row| row.text == "[вложение]")
+        .unwrap();
+    let media = photo.media.as_ref().unwrap();
+    assert_eq!(media.kind, "photo");
+    assert_eq!(media.description, "кот на столе");
+    assert_eq!(media.bytes, 2048);
+    assert!(media.available);
+
+    let text = view
+        .messages
+        .iter()
+        .find(|row| row.text == "просто текст")
+        .unwrap();
+    assert!(text.media.is_none());
+}
+
 /// A replacement summary is validated and stored as legacy plain text, so the
 /// next compaction reads it back.
 ///

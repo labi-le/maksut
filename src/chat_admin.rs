@@ -46,6 +46,19 @@ pub(crate) struct SummaryView {
     pub chars: i64,
 }
 
+/// Stored media attached to one message.
+#[derive(Clone, Debug)]
+pub(crate) struct MediaView {
+    /// `chat_media.kind`.
+    pub kind: String,
+    /// Description stored with the blob; empty when the blob row is missing.
+    pub description: String,
+    /// Blob size in bytes.
+    pub bytes: i64,
+    /// Whether the bytes can still be served from the object store.
+    pub available: bool,
+}
+
 /// One stored message as the owner sees it.
 #[derive(Clone, Debug)]
 pub(crate) struct ChatMessageView {
@@ -65,6 +78,8 @@ pub(crate) struct ChatMessageView {
     pub created_at: i64,
     /// Unix timestamp of compaction or a manual forget.
     pub compacted_at: Option<i64>,
+    /// Media bound to this message, when it has any.
+    pub media: Option<MediaView>,
 }
 
 /// The summary and recent messages of one chat.
@@ -72,7 +87,7 @@ pub(crate) struct ChatMessageView {
 pub(crate) struct ChatMemoryView {
     /// Stored summary, when the chat has one.
     pub summary: Option<SummaryView>,
-    /// Newest messages, oldest first.
+    /// Newest messages first.
     pub messages: Vec<ChatMessageView>,
 }
 
@@ -200,30 +215,69 @@ pub(crate) async fn chat_memory(
     .bind(chat_id)
     .fetch_optional(pool)
     .await?;
-    let messages: Vec<ChatMessageView> = sqlx::query_as(
-        "SELECT id, author_id, author_name, role, text, flags, created_at, compacted_at \
-         FROM chat_messages WHERE chat_id = ? ORDER BY id DESC LIMIT ?",
-    )
-    .bind(chat_id)
-    .bind(MESSAGE_LIMIT)
-    .fetch_all(pool)
-    .await?
-    .into_iter()
-    .map(
-        |(id, author_id, author_name, role, text, flags, created_at, compacted_at)| {
-            ChatMessageView {
-                id,
-                author_id,
-                author_name,
-                role,
-                text,
-                flags,
-                created_at,
-                compacted_at,
-            }
-        },
-    )
-    .collect();
+    let messages: Vec<ChatMessageView> = {
+        type MessageRow = (
+            i64,
+            i64,
+            String,
+            String,
+            String,
+            i64,
+            i64,
+            Option<i64>,
+            Option<String>,
+            String,
+            i64,
+            i64,
+        );
+        let rows: Vec<MessageRow> = sqlx::query_as(
+            "SELECT m.id, m.author_id, m.author_name, m.role, m.text, m.flags, \
+                    m.created_at, m.compacted_at, c.kind, COALESCE(b.description, ''), \
+                    COALESCE(b.bytes, 0), \
+                    CASE WHEN c.storage_key <> '' AND b.sha256 IS NOT NULL THEN 1 ELSE 0 END \
+             FROM chat_messages m \
+             LEFT JOIN chat_media c ON c.chat_id = m.chat_id AND c.message_id = m.message_id \
+             LEFT JOIN chat_media_blobs b ON b.sha256 = c.storage_key \
+             WHERE m.chat_id = ? ORDER BY m.id DESC LIMIT ?",
+        )
+        .bind(chat_id)
+        .bind(MESSAGE_LIMIT)
+        .fetch_all(pool)
+        .await?;
+        rows.into_iter()
+            .map(
+                |(
+                    id,
+                    author_id,
+                    author_name,
+                    role,
+                    text,
+                    flags,
+                    created_at,
+                    compacted_at,
+                    media_kind,
+                    media_description,
+                    media_bytes,
+                    media_available,
+                )| ChatMessageView {
+                    id,
+                    author_id,
+                    author_name,
+                    role,
+                    text,
+                    flags,
+                    created_at,
+                    compacted_at,
+                    media: media_kind.map(|kind| MediaView {
+                        kind,
+                        description: media_description,
+                        bytes: media_bytes,
+                        available: media_available != 0,
+                    }),
+                },
+            )
+            .collect()
+    };
     Ok(ChatMemoryView {
         summary: summary.map(|(raw, updated_at, chars)| SummaryView {
             text: summary_text(&raw),

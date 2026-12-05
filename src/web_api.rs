@@ -55,6 +55,10 @@ pub(crate) fn router(state: WebState) -> Router<WebState> {
             "/chats/{chat_id}/forget",
             post(web_api_chats::forget_chat_message),
         )
+        .route(
+            "/chats/{chat_id}/media/{message_id}",
+            get(web_api_chats::get_chat_media),
+        )
         .route("/auth/password", post(change_password))
         .route_layer(middleware::from_fn_with_state(state, require_session));
     Router::new()

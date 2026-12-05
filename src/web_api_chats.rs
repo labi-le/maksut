@@ -5,8 +5,9 @@ use crate::web::WebState;
 use crate::web_api::error;
 use crate::*;
 use axum::Json;
+use axum::body::Body;
 use axum::extract::{Path, State};
-use axum::http::StatusCode;
+use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse as _, Response};
 
 #[derive(serde::Serialize)]
@@ -222,8 +223,21 @@ struct ChatMemoryWire {
     chat_id: i64,
     /// Stored summary, when the chat has one.
     summary: Option<SummaryWire>,
-    /// Newest messages, oldest first.
+    /// Newest messages first.
     messages: Vec<ChatMessageWire>,
+}
+
+#[derive(serde::Serialize)]
+/// Media bound to one message, as the UI renders it.
+struct MediaWire {
+    /// `chat_media.kind`.
+    kind: String,
+    /// Description stored with the blob.
+    description: String,
+    /// Blob size in bytes.
+    bytes: i64,
+    /// Whether the bytes can be served.
+    available: bool,
 }
 
 #[derive(serde::Serialize)]
@@ -249,6 +263,8 @@ struct ChatMessageWire {
     created_at: i64,
     /// Unix timestamp of compaction or a manual forget.
     compacted_at: Option<i64>,
+    /// Media bound to this message, when it has any.
+    media: Option<MediaWire>,
 }
 
 impl ChatMessageWire {
@@ -265,6 +281,12 @@ impl ChatMessageWire {
             text: row.text,
             created_at: row.created_at,
             compacted_at: row.compacted_at,
+            media: row.media.map(|media| MediaWire {
+                kind: media.kind,
+                description: media.description,
+                bytes: media.bytes,
+                available: media.available,
+            }),
         }
     }
 }
@@ -302,6 +324,116 @@ pub(crate) async fn get_chat_memory(
                 "не удалось прочитать память чата",
             )
         }
+    }
+}
+
+/// Streams the stored bytes of one message attachment.
+pub(crate) async fn get_chat_media(
+    State(state): State<WebState>,
+    Path((chat_id, message_id)): Path<(i64, i64)>,
+) -> Response {
+    let binding = match media_binding(&state.settings.database, chat_id, message_id).await {
+        Ok(binding) => binding,
+        Err(failure) => {
+            tracing::warn!(%failure, "chat media binding read failed");
+            return error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "не удалось прочитать медиа",
+            );
+        }
+    };
+    let Some((storage_key, kind)) = binding else {
+        return error(StatusCode::NOT_FOUND, "медиа не найдено");
+    };
+    let Some(garage) = garage::GarageClient::from_config() else {
+        return error(StatusCode::NOT_FOUND, "медиа не найдено");
+    };
+    let bytes = match garage.get(&storage_key).await {
+        Ok(bytes) => bytes,
+        Err(failure) => {
+            tracing::warn!(?failure, "chat media fetch failed");
+            return error(StatusCode::NOT_FOUND, "медиа не найдено");
+        }
+    };
+    let content_type = sniff_content_type(&bytes, &kind);
+    let length = bytes.len().to_string();
+    let mut response = Response::new(Body::from(bytes));
+    let headers = response.headers_mut();
+    let _replaced: Option<HeaderValue> =
+        headers.insert(header::CONTENT_TYPE, HeaderValue::from_static(content_type));
+    if let Ok(value) = length.parse::<HeaderValue>() {
+        let _previous_length: Option<HeaderValue> = headers.insert(header::CONTENT_LENGTH, value);
+    }
+    response
+}
+
+/// Finds the stored object behind a Telegram message id or a `chat_messages.id`.
+///
+/// # Errors
+///
+/// Returns the SQLite error when either lookup fails.
+async fn media_binding(
+    pool: &SqlitePool,
+    chat_id: i64,
+    message_id: i64,
+) -> Result<Option<(String, String)>, sqlx::Error> {
+    let direct: Option<(String, String)> = sqlx::query_as(
+        "SELECT c.storage_key, c.kind FROM chat_media c \
+         WHERE c.chat_id = ? AND c.message_id = ? AND c.storage_key <> ''",
+    )
+    .bind(chat_id)
+    .bind(message_id)
+    .fetch_optional(pool)
+    .await?;
+    if let Some(binding) = direct {
+        return Ok(Some(binding));
+    }
+    let fallback: Option<(String, String)> = sqlx::query_as(
+        "SELECT c.storage_key, c.kind FROM chat_messages m \
+         JOIN chat_media c ON c.chat_id = m.chat_id AND c.message_id = m.message_id \
+         WHERE m.chat_id = ? AND m.id = ? AND c.storage_key <> ''",
+    )
+    .bind(chat_id)
+    .bind(message_id)
+    .fetch_optional(pool)
+    .await?;
+    Ok(fallback)
+}
+
+/// Names the response type from the object's magic bytes, else from its kind.
+fn sniff_content_type(bytes: &[u8], kind: &str) -> &'static str {
+    if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        "image/jpeg"
+    } else if bytes.starts_with(&[0x89, 0x50, 0x4E, 0x47]) {
+        "image/png"
+    } else if bytes.get(..4).is_some_and(|head| head == b"RIFF")
+        && bytes.get(8..12).is_some_and(|head| head == b"WEBP")
+    {
+        "image/webp"
+    } else if bytes.starts_with(b"GIF8") {
+        "image/gif"
+    } else if bytes.get(4..8).is_some_and(|head| head == b"ftyp") {
+        "video/mp4"
+    } else if bytes.starts_with(b"OggS") {
+        "audio/ogg"
+    } else if bytes.starts_with(b"ID3")
+        || (bytes.first() == Some(&0xFF) && bytes.get(1) == Some(&0xFB))
+    {
+        "audio/mpeg"
+    } else {
+        kind_content_type(kind)
+    }
+}
+
+/// Fallback content type for an object whose magic bytes are not recognised.
+fn kind_content_type(kind: &str) -> &'static str {
+    match kind {
+        "photo" => "image/jpeg",
+        "sticker" => "image/webp",
+        "animation" | "video" => "video/mp4",
+        "voice" => "audio/ogg",
+        "audio" => "audio/mpeg",
+        _ => "application/octet-stream",
     }
 }
 

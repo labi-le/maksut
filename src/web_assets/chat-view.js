@@ -47,6 +47,33 @@ function badge(label, className) {
   return element("span", "badge " + className, label);
 }
 
+function appendMedia(item, media, chatId, messageId) {
+  const url = "/api/chats/" + encodeURIComponent(chatId) + "/media/" + messageId;
+  if (!media.available) {
+    item.append(element("p", "hint", "медиа не сохранено"));
+  } else if (media.kind === "photo" || media.kind === "sticker") {
+    const image = document.createElement("img");
+    image.className = "chat-media";
+    image.loading = "lazy";
+    image.alt = "медиа";
+    image.src = url;
+    item.append(image);
+  } else {
+    const link = element("a", "chat-media-link", "открыть " + media.kind);
+    link.href = url;
+    link.target = "_blank";
+    link.rel = "noopener noreferrer";
+    item.append(link);
+  }
+  item.append(
+    element(
+      "p",
+      "chat-media-desc",
+      media.description ? media.description : "описание отсутствует"
+    )
+  );
+}
+
 function messageRow(message, chatId, rerender) {
   const item = element("li", "message");
   const head = element("p", "meta");
@@ -55,11 +82,15 @@ function messageRow(message, chatId, rerender) {
   );
   if (message.flags & 1) head.append(badge("injection", "bad"));
   if (message.flags & 2) head.append(badge("secret", "bad"));
-  if (message.flags & 4) head.append(badge("junk", "warn"));
+  if (message.flags & 4 && !message.media) head.append(badge("junk", "warn"));
   if (message.flags & 8) head.append(badge("ignored", "warn"));
   if (message.flags & 16) head.append(badge("forgotten", "bad"));
   if (message.compacted) head.append(badge("compacted", "muted"));
-  item.append(head, element("p", "body", message.text));
+  item.append(head);
+  if (message.text !== "[вложение]") item.append(element("p", "body", message.text));
+  if (message.media) {
+    appendMedia(item, message.media, chatId, message.id);
+  }
   if (!message.compacted) {
     const actions = element("div", "actions");
     const forget = button("Забыть", "secondary", async () => {
