@@ -53,3 +53,35 @@ async fn read_logs_rejects_a_non_owner_even_with_a_substituted_spec() {
     assert_eq!(output, "read_logs доступен только владельцу бота");
     assert_eq!(state.read_logs_calls, 0);
 }
+
+/// # Panics
+///
+/// Panics when a parse expectation differs.
+#[test]
+fn transcribe_message_id_accepts_numbers_and_numeric_strings() {
+    assert_eq!(chat_tools::transcribe_message_id(&json!({})), Ok(None));
+    assert_eq!(
+        chat_tools::transcribe_message_id(&json!({"message_id": null})),
+        Ok(None)
+    );
+    assert_eq!(
+        chat_tools::transcribe_message_id(&json!({"message_id": 42_i64})),
+        Ok(Some(42_i64))
+    );
+    assert_eq!(
+        chat_tools::transcribe_message_id(&json!({"message_id": " 42 "})),
+        Ok(Some(42_i64))
+    );
+    for bad in [
+        json!({"message_id": 0_i64}),
+        json!({"message_id": -1_i64}),
+        json!({"message_id": "abc"}),
+        json!({"message_id": 1.5_f64}),
+        json!({"message_id": true}),
+    ] {
+        assert!(
+            chat_tools::transcribe_message_id(&bad).is_err(),
+            "{bad} must be rejected"
+        );
+    }
+}

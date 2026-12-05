@@ -334,21 +334,44 @@ async fn send_chat_media_tool(
     media_send::run_tool(args, ctx).await
 }
 
+/// Parses the optional positive `message_id` as a number or a numeric string.
+///
+/// Models send numeric ids as strings too, and an explicit id must not silently
+/// degrade into "the triggering/newest image".
+///
+/// # Errors
+///
+/// Returns the rejection message for a present but non-positive or non-numeric
+/// value.
+pub(crate) fn transcribe_message_id(args: &Value) -> Result<Option<i64>, &'static str> {
+    let Some(value) = args.get("message_id").filter(|value| !value.is_null()) else {
+        return Ok(None);
+    };
+    let parsed = value.as_i64().or_else(|| {
+        let text = value.as_str()?;
+        text.trim().parse().ok()
+    });
+    parsed
+        .filter(|id| *id > 0)
+        .map(Some)
+        .ok_or("message_id должен быть положительным целым числом")
+}
+
 /// Transcribes the visible text of one archived image on demand.
 async fn transcribe_image_tool(
     ctx: &ToolContext<'_>,
     state: &mut ToolState,
     args: &Value,
 ) -> String {
+    let message_id = match transcribe_message_id(args) {
+        Ok(id) => id,
+        Err(reason) => return reason.to_owned(),
+    };
     if state.transcribe_calls >= config().chat.transcribe_image_calls_per_reply {
         return "лимит транскрипции изображений на ответ".to_owned();
     }
     state.transcribe_calls = state.transcribe_calls.saturating_add(1);
     ack_lookup(ctx, state);
-    let message_id = args
-        .get("message_id")
-        .and_then(Value::as_i64)
-        .filter(|id| *id > 0);
     media_transcribe::run_tool(ctx, message_id).await
 }
 
