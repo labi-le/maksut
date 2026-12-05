@@ -15,17 +15,14 @@ export function setStatus(text, isError) {
   if (isError) {
     statusEl.textContent = "";
     errorEl.textContent = message;
-    errorEl.hidden = message === "";
     return;
   }
   errorEl.textContent = "";
-  errorEl.hidden = true;
   statusEl.textContent = message;
 }
 
 export function setLoading() {
   errorEl.textContent = "";
-  errorEl.hidden = true;
   statusEl.textContent = LOADING_TEXT;
 }
 
