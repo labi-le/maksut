@@ -8,6 +8,7 @@ import {
   field,
   formatTime,
   reportError,
+  restoreFocus,
   send,
   setLoading,
   setStatus
@@ -217,9 +218,7 @@ export function initMemory() {
       }
     } finally {
       memoryChat.disabled = false;
-      if (refocus) {
-        memoryChat.focus();
-      }
+      restoreFocus(memoryChat, refocus);
     }
   });
   newSave.addEventListener("click", createRow);

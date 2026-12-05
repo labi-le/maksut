@@ -1,6 +1,14 @@
 "use strict";
 
-import { api, clearLoading, reportError, send, setLoading, setStatus } from "./common.js";
+import {
+  api,
+  clearLoading,
+  reportError,
+  restoreFocus,
+  send,
+  setLoading,
+  setStatus
+} from "./common.js";
 import {
   chatLabel,
   fillChatSelect,
@@ -127,9 +135,7 @@ export function initChats() {
       await renderSelected();
     } finally {
       selectEl.disabled = false;
-      if (refocus) {
-        selectEl.focus();
-      }
+      restoreFocus(selectEl, refocus);
     }
   });
   enabledSave.addEventListener("click", async () => {

@@ -36,6 +36,15 @@ export function clearLoading(token) {
   }
 }
 
+export function restoreFocus(element, wasFocused) {
+  if (
+    wasFocused &&
+    (document.activeElement === document.body || document.activeElement === document.documentElement)
+  ) {
+    element.focus();
+  }
+}
+
 export function reportError(error) {
   setStatus(error && error.message ? error.message : String(error), true);
 }

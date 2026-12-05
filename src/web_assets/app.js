@@ -1,6 +1,14 @@
 "use strict";
 
-import { api, clearLoading, send, setLoading, setStatus, setUnauthorizedHandler } from "./common.js";
+import {
+  api,
+  clearLoading,
+  restoreFocus,
+  send,
+  setLoading,
+  setStatus,
+  setUnauthorizedHandler
+} from "./common.js";
 import { initChats } from "./chats.js";
 import { stopChatPolling } from "./chat-view.js";
 import { initConfig } from "./config.js";
@@ -103,8 +111,8 @@ async function selectTab(name) {
       tab.disabled = false;
       // A tab switched away from while its loader runs must not pull focus
       // back from the newly selected tab.
-      if (refocus && tab.getAttribute("aria-selected") === "true") {
-        tab.focus();
+      if (tab.getAttribute("aria-selected") === "true") {
+        restoreFocus(tab, refocus);
       }
     }
   }
