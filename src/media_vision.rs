@@ -3,7 +3,8 @@ use core::sync::atomic::{AtomicBool, Ordering};
 use serde_json::json;
 use std::sync::LazyLock;
 
-/// Set after the endpoint answers 401/403, so [`enabled`] stops retrying.
+/// Set after a non-local endpoint answers 400, 401, 403 or 404, so [`enabled`]
+/// stops retrying.
 static VISION_AUTH_FAILED: AtomicBool = AtomicBool::new(false);
 /// Shared client, so every vision call reuses one connection pool.
 static VISION_CLIENT: LazyLock<reqwest::Client> = LazyLock::new(|| {
