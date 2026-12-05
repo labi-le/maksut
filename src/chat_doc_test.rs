@@ -218,3 +218,24 @@ async fn turn_reports_an_unreadable_document_instead_of_silence() {
         "{text}"
     );
 }
+/// An unsupported document in a disabled group is not an incident.
+///
+/// # Panics
+///
+/// Panics when the fixture or the assertion fails.
+#[cfg(unix)]
+#[tokio::test]
+async fn unsupported_doc_in_disabled_group_is_not_an_incident() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut cfg = fake_settings(dir.path(), "#!/bin/sh\nexit 1\n").await;
+    cfg.chat = Some(offline_chat());
+    let bot = teloxide::Bot::new("123:dummy");
+    let message = document_message("смотри", "report.pdf", "application/pdf", 2048);
+    let doc_turn = turn(&bot, &message, &cfg, "смотри", true, false, false).await;
+    assert!(doc_turn.text.is_none());
+    let recorded: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM chat_incidents")
+        .fetch_one(&cfg.database)
+        .await
+        .unwrap();
+    assert_eq!(recorded, 0);
+}

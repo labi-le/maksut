@@ -373,25 +373,6 @@ pub(crate) async fn turn(
     if sender_ignored || (!owner && message.chat.is_private()) || cfg.chat.is_none() {
         return no_document();
     }
-    if let Some((mime, size)) = unsupported_document(message, reply_ignored) {
-        let mime_detail = truncate_chars(&crate::sanitize_text(&mime), 60);
-        let mime_label = if mime_detail.is_empty() {
-            "unknown".to_owned()
-        } else {
-            mime_detail
-        };
-        chat_incidents::record(
-            &cfg.database,
-            chat_incidents::Incident {
-                chat_id: message.chat.id.0,
-                message_id: message.id.0,
-                kind: "doc_unsupported",
-                detail: &mime_label,
-                value: i64::try_from(size).unwrap_or(i64::MAX),
-            },
-        )
-        .await;
-    }
     let direct_cand = candidate(message, reply_ignored);
     if let Some(mut cand) = direct_cand.clone()
         && !cand.from_reply
@@ -420,6 +401,25 @@ pub(crate) async fn turn(
     let addressed = doc_addressed(message, cfg, typed).await;
     if !addressed {
         return no_document();
+    }
+    if let Some((mime, size)) = unsupported_document(message, reply_ignored) {
+        let mime_detail = truncate_chars(&crate::sanitize_text(&mime), 60);
+        let mime_label = if mime_detail.is_empty() {
+            "unknown".to_owned()
+        } else {
+            mime_detail
+        };
+        chat_incidents::record(
+            &cfg.database,
+            chat_incidents::Incident {
+                chat_id: message.chat.id.0,
+                message_id: message.id.0,
+                kind: "doc_unsupported",
+                detail: &mime_label,
+                value: i64::try_from(size).unwrap_or(i64::MAX),
+            },
+        )
+        .await;
     }
     let sender_id = message.from.as_ref().map(|user| user.id);
     let cand = match direct_cand {
