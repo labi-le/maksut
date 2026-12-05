@@ -1,6 +1,18 @@
 "use strict";
 
-import { api, button, element, field, formatTime, reportError, send, setStatus } from "./common.js";
+import {
+  api,
+  button,
+  clearLoading,
+  element,
+  field,
+  formatTime,
+  reportError,
+  restoreFocus,
+  send,
+  setLoading,
+  setStatus
+} from "./common.js";
 import {
   fillChatSelect,
   loadChatList,
@@ -51,7 +63,7 @@ function memoryRow(row, reload) {
   editor.rows = 3;
   editor.value = row.fact;
   editor.maxLength = row.fact_max_chars;
-  item.append(editor);
+  item.append(field("Факт", editor));
 
   const sourceInput = document.createElement("input");
   sourceInput.type = "text";
@@ -63,7 +75,7 @@ function memoryRow(row, reload) {
   item.append(field("Source URL", sourceInput));
 
   const actions = element("div", "actions");
-  const save = button("Сохранить", "", async () => {
+  const save = button("Сохранить запись", "secondary", async () => {
     save.disabled = true;
     const payload = {
       fact: editor.value,
@@ -75,8 +87,12 @@ function memoryRow(row, reload) {
     }
     try {
       await send("/api/memory/" + encodeURIComponent(row.topic), "PUT", payload);
-      setStatus("Сохранено: " + (payload.new_topic || row.topic), false);
-      await reload();
+      const reloaded = await reload();
+      if (reloaded) {
+        setStatus("Сохранено: " + (payload.new_topic || row.topic), false);
+      } else {
+        save.disabled = false;
+      }
     } catch (error) {
       save.disabled = false;
       reportError(error);
@@ -89,8 +105,12 @@ function memoryRow(row, reload) {
     remove.disabled = true;
     try {
       await api("/api/memory/" + encodeURIComponent(row.topic), { method: "DELETE" });
-      setStatus("Удалено: " + row.topic, false);
-      await reload();
+      const reloaded = await reload();
+      if (reloaded) {
+        setStatus("Удалено: " + row.topic, false);
+      } else {
+        remove.disabled = false;
+      }
     } catch (error) {
       remove.disabled = false;
       reportError(error);
@@ -102,7 +122,7 @@ function memoryRow(row, reload) {
 }
 
 async function loadGlobal() {
-  setStatus("Загружаю память…", false);
+  const token = setLoading();
   try {
     const rows = await api("/api/memory", { method: "GET" });
     topicsEl.replaceChildren();
@@ -110,13 +130,16 @@ async function loadGlobal() {
       topicsEl.append(memoryRow(row, loadGlobal));
     }
     memoryEmpty.hidden = rows.length > 0;
-    setStatus("", false);
+    clearLoading(token);
+    return true;
   } catch (error) {
     reportError(error);
+    return false;
   }
 }
 
 async function loadChatScope() {
+  const token = setLoading();
   try {
     const data = await loadChatList(true);
     const stored = selectedChatId();
@@ -126,9 +149,12 @@ async function loadChatScope() {
     if (active !== null) {
       rememberChatId(active);
     }
-    await renderChatMemory(memoryChatView, active);
+    return renderChatMemory(memoryChatView, active);
   } catch (error) {
     reportError(error);
+    return false;
+  } finally {
+    clearLoading(token);
   }
 }
 
@@ -161,8 +187,9 @@ async function createRow() {
     newTopic.value = "";
     newFact.value = "";
     newSource.value = "";
-    setStatus("Создано: " + topic, false);
-    await loadGlobal();
+    if (await loadGlobal()) {
+      setStatus("Создано: " + topic, false);
+    }
   } catch (error) {
     reportError(error);
   } finally {
@@ -179,11 +206,18 @@ export function initMemory() {
   scopeChat.addEventListener("click", () => showScope(true));
   memoryChat.addEventListener("change", async () => {
     const id = Number(memoryChat.value);
-    if (Number.isInteger(id) && id !== 0) {
-      rememberChatId(id);
-      await renderChatMemory(memoryChatView, id);
-    } else {
-      await renderChatMemory(memoryChatView, null);
+    const refocus = document.activeElement === memoryChat;
+    memoryChat.disabled = true;
+    try {
+      if (Number.isInteger(id) && id !== 0) {
+        rememberChatId(id);
+        await renderChatMemory(memoryChatView, id);
+      } else {
+        await renderChatMemory(memoryChatView, null);
+      }
+    } finally {
+      memoryChat.disabled = false;
+      restoreFocus(memoryChat, refocus);
     }
   });
   newSave.addEventListener("click", createRow);

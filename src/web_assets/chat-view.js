@@ -1,6 +1,16 @@
 "use strict";
 
-import { api, button, element, formatTime, reportError, send, setStatus } from "./common.js";
+import {
+  api,
+  button,
+  clearLoading,
+  element,
+  formatTime,
+  reportError,
+  send,
+  setLoading,
+  setStatus
+} from "./common.js";
 
 const CHAT_STORAGE_KEY = "maksut.chat";
 const POLL_INTERVAL_MS = 5000;
@@ -82,9 +92,12 @@ async function pollChatMemory(state) {
   state.signature = signature;
   const scrollTop = state.container.scrollTop;
   const pageTop = window.scrollY;
-  renderMessageBlocks(state.host, state.chatId, data.messages, () => {
-    renderChatMemory(state.container, state.chatId);
-  });
+  renderMessageBlocks(
+    state.host,
+    state.chatId,
+    data.messages,
+    () => renderChatMemory(state.container, state.chatId)
+  );
   state.container.scrollTop = scrollTop;
   window.scrollTo(window.scrollX, pageTop);
 }
@@ -222,8 +235,9 @@ function messageRow(message, chatId, rerender) {
         await send("/api/chats/" + encodeURIComponent(chatId) + "/forget", "POST", {
           id: message.id
         });
-        setStatus("Сообщение скрыто из памяти", false);
-        await rerender();
+        if (await rerender()) {
+          setStatus("Сообщение скрыто из памяти", false);
+        }
       } catch (error) {
         forget.disabled = false;
         reportError(error);
@@ -253,15 +267,17 @@ export async function renderChatMemory(container, chatId) {
   container.replaceChildren();
   if (!chatId) {
     container.append(element("p", "hint", "Выберите чат."));
-    return;
+    return true;
   }
+  const token = setLoading();
   let data;
   try {
     data = await api(chatMemoryPath(chatId));
   } catch (error) {
     reportError(error);
-    return;
+    return false;
   }
+  clearLoading(token);
   const rerender = () => renderChatMemory(container, chatId);
 
   const summaryCard = element("section", "card");
@@ -280,6 +296,7 @@ export async function renderChatMemory(container, chatId) {
   const editor = document.createElement("textarea");
   editor.className = "mono";
   editor.rows = 6;
+  editor.setAttribute("aria-label", "Сводка");
   editor.value = data.summary ? data.summary.text : "";
   summaryCard.append(editor);
 
@@ -290,8 +307,9 @@ export async function renderChatMemory(container, chatId) {
       await send("/api/chats/" + encodeURIComponent(chatId) + "/memory", "PUT", {
         summary: editor.value
       });
-      setStatus("Сводка сохранена", false);
-      await rerender();
+      if (await rerender()) {
+        setStatus("Сводка сохранена", false);
+      }
     } catch (error) {
       save.disabled = false;
       reportError(error);
@@ -306,8 +324,9 @@ export async function renderChatMemory(container, chatId) {
       remove.disabled = true;
       try {
         await api("/api/chats/" + encodeURIComponent(chatId) + "/memory", { method: "DELETE" });
-        setStatus("Сводка удалена", false);
-        await rerender();
+        if (await rerender()) {
+          setStatus("Сводка удалена", false);
+        }
       } catch (error) {
         remove.disabled = false;
         reportError(error);
@@ -323,4 +342,5 @@ export async function renderChatMemory(container, chatId) {
   renderMessageBlocks(messagesHost, chatId, data.messages, rerender);
   container.append(messagesHost);
   startChatPolling(chatId, container, messagesHost, data.messages);
+  return true;
 }

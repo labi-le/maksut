@@ -1,6 +1,14 @@
 "use strict";
 
-import { api, send, setStatus, setUnauthorizedHandler } from "./common.js";
+import {
+  api,
+  clearLoading,
+  restoreFocus,
+  send,
+  setLoading,
+  setStatus,
+  setUnauthorizedHandler
+} from "./common.js";
 import { initChats } from "./chats.js";
 import { stopChatPolling } from "./chat-view.js";
 import { initConfig } from "./config.js";
@@ -22,7 +30,6 @@ const accessCurrent = document.getElementById("access-current");
 const accessNew = document.getElementById("access-new");
 const accessRepeat = document.getElementById("access-repeat");
 const accessSave = document.getElementById("access-save");
-const accessStatus = document.getElementById("access-status");
 
 const tabs = [
   ["memory", document.getElementById("tab-memory"), document.getElementById("panel-memory")],
@@ -79,15 +86,35 @@ function showApp() {
   selectTab("memory");
 }
 
-function selectTab(name) {
+async function selectTab(name) {
   stopChatPolling();
   for (const [key, tab, panel] of tabs) {
     tab.setAttribute("aria-selected", key === name ? "true" : "false");
     panel.hidden = key !== name;
   }
   const loader = loaders[name];
-  if (loader) {
-    loader();
+  const active = tabs.find(([key]) => key === name);
+  const tab = active ? active[1] : null;
+  if (!loader) {
+    return;
+  }
+  const refocus = tab !== null && document.activeElement === tab;
+  if (tab) {
+    tab.disabled = true;
+  }
+  const token = setLoading();
+  try {
+    await loader();
+  } finally {
+    clearLoading(token);
+    if (tab) {
+      tab.disabled = false;
+      // A tab switched away from while its loader runs must not pull focus
+      // back from the newly selected tab.
+      if (tab.getAttribute("aria-selected") === "true") {
+        restoreFocus(tab, refocus);
+      }
+    }
   }
 }
 
@@ -159,41 +186,36 @@ logoutEl.addEventListener("click", async () => {
   }
 });
 
-function setAccessMessage(text, isError) {
-  accessStatus.textContent = text || "";
-  accessStatus.classList.toggle("error", Boolean(isError));
-}
-
 accessForm.addEventListener("submit", async (event) => {
   event.preventDefault();
   const current = accessCurrent.value;
   const next = accessNew.value;
   const repeat = accessRepeat.value;
   if (!current) {
-    setAccessMessage("Введите текущий пароль.", true);
+    setStatus("Введите текущий пароль.", true);
     return;
   }
   if (next.length < 10) {
-    setAccessMessage("Новый пароль должен быть не короче 10 символов.", true);
+    setStatus("Новый пароль должен быть не короче 10 символов.", true);
     return;
   }
   if (next !== repeat) {
-    setAccessMessage("Новые пароли не совпадают.", true);
+    setStatus("Новые пароли не совпадают.", true);
     return;
   }
   accessSave.disabled = true;
-  setAccessMessage("");
+  setStatus("");
   try {
     await send("/api/auth/password", "POST", { current: current, new: next });
     accessCurrent.value = "";
     accessNew.value = "";
     accessRepeat.value = "";
-    setAccessMessage("Пароль изменён.", false);
+    setStatus("Пароль изменён.", false);
   } catch (error) {
     if (error.status === 401) {
-      setAccessMessage("Неверный текущий пароль.", true);
+      setStatus("Неверный текущий пароль.", true);
     } else {
-      setAccessMessage(error.message || "Не удалось сменить пароль.", true);
+      setStatus(error.message || "Не удалось сменить пароль.", true);
     }
   } finally {
     accessSave.disabled = false;
