@@ -98,9 +98,13 @@ async function selectTab(name) {
   try {
     await loader();
   } finally {
-    clearLoading();
     if (tab) {
       tab.disabled = false;
+    }
+    // A tab switched away from while its loader runs must not clear the new
+    // tab's loading status or pull focus back to itself.
+    if (tab && tab.getAttribute("aria-selected") === "true") {
+      clearLoading();
       if (refocus) {
         tab.focus();
       }
