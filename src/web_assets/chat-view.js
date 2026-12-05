@@ -232,8 +232,9 @@ function messageRow(message, chatId, rerender) {
         await send("/api/chats/" + encodeURIComponent(chatId) + "/forget", "POST", {
           id: message.id
         });
-        setStatus("Сообщение скрыто из памяти", false);
-        await rerender();
+        if (await rerender()) {
+          setStatus("Сообщение скрыто из памяти", false);
+        }
       } catch (error) {
         forget.disabled = false;
         reportError(error);
