@@ -1,5 +1,5 @@
 use crate::feature_support::FeatureApi;
-use crate::improve_audit::{ChatAuditTask, queue_chat_audit, queued_fingerprint};
+use crate::improve_audit::{ChatAuditTask, goal_limit, queue_chat_audit, queued_fingerprint};
 use crate::improve_store::read_json;
 use crate::test_support::*;
 use crate::*;
@@ -1921,3 +1921,14 @@ fn chat_audit_task_stays_out_of_telegram_updates() {
     );
     assert_eq!(notifiable_ids(dir.path()), vec!["propose-bob".to_owned()]);
 }
+/// A raised `improve.goal_max_chars` cannot produce a goal the orchestrator drops.
+///
+/// # Panics
+///
+/// Panics when an assertion fails.
+#[test]
+fn audit_goal_limit_never_exceeds_orchestrator() {
+    assert_eq!(goal_limit(20_000), 2000);
+    assert_eq!(goal_limit(100), 100);
+}
+

@@ -12,6 +12,14 @@ use serde_json::json;
 use std::io;
 use std::sync::PoisonError;
 
+/// Goal cap enforced by the orchestrator's `valid_task`.
+const ORCHESTRATOR_GOAL_MAX: usize = 2000;
+
+/// Effective goal cap: never above what the orchestrator accepts.
+pub(crate) fn goal_limit(configured: usize) -> usize {
+    configured.min(ORCHESTRATOR_GOAL_MAX)
+}
+
 /// One automatic chat-audit finding queued for the host orchestrator.
 pub(crate) struct ChatAuditTask<'task> {
     /// Queue root.
@@ -67,7 +75,7 @@ pub(crate) fn queue_chat_audit(task: &ChatAuditTask<'_>) -> io::Result<String> {
     }
     let goal = truncate_chars(
         &format!("[{}] {}\n\n{}", task.severity, task.title, task.symptom),
-        config().improve.goal_max_chars,
+        goal_limit(config().improve.goal_max_chars),
     );
     let short: String = task.fingerprint.chars().take(16).collect();
     let date = chrono::Utc::now().format("%Y%m%d");
