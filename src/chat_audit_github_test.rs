@@ -286,3 +286,42 @@ async fn exact_artifact_is_known() {
     assert_eq!(server.requests.lock().unwrap().len(), 3);
     server.task.abort();
 }
+/// Artifacts in older comment pages are still recognised as known.
+///
+/// # Panics
+///
+/// Panics when the HTTP fixture or the assertion fails.
+#[tokio::test]
+async fn artifacts_in_older_comment_pages_are_known() {
+    let comments = |count: usize, body: &str| {
+        let items: Vec<Value> = vec![json!({"body": body}); count];
+        json!(items).to_string()
+    };
+    let server = mock_server(vec![
+        search_hit(42),
+        json!({
+            "number": 42_i64,
+            "title": "chat: пустые ответы",
+            "body": "self-audit-fingerprint: 0123456789abcdef",
+            "state": "open",
+            "state_reason": null,
+            "comments": 25_i64
+        })
+        .to_string(),
+        comments(20, "429 host x7"),
+        comments(5, "другое"),
+    ])
+    .await;
+    let outcome = lookup(
+        &settings(server.url.as_str()),
+        Some("token"),
+        FINGERPRINT,
+        &["429 host x7".to_owned()],
+        "2026-12-04",
+    )
+    .await
+    .unwrap();
+    assert!(matches!(outcome, Lookup::Unchanged(42)));
+    assert_eq!(server.requests.lock().unwrap().len(), 4);
+    server.task.abort();
+}

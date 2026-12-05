@@ -6,13 +6,18 @@
 
 use crate::chat_audit_render::comment_chunks;
 use crate::github_tools::fetch;
+use crate::improve_store::truncate_chars;
 use crate::*;
 use serde_json::json;
 
 /// Label that marks bot-created audit issues.
 pub(crate) const LABEL: &str = "self-audit";
-/// Comments read per duplicate check, matching the issue tool's bound.
+/// Comments read per duplicate check page.
 const COMMENTS_PER_PAGE: u64 = 20;
+/// Maximum characters read across all issue comments for one lookup.
+const MAX_COMMENT_CHARS: usize = 100_000;
+/// Maximum comment pages read for one lookup.
+const MAX_COMMENT_PAGES: u64 = 50;
 
 /// Result of looking one fingerprint up on GitHub.
 #[derive(Debug)]
@@ -62,29 +67,8 @@ pub(crate) async fn lookup(
         .get("comments")
         .and_then(Value::as_u64)
         .unwrap_or_default();
-    let page = total.div_ceil(COMMENTS_PER_PAGE).max(1);
     let comments_path = format!("/repos/{}/issues/{number}/comments", settings.repo);
-    let query = [
-        ("per_page", COMMENTS_PER_PAGE.to_string()),
-        ("page", page.to_string()),
-    ];
-    if let Ok(Value::Array(comments)) = fetch(
-        settings,
-        Some(auth),
-        reqwest::Method::GET,
-        &comments_path,
-        &query,
-        None,
-    )
-    .await
-    {
-        for comment in comments {
-            if let Some(body) = comment.get("body").and_then(Value::as_str) {
-                corpus.push_str(body);
-                corpus.push('\n');
-            }
-        }
-    }
+    read_comments(settings, auth, &comments_path, total, &mut corpus).await;
     let normalized_corpus = normalize(&corpus);
     let fresh: Vec<String> = artifacts
         .iter()
@@ -168,6 +152,58 @@ async fn reopen_if_completed(settings: &GithubSettings, token: &str, path: &str,
     .await
     {
         tracing::warn!(%failure, "chat audit reopen failed");
+    }
+}
+
+/// Appends bounded comment bodies from every page to `corpus`.
+async fn read_comments(
+    settings: &GithubSettings,
+    token: &str,
+    comments_path: &str,
+    total: u64,
+    corpus: &mut String,
+) {
+    let pages = total
+        .div_ceil(COMMENTS_PER_PAGE)
+        .clamp(1, MAX_COMMENT_PAGES);
+    let mut chars = corpus.chars().count();
+    for page in 1..=pages {
+        if chars >= MAX_COMMENT_CHARS {
+            break;
+        }
+        let query = [
+            ("per_page", COMMENTS_PER_PAGE.to_string()),
+            ("page", page.to_string()),
+        ];
+        let Ok(Value::Array(comments)) = fetch(
+            settings,
+            Some(token),
+            reqwest::Method::GET,
+            comments_path,
+            &query,
+            None,
+        )
+        .await
+        else {
+            continue;
+        };
+        let count = u64::try_from(comments.len()).unwrap_or(u64::MAX);
+        for comment in comments {
+            let Some(body) = comment.get("body").and_then(Value::as_str) else {
+                continue;
+            };
+            let budget = MAX_COMMENT_CHARS.saturating_sub(chars);
+            if budget == 0 {
+                break;
+            }
+            let text = truncate_chars(body, budget);
+            chars = chars.saturating_add(text.chars().count()).saturating_add(1);
+            corpus.push_str(&text);
+            corpus.push('\n');
+        }
+        if count < COMMENTS_PER_PAGE {
+            break;
+        }
     }
 }
 
