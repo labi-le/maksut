@@ -192,8 +192,9 @@ function appendMedia(item, media, chatId, messageId) {
 function messageRow(message, chatId, rerender) {
   const item = element("li", "message");
   const head = element("p", "meta");
+  const stamp = formatTime(message.created_at);
   head.append(
-    document.createTextNode(message.author_name + " · " + formatTime(message.created_at) + " · ")
+    document.createTextNode(stamp ? message.author_name + " · " + stamp : message.author_name)
   );
   if (message.flags & 1) head.append(badge("injection", "bad"));
   if (message.flags & 2) head.append(badge("secret", "bad"));
@@ -277,6 +278,7 @@ export async function renderChatMemory(container, chatId) {
     summaryCard.append(element("p", "hint", "Сводки нет."));
   }
   const editor = document.createElement("textarea");
+  editor.className = "mono";
   editor.rows = 6;
   editor.value = data.summary ? data.summary.text : "";
   summaryCard.append(editor);
