@@ -47,7 +47,7 @@ async function renderSelected() {
   const row = currentRow();
   panel.hidden = !row;
   if (!row) {
-    return;
+    return true;
   }
   titleEl.textContent = chatLabel(row);
   metaEl.textContent =
@@ -61,7 +61,7 @@ async function renderSelected() {
   }
   routerMode.value = row.router_mode;
   routerConfidence.value = String(row.router_min_confidence);
-  await renderChatMemory(memoryView, row.chat_id);
+  return renderChatMemory(memoryView, row.chat_id);
 }
 
 function renderSelect() {
@@ -85,9 +85,9 @@ async function refresh(force) {
       "Глобальный [router]: " + data.defaults.router_mode +
       ", порог " + data.defaults.router_min_confidence;
     emptyEl.hidden = chats.length > 0;
-    await renderSelect();
+    const rendered = await renderSelect();
     clearLoading();
-    return true;
+    return rendered;
   } catch (error) {
     reportError(error);
     return false;
