@@ -130,7 +130,7 @@ async fn private_chats_have_no_group_toggle() {
 }
 
 /// The chat view reconstructs plain text from legacy text and expands the flag
-/// bitmask, newest messages last.
+/// bitmask, newest messages first.
 ///
 /// # Panics
 ///
@@ -166,8 +166,8 @@ async fn chat_memory_renders_summary_and_messages() {
     assert_eq!(summary.chars, 13);
 
     let texts: Vec<&str> = view.messages.iter().map(|row| row.text.as_str()).collect();
-    assert_eq!(texts, vec!["первое", "второе"]);
-    assert_eq!(view.messages[1].flags & FLAG_SECRET, FLAG_SECRET);
+    assert_eq!(texts, vec!["второе", "первое"]);
+    assert_eq!(view.messages[0].flags & FLAG_SECRET, FLAG_SECRET);
 }
 
 /// A replacement summary is validated and stored as legacy plain text, so the

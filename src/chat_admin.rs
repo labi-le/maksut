@@ -185,7 +185,7 @@ pub(crate) async fn list_chat_overviews(
         .collect())
 }
 
-/// Loads the summary and the newest messages of one chat.
+/// Loads the summary and the newest messages of one chat, newest first.
 ///
 /// # Errors
 ///
@@ -200,7 +200,7 @@ pub(crate) async fn chat_memory(
     .bind(chat_id)
     .fetch_optional(pool)
     .await?;
-    let mut messages: Vec<ChatMessageView> = sqlx::query_as(
+    let messages: Vec<ChatMessageView> = sqlx::query_as(
         "SELECT id, author_id, author_name, role, text, flags, created_at, compacted_at \
          FROM chat_messages WHERE chat_id = ? ORDER BY id DESC LIMIT ?",
     )
@@ -224,7 +224,6 @@ pub(crate) async fn chat_memory(
         },
     )
     .collect();
-    messages.reverse();
     Ok(ChatMemoryView {
         summary: summary.map(|(raw, updated_at, chars)| SummaryView {
             text: summary_text(&raw),
