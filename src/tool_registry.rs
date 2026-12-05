@@ -124,7 +124,6 @@ impl ToolKind {
                 | Self::InspectCode
                 | Self::ChatProfile
                 | Self::ChatSearch
-                | Self::ListSelfMemory
                 | Self::UsageStats
                 | Self::GithubIssue
                 | Self::GithubSearch
