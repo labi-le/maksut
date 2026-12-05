@@ -424,4 +424,3 @@ async fn digest_always_closes_its_wrapper() {
     assert!(digest.text.ends_with("</chat_digest>\n"), "{}", digest.text);
     assert!(digest.text.chars().count() <= 800);
 }
-
