@@ -5,9 +5,9 @@ use crate::web::WebState;
 use crate::web_api::error;
 use crate::*;
 use axum::Json;
-use axum::body::Body;
+use axum::body::{Body, Bytes};
 use axum::extract::{Path, State};
-use axum::http::{HeaderValue, StatusCode, header};
+use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse as _, Response};
 use std::sync::LazyLock;
 
@@ -339,6 +339,7 @@ static MEDIA_GARAGE: LazyLock<Option<garage::GarageClient>> =
 pub(crate) async fn get_chat_media(
     State(state): State<WebState>,
     Path((chat_id, message_id)): Path<(i64, i64)>,
+    request_headers: HeaderMap,
 ) -> Response {
     let binding = match media_binding(&state.settings.database, chat_id, message_id).await {
         Ok(binding) => binding,
@@ -366,8 +367,29 @@ pub(crate) async fn get_chat_media(
     // Attachments are untrusted same-origin content: only sniffed media keeps
     // its inline type, everything else downloads as opaque bytes.
     let inline_type = inline_content_type(&bytes);
-    let length = bytes.len().to_string();
-    let mut response = Response::new(Body::from(bytes));
+    // `Bytes` slices the blob without copying, so a browser's range probes for
+    // video seek and playback stay cheap.
+    let total = bytes.len();
+    let body = Bytes::from(bytes);
+    let requested = request_headers
+        .get(header::RANGE)
+        .and_then(|value| value.to_str().ok());
+    let (status, payload, content_range) = match requested.map(|raw| parse_byte_range(raw, total)) {
+        None => (StatusCode::OK, body, None),
+        Some(Some((start, end))) => (
+            StatusCode::PARTIAL_CONTENT,
+            body.slice(start..=end),
+            Some(format!("bytes {start}-{end}/{total}")),
+        ),
+        Some(None) => (
+            StatusCode::RANGE_NOT_SATISFIABLE,
+            Bytes::new(),
+            Some(format!("bytes */{total}")),
+        ),
+    };
+    let length = payload.len().to_string();
+    let mut response = Response::new(Body::from(payload));
+    *response.status_mut() = status;
     let headers = response.headers_mut();
     let content_type = inline_type.unwrap_or("application/octet-stream");
     let _previous_type: Option<HeaderValue> =
@@ -380,6 +402,14 @@ pub(crate) async fn get_chat_media(
         header::CACHE_CONTROL,
         HeaderValue::from_static("private, max-age=3600"),
     );
+    let _previous_ranges: Option<HeaderValue> =
+        headers.insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
+    if let Some(value) = content_range
+        && let Ok(header_value) = HeaderValue::from_str(&value)
+    {
+        let _previous_range: Option<HeaderValue> =
+            headers.insert(header::CONTENT_RANGE, header_value);
+    }
     if inline_type.is_none()
         && let Ok(value) = HeaderValue::from_str(&format!(
             "attachment; filename=\"{}\"",
@@ -393,6 +423,29 @@ pub(crate) async fn get_chat_media(
         let _previous_length: Option<HeaderValue> = headers.insert(header::CONTENT_LENGTH, value);
     }
     response
+}
+
+/// Parses one `bytes=` range; `None` means the range is unsatisfiable.
+fn parse_byte_range(raw: &str, total: usize) -> Option<(usize, usize)> {
+    let spec = raw.strip_prefix("bytes=")?.split(',').next()?.trim();
+    let (start_raw, end_raw) = spec.split_once('-')?;
+    let last = total.checked_sub(1)?;
+    let (start, end) = if start_raw.is_empty() {
+        let suffix: usize = end_raw.parse().ok()?;
+        if suffix == 0 {
+            return None;
+        }
+        (total.saturating_sub(suffix), last)
+    } else {
+        let start: usize = start_raw.parse().ok()?;
+        let end = if end_raw.is_empty() {
+            last
+        } else {
+            end_raw.parse::<usize>().ok()?.min(last)
+        };
+        (start, end)
+    };
+    (start <= end && start < total).then_some((start, end))
 }
 
 /// Names a non-inline attachment without trusting stored text.
