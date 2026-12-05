@@ -94,18 +94,16 @@ async function selectTab(name) {
   if (tab) {
     tab.disabled = true;
   }
-  setLoading();
+  const token = setLoading();
   try {
     await loader();
   } finally {
+    clearLoading(token);
     if (tab) {
       tab.disabled = false;
-    }
-    // A tab switched away from while its loader runs must not clear the new
-    // tab's loading status or pull focus back to itself.
-    if (tab && tab.getAttribute("aria-selected") === "true") {
-      clearLoading();
-      if (refocus) {
+      // A tab switched away from while its loader runs must not pull focus
+      // back from the newly selected tab.
+      if (refocus && tab.getAttribute("aria-selected") === "true") {
         tab.focus();
       }
     }

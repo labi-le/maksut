@@ -1,6 +1,17 @@
 "use strict";
 
-import { api, button, displayValue, element, field, reportError, send, setStatus } from "./common.js";
+import {
+  api,
+  button,
+  clearLoading,
+  displayValue,
+  element,
+  field,
+  reportError,
+  send,
+  setLoading,
+  setStatus
+} from "./common.js";
 
 const sectionsEl = document.getElementById("config-sections");
 const searchEl = document.getElementById("config-search");
@@ -236,10 +247,10 @@ function render(reload) {
 }
 
 async function loadConfig() {
-  setStatus("Загружаю настройки…", false);
+  const token = setLoading();
   try {
     sections = await api("/api/config", { method: "GET" });
-    setStatus("", false);
+    clearLoading(token);
     render(loadConfig);
   } catch (error) {
     reportError(error);

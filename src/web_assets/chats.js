@@ -77,7 +77,7 @@ function renderSelect() {
 }
 
 async function refresh(force) {
-  setLoading();
+  const token = setLoading();
   try {
     const data = await loadChatList(force);
     chats = data.chats;
@@ -86,7 +86,7 @@ async function refresh(force) {
       ", порог " + data.defaults.router_min_confidence;
     emptyEl.hidden = chats.length > 0;
     const rendered = await renderSelect();
-    clearLoading();
+    clearLoading(token);
     return rendered;
   } catch (error) {
     reportError(error);

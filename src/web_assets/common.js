@@ -21,13 +21,17 @@ export function setStatus(text, isError) {
   statusEl.textContent = message;
 }
 
+let loadingToken = 0;
+
 export function setLoading() {
   errorEl.textContent = "";
   statusEl.textContent = LOADING_TEXT;
+  loadingToken += 1;
+  return loadingToken;
 }
 
-export function clearLoading() {
-  if (statusEl.textContent === LOADING_TEXT) {
+export function clearLoading(token) {
+  if (token === loadingToken && statusEl.textContent === LOADING_TEXT) {
     statusEl.textContent = "";
   }
 }

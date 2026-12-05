@@ -121,7 +121,7 @@ function memoryRow(row, reload) {
 }
 
 async function loadGlobal() {
-  setLoading();
+  const token = setLoading();
   try {
     const rows = await api("/api/memory", { method: "GET" });
     topicsEl.replaceChildren();
@@ -129,7 +129,7 @@ async function loadGlobal() {
       topicsEl.append(memoryRow(row, loadGlobal));
     }
     memoryEmpty.hidden = rows.length > 0;
-    clearLoading();
+    clearLoading(token);
     return true;
   } catch (error) {
     reportError(error);
@@ -138,7 +138,7 @@ async function loadGlobal() {
 }
 
 async function loadChatScope() {
-  setLoading();
+  const token = setLoading();
   try {
     const data = await loadChatList(true);
     const stored = selectedChatId();
@@ -154,7 +154,7 @@ async function loadChatScope() {
     reportError(error);
     return false;
   } finally {
-    clearLoading();
+    clearLoading(token);
   }
 }
 

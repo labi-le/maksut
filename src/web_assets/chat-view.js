@@ -269,7 +269,7 @@ export async function renderChatMemory(container, chatId) {
     container.append(element("p", "hint", "Выберите чат."));
     return true;
   }
-  setLoading();
+  const token = setLoading();
   let data;
   try {
     data = await api(chatMemoryPath(chatId));
@@ -277,7 +277,7 @@ export async function renderChatMemory(container, chatId) {
     reportError(error);
     return false;
   }
-  clearLoading();
+  clearLoading(token);
   const rerender = () => renderChatMemory(container, chatId);
 
   const summaryCard = element("section", "card");
