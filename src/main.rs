@@ -323,6 +323,8 @@ mod media_send;
 mod media_store;
 /// On-demand vision transcription of archived images.
 mod media_transcribe;
+/// Shared vision endpoint transport for descriptions and transcriptions.
+mod media_vision;
 /// URL reading pipeline.
 mod read_url;
 /// URL attachment handling.

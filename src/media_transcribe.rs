@@ -35,7 +35,7 @@ pub(crate) async fn transcribe_bytes(
     api_key: &str,
     base_url: &Url,
 ) -> Option<(Transcribed, Option<Usage>)> {
-    let (raw, usage) = media_describe::vision_request(
+    let (raw, usage) = media_vision::vision_request(
         MEDIA_TRANSCRIBE_PROMPT,
         bytes,
         content_type,
@@ -86,7 +86,7 @@ pub(crate) async fn run(
     garage: Option<&GarageClient>,
     message_id: Option<i64>,
 ) -> String {
-    if !media_describe::enabled() {
+    if !media_vision::enabled() {
         return "транскрипция изображений не настроена".to_owned();
     }
     let stored = match resolve_binding(ctx.pool, ctx.chat_id.0, message_id).await {
