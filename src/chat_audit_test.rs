@@ -58,6 +58,10 @@ fn redaction_strips_identity_and_queries() {
     assert!(glued.contains("https://example.org/watch"), "{glued}");
     let upper = chat_audit_render::redact("HTTPS://example.org/a?utm_source=x", 200).unwrap();
     assert!(!upper.contains("?utm_source"), "{upper}");
+    let credentials = chat_audit_render::redact("https://bob:secret@example.org/a", 200).unwrap();
+    assert!(!credentials.contains("bob"), "{credentials}");
+    assert!(!credentials.contains("secret"), "{credentials}");
+    assert!(credentials.contains("example.org"), "{credentials}");
     let capped = chat_audit_render::redact(&"я".repeat(500), 120).unwrap();
     assert_eq!(capped.chars().count(), 120);
 }

@@ -99,6 +99,8 @@ fn redact_token(token: &str) -> String {
         let cleaned = Url::parse(url_part).map_or_else(
             |_| "[ссылка]".to_owned(),
             |mut url| {
+                let _username: Result<(), ()> = url.set_username("");
+                let _password: Result<(), ()> = url.set_password(None);
                 url.set_query(None);
                 url.set_fragment(None);
                 url.to_string()
