@@ -126,11 +126,7 @@ pub(crate) async fn backfill_blob_descriptions(
         let Ok(bytes) = garage.get(&sha256).await else {
             continue;
         };
-        let mime = if kind == "sticker" {
-            "image/webp"
-        } else {
-            "image/jpeg"
-        };
+        let mime = attachment_image::stored_image_mime(&kind, &bytes);
         if ensure_described(chat, pool, &sha256, mime, &bytes, None).await {
             done = done.saturating_add(1);
         }

@@ -108,11 +108,7 @@ pub(crate) async fn run(
     let Ok(bytes) = store.get(&stored.storage_key).await else {
         return "не удалось прочитать изображение из архива".to_owned();
     };
-    let mime = if stored.kind == "sticker" {
-        "image/webp"
-    } else {
-        "image/jpeg"
-    };
+    let mime = attachment_image::stored_image_mime(&stored.kind, &bytes);
     let Some((outcome, usage)) =
         transcribe_bytes(&bytes, mime, &ctx.chat.api_key, &ctx.chat.base_url).await
     else {

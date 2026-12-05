@@ -229,6 +229,15 @@ impl ImageFormat {
             Self::Webp => "webp",
         }
     }
+
+    /// MIME type of the recognized bytes.
+    pub(crate) const fn mime(self) -> &'static str {
+        match self {
+            Self::Jpeg => "image/jpeg",
+            Self::Png => "image/png",
+            Self::Webp => "image/webp",
+        }
+    }
 }
 
 /// Content sniffing decides; a server label or a file extension is only a hint,
@@ -245,6 +254,19 @@ pub(crate) fn sniff_image(bytes: &[u8]) -> Option<ImageFormat> {
         return Some(ImageFormat::Webp);
     }
     None
+}
+
+/// MIME type of stored blob bytes, for vision requests.
+///
+/// The media kind alone cannot tell a WebP sticker from an animated sticker's
+/// JPEG thumbnail (both are stored as `sticker`), so the bytes decide whenever
+/// the sniffer recognizes them.
+pub(crate) fn stored_image_mime(kind: &str, bytes: &[u8]) -> &'static str {
+    match sniff_image(bytes) {
+        Some(format) => format.mime(),
+        None if kind == "sticker" => "image/webp",
+        None => "image/jpeg",
+    }
 }
 
 /// Whether a response is an HTML page rather than an image.

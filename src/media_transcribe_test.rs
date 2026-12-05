@@ -1,7 +1,7 @@
 use crate::garage::GarageClient;
 use crate::media_store::{self, MediaBinding};
 use crate::media_transcribe::{has_digits, run};
-use crate::test_support::{body_of, mock_server, test_pool};
+use crate::test_support::{body_of, mock_byte_server, mock_server, test_pool};
 use crate::*;
 
 /// Stored bytes returned by the fake Garage endpoint.
@@ -346,4 +346,46 @@ async fn a_flagged_transcription_is_withheld_and_not_cached() {
             .unwrap()
             .is_none()
     );
+}
+
+/// # Panics
+///
+/// Panics when the mock servers or database are unavailable.
+#[tokio::test]
+async fn the_vision_mime_follows_the_stored_bytes_not_the_media_kind() {
+    const JPEG_THUMB: &[u8] = &[0xFF, 0xD8, 0xFF, 0xE0, b'j', b'p', b'g'];
+    const WEBP_STICKER: &[u8] = b"RIFF\x24\x00\x00\x00WEBPwebp";
+    let llm = mock_server(vec![response("Цена 1"), response("Цена 2")]).await;
+    let bytes = mock_byte_server(vec![JPEG_THUMB.to_vec(), WEBP_STICKER.to_vec()]).await;
+    let fixture = fixture(llm.url.clone()).await;
+    let jpeg_key = "44".repeat(32);
+    let webp_key = "55".repeat(32);
+    seed(&fixture.pool, 1, 30, "sticker", &jpeg_key, 10).await;
+    seed(&fixture.pool, 1, 31, "sticker", &webp_key, 20).await;
+    let garage = garage(&bytes.url);
+    let ctx = context(&fixture);
+
+    assert!(run(&ctx, Some(&garage), Some(30)).await.contains('1'));
+    assert!(run(&ctx, Some(&garage), Some(31)).await.contains('2'));
+
+    let requests = llm.requests.lock().unwrap();
+    assert_eq!(requests.len(), 2);
+    let image_url = |request: &str| {
+        body_of(request)
+            .pointer("/messages/1/content/0/image_url/url")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned()
+    };
+    let jpeg_url = image_url(&requests[0]);
+    assert!(
+        jpeg_url.starts_with("data:image/jpeg;base64,"),
+        "animated sticker thumbnails are JPEG: {jpeg_url}"
+    );
+    let webp_url = image_url(&requests[1]);
+    assert!(
+        webp_url.starts_with("data:image/webp;base64,"),
+        "static stickers are WebP: {webp_url}"
+    );
+    drop(requests);
 }

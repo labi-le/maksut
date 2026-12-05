@@ -78,8 +78,8 @@ async fn fetch_until_retries_a_429_then_succeeds() {
 #[tokio::test]
 async fn fetch_until_waits_for_retry_after_before_the_next_attempt() {
     let server = mock_server_with_headers(vec![
-        (429, vec![("Retry-After", "1")], "{}".into()),
-        (200, Vec::new(), "ok".into()),
+        (429, vec![("Retry-After", "1")], b"{}".to_vec()),
+        (200, Vec::new(), b"ok".to_vec()),
     ])
     .await;
     let address = server.url.socket_addrs(|| None).unwrap()[0];
@@ -116,7 +116,7 @@ async fn fetch_until_waits_for_retry_after_before_the_next_attempt() {
 #[tokio::test]
 async fn a_host_that_asked_to_wait_is_skipped_until_retry_after() {
     let server =
-        mock_server_with_headers(vec![(429, vec![("Retry-After", "30")], "{}".into())]).await;
+        mock_server_with_headers(vec![(429, vec![("Retry-After", "30")], b"{}".to_vec())]).await;
     let address = server.url.socket_addrs(|| None).unwrap()[0];
     let client = reqwest::Client::builder()
         .resolve("cooldown.example", address)
