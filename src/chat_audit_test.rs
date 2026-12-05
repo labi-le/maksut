@@ -281,6 +281,7 @@ async fn digest_counts_incidents_and_media_gaps() {
     .unwrap();
     let digest = chat_audit_digest::build_digest(&settings, 0).await.unwrap();
     assert_eq!(digest.incidents, 4);
+    assert!(digest.has_data);
     assert!(digest.text.starts_with("<chat_digest"), "{}", digest.text);
     assert!(digest.text.ends_with("</chat_digest>\n"), "{}", digest.text);
     assert!(digest.text.contains("empty_reply: 4"), "{}", digest.text);
@@ -423,4 +424,19 @@ async fn digest_always_closes_its_wrapper() {
         .unwrap();
     assert!(digest.text.ends_with("</chat_digest>\n"), "{}", digest.text);
     assert!(digest.text.chars().count() <= 800);
+}
+/// An empty window is marked empty even though the wrapper is non-empty.
+///
+/// # Panics
+///
+/// Panics when the database fixture or the assertion fails.
+#[cfg(unix)]
+#[tokio::test]
+async fn empty_digest_is_marked_empty() {
+    let dir = tempfile::tempdir().unwrap();
+    let settings = fake_settings(dir.path(), "#!/bin/sh\nexit 1\n").await;
+    let digest = chat_audit_digest::build_digest(&settings, 0).await.unwrap();
+    assert!(!digest.has_data);
+    assert!(digest.text.contains("<chat_digest"), "{}", digest.text);
+    assert!(digest.text.contains("</chat_digest>"), "{}", digest.text);
 }

@@ -33,6 +33,8 @@ pub(crate) struct Digest {
     pub burst: bool,
     /// Incident rows counted in the window.
     pub incidents: i64,
+    /// Whether any incident, fact, failure, or usage row entered the digest.
+    pub has_data: bool,
 }
 
 /// Closing boundary that must always survive the budget.
@@ -126,7 +128,14 @@ pub(crate) async fn build_digest_with_cap(
         }
     }
     let usage = llm_usage(cfg, since).await?;
-    if let Some(line) = usage {
+    let has_data = !groups.is_empty()
+        || !facts.bot_empty.is_empty()
+        || !facts.undescribed.is_empty()
+        || !facts.bursts.is_empty()
+        || !facts.complaints.is_empty()
+        || !failures.is_empty()
+        || usage.is_some();
+    if let Some(line) = &usage {
         push(&mut text, &mut used, "## llm_usage\n", max);
         push(&mut text, &mut used, &format!("- {line}\n"), max);
     }
@@ -135,6 +144,7 @@ pub(crate) async fn build_digest_with_cap(
         text,
         burst: !facts.bursts.is_empty(),
         incidents,
+        has_data,
     })
 }
 

@@ -219,7 +219,7 @@ async fn gated_digest(cfg: &Settings, prepared: &Prepared<'_>) -> Result<Digest,
             return Err("аудит: не смог прочитать данные".to_owned());
         }
     };
-    if digest.text.is_empty() {
+    if !digest.has_data {
         return Err("аудит: нет данных за окно".to_owned());
     }
     let min = i64::try_from(config().chat_audit.min_incidents).unwrap_or(i64::MAX);
