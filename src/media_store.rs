@@ -168,6 +168,21 @@ pub(crate) async fn set_blob_transcription(
     Ok(())
 }
 
+/// Returns the stored size of a blob, if the row exists.
+///
+/// # Errors
+///
+/// Returns the SQLite error when the lookup fails.
+pub(crate) async fn blob_bytes(
+    pool: &SqlitePool,
+    sha256: &str,
+) -> Result<Option<i64>, sqlx::Error> {
+    sqlx::query_scalar("SELECT bytes FROM chat_media_blobs WHERE sha256 = ?")
+        .bind(sha256)
+        .fetch_optional(pool)
+        .await
+}
+
 /// Resolves a binding by Telegram message id or by storage key.
 ///
 /// # Errors

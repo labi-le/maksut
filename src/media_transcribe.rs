@@ -102,6 +102,15 @@ pub(crate) async fn run(
         Ok(None) => {}
         Err(_) => return "ошибка чтения архива медиа".to_owned(),
     }
+    // Ingest stores up to `garage.max_bytes`; the vision path keeps the same
+    // `chat.image_max_bytes` bound as descriptions, checked before the download.
+    let cap = i64::try_from(config().chat.image_max_bytes).unwrap_or(i64::MAX);
+    let Ok(Some(blob_size)) = media_store::blob_bytes(ctx.pool, &stored.storage_key).await else {
+        return "ошибка чтения архива медиа".to_owned();
+    };
+    if blob_size > cap {
+        return "изображение слишком большое для транскрипции".to_owned();
+    }
     let Some(store) = garage else {
         return "хранилище медиа недоступно".to_owned();
     };

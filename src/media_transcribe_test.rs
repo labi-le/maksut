@@ -89,12 +89,29 @@ async fn seed(
     key: &str,
     created_at: i64,
 ) {
+    seed_sized(pool, chat_id, message_id, kind, key, created_at, 10).await;
+}
+
+/// Same as [`seed`] with an explicit stored byte size.
+///
+/// # Panics
+///
+/// Panics when the blob or binding insert fails.
+async fn seed_sized(
+    pool: &SqlitePool,
+    chat_id: i64,
+    message_id: i64,
+    kind: &str,
+    key: &str,
+    created_at: i64,
+    bytes: i64,
+) {
     media_store::insert_blob(
         pool,
         &media_store::BlobRecord {
             sha256: key,
             kind,
-            bytes: 10,
+            bytes,
             created_at,
         },
     )
@@ -388,4 +405,34 @@ async fn the_vision_mime_follows_the_stored_bytes_not_the_media_kind() {
         "static stickers are WebP: {webp_url}"
     );
     drop(requests);
+}
+
+/// # Panics
+///
+/// Panics when the mock servers or database are unavailable.
+#[tokio::test]
+async fn a_blob_over_the_image_cap_is_refused_before_the_download() {
+    let llm = mock_server(vec![]).await;
+    let bytes = mock_server(vec![IMAGE_BYTES.to_owned()]).await;
+    let fixture = fixture(llm.url.clone()).await;
+    let key = "66".repeat(32);
+    let cap = i64::try_from(config().chat.image_max_bytes).unwrap_or(i64::MAX);
+    seed_sized(
+        &fixture.pool,
+        1,
+        32,
+        "photo",
+        &key,
+        10,
+        cap.saturating_add(1),
+    )
+    .await;
+    let garage = garage(&bytes.url);
+    let ctx = context(&fixture);
+
+    let out = run(&ctx, Some(&garage), None).await;
+
+    assert_eq!(out, "изображение слишком большое для транскрипции");
+    assert!(llm.requests.lock().unwrap().is_empty());
+    assert!(bytes.requests.lock().unwrap().is_empty());
 }
