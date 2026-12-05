@@ -41,6 +41,11 @@ async fn fixture(base_url: Url) -> Fixture {
 }
 
 fn context(fixture: &Fixture) -> ToolContext<'_> {
+    context_with_message(fixture, 1)
+}
+
+/// Same context with an explicit triggering message id.
+fn context_with_message(fixture: &Fixture, message_id: i32) -> ToolContext<'_> {
     ToolContext {
         chat: &fixture.chat,
         pool: &fixture.pool,
@@ -52,7 +57,7 @@ fn context(fixture: &Fixture) -> ToolContext<'_> {
         user_id: UserId(1),
         sender_name: "tester",
         username: None,
-        message_id: 1,
+        message_id,
         reply_user_id: None,
         bot: None,
         read_url_targets: &[],
@@ -428,6 +433,32 @@ async fn the_newest_message_wins_even_when_ingested_out_of_order() {
 
     let rendered: Value = serde_json::from_str(&out).unwrap();
     assert_eq!(rendered.get("message_id").and_then(Value::as_i64), Some(41));
+}
+
+/// # Panics
+///
+/// Panics when the mock servers or database are unavailable.
+#[tokio::test]
+async fn the_triggering_message_wins_over_the_newest_archived_image() {
+    let llm = mock_server(vec![response("Цена 50"), response("Цена 51")]).await;
+    let bytes = mock_server(vec![IMAGE_BYTES.to_owned(), IMAGE_BYTES.to_owned()]).await;
+    let fixture = fixture(llm.url.clone()).await;
+    seed(&fixture.pool, 1, 50, "photo", &"99".repeat(32), 10).await;
+    seed(&fixture.pool, 1, 51, "photo", &"aa".repeat(32), 20).await;
+    let garage = garage(&bytes.url);
+
+    let current = context_with_message(&fixture, 50);
+    let out = run(&current, Some(&garage), None).await;
+    let rendered: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(rendered.get("message_id").and_then(Value::as_i64), Some(50));
+
+    // A triggering message whose own attachment is not an image falls back to
+    // the newest archived image instead of failing the kind check.
+    seed(&fixture.pool, 1, 52, "video", &"bb".repeat(32), 30).await;
+    let video_message = context_with_message(&fixture, 52);
+    let fallback_out = run(&video_message, Some(&garage), None).await;
+    let fallback: Value = serde_json::from_str(&fallback_out).unwrap();
+    assert_eq!(fallback.get("message_id").and_then(Value::as_i64), Some(51));
 }
 
 /// # Panics

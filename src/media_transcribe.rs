@@ -53,7 +53,11 @@ pub(crate) async fn transcribe_bytes(
     Some((outcome, usage))
 }
 
-/// Resolves the requested image, defaulting to the newest image of this chat.
+/// Resolves the requested image: an explicit `message_id`; otherwise the
+/// triggering message's own image, then the newest image of this chat.
+///
+/// Ingest runs asynchronously, so the triggering message can be missing from
+/// the archive while a different image of the chat is already there.
 ///
 /// # Errors
 ///
@@ -62,11 +66,20 @@ async fn resolve_binding(
     pool: &SqlitePool,
     chat_id: i64,
     message_id: Option<i64>,
+    current_message_id: i64,
 ) -> Result<Option<StoredChatMedia>, sqlx::Error> {
-    match message_id {
-        Some(id) => media_store::lookup_binding(pool, chat_id, Some(id), None).await,
-        None => media_store::latest_image_binding(pool, chat_id).await,
+    if let Some(id) = message_id {
+        return media_store::lookup_binding(pool, chat_id, Some(id), None).await;
     }
+    let current =
+        media_store::lookup_binding(pool, chat_id, Some(current_message_id), None).await?;
+    if current
+        .as_ref()
+        .is_some_and(|stored| IMAGE_KINDS.contains(&stored.kind.as_str()))
+    {
+        return Ok(current);
+    }
+    media_store::latest_image_binding(pool, chat_id).await
 }
 
 /// Formats a transcription as untrusted data for the model.
@@ -89,7 +102,14 @@ pub(crate) async fn run(
     if !media_vision::enabled() {
         return "транскрипция изображений не настроена".to_owned();
     }
-    let stored = match resolve_binding(ctx.pool, ctx.chat_id.0, message_id).await {
+    let stored = match resolve_binding(
+        ctx.pool,
+        ctx.chat_id.0,
+        message_id,
+        i64::from(ctx.message_id),
+    )
+    .await
+    {
         Ok(Some(stored)) => stored,
         Ok(None) => return "в этом чате нет сохранённого изображения".to_owned(),
         Err(_) => return "ошибка чтения архива медиа".to_owned(),
