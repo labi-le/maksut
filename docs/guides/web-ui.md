@@ -4,6 +4,21 @@
 
 The panel is a single page of vanilla ES modules embedded with `include_str!` and served by `src/web_static.rs` under a strict CSP. There is no framework, no build step, and no stylesheet preprocessing: what is in `style.css` is what the owner sees. That makes consistency a rule, not a preference, because every ad-hoc value survives forever.
 
+## Design reference
+
+Reviews use the [Apple Design Skill](https://github.com/dickwu/apple-design-skill): 123 Human Interface Guidelines pages plus five review lenses (accessibility, platform conventions, visual craft, interaction, writing). The skill and its curated guides are MIT; the HIG text belongs to Apple, is reproduced from developer.apple.com, and the project is not affiliated with Apple.
+
+The skill is vendored in this repository at `.omp/skills/apple-design` (the upstream clone without its `.git`), so every checkout and CI run has it. To update it, replace the directory with a fresh clone; never edit it in place. Read its `SKILL.md` first, then 8–12 reference pages per review, never the whole directory:
+
+- always: `references/hig/accessibility.md`, `layout.md`, `typography.md`, `color.md`, `dark-mode.md`;
+- by screen: `buttons.md`, `text-fields.md`, `pickers.md` for forms; `lists-and-tables.md`, `labels.md` for rows; `settings.md` for the config tab; `feedback.md`, `loading.md`, `writing.md` for states and copy; `motion.md` when anything moves.
+
+Apple's platform conventions (tab bars, sheets, menu bar, Liquid Glass) describe native apps. For this web console apply the principles and foundations, and say in the review which part does not transfer.
+
+Deliberate deviations, stated in every review and not relitigated: dark appearance only, system fonts only, no translucency or blur, no imitation of native controls.
+
+Cite every finding as `page.md › Heading` with measured numbers. Contrast floor is 4.5:1 up to 18 pt and 3:1 at 18 pt or bold (`accessibility.md › Strive to meet color contrast minimum standards`); hit areas stay at least 44×44 px.
+
 ## Hard rules
 
 1. **One design system: dark, flat, quiet.** Background `--bg`, surfaces one step up, a single blue accent for primary actions. No gradients, shadows, or decorative borders.
@@ -50,12 +65,19 @@ The panel is a single page of vanilla ES modules embedded with `include_str!` an
 - **Badges**: `.badge` with `.owner` / `.changed` / `.bad` / `.warn`; they follow the text they qualify, never replace it.
 - **Hints**: `.hint` for empty states and behavior notes ("применяется после рестарта").
 
+## Workflow: idea → feature → review → e2e
+
+A panel change moves through four stages. Each leaves an artifact; "done" means all four exist.
+
+1. **Idea.** An issue or a PR paragraph before code: what the owner sees, the problem, acceptance criteria, the states (empty, loading, error, long content), and the HIG pages it touches. A layout change of an existing tab needs a before/after sketch. No code in this stage.
+2. **Feature.** Implementation under the hard rules: tokens, `.fields`/`.actions`, attribute states, semantic markup, no new dependency. A new component adds its block to `style.css` and its bullet to this guide in the same change.
+3. **Review by the guide.** Run the Apple Design Skill over the changed screens and this guide over the diff. Findings use the skill's format — What / Why (`page.md › Heading`) / Fix — split into Critical, Improvements, Craft notes. Numbers are mandatory: contrast ratios, target sizes, breakpoints. A finding may be refuted with code or HIG evidence; record the refutation. "Looks fine" is not a review.
+4. **E2E.** `timeout 600 cargo-slot cargo test web_api`; `the_panel_answers_over_a_real_socket` binds a real TCP listener and walks page → embedded assets → first-run setup → authenticated API. Then the browser gate below. A visual change without screenshots is unverified.
+
 ## Verification
 
-Every UI change ships with proof, not a description:
-
-1. `cargo-slot cargo test web_api`: the embedded-asset, CSP, and API tests.
-2. Open the panel and check the change at **1365×900** and **390×844**: the affected tab, its empty state, and the long-content case.
+1. `timeout 600 cargo-slot cargo test web_api`: router, CSP, auth, embedded assets, the real-socket test.
+2. Open the panel at **1365×900** and **390×844**: the affected tab, its empty state, the long-content case; nothing overflows horizontally.
 3. Console must be clean, especially of CSP refusals (`media-src`, `img-src`, `script-src`).
 4. Toggle every state the change introduces (disabled, selected, error) and confirm focus rings.
 5. If the change touches media, play it: `readyState >= 2`, `currentTime` advances, sound on unless autoplaying.
@@ -66,4 +88,4 @@ Every UI change ships with proof, not a description:
 - `.actions` contains buttons only; labeled controls live in `.fields` or under a plain `<label>`.
 - Both breakpoints checked; nothing overflows horizontally; hit targets ≥ 44 px.
 - Copy is Russian, sentence case, emoji-free; errors reach `#status`.
-- The CSP in `src/web_static.rs` is unchanged, or the change names the directive it needed and why.
+- Findings cite `page.md › Heading` with numbers; the CSP in `src/web_static.rs` is unchanged, or the change names the directive it needed and why.
