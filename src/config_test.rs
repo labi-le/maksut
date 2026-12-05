@@ -26,8 +26,17 @@ fn log_ring_bounds_are_enforced() {
 /// Panics when an assertion fails.
 #[test]
 fn example_config_matches_defaults_and_validates() {
-    let parsed = Config::parse(include_str!("../example.config.toml")).unwrap();
+    let example = include_str!("../example.config.toml");
+    let parsed = Config::parse(example).unwrap();
     parsed.validate().unwrap();
+    let default_tree = serde_json::to_value(Config::default()).unwrap();
+    for section in default_tree.as_object().unwrap().keys() {
+        assert!(
+            example.contains(&format!("[{section}]"))
+                || example.contains(&format!("[{section}.")),
+            "example.config.toml is missing [{section}]"
+        );
+    }
     assert_eq!(parsed.chat.tool_rounds, Config::default().chat.tool_rounds);
     assert_eq!(
         parsed.research.attachment_max_bytes,
