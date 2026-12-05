@@ -292,3 +292,34 @@ fn audit_command_parses_force() {
         None
     );
 }
+/// Retention runs from the scheduler even with the audit disabled.
+///
+/// # Panics
+///
+/// Panics when the database fixture or the assertion fails.
+#[cfg(unix)]
+#[tokio::test]
+async fn retention_runs_with_audit_disabled() {
+    let dir = tempfile::tempdir().unwrap();
+    let settings = fake_settings(dir.path(), "#!/bin/sh\nexit 1\n").await;
+    let old = unix_now() - 31 * 86_400;
+    let _inserted = sqlx::query(
+        "INSERT INTO chat_incidents (chat_id, message_id, created_at, kind, detail, value) \
+         VALUES (?, ?, ?, ?, ?, ?)",
+    )
+    .bind(-100_i64)
+    .bind(1_i64)
+    .bind(old)
+    .bind("empty_reply")
+    .bind("empty")
+    .bind(0_i64)
+    .execute(&settings.database)
+    .await
+    .unwrap();
+    chat_audit::purge_incidents(&settings).await;
+    let remaining: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM chat_incidents")
+        .fetch_one(&settings.database)
+        .await
+        .unwrap();
+    assert_eq!(remaining, 0);
+}

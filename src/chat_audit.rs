@@ -54,16 +54,27 @@ impl RunReport {
     reason = "the daily scheduler runs for the process lifetime"
 )]
 pub(crate) async fn daily(cfg: Arc<Settings>) {
+    let mut purge_day = String::new();
     loop {
+        let now = chrono::Local::now();
+        let today = now.format("%Y-%m-%d").to_string();
+        if today != purge_day {
+            purge_incidents(&cfg).await;
+            purge_day = today;
+        }
         let audit = &config().chat_audit;
-        if audit.enabled {
-            let now = chrono::Local::now();
-            if now.hour() == u32::from(audit.hour) {
-                let report = run(&cfg, false).await;
-                tracing::info!(reason = %report, "chat audit scheduled run finished");
-            }
+        if audit.enabled && now.hour() == u32::from(audit.hour) {
+            let report = run(&cfg, false).await;
+            tracing::info!(reason = %report, "chat audit scheduled run finished");
         }
         time::sleep(CHECK_INTERVAL).await;
+    }
+}
+
+/// Applies incident retention even when the audit is disabled or never runs.
+pub(crate) async fn purge_incidents(cfg: &Settings) {
+    if let Err(error) = chat_incidents::purge(&cfg.database).await {
+        tracing::warn!(%error, "chat incident retention failed");
     }
 }
 
@@ -191,9 +202,6 @@ pub(crate) async fn run(cfg: &Settings, force: bool) -> String {
     )
     .await;
     let report = process_findings(cfg, reply.findings, &prepared.day, &prepared.dir).await;
-    if let Err(error) = chat_incidents::purge(&cfg.database).await {
-        tracing::warn!(%error, "chat incident retention failed");
-    }
     report.summary()
 }
 
