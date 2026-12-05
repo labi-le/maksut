@@ -92,9 +92,12 @@ async function pollChatMemory(state) {
   state.signature = signature;
   const scrollTop = state.container.scrollTop;
   const pageTop = window.scrollY;
-  renderMessageBlocks(state.host, state.chatId, data.messages, () => {
-    renderChatMemory(state.container, state.chatId);
-  });
+  renderMessageBlocks(
+    state.host,
+    state.chatId,
+    data.messages,
+    () => renderChatMemory(state.container, state.chatId)
+  );
   state.container.scrollTop = scrollTop;
   window.scrollTo(window.scrollX, pageTop);
 }
