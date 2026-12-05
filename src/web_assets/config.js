@@ -124,6 +124,7 @@ function keyRow(entry, reload) {
 
   const control = controlFor(entry);
   control.disabled = entry.env_shadowed;
+  control.setAttribute("aria-label", entry.key);
   if (entry.kind === "bool") {
     item.append(field("Значение", control));
   } else {
