@@ -424,9 +424,6 @@ class SourceReloadTests(unittest.TestCase):
             self.assertFalse(module.newer_source(started, pathlib.Path(tmp) / "gone.py"))
 
 
-if __name__ == "__main__":
-    unittest.main()
-
 class ChatAuditContractTests(unittest.TestCase):
     def audit_task(self, module, task_id="audit-0123456789abcdef-20261204"):
         return {
@@ -554,3 +551,6 @@ class ChatAuditContractTests(unittest.TestCase):
             self.assertEqual(value["status"], "rejected")
             self.assertEqual(value["summary"], "дубликат #7")
 
+
+if __name__ == "__main__":
+    unittest.main()
