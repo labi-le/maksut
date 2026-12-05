@@ -1,6 +1,8 @@
 /target/
-.omp/*
-!.omp/skills/
+.omp/
+!/.omp/
+/.omp/*
+!/.omp/skills/
 .env
 .env.*
 !.env.example
