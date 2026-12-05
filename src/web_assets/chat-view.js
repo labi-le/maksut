@@ -275,7 +275,7 @@ export async function renderChatMemory(container, chatId) {
       )
     );
   } else {
-    summaryCard.append(element("p", "hint", "Сводки нет."));
+    summaryCard.append(element("p", "hint", "Сводки нет — она появится после сжатия переписки."));
   }
   const editor = document.createElement("textarea");
   editor.className = "mono";

@@ -943,6 +943,87 @@ base-uri 'none'; form-action 'none'; frame-ancestors 'self'"
 
 /// # Panics
 ///
+/// When the served socket answers anything but the page, or the session
+/// cookie it issues over the wire does not open the API.
+#[tokio::test]
+async fn the_panel_answers_over_a_real_socket() {
+    let (_dir, state) = fixture().await;
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        axum::serve(
+            listener,
+            web::router(state).into_make_service_with_connect_info::<SocketAddr>(),
+        )
+        .await
+        .unwrap();
+    });
+    let base = format!("http://{address}");
+    let client = reqwest::Client::new();
+
+    let page = client.get(format!("{base}/")).send().await.unwrap();
+    assert_eq!(page.status(), StatusCode::OK);
+    let csp = page
+        .headers()
+        .get("content-security-policy")
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or_default()
+        .to_owned();
+    assert!(csp.contains("media-src 'self'"), "{csp}");
+
+    let sheet = client.get(format!("{base}/style.css")).send().await.unwrap();
+    assert_eq!(sheet.status(), StatusCode::OK);
+    assert!(
+        sheet
+            .headers()
+            .get("content-type")
+            .and_then(|value| value.to_str().ok())
+            .unwrap_or_default()
+            .starts_with("text/css")
+    );
+
+    let setup = client
+        .post(format!("{base}/api/auth/setup"))
+        .header(header::CONTENT_TYPE.as_str(), "application/json")
+        .body(r#"{"password":"correct horse battery"}"#)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(setup.status(), StatusCode::OK);
+    let cookie = setup
+        .headers()
+        .get(header::SET_COOKIE.as_str())
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or_default()
+        .split(';')
+        .next()
+        .unwrap_or_default()
+        .to_owned();
+    assert!(cookie.starts_with("maksut_web="), "{cookie}");
+
+    let auth = client
+        .get(format!("{base}/api/auth"))
+        .header(header::COOKIE.as_str(), cookie.clone())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(auth.status(), StatusCode::OK);
+    let body = auth.text().await.unwrap();
+    let signed_in: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(signed_in["state"], "ok");
+
+    let memory = client
+        .get(format!("{base}/api/memory"))
+        .header(header::COOKIE.as_str(), cookie)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(memory.status(), StatusCode::OK);
+    server.abort();
+}
+
+/// # Panics
+///
 /// When a body over the configured limit is accepted.
 #[tokio::test]
 async fn rejects_a_body_over_the_configured_limit() {

@@ -12,7 +12,7 @@
   --danger: #ff6b6b;
   --warn: #d9a35a;
   --scroll: #2a2a2a;
-  --placeholder: #6a6a6a;
+  --placeholder: #7a7a7a;
   --accent-soft: color-mix(in srgb, var(--accent) 50%, transparent);
   --danger-soft: color-mix(in srgb, var(--danger) 45%, transparent);
   --warn-soft: color-mix(in srgb, var(--warn) 45%, transparent);
@@ -504,9 +504,9 @@ label input[type="checkbox"] {
   border-radius: var(--radius-pill);
   background: transparent;
   color: var(--muted);
-  font-size: 10.5px;
+  font-size: 12px;
   font-weight: 600;
-  letter-spacing: 0.06em;
+  letter-spacing: 0.04em;
   text-transform: uppercase;
   vertical-align: 1px;
 }
