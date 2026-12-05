@@ -228,6 +228,12 @@ impl GarageSettings {
             self.describe_max_chars,
             40,
             4000,
+        )?;
+        usize_count(
+            "garage.transcribe_max_chars",
+            self.transcribe_max_chars,
+            40,
+            4000,
         )
     }
 }

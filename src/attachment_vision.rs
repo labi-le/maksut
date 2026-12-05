@@ -3,7 +3,7 @@ use crate::chat_tools::ToolContext;
 use crate::media::MediaKind;
 use crate::prelude::*;
 use crate::usage::{KIND_MEDIA_DESCRIBE, UsageSite};
-use crate::{image_downscale, media_describe, memory, memory_guard};
+use crate::{image_downscale, media_describe, media_vision, memory, memory_guard};
 use tokio::fs as tokio_fs;
 
 /// Reads at most `cap + 1` bytes, so an oversized file is rejected without
@@ -25,7 +25,7 @@ pub(crate) async fn describe(
     prepared: &PreparedAttachment,
     deadline: time::Instant,
 ) -> Option<String> {
-    if prepared.kind != MediaKind::Photo || !media_describe::enabled() {
+    if prepared.kind != MediaKind::Photo || !media_vision::enabled() {
         return None;
     }
     if time::Instant::now() >= deadline {

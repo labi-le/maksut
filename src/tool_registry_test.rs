@@ -46,6 +46,7 @@ fn builtin_visibility_matches_current_roles() {
         "send_sticker",
         "chat_search",
         "send_chat_media",
+        "transcribe_image",
     ] {
         assert!(
             registry.find(name, false).is_some(),
@@ -100,6 +101,7 @@ fn assert_default_payload_lists(registry: &ToolRegistry) {
             "send_sticker".to_owned(),
             "chat_search".to_owned(),
             "send_chat_media".to_owned(),
+            "transcribe_image".to_owned(),
         ],
     );
     assert_eq!(
@@ -126,6 +128,7 @@ fn assert_default_payload_lists(registry: &ToolRegistry) {
             "send_sticker".to_owned(),
             "chat_search".to_owned(),
             "send_chat_media".to_owned(),
+            "transcribe_image".to_owned(),
             "chat_index".to_owned(),
             "chat_settings".to_owned(),
         ],
@@ -148,6 +151,7 @@ fn assert_default_payload_lists(registry: &ToolRegistry) {
             "send_sticker".to_owned(),
             "chat_search".to_owned(),
             "send_chat_media".to_owned(),
+            "transcribe_image".to_owned(),
         ],
     );
     assert_eq!(
@@ -172,6 +176,7 @@ fn assert_default_payload_lists(registry: &ToolRegistry) {
             "send_sticker".to_owned(),
             "chat_search".to_owned(),
             "send_chat_media".to_owned(),
+            "transcribe_image".to_owned(),
             "chat_index".to_owned(),
             "chat_settings".to_owned(),
         ],
@@ -202,6 +207,7 @@ fn research_mode_hides_side_effect_tools() {
             "chat_profile".to_owned(),
             "usage_stats".to_owned(),
             "chat_search".to_owned(),
+            "transcribe_image".to_owned(),
         ],
     );
     assert_eq!(
@@ -225,6 +231,7 @@ fn research_mode_hides_side_effect_tools() {
             "find_stickers".to_owned(),
             "send_sticker".to_owned(),
             "chat_search".to_owned(),
+            "transcribe_image".to_owned(),
         ],
     );
     assert_eq!(
@@ -247,6 +254,7 @@ fn research_mode_hides_side_effect_tools() {
             "chat_profile".to_owned(),
             "usage_stats".to_owned(),
             "chat_search".to_owned(),
+            "transcribe_image".to_owned(),
         ],
     );
 }
@@ -313,6 +321,11 @@ fn builtin_names_match_their_kinds_and_visibility() {
         (
             ToolKind::SendChatMedia,
             "send_chat_media",
+            ToolVisibility::All,
+        ),
+        (
+            ToolKind::TranscribeImage,
+            "transcribe_image",
             ToolVisibility::All,
         ),
         (ToolKind::ChatIndex, "chat_index", ToolVisibility::Owner),

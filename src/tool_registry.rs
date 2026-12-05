@@ -69,6 +69,8 @@ pub(crate) enum ToolKind {
     ChatSettings,
     /// Send archived chat media.
     SendChatMedia,
+    /// Transcribe the visible text of an archived image.
+    TranscribeImage,
 }
 
 impl ToolKind {
@@ -99,6 +101,7 @@ impl ToolKind {
             Self::ChatIndex => "chat_index",
             Self::ChatSettings => "chat_settings",
             Self::SendChatMedia => "send_chat_media",
+            Self::TranscribeImage => "transcribe_image",
         }
     }
 
@@ -124,6 +127,7 @@ impl ToolKind {
                 | Self::InspectCode
                 | Self::ChatProfile
                 | Self::ChatSearch
+                | Self::TranscribeImage
                 | Self::UsageStats
                 | Self::GithubIssue
                 | Self::GithubSearch
@@ -413,6 +417,13 @@ fn chat_specs() -> Vec<ToolSpec> {
             parameters: send_chat_media_parameters,
             visibility: ToolVisibility::All,
             kind: ToolKind::SendChatMedia,
+        },
+        ToolSpec {
+            name: ToolKind::TranscribeImage.name(),
+            description: "Transcribe the visible text of one archived image (photo or sticker) of this chat, including table headers, rows and numbers, when a participant asks for exact prices, figures, or a comparison from a screenshot. Without message_id it reads the image of the message that triggered the turn, falling back to the newest image of the chat when that message has none. The result is cached per image when the transcription contains digits, so a repeat call for a readable image is free; a digitless answer is not cached and is retried (and billed) on the next call. When the transcription has no digits the result says the numbers are unreadable: tell the participant that instead of asking them to retype the screen. Only images already archived in this chat can be read.",
+            parameters: transcribe_image_parameters,
+            visibility: ToolVisibility::All,
+            kind: ToolKind::TranscribeImage,
         },
         ToolSpec {
             name: ToolKind::ChatIndex.name(),
@@ -720,6 +731,17 @@ fn send_chat_media_parameters() -> Value {
         "properties": {
             "message_id": {"type": "integer", "description": "message_id or telegram_message_id from chat_search"},
             "storage_key": {"type": "string", "description": "64-character sha256 storage_key from chat_search"},
+        },
+    })
+}
+
+/// JSON schema for `transcribe_image` arguments.
+fn transcribe_image_parameters() -> Value {
+    json!({
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+            "message_id": {"type": "integer", "description": "message_id or telegram_message_id of the archived photo or sticker; omit to use the newest image of this chat"},
         },
     })
 }

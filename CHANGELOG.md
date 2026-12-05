@@ -4,6 +4,7 @@
 
 ### Added
 
+- `transcribe_image` reads the visible text of an archived screenshot on demand — table headers, rows and numbers — and caches it per image, so a question about prices or figures in a screenshot is answered from its text instead of «скинь текстом»; when the numbers cannot be read the bot says so ([#148](https://github.com/labi-le/maksut/issues/148))
 - The bot now reads attached `.xlsx`, `.docx`, and `.pptx` files: worksheet rows arrive as tab-separated cells (shared and inline strings included, first 200 rows × 64 columns, `усечено` marker) and document/slide text as plain paragraphs, up to 10 MiB per file and 12,000 characters of extracted text
 - Added owner-only `/settings` Telegram Mini App for editing code facts in bot memory and whitelisted `config.toml` settings ([#117](https://github.com/labi-le/maksut/pull/117) by [@int8-ptr](https://github.com/int8-ptr))
 - Research replies can now attach files: for media questions the bot searches rutracker and The Pirate Bay, shows release name, size and swarm in the dossier, and sends the found `.torrent` files plus direct file links after the answer ([#121](https://github.com/labi-le/maksut/issues/121))

@@ -791,13 +791,26 @@ pub(crate) async fn mock_server(responses: Vec<String>) -> MockServer {
 pub(crate) async fn mock_server_with_statuses(responses: Vec<(u16, String)>) -> MockServer {
     let parts = responses
         .into_iter()
-        .map(|(status, body)| (status, Vec::new(), body))
+        .map(|(status, body)| (status, Vec::new(), body.into_bytes()))
+        .collect();
+    mock_server_with_headers(parts).await
+}
+
+/// Same endpoint returning raw object bytes, for fake S3 `GET` responses.
+///
+/// # Panics
+///
+/// Panics when the listener cannot bind or a request cannot be read.
+pub(crate) async fn mock_byte_server(bodies: Vec<Vec<u8>>) -> MockServer {
+    let parts = bodies
+        .into_iter()
+        .map(|body| (200, Vec::new(), body))
         .collect();
     mock_server_with_headers(parts).await
 }
 
 /// One canned mock response: status, extra headers, body.
-type MockResponse = (u16, Vec<(&'static str, &'static str)>, String);
+type MockResponse = (u16, Vec<(&'static str, &'static str)>, Vec<u8>);
 
 /// Same endpoint with explicit status codes and response headers.
 ///
@@ -857,7 +870,7 @@ pub(crate) async fn mock_server_with_headers(responses: Vec<MockResponse>) -> Mo
                     (
                         200,
                         Vec::new(),
-                        r#"{"choices":[{"message":{"role":"assistant","content":""}}]}"#.into(),
+                        br#"{"choices":[{"message":{"role":"assistant","content":""}}]}"#.to_vec(),
                     )
                 });
                 let mut response = format!(
@@ -871,8 +884,8 @@ pub(crate) async fn mock_server_with_headers(responses: Vec<MockResponse>) -> Mo
                     response.push_str("\r\n");
                 }
                 response.push_str("Connection: close\r\n\r\n");
-                response.push_str(&body);
                 drop(stream.write_all(response.as_bytes()).await);
+                drop(stream.write_all(&body).await);
             }));
         }
     });

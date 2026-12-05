@@ -75,6 +75,8 @@ pub(crate) struct ToolState {
     pub self_memory_calls: usize,
     /// Archive media sends spent this turn.
     pub send_chat_media_calls: usize,
+    /// Image transcriptions spent this turn.
+    pub transcribe_calls: usize,
     /// Code inspections spent this turn.
     pub inspect_calls: usize,
     /// Participant profile lookups spent this turn.
@@ -124,6 +126,7 @@ impl ToolState {
             chat_search_calls: 0,
             self_memory_calls: 0,
             send_chat_media_calls: 0,
+            transcribe_calls: 0,
             inspect_calls: 0,
             chat_profile_calls: 0,
             read_logs_calls: 0,
@@ -335,6 +338,24 @@ async fn send_chat_media_tool(
     state.send_chat_media_calls = state.send_chat_media_calls.saturating_add(1);
     ack_lookup(ctx, state);
     media_send::run_tool(args, ctx).await
+}
+
+/// Transcribes the visible text of one archived image on demand.
+async fn transcribe_image_tool(
+    ctx: &ToolContext<'_>,
+    state: &mut ToolState,
+    args: &Value,
+) -> String {
+    if state.transcribe_calls >= config().chat.transcribe_image_calls_per_reply {
+        return "лимит транскрипции изображений на ответ".to_owned();
+    }
+    state.transcribe_calls = state.transcribe_calls.saturating_add(1);
+    ack_lookup(ctx, state);
+    let message_id = args
+        .get("message_id")
+        .and_then(Value::as_i64)
+        .filter(|id| *id > 0);
+    media_transcribe::run_tool(ctx, message_id).await
 }
 
 /// Picks and records the sticker for this reply.
@@ -786,6 +807,7 @@ pub(crate) async fn run_tool_call(
         Some(ToolKind::Research) => research_tool(ctx, state, &args).await,
         Some(ToolKind::ChatSearch) => chat_search_tool(ctx, state, &args).await,
         Some(ToolKind::SendChatMedia) => send_chat_media_tool(ctx, state, &args).await,
+        Some(ToolKind::TranscribeImage) => transcribe_image_tool(ctx, state, &args).await,
         Some(ToolKind::UsageStats) => usage_stats_tool(ctx, state, &args).await,
         Some(ToolKind::ChatIndex) => chat_index_tool(ctx, state, &args).await,
         Some(ToolKind::ChatSettings) => chat_settings_tool(ctx, &args).await,

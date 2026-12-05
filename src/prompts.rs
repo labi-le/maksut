@@ -46,6 +46,8 @@ embed_prompts! {
     CHAT_AUDIT_PROMPT => "prompts/chat_audit.md",
     /// System prompt for the OpenAI-compatible image description call.
     MEDIA_DESCRIBE_PROMPT => "prompts/media_describe.md",
+    /// System prompt for the on-demand image transcription call.
+    MEDIA_TRANSCRIBE_PROMPT => "prompts/media_transcribe.md",
     /// Empty-caption media/sticker prompt inside an active follow-up window.
     MEDIA_FOLLOWUP_PROMPT => "prompts/media_followup.md",
     /// Empty-caption media/sticker prompt on a direct mention or reply.
