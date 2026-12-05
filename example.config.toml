@@ -296,6 +296,17 @@ result_files = 20
 result_tasks = 20
 result_max_chars = 6000
 
+# Daily chat audit. `hour` is the container's local hour (mount /etc/localtime
+# in compose); `chat_id` must be set when enabled. `/audit` runs it by hand and
+# `/audit force` ignores the once-per-day marker.
+[chat_audit]
+enabled = false
+chat_id = 0
+hour = 10
+lookback_hours = 24
+min_incidents = 3
+max_digest_chars = 40000
+
 [cookies]
 max_jar_bytes = 4194304
 max_header_bytes = 8192
