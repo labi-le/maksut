@@ -498,3 +498,40 @@ fn scheduled_run_happens_once_per_day() {
     assert!(!chat_audit::due(false, 10, 10, "", "2026-12-05"));
     assert!(!chat_audit::due(true, 10, 11, "", "2026-12-05"));
 }
+/// Compaction does not shrink the audit window: rows stay eligible by age.
+///
+/// # Panics
+///
+/// Panics when the database fixture or the assertion fails.
+#[cfg(unix)]
+#[tokio::test]
+async fn digest_includes_compacted_messages_within_window() {
+    let dir = tempfile::tempdir().unwrap();
+    let settings = fake_settings(dir.path(), "#!/bin/sh\nexit 1\n").await;
+    let now = unix_now();
+    let rows = [
+        (1_i64, "assistant", "ответ", None::<i64>),
+        (2_i64, "user", "бот не работает после компакции", Some(now)),
+    ];
+    for (message_id, role, text, compacted_at) in rows {
+        let author = i64::from(role != "assistant");
+        let _row = sqlx::query(
+            "INSERT INTO chat_messages (chat_id, author_id, author_name, role, text, message_id, flags, created_at, compacted_at) \
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        )
+        .bind(0_i64)
+        .bind(author)
+        .bind(if role == "assistant" { "максут" } else { "u" })
+        .bind(role)
+        .bind(text)
+        .bind(message_id)
+        .bind(0_i64)
+        .bind(now)
+        .bind(compacted_at)
+        .execute(&settings.database)
+        .await
+        .unwrap();
+    }
+    let digest = chat_audit_digest::build_digest(&settings, 0).await.unwrap();
+    assert!(digest.text.contains("не работает"), "{}", digest.text);
+}

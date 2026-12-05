@@ -224,7 +224,7 @@ async fn chat_facts(cfg: &Settings, since: i64) -> Result<ChatFacts, sqlx::Error
     .await?;
     let mut rows: Vec<(i64, i64, String, Option<i64>, String)> = query_as(
         "SELECT id, author_id, role, message_id, text FROM chat_messages \
-         WHERE chat_id = ? AND created_at >= ? AND compacted_at IS NULL \
+         WHERE chat_id = ? AND created_at >= ? \
            AND (flags & ?) = 0 AND (flags & ?) = 0 \
          ORDER BY id DESC LIMIT ?",
     )
