@@ -1931,4 +1931,3 @@ fn audit_goal_limit_never_exceeds_orchestrator() {
     assert_eq!(goal_limit(20_000), 2000);
     assert_eq!(goal_limit(100), 100);
 }
-
