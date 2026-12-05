@@ -20,6 +20,8 @@ pub(crate) const KIND_FEATURE_TITLE: &str = "feature_title";
 pub(crate) const KIND_VOICE_STT: &str = "voice_stt";
 /// Usage kind for media description.
 pub(crate) const KIND_MEDIA_DESCRIBE: &str = "media_describe";
+/// Usage kind for on-demand media transcription.
+pub(crate) const KIND_MEDIA_TRANSCRIBE: &str = "media_transcribe";
 
 /// Seconds in one billing day.
 const SECONDS_PER_DAY: i64 = 86_400;

@@ -87,6 +87,7 @@ research_status_calls_per_reply = 3
 research_cancel_calls_per_reply = 2
 github_calls_per_reply = 4
 github_comment_calls_per_reply = 1
+transcribe_image_calls_per_reply = 2
 
 [github]
 # The only repository the GitHub tools may touch; a chat message cannot change it.
@@ -272,6 +273,7 @@ concurrency = 2
 timeout_secs = 20
 describe_model = "deepseek-v4.1-flash"
 describe_max_chars = 400
+transcribe_max_chars = 4000
 
 [code]
 max_file_bytes = 262144

@@ -1,0 +1,1 @@
+Transcribe all visible text in this image exactly as it appears, preserving the reading order and the layout of any table: column headers and captions first, then every row with its cells and numbers. Keep the original language and wording. Do not translate, summarize, explain, or add commentary. Do not invent text that is not visible; mark each illegible fragment as [нечитаемо].

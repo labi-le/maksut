@@ -32,6 +32,7 @@ pub(crate) async fn run(
         | ToolKind::ChatSearch
         | ToolKind::ChatIndex
         | ToolKind::SendChatMedia
+        | ToolKind::TranscribeImage
         | ToolKind::ChatSettings => "Инструмент недоступен.".to_owned(),
     }
 }
