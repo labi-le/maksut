@@ -10,7 +10,19 @@ pub(crate) fn is_describable_image(kind: &str, content_type: &str, bytes_len: us
         return false;
     }
     match kind {
-        "photo" | "sticker" => true,
+        "photo" => true,
+        "sticker" => {
+            let essence = content_type
+                .split(';')
+                .next()
+                .unwrap_or("")
+                .trim()
+                .to_ascii_lowercase();
+            matches!(
+                essence.as_str(),
+                "image/jpeg" | "image/jpg" | "image/png" | "image/webp" | "image/gif"
+            )
+        }
         "document" => {
             let essence = content_type
                 .split(';')

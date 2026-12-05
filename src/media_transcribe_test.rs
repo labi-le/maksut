@@ -118,6 +118,7 @@ async fn seed_sized(
             kind,
             bytes,
             created_at,
+            mime: "image/jpeg",
         },
     )
     .await

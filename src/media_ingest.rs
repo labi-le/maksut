@@ -167,14 +167,26 @@ fn voice_parts(message: &Message, settings: &GarageSettings) -> Option<Candidate
     ))
 }
 
-/// Candidate parts for a sticker, using its thumbnail when animated.
+/// Candidate parts for a sticker.
 fn sticker_parts(message: &Message, settings: &GarageSettings) -> Option<CandidateParts> {
     let sticker = message.sticker()?;
-    if sticker.is_animated() || sticker.is_video() {
-        let thumb = sticker.thumbnail.as_ref()?;
-        if !fits_size(thumb.file.size, settings) {
+    if !sticker.is_animated() && !sticker.is_video() {
+        if !fits_size(sticker.file.size, settings) {
             return None;
         }
+        return Some((
+            sticker.file.id.clone(),
+            sticker.file.unique_id.0.clone(),
+            "sticker",
+            "image/webp".to_owned(),
+            None,
+        ));
+    }
+    if let Some(thumb) = sticker
+        .thumbnail
+        .as_ref()
+        .filter(|thumb| fits_size(thumb.file.size, settings))
+    {
         return Some((
             thumb.file.id.clone(),
             thumb.file.unique_id.0.clone(),
@@ -186,11 +198,16 @@ fn sticker_parts(message: &Message, settings: &GarageSettings) -> Option<Candida
     if !fits_size(sticker.file.size, settings) {
         return None;
     }
+    let content_type = if sticker.is_video() {
+        "video/webm"
+    } else {
+        "application/x-tgsticker"
+    };
     Some((
         sticker.file.id.clone(),
         sticker.file.unique_id.0.clone(),
         "sticker",
-        "image/webp".to_owned(),
+        content_type.to_owned(),
         None,
     ))
 }
@@ -353,6 +370,7 @@ pub(crate) async fn persist(
                 kind: candidate.kind,
                 bytes: stored_bytes,
                 created_at: now,
+                mime: candidate.content_type.as_str(),
             },
         )
         .await

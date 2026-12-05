@@ -3,7 +3,77 @@
 import { api, button, element, formatTime, reportError, send, setStatus } from "./common.js";
 
 const CHAT_STORAGE_KEY = "maksut.chat";
+const POLL_INTERVAL_MS = 5000;
 let chatCache = null;
+let pollState = null;
+
+function newestMessageId(messages) {
+  return messages.length ? messages[0].id : null;
+}
+
+function chatMemoryPath(chatId) {
+  return "/api/chats/" + encodeURIComponent(chatId) + "/memory";
+}
+
+export function stopChatPolling() {
+  if (pollState) {
+    window.clearInterval(pollState.timer);
+    pollState = null;
+  }
+}
+
+function startChatPolling(chatId, container, host, messages) {
+  stopChatPolling();
+  if (!container.isConnected || container.offsetParent === null) {
+    return;
+  }
+  const state = {
+    chatId: chatId,
+    container: container,
+    host: host,
+    lastId: newestMessageId(messages),
+    timer: 0
+  };
+  state.timer = window.setInterval(() => {
+    pollChatMemory(state);
+  }, POLL_INTERVAL_MS);
+  pollState = state;
+}
+
+async function pollChatMemory(state) {
+  if (pollState !== state) {
+    return;
+  }
+  if (!state.container.isConnected || state.container.offsetParent === null) {
+    stopChatPolling();
+    return;
+  }
+  if (document.hidden) {
+    return;
+  }
+  let data;
+  try {
+    data = await api(chatMemoryPath(state.chatId));
+  } catch (error) {
+    // Transient failures must not stop the timer; the next tick retries.
+    return;
+  }
+  if (pollState !== state) {
+    return;
+  }
+  const newest = newestMessageId(data.messages);
+  if (newest === state.lastId) {
+    return;
+  }
+  state.lastId = newest;
+  const scrollTop = state.container.scrollTop;
+  const pageTop = window.scrollY;
+  renderMessageBlocks(state.host, state.chatId, data.messages, () => {
+    renderChatMemory(state.container, state.chatId);
+  });
+  state.container.scrollTop = scrollTop;
+  window.scrollTo(window.scrollX, pageTop);
+}
 
 export async function loadChatList(force) {
   if (!chatCache || force) {
@@ -47,23 +117,52 @@ function badge(label, className) {
   return element("span", "badge " + className, label);
 }
 
+function mediaDownloadLink(media, url) {
+  const link = element("a", "chat-media-link", "скачать " + media.kind);
+  link.href = url;
+  link.target = "_blank";
+  link.rel = "noopener noreferrer";
+  return link;
+}
+
 function appendMedia(item, media, chatId, messageId) {
   const url = "/api/chats/" + encodeURIComponent(chatId) + "/media/" + messageId;
+  const mime = typeof media.mime === "string" ? media.mime : "";
+  const imageKind = media.kind === "photo" || media.kind === "sticker";
+  const videoKind =
+    media.kind === "animation" || media.kind === "video" || media.kind === "video_note";
+  const audioKind = media.kind === "voice" || media.kind === "audio";
   if (!media.available) {
     item.append(element("p", "hint", "медиа не сохранено"));
-  } else if (media.kind === "photo" || media.kind === "sticker") {
+  } else if (mime.startsWith("image/") || (!mime && imageKind)) {
     const image = document.createElement("img");
     image.className = "chat-media";
     image.loading = "lazy";
     image.alt = "медиа";
     image.src = url;
+    image.onerror = () => {
+      image.replaceWith(mediaDownloadLink(media, url));
+    };
     item.append(image);
+  } else if (mime.startsWith("video/") || (!mime && videoKind)) {
+    const video = document.createElement("video");
+    video.className = "chat-media";
+    video.controls = true;
+    video.muted = true;
+    video.playsInline = true;
+    video.loop = media.kind === "animation" || media.kind === "video_note";
+    video.preload = "metadata";
+    video.src = url;
+    item.append(video);
+  } else if (mime.startsWith("audio/") || (!mime && audioKind)) {
+    const audio = document.createElement("audio");
+    audio.className = "chat-media";
+    audio.controls = true;
+    audio.preload = "metadata";
+    audio.src = url;
+    item.append(audio);
   } else {
-    const link = element("a", "chat-media-link", "скачать " + media.kind);
-    link.href = url;
-    link.target = "_blank";
-    link.rel = "noopener noreferrer";
-    item.append(link);
+    item.append(mediaDownloadLink(media, url));
   }
   item.append(
     element(
@@ -115,7 +214,21 @@ function messageRow(message, chatId, rerender) {
   return item;
 }
 
+function renderMessageBlocks(host, chatId, messages, rerender) {
+  host.replaceChildren();
+  if (!messages.length) {
+    host.append(element("p", "hint", "Сообщений нет."));
+    return;
+  }
+  const list = element("ul", "messages");
+  for (const message of messages) {
+    list.append(messageRow(message, chatId, rerender));
+  }
+  host.append(list);
+}
+
 export async function renderChatMemory(container, chatId) {
+  stopChatPolling();
   container.replaceChildren();
   if (!chatId) {
     container.append(element("p", "hint", "Выберите чат."));
@@ -123,7 +236,7 @@ export async function renderChatMemory(container, chatId) {
   }
   let data;
   try {
-    data = await api("/api/chats/" + encodeURIComponent(chatId) + "/memory");
+    data = await api(chatMemoryPath(chatId));
   } catch (error) {
     reportError(error);
     return;
@@ -184,13 +297,8 @@ export async function renderChatMemory(container, chatId) {
   container.append(summaryCard);
 
   container.append(element("h3", null, "Последние сообщения"));
-  if (!data.messages.length) {
-    container.append(element("p", "hint", "Сообщений нет."));
-    return;
-  }
-  const list = element("ul", "messages");
-  for (const message of data.messages) {
-    list.append(messageRow(message, chatId, rerender));
-  }
-  container.append(list);
+  const messagesHost = element("div", "messages-host");
+  renderMessageBlocks(messagesHost, chatId, data.messages, rerender);
+  container.append(messagesHost);
+  startChatPolling(chatId, container, messagesHost, data.messages);
 }

@@ -2,6 +2,7 @@
 
 import { api, send, setStatus, setUnauthorizedHandler } from "./common.js";
 import { initChats } from "./chats.js";
+import { stopChatPolling } from "./chat-view.js";
 import { initConfig } from "./config.js";
 import { initMemory } from "./memory.js";
 
@@ -79,6 +80,7 @@ function showApp() {
 }
 
 function selectTab(name) {
+  stopChatPolling();
   for (const [key, tab, panel] of tabs) {
     tab.setAttribute("aria-selected", key === name ? "true" : "false");
     panel.hidden = key !== name;

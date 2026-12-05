@@ -790,6 +790,7 @@ async fn seed_described_media(pool: &SqlitePool) -> (i64, String) {
             kind: "photo",
             bytes: 512,
             created_at: 1_700_000_000,
+            mime: "image/jpeg",
         },
     )
     .await

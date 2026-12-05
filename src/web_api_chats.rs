@@ -233,6 +233,8 @@ struct ChatMemoryWire {
 struct MediaWire {
     /// `chat_media.kind`.
     kind: String,
+    /// MIME type stored with the blob; empty when unknown.
+    mime: String,
     /// Description stored with the blob.
     description: String,
     /// Blob size in bytes.
@@ -284,6 +286,7 @@ impl ChatMessageWire {
             compacted_at: row.compacted_at,
             media: row.media.map(|media| MediaWire {
                 kind: media.kind,
+                mime: media.mime,
                 description: media.description,
                 bytes: media.bytes,
                 available: media.available,
@@ -360,13 +363,13 @@ pub(crate) async fn get_chat_media(
             return error(StatusCode::NOT_FOUND, "медиа не найдено");
         }
     };
-    // Attachments are untrusted same-origin content: only raster images keep an
-    // inline image type, everything else downloads as opaque bytes.
-    let image_type = image_content_type(&bytes);
+    // Attachments are untrusted same-origin content: only sniffed media keeps
+    // its inline type, everything else downloads as opaque bytes.
+    let inline_type = inline_content_type(&bytes);
     let length = bytes.len().to_string();
     let mut response = Response::new(Body::from(bytes));
     let headers = response.headers_mut();
-    let content_type = image_type.unwrap_or("application/octet-stream");
+    let content_type = inline_type.unwrap_or("application/octet-stream");
     let _previous_type: Option<HeaderValue> =
         headers.insert(header::CONTENT_TYPE, HeaderValue::from_static(content_type));
     let _previous_sniff: Option<HeaderValue> = headers.insert(
@@ -377,10 +380,10 @@ pub(crate) async fn get_chat_media(
         header::CACHE_CONTROL,
         HeaderValue::from_static("private, max-age=3600"),
     );
-    if image_type.is_none()
+    if inline_type.is_none()
         && let Ok(value) = HeaderValue::from_str(&format!(
             "attachment; filename=\"{}\"",
-            attachment_name(&kind, &storage_key)
+            attachment_name(&kind, &storage_key, extension_for(inline_type))
         ))
     {
         let _previous_disposition: Option<HeaderValue> =
@@ -392,8 +395,8 @@ pub(crate) async fn get_chat_media(
     response
 }
 
-/// Names a non-image attachment without trusting stored text.
-fn attachment_name(kind: &str, storage_key: &str) -> String {
+/// Names a non-inline attachment without trusting stored text.
+fn attachment_name(kind: &str, storage_key: &str, extension: &str) -> String {
     let safe: String = kind
         .chars()
         .filter(|value| value.is_ascii_alphanumeric() || *value == '_')
@@ -405,7 +408,7 @@ fn attachment_name(kind: &str, storage_key: &str) -> String {
         safe
     };
     let prefix = storage_key.get(..12).unwrap_or("000000000000");
-    format!("{label}-{prefix}.bin")
+    format!("{label}-{prefix}{extension}")
 }
 
 /// Finds the stored object behind a Telegram message id or a `chat_messages.id`.
@@ -441,9 +444,9 @@ async fn media_binding(
     Ok(fallback)
 }
 
-/// Returns an inline image type only for raster images; every other object is
-/// served as opaque bytes so a stored SVG/HTML can never run on this origin.
-fn image_content_type(bytes: &[u8]) -> Option<&'static str> {
+/// Returns an inline type only for sniffed media; everything else stays opaque
+/// so a stored SVG/HTML can never run on this origin.
+fn inline_content_type(bytes: &[u8]) -> Option<&'static str> {
     if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
         Some("image/jpeg")
     } else if bytes.starts_with(&[0x89, 0x50, 0x4E, 0x47]) {
@@ -454,8 +457,31 @@ fn image_content_type(bytes: &[u8]) -> Option<&'static str> {
         Some("image/webp")
     } else if bytes.starts_with(b"GIF8") {
         Some("image/gif")
+    } else if bytes.get(4..8).is_some_and(|head| head == b"ftyp") {
+        Some("video/mp4")
+    } else if bytes.starts_with(&[0x1A, 0x45, 0xDF, 0xA3]) {
+        Some("video/webm")
+    } else if bytes.starts_with(b"OggS") {
+        Some("audio/ogg")
+    } else if bytes.starts_with(b"ID3") || bytes.starts_with(&[0xFF, 0xFB]) {
+        Some("audio/mpeg")
     } else {
         None
+    }
+}
+
+/// Maps a sniffed type to the extension used for a download name.
+fn extension_for(content_type: Option<&str>) -> &'static str {
+    match content_type {
+        Some("video/mp4") => ".mp4",
+        Some("video/webm") => ".webm",
+        Some("audio/ogg") => ".ogg",
+        Some("audio/mpeg") => ".mp3",
+        Some("image/jpeg") => ".jpg",
+        Some("image/png") => ".png",
+        Some("image/webp") => ".webp",
+        Some("image/gif") => ".gif",
+        _ => ".bin",
     }
 }
 

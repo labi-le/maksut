@@ -170,7 +170,7 @@ async fn chat_memory_renders_summary_and_messages() {
     assert_eq!(view.messages[0].flags & FLAG_SECRET, FLAG_SECRET);
 }
 
-/// A media binding surfaces the stored kind, description, size, and availability.
+/// A media binding surfaces the stored kind, mime, description, size, and availability.
 ///
 /// # Panics
 ///
@@ -194,8 +194,8 @@ async fn chat_memory_exposes_stored_media() {
     .unwrap();
     let key = "a".repeat(64);
     let _blob: SqliteQueryResult = sqlx::query(
-        "INSERT INTO chat_media_blobs (sha256, kind, bytes, created_at, description) \
-         VALUES (?, 'photo', 2048, 1, 'кот на столе')",
+        "INSERT INTO chat_media_blobs (sha256, kind, bytes, created_at, description, mime) \
+         VALUES (?, 'photo', 2048, 1, 'кот на столе', 'image/jpeg')",
     )
     .bind(key.as_str())
     .execute(&pool)
@@ -219,6 +219,7 @@ async fn chat_memory_exposes_stored_media() {
         .unwrap();
     let media = photo.media.as_ref().unwrap();
     assert_eq!(media.kind, "photo");
+    assert_eq!(media.mime, "image/jpeg");
     assert_eq!(media.description, "кот на столе");
     assert_eq!(media.bytes, 2048);
     assert!(media.available);

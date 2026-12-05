@@ -51,6 +51,8 @@ pub(crate) struct SummaryView {
 pub(crate) struct MediaView {
     /// `chat_media.kind`.
     pub kind: String,
+    /// MIME type stored with the blob; empty when unknown.
+    pub mime: String,
     /// Description stored with the blob; empty when the blob row is missing.
     pub description: String,
     /// Blob size in bytes.
@@ -227,13 +229,14 @@ pub(crate) async fn chat_memory(
             Option<i64>,
             Option<String>,
             String,
+            String,
             i64,
             i64,
         );
         let rows: Vec<MessageRow> = sqlx::query_as(
             "SELECT m.id, m.author_id, m.author_name, m.role, m.text, m.flags, \
-                    m.created_at, m.compacted_at, c.kind, COALESCE(b.description, ''), \
-                    COALESCE(b.bytes, 0), \
+                    m.created_at, m.compacted_at, c.kind, COALESCE(b.mime, ''), \
+                    COALESCE(b.description, ''), COALESCE(b.bytes, 0), \
                     CASE WHEN c.storage_key <> '' AND b.sha256 IS NOT NULL THEN 1 ELSE 0 END \
              FROM chat_messages m \
              LEFT JOIN chat_media c ON c.chat_id = m.chat_id AND c.message_id = m.message_id \
@@ -256,6 +259,7 @@ pub(crate) async fn chat_memory(
                     created_at,
                     compacted_at,
                     media_kind,
+                    media_mime,
                     media_description,
                     media_bytes,
                     media_available,
@@ -270,6 +274,7 @@ pub(crate) async fn chat_memory(
                     compacted_at,
                     media: media_kind.map(|kind| MediaView {
                         kind,
+                        mime: media_mime,
                         description: media_description,
                         bytes: media_bytes,
                         available: media_available != 0,

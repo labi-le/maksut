@@ -184,6 +184,109 @@ fn private_chat_candidate_is_not_a_group() {
 ///
 /// Panics when the message fixture does not parse.
 #[test]
+fn video_sticker_without_a_thumbnail_keeps_its_webm_file() {
+    let message = group_message(serde_json::json!({
+        "sticker": {
+            "file_id": "sticker-file",
+            "file_unique_id": "u-sticker",
+            "type": "regular",
+            "width": 512_i64,
+            "height": 512_i64,
+            "is_animated": false,
+            "is_video": true,
+            "file_size": 4000_i64
+        }
+    }));
+    let picked = candidate(&message, &garage_settings(1024 * 1024)).unwrap();
+    assert_eq!(picked.kind, "sticker");
+    assert_eq!(picked.file_id.0, "sticker-file");
+    assert_eq!(picked.content_type, "video/webm");
+    assert!(picked.thumb_file_id.is_none());
+}
+
+/// # Panics
+///
+/// Panics when the message fixture does not parse.
+#[test]
+fn animated_sticker_without_a_thumbnail_keeps_its_tgs_file() {
+    let message = group_message(serde_json::json!({
+        "sticker": {
+            "file_id": "tgs-file",
+            "file_unique_id": "u-tgs",
+            "type": "regular",
+            "width": 512_i64,
+            "height": 512_i64,
+            "is_animated": true,
+            "is_video": false,
+            "file_size": 3000_i64
+        }
+    }));
+    let picked = candidate(&message, &garage_settings(1024 * 1024)).unwrap();
+    assert_eq!(picked.kind, "sticker");
+    assert_eq!(picked.file_id.0, "tgs-file");
+    assert_eq!(picked.content_type, "application/x-tgsticker");
+    assert!(picked.thumb_file_id.is_none());
+}
+
+/// # Panics
+///
+/// Panics when the message fixture does not parse.
+#[test]
+fn static_sticker_keeps_its_webp_file() {
+    let message = group_message(serde_json::json!({
+        "sticker": {
+            "file_id": "webp-file",
+            "file_unique_id": "u-webp",
+            "type": "regular",
+            "width": 512_i64,
+            "height": 512_i64,
+            "is_animated": false,
+            "is_video": false,
+            "file_size": 1000_i64
+        }
+    }));
+    let picked = candidate(&message, &garage_settings(1024 * 1024)).unwrap();
+    assert_eq!(picked.kind, "sticker");
+    assert_eq!(picked.file_id.0, "webp-file");
+    assert_eq!(picked.content_type, "image/webp");
+    assert!(picked.thumb_file_id.is_none());
+}
+
+/// # Panics
+///
+/// Panics when the message fixture does not parse.
+#[test]
+fn video_sticker_with_a_thumbnail_stores_the_jpeg_preview() {
+    let message = group_message(serde_json::json!({
+        "sticker": {
+            "file_id": "sticker-file",
+            "file_unique_id": "u-sticker",
+            "type": "regular",
+            "width": 512_i64,
+            "height": 512_i64,
+            "is_animated": false,
+            "is_video": true,
+            "file_size": 4000_i64,
+            "thumbnail": {
+                "file_id": "thumb-file",
+                "file_unique_id": "u-thumb",
+                "width": 128_i64,
+                "height": 128_i64,
+                "file_size": 900_i64
+            }
+        }
+    }));
+    let picked = candidate(&message, &garage_settings(1024 * 1024)).unwrap();
+    assert_eq!(picked.kind, "sticker");
+    assert_eq!(picked.file_id.0, "thumb-file");
+    assert_eq!(picked.content_type, "image/jpeg");
+    assert!(picked.thumb_file_id.is_none());
+}
+
+/// # Panics
+///
+/// Panics when the message fixture does not parse.
+#[test]
 fn ingest_requires_an_enabled_store_and_unflagged_message() {
     assert!(ingest_allowed(true, 0));
     assert!(!ingest_allowed(false, 0));
@@ -379,6 +482,7 @@ async fn vlm_description_stores_once_per_blob_and_withholds_secret_text() {
             kind: "photo",
             bytes: 4,
             created_at: 10,
+            mime: "image/jpeg",
         },
     )
     .await
@@ -411,6 +515,7 @@ async fn vlm_description_stores_once_per_blob_and_withholds_secret_text() {
             kind: "photo",
             bytes: 4,
             created_at: 11,
+            mime: "image/jpeg",
         },
     )
     .await
@@ -442,6 +547,7 @@ async fn send_chat_media_uses_cached_file_id_and_falls_back_to_garage() {
             kind: "photo",
             bytes: 7,
             created_at: 20,
+            mime: "image/jpeg",
         },
     )
     .await
@@ -534,6 +640,7 @@ async fn backfill_describes_stored_photo_blobs_from_garage() {
             kind: "photo",
             bytes: 16,
             created_at: 30,
+            mime: "image/jpeg",
         },
     )
     .await

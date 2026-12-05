@@ -20,6 +20,7 @@ async fn blob_and_binding_round_trip_is_idempotent() {
         kind: "photo",
         bytes: 3,
         created_at: 7,
+        mime: "image/jpeg",
     };
     insert_blob(&pool, &record).await.unwrap();
     insert_blob(&pool, &record).await.unwrap();
@@ -75,6 +76,7 @@ async fn blob_description_and_binding_lookup_support_telegram_and_internal_ids()
             kind: "photo",
             bytes: 128,
             created_at: 100,
+            mime: "image/jpeg",
         },
     )
     .await

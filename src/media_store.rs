@@ -29,6 +29,8 @@ pub(crate) struct BlobRecord<'src> {
     pub bytes: i64,
     /// Unix timestamp of the first upload.
     pub created_at: i64,
+    /// MIME type stored with the blob; empty when unknown.
+    pub mime: &'src str,
 }
 
 /// A resolved message-to-blob binding with its optional description.
@@ -46,6 +48,8 @@ pub(crate) struct StoredChatMedia {
     pub storage_key: String,
     /// Cached text description; empty when the blob was never described.
     pub description: Option<String>,
+    /// MIME type stored with the blob; empty when unknown.
+    pub mime: String,
 }
 
 /// Creates the chat media tables and indexes when they are absent.
@@ -55,10 +59,14 @@ pub(crate) struct StoredChatMedia {
 /// Returns the SQLite error when a schema statement fails.
 pub(crate) async fn init_media_store(pool: &SqlitePool) -> Result<(), sqlx::Error> {
     let _blobs_table = sqlx::query(
-        "CREATE TABLE IF NOT EXISTS chat_media_blobs (sha256 TEXT PRIMARY KEY, kind TEXT NOT NULL, bytes INTEGER NOT NULL, created_at INTEGER NOT NULL, description TEXT NOT NULL DEFAULT '', described_at INTEGER NOT NULL DEFAULT 0, transcription TEXT NOT NULL DEFAULT '', transcribed_at INTEGER NOT NULL DEFAULT 0)",
+        "CREATE TABLE IF NOT EXISTS chat_media_blobs (sha256 TEXT PRIMARY KEY, kind TEXT NOT NULL, bytes INTEGER NOT NULL, created_at INTEGER NOT NULL, description TEXT NOT NULL DEFAULT '', described_at INTEGER NOT NULL DEFAULT 0, transcription TEXT NOT NULL DEFAULT '', transcribed_at INTEGER NOT NULL DEFAULT 0, mime TEXT NOT NULL DEFAULT '')",
     )
     .execute(pool)
     .await?;
+    let _mime_column =
+        sqlx::query("ALTER TABLE chat_media_blobs ADD COLUMN mime TEXT NOT NULL DEFAULT ''")
+            .execute(pool)
+            .await;
     let _description_column =
         sqlx::query("ALTER TABLE chat_media_blobs ADD COLUMN description TEXT NOT NULL DEFAULT ''")
             .execute(pool)
@@ -194,10 +202,10 @@ pub(crate) async fn lookup_binding(
     message_id: Option<i64>,
     storage_key: Option<&str>,
 ) -> Result<Option<StoredChatMedia>, sqlx::Error> {
-    let row: Option<(i64, i64, String, String, String, String)> = match (message_id, storage_key) {
+    let row: Option<(i64, i64, String, String, String, String, String)> = match (message_id, storage_key) {
         (Some(msg_id), _) => {
             sqlx::query_as(
-                "SELECT c.chat_id, c.message_id, c.kind, c.file_id, c.storage_key, COALESCE(b.description, '') \
+                "SELECT c.chat_id, c.message_id, c.kind, c.file_id, c.storage_key, COALESCE(b.description, ''), COALESCE(b.mime, '') \
                  FROM chat_media c \
                  LEFT JOIN chat_media_blobs b ON b.sha256 = c.storage_key \
                  WHERE c.chat_id = ? AND (c.message_id = ? OR c.message_id = (SELECT message_id FROM chat_messages WHERE chat_id = ? AND id = ?)) \
@@ -212,7 +220,7 @@ pub(crate) async fn lookup_binding(
         }
         (None, Some(key)) => {
             sqlx::query_as(
-                "SELECT c.chat_id, c.message_id, c.kind, c.file_id, c.storage_key, COALESCE(b.description, '') \
+                "SELECT c.chat_id, c.message_id, c.kind, c.file_id, c.storage_key, COALESCE(b.description, ''), COALESCE(b.mime, '') \
                  FROM chat_media c \
                  LEFT JOIN chat_media_blobs b ON b.sha256 = c.storage_key \
                  WHERE c.chat_id = ? AND c.storage_key = ? \
@@ -240,8 +248,8 @@ pub(crate) async fn latest_image_binding(
     // `created_at` is the ingest time: per-message persist tasks run under
     // `garage.concurrency`, so an older photo may be written later. Telegram
     // message ids are the chat's real order and index through the PK.
-    let row: Option<(i64, i64, String, String, String, String)> = sqlx::query_as(
-        "SELECT c.chat_id, c.message_id, c.kind, c.file_id, c.storage_key, COALESCE(b.description, '') \
+    let row: Option<(i64, i64, String, String, String, String, String)> = sqlx::query_as(
+        "SELECT c.chat_id, c.message_id, c.kind, c.file_id, c.storage_key, COALESCE(b.description, ''), COALESCE(b.mime, '') \
          FROM chat_media c \
          LEFT JOIN chat_media_blobs b ON b.sha256 = c.storage_key \
          WHERE c.chat_id = ? AND c.kind IN ('photo', 'sticker') \
@@ -253,11 +261,12 @@ pub(crate) async fn latest_image_binding(
     Ok(row.map(stored_media))
 }
 
-/// Builds a stored media row from the six selected columns.
+/// Builds a stored media row from the seven selected columns.
 fn stored_media(
-    (chat_id, message_id, kind, file_id, storage_key, desc): (
+    (chat_id, message_id, kind, file_id, storage_key, desc, mime): (
         i64,
         i64,
+        String,
         String,
         String,
         String,
@@ -271,6 +280,7 @@ fn stored_media(
         file_id,
         storage_key,
         description: (!desc.trim().is_empty()).then_some(desc),
+        mime,
     }
 }
 
@@ -318,12 +328,13 @@ pub(crate) async fn insert_blob(
     record: &BlobRecord<'_>,
 ) -> Result<(), sqlx::Error> {
     let _inserted = sqlx::query(
-        "INSERT INTO chat_media_blobs (sha256, kind, bytes, created_at) VALUES (?, ?, ?, ?) ON CONFLICT(sha256) DO NOTHING",
+        "INSERT INTO chat_media_blobs (sha256, kind, bytes, created_at, mime) VALUES (?, ?, ?, ?, ?) ON CONFLICT(sha256) DO UPDATE SET mime = CASE WHEN chat_media_blobs.mime = '' THEN excluded.mime ELSE chat_media_blobs.mime END",
     )
     .bind(record.sha256)
     .bind(record.kind)
     .bind(record.bytes)
     .bind(record.created_at)
+    .bind(record.mime)
     .execute(pool)
     .await?;
     Ok(())

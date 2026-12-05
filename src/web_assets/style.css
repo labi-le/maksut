@@ -318,6 +318,11 @@ textarea:focus {
   object-fit: contain;
 }
 
+audio.chat-media {
+  width: 100%;
+  height: auto;
+}
+
 .chat-media-link {
   color: var(--accent);
 }
