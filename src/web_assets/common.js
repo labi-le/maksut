@@ -1,6 +1,8 @@
 "use strict";
 
 const statusEl = document.getElementById("status");
+const errorEl = document.getElementById("error");
+const LOADING_TEXT = "Загрузка…";
 
 let unauthorizedHandler = null;
 
@@ -9,8 +11,28 @@ export function setUnauthorizedHandler(handler) {
 }
 
 export function setStatus(text, isError) {
-  statusEl.textContent = text || "";
-  statusEl.classList.toggle("error", Boolean(isError));
+  const message = text || "";
+  if (isError) {
+    statusEl.textContent = "";
+    errorEl.textContent = message;
+    errorEl.hidden = message === "";
+    return;
+  }
+  errorEl.textContent = "";
+  errorEl.hidden = true;
+  statusEl.textContent = message;
+}
+
+export function setLoading() {
+  errorEl.textContent = "";
+  errorEl.hidden = true;
+  statusEl.textContent = LOADING_TEXT;
+}
+
+export function clearLoading() {
+  if (statusEl.textContent === LOADING_TEXT) {
+    statusEl.textContent = "";
+  }
 }
 
 export function reportError(error) {

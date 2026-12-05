@@ -1,6 +1,6 @@
 "use strict";
 
-import { api, reportError, send, setStatus } from "./common.js";
+import { api, clearLoading, reportError, send, setLoading, setStatus } from "./common.js";
 import {
   chatLabel,
   fillChatSelect,
@@ -77,6 +77,7 @@ function renderSelect() {
 }
 
 async function refresh(force) {
+  setLoading();
   try {
     const data = await loadChatList(force);
     chats = data.chats;
@@ -85,9 +86,11 @@ async function refresh(force) {
       ", порог " + data.defaults.router_min_confidence;
     emptyEl.hidden = chats.length > 0;
     await renderSelect();
-    setStatus("", false);
+    clearLoading();
+    return true;
   } catch (error) {
     reportError(error);
+    return false;
   }
 }
 
@@ -115,10 +118,19 @@ export function initChats() {
   });
   selectEl.addEventListener("change", async () => {
     const id = Number(selectEl.value);
-    if (Number.isInteger(id) && id !== 0) {
-      rememberChatId(id);
+    const refocus = document.activeElement === selectEl;
+    selectEl.disabled = true;
+    try {
+      if (Number.isInteger(id) && id !== 0) {
+        rememberChatId(id);
+      }
+      await renderSelected();
+    } finally {
+      selectEl.disabled = false;
+      if (refocus) {
+        selectEl.focus();
+      }
     }
-    await renderSelected();
   });
   enabledSave.addEventListener("click", async () => {
     const row = currentRow();
@@ -128,8 +140,9 @@ export function initChats() {
     enabledSave.disabled = true;
     try {
       await send(chatPath(row.chat_id), "PUT", { enabled: enabledEl.checked });
-      setStatus("Группа " + (enabledEl.checked ? "включена" : "выключена"), false);
-      await refresh(true);
+      if (await refresh(true)) {
+        setStatus("Группа " + (enabledEl.checked ? "включена" : "выключена"), false);
+      }
     } catch (error) {
       reportError(error);
     } finally {
@@ -147,8 +160,9 @@ export function initChats() {
         router_mode: routerMode.value,
         router_min_confidence: Number(routerConfidence.value)
       });
-      setStatus("Сохранено: " + chatLabel(row), false);
-      await refresh(true);
+      if (await refresh(true)) {
+        setStatus("Сохранено: " + chatLabel(row), false);
+      }
     } catch (error) {
       reportError(error);
     } finally {
@@ -166,8 +180,9 @@ export function initChats() {
     routerReset.disabled = true;
     try {
       await api(chatPath(row.chat_id), { method: "DELETE" });
-      setStatus("Сброшено: " + chatLabel(row), false);
-      await refresh(true);
+      if (await refresh(true)) {
+        setStatus("Сброшено: " + chatLabel(row), false);
+      }
     } catch (error) {
       reportError(error);
     } finally {

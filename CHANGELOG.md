@@ -20,12 +20,15 @@
 
 ### Changed
 
+- The web settings panel's save actions now name their object — «Сохранить запись», «Сохранить порог», «Сохранить группу» — and a view keeps at most two prominent buttons ([#163](https://github.com/labi-le/maksut/issues/163))
 - Веб-настройки открываются в браузере по `web.public_url`: пароль задаётся при первом входе и хранится в SQLite хэшем Argon2id, сессия — HttpOnly-cookie; Telegram Mini App и `initData` больше не используются
 - The bot now silently skips videos longer than `media.max_video_duration_secs`, live streams, files over `media.max_bytes` and posts with more than `media.max_files` items, logging the reason and recording it in the failure journal instead of posting an error message; `media.max_bytes` defaults to 200 MiB and `-1` or `0` in either limit removes the ceiling ([#130](https://github.com/labi-le/maksut/issues/130))
 - `research.attachment_max_bytes` defaults to 45 MiB instead of 20 MiB, so wallpapers and large scans no longer fail as «изображение слишком большое» while still staying under Telegram's 50 MB upload cap
 
 ### Fixed
 
+- The web settings panel now works with assistive technology: control boundaries are visible at 3:1, every input, select and textarea has an accessible name, the tabs are wired to their panels, and failures are announced assertively in a dedicated `role="alert"` region while progress stays polite ([#163](https://github.com/labi-le/maksut/issues/163))
+- Loading a tab or a chat in the web settings panel now shows «Загрузка…» in the live status region and disables the control that started the load instead of leaving the view blank
 - The web settings page's settings view now shows the value written in `config.toml` instead of the environment-overridden running value, and reports an unreadable or invalid file instead of silently showing the installed configuration ([#153](https://github.com/labi-le/maksut/issues/153))
 - Creating a web settings memory row for an existing topic now returns `409` instead of overwriting the stored fact; the edit action remains the way to change it ([#153](https://github.com/labi-le/maksut/issues/153))
 - Clearing an optional string in the web settings page now saves an explicit empty value, so `llm.reasoning_effort` can be turned off instead of being reset to its non-empty default ([#153](https://github.com/labi-le/maksut/issues/153))

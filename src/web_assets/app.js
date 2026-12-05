@@ -1,6 +1,6 @@
 "use strict";
 
-import { api, send, setStatus, setUnauthorizedHandler } from "./common.js";
+import { api, clearLoading, send, setLoading, setStatus, setUnauthorizedHandler } from "./common.js";
 import { initChats } from "./chats.js";
 import { stopChatPolling } from "./chat-view.js";
 import { initConfig } from "./config.js";
@@ -79,15 +79,33 @@ function showApp() {
   selectTab("memory");
 }
 
-function selectTab(name) {
+async function selectTab(name) {
   stopChatPolling();
   for (const [key, tab, panel] of tabs) {
     tab.setAttribute("aria-selected", key === name ? "true" : "false");
     panel.hidden = key !== name;
   }
   const loader = loaders[name];
-  if (loader) {
-    loader();
+  const active = tabs.find(([key]) => key === name);
+  const tab = active ? active[1] : null;
+  if (!loader) {
+    return;
+  }
+  const refocus = tab !== null && document.activeElement === tab;
+  if (tab) {
+    tab.disabled = true;
+  }
+  setLoading();
+  try {
+    await loader();
+  } finally {
+    clearLoading();
+    if (tab) {
+      tab.disabled = false;
+      if (refocus) {
+        tab.focus();
+      }
+    }
   }
 }
 

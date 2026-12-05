@@ -4,7 +4,7 @@
   --surface: #0a0a0a;
   --surface-2: #101010;
   --border: #1d1d1d;
-  --border-strong: #262626;
+  --border-strong: #616161;
   --fg: #ececec;
   --muted: #8f8f8f;
   --accent: #4c8dff;
@@ -148,7 +148,8 @@ textarea:focus {
   color: var(--danger);
 }
 
-#status {
+#status,
+#error {
   position: sticky;
   top: 0;
   z-index: 20;
@@ -157,7 +158,8 @@ textarea:focus {
   font-size: 14px;
 }
 
-#status:not(:empty) {
+#status:not(:empty),
+#error:not(:empty) {
   padding: 8px 0;
   border-bottom: 1px solid var(--border);
 }

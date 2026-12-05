@@ -17,7 +17,7 @@ Apple's platform conventions (tab bars, sheets, menu bar, Liquid Glass) describe
 
 Deliberate deviations, stated in every review and not relitigated: dark appearance only, system fonts only, no translucency or blur, no imitation of native controls.
 
-Cite every finding as `page.md › Heading` with measured numbers. Contrast floor is 4.5:1 up to 18 pt and 3:1 at 18 pt or bold (`accessibility.md › Strive to meet color contrast minimum standards`); hit areas stay at least 44×44 px.
+Cite every finding as `page.md › Heading` with measured numbers. Contrast floor is 4.5:1 up to 18 pt and 3:1 at 18 pt or bold (`accessibility.md › Strive to meet color contrast minimum standards`); control boundaries meet 3:1 against their surface (WCAG 1.4.11); hit areas stay at least 44×44 px.
 
 ## Hard rules
 
@@ -32,7 +32,7 @@ Cite every finding as `page.md › Heading` with measured numbers. Contrast floo
 9. **Long data scrolls.** A textarea or `pre` that can hold unbounded text uses `.mono` (`max-height: 50vh`); a 400 000-character dump must never stretch the page.
 10. **Media is explicit.** Use `.chat-media` (`max-height: 320px`, `object-fit: contain`). Mute a video only when it autoplays; autoplay only for `animation`/`video_note`.
 11. **No new dependency, no inline script, no new CSP source.** `script-src 'self'`; images may be `data:`; `media-src 'self'`. Anything else needs a security review of `src/web_static.rs`.
-12. **Errors are visible and human.** Server failures go through `reportError` into `#status` (`role="alert"`), never into `console` alone and never as a raw response body.
+12. **Errors are visible and human.** Server failures go through `reportError` into `#error` (`role="alert"`, assertive); progress and confirmations stay in `#status` (`role="status"`, polite). Never `console` alone and never a raw response body.
 
 ## Tokens
 
@@ -42,7 +42,7 @@ Cite every finding as `page.md › Heading` with measured numbers. Contrast floo
 | `--surface` | `#0a0a0a` | cards, inputs |
 | `--surface-2` | `#101010` | list rows, default buttons |
 | `--border` | `#1d1d1d` | separators inside surfaces |
-| `--border-strong` | `#262626` | control outlines |
+| `--border-strong` | `#616161` | control outlines (3:1 on `--surface` and `--surface-2`) |
 | `--fg` | `#ececec` | primary text |
 | `--muted` | `#8f8f8f` | meta, hints, labels |
 | `--accent` | `#4c8dff` | primary action, selection, links |
@@ -54,8 +54,9 @@ Cite every finding as `page.md › Heading` with measured numbers. Contrast floo
 
 ## Components
 
-- **Page skeleton**: `<header class="top">` with `<h1>Максут</h1>` and the logout button; `<nav class="tabs" role="tablist">`; `<p class="status" id="status" role="status">`; one `<main id="panel-*">` per tab, all `hidden` except the active one.
-- **Tabs**: `<button role="tab" aria-selected="true|false">` inside `.tabs`; exactly one selected.
+- **Page skeleton**: `<header class="top">` with `<h1>Максут</h1>` and the logout button; `<nav class="tabs" role="tablist">`; `<p class="status" id="status" role="status">` for progress and confirmations plus `<p class="status error" id="error" role="alert">` for failures; one `<main id="panel-*" role="tabpanel" aria-labelledby="tab-*">` per tab, all `hidden` except the active one.
+- **Tabs**: `<button role="tab" aria-selected="true|false" aria-controls="panel-*">` inside `.tabs`; exactly one selected.
+- **Controls**: every input, select and textarea carries an accessible name — a wrapping `<label>`, a `field()` label, or `aria-label` when the visual label is elsewhere or absent.
 - **Card**: `<section class="card">` for a group of related controls; `<details class="card"><summary>` for a collapsible one. Cards do not nest.
 - **Toolbar**: `.toolbar` for search/select filters above a list; it stacks on mobile.
 - **Fields row**: `.fields` for one horizontal group of labeled controls and its buttons. Labels stack above their control (13 px, muted); the primary button carries `.primary`. Stacks full-width below 900 px.
@@ -87,5 +88,5 @@ A panel change moves through four stages. Each leaves an artifact; "done" means 
 - No raw color/radius outside `:root`; no new one-off class in HTML without a rule in `style.css`.
 - `.actions` contains buttons only; labeled controls live in `.fields` or under a plain `<label>`.
 - Both breakpoints checked; nothing overflows horizontally; hit targets ≥ 44 px.
-- Copy is Russian, sentence case, emoji-free; errors reach `#status`.
+- Copy is Russian, sentence case, emoji-free; errors reach `#error`, progress `#status`; every control has an accessible name.
 - Findings cite `page.md › Heading` with numbers; the CSP in `src/web_static.rs` is unchanged, or the change names the directive it needed and why.
