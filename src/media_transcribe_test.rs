@@ -465,6 +465,49 @@ async fn the_triggering_message_wins_over_the_newest_archived_image() {
 ///
 /// Panics when the mock servers or database are unavailable.
 #[tokio::test]
+async fn the_trigger_id_is_never_read_as_a_chat_messages_row_id() {
+    let llm = mock_server(vec![response("Цена 50"), response("Цена 51")]).await;
+    let bytes = mock_server(vec![IMAGE_BYTES.to_owned(), IMAGE_BYTES.to_owned()]).await;
+    let fixture = fixture(llm.url.clone()).await;
+    // `chat_messages.id` is a global AUTOINCREMENT, so these rows get ids 1 and
+    // 2 while their Telegram ids are 900 and 800.
+    for telegram_id in [900_i32, 800_i32] {
+        record_message(
+            &fixture.pool,
+            RecordMessage::new(ChatId(1), 42, "аня", "user", "[вложение]")
+                .with_message_id(Some(telegram_id))
+                .with_flags(FLAG_JUNK),
+        )
+        .await
+        .unwrap();
+    }
+    // Their photos are older than the newest archived image of the chat.
+    seed(&fixture.pool, 1, 900, "photo", &"99".repeat(32), 20).await;
+    seed(&fixture.pool, 1, 800, "photo", &"88".repeat(32), 40).await;
+    seed(&fixture.pool, 1, 950, "photo", &"77".repeat(32), 30).await;
+    seed(&fixture.pool, 1, 1, "photo", &"66".repeat(32), 10).await;
+    let garage = garage(&bytes.url);
+
+    let own: Value =
+        serde_json::from_str(&run(&context_with_message(&fixture, 1), Some(&garage), None).await)
+            .unwrap();
+    assert_eq!(own.get("message_id").and_then(Value::as_i64), Some(1));
+
+    // Without an image of its own the trigger falls back to the newest image,
+    // not to the photo behind the coincidental row id 2.
+    let fallback: Value =
+        serde_json::from_str(&run(&context_with_message(&fixture, 2), Some(&garage), None).await)
+            .unwrap();
+    assert_eq!(
+        fallback.get("message_id").and_then(Value::as_i64),
+        Some(950)
+    );
+}
+
+/// # Panics
+///
+/// Panics when the mock servers or database are unavailable.
+#[tokio::test]
 async fn a_blob_over_the_image_cap_is_refused_before_the_download() {
     let llm = mock_server(vec![]).await;
     let bytes = mock_server(vec![IMAGE_BYTES.to_owned()]).await;

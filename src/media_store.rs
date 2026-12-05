@@ -183,7 +183,8 @@ pub(crate) async fn blob_bytes(
         .await
 }
 
-/// Resolves a binding by Telegram message id or by storage key.
+/// Resolves a binding by a Telegram or a `chat_messages` row message id, or by
+/// storage key.
 ///
 /// # Errors
 ///
@@ -225,6 +226,34 @@ pub(crate) async fn lookup_binding(
         }
         (None, None) => None,
     };
+    Ok(row.map(stored_media))
+}
+
+/// Resolves a binding by the exact Telegram message id.
+///
+/// Unlike [`lookup_binding`], the id is never translated through
+/// `chat_messages`: the triggering message's id is a Telegram id, while
+/// `chat_messages.id` is a global AUTOINCREMENT that drifts away from it.
+///
+/// # Errors
+///
+/// Returns the SQLite error when the lookup fails.
+pub(crate) async fn lookup_telegram_binding(
+    pool: &SqlitePool,
+    chat_id: i64,
+    message_id: i64,
+) -> Result<Option<StoredChatMedia>, sqlx::Error> {
+    // `(chat_id, message_id)` is the primary key, so at most one row matches.
+    let row: Option<(i64, i64, String, String, String, String)> = sqlx::query_as(
+        "SELECT c.chat_id, c.message_id, c.kind, c.file_id, c.storage_key, COALESCE(b.description, '') \
+         FROM chat_media c \
+         LEFT JOIN chat_media_blobs b ON b.sha256 = c.storage_key \
+         WHERE c.chat_id = ? AND c.message_id = ?",
+    )
+    .bind(chat_id)
+    .bind(message_id)
+    .fetch_optional(pool)
+    .await?;
     Ok(row.map(stored_media))
 }
 

@@ -53,8 +53,11 @@ pub(crate) async fn transcribe_bytes(
     Some((outcome, usage))
 }
 
-/// Resolves the requested image: an explicit `message_id`; otherwise the
-/// triggering message's own image, then the newest image of this chat.
+/// Resolves the requested image.
+///
+/// An explicit `message_id` is accepted as either a `chat_messages` row id or
+/// a Telegram id. Otherwise the triggering message's own image is looked up by
+/// its Telegram id, then the newest image of this chat.
 ///
 /// Ingest runs asynchronously, so the triggering message can be missing from
 /// the archive while a different image of the chat is already there.
@@ -71,8 +74,7 @@ async fn resolve_binding(
     if let Some(id) = message_id {
         return media_store::lookup_binding(pool, chat_id, Some(id), None).await;
     }
-    let current =
-        media_store::lookup_binding(pool, chat_id, Some(current_message_id), None).await?;
+    let current = media_store::lookup_telegram_binding(pool, chat_id, current_message_id).await?;
     if current
         .as_ref()
         .is_some_and(|stored| IMAGE_KINDS.contains(&stored.kind.as_str()))
