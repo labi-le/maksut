@@ -100,6 +100,7 @@ pub(crate) async fn backfill_blob_descriptions(
         "SELECT sha256, kind FROM chat_media_blobs \
          WHERE description = '' AND described_at = 0 \
            AND kind IN ('photo', 'sticker') AND bytes > 0 AND bytes <= ? \
+           AND (mime = '' OR mime LIKE 'image/%') \
          ORDER BY created_at DESC LIMIT ?",
     )
     .bind(cap)

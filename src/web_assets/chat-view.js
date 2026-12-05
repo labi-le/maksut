@@ -7,8 +7,22 @@ const POLL_INTERVAL_MS = 5000;
 let chatCache = null;
 let pollState = null;
 
-function newestMessageId(messages) {
-  return messages.length ? messages[0].id : null;
+function messageSignature(messages) {
+  return messages
+    .map((message) => {
+      let media = "-";
+      if (message.media) {
+        const description = message.media.description ? message.media.description.length : 0;
+        media = [message.media.available ? 1 : 0, message.media.mime || "", description].join(":");
+      }
+      return [
+        message.id,
+        message.flags,
+        message.compacted ? 1 : 0,
+        media
+      ].join(":");
+    })
+    .join("|");
 }
 
 function chatMemoryPath(chatId) {
@@ -31,7 +45,7 @@ function startChatPolling(chatId, container, host, messages) {
     chatId: chatId,
     container: container,
     host: host,
-    lastId: newestMessageId(messages),
+    signature: messageSignature(messages),
     timer: 0
   };
   state.timer = window.setInterval(() => {
@@ -61,11 +75,11 @@ async function pollChatMemory(state) {
   if (pollState !== state) {
     return;
   }
-  const newest = newestMessageId(data.messages);
-  if (newest === state.lastId) {
+  const signature = messageSignature(data.messages);
+  if (signature === state.signature) {
     return;
   }
-  state.lastId = newest;
+  state.signature = signature;
   const scrollTop = state.container.scrollTop;
   const pageTop = window.scrollY;
   renderMessageBlocks(state.host, state.chatId, data.messages, () => {
@@ -151,6 +165,7 @@ function appendMedia(item, media, chatId, messageId) {
     video.muted = true;
     video.playsInline = true;
     video.loop = media.kind === "animation" || media.kind === "video_note";
+    video.autoplay = video.loop;
     video.preload = "metadata";
     video.src = url;
     item.append(video);
@@ -186,7 +201,11 @@ function messageRow(message, chatId, rerender) {
   if (message.flags & 16) head.append(badge("forgotten", "bad"));
   if (message.compacted) head.append(badge("compacted", "muted"));
   item.append(head);
-  if (message.text !== "[вложение]") item.append(element("p", "body", message.text));
+  if (message.text !== "[вложение]") {
+    item.append(element("p", "body", message.text));
+  } else if (!message.media) {
+    item.append(element("p", "hint", "медиа не сохранено"));
+  }
   if (message.media) {
     appendMedia(item, message.media, chatId, message.id);
   }
