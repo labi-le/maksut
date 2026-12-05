@@ -32,8 +32,7 @@ fn example_config_matches_defaults_and_validates() {
     let default_tree = serde_json::to_value(Config::default()).unwrap();
     for section in default_tree.as_object().unwrap().keys() {
         assert!(
-            example.contains(&format!("[{section}]"))
-                || example.contains(&format!("[{section}.")),
+            example.contains(&format!("[{section}]")) || example.contains(&format!("[{section}.")),
             "example.config.toml is missing [{section}]"
         );
     }
