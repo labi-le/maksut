@@ -1919,8 +1919,5 @@ fn chat_audit_task_stays_out_of_telegram_updates() {
             "goal": "g"
         }),
     );
-    assert_eq!(
-        self_improve::notifiable_ids(dir.path()),
-        vec!["propose-bob".to_owned()]
-    );
+    assert_eq!(notifiable_ids(dir.path()), vec!["propose-bob".to_owned()]);
 }

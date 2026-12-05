@@ -368,19 +368,19 @@ pub(crate) fn notification_markup(value: &Value) -> Option<InlineKeyboardMarkup>
     })
 }
 /// One outbox update that has not been sent yet.
-struct QueuedUpdate {
+pub(crate) struct QueuedUpdate {
     /// Marker file written after a successful send.
-    marker: PathBuf,
+    pub marker: PathBuf,
     /// Chat that started the task.
-    chat_id: i64,
+    pub chat_id: i64,
     /// Task status carried by the update.
-    status: String,
+    pub status: String,
     /// Raw outbox payload.
-    value: Value,
+    pub value: Value,
 }
 
 /// Reads undelivered outbox updates in path order.
-fn collect_updates(dir: &Path) -> Vec<QueuedUpdate> {
+pub(crate) fn collect_updates(dir: &Path) -> Vec<QueuedUpdate> {
     let Ok(entries) = fs::read_dir(dir.join("outbox")) else {
         return Vec::new();
     };
@@ -420,22 +420,6 @@ fn collect_updates(dir: &Path) -> Vec<QueuedUpdate> {
         });
     }
     updates
-}
-
-/// Ids that the notifier would deliver, for tests that assert `chat_id = 0`
-/// stays out of Telegram.
-#[cfg(test)]
-pub(crate) fn notifiable_ids(dir: &Path) -> Vec<String> {
-    collect_updates(dir)
-        .into_iter()
-        .filter_map(|update| {
-            update
-                .value
-                .get("id")
-                .and_then(Value::as_str)
-                .map(str::to_owned)
-        })
-        .collect()
 }
 
 /// Polls the outbox and sends proposal/issue updates to the chat that started
