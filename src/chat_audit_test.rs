@@ -148,6 +148,18 @@ fn json_array_is_accepted() {
     assert_eq!(findings[0].severity, "p0");
 }
 
+/// Issue titles pass the same redaction as body fields.
+///
+/// # Panics
+///
+/// Panics when an assertion fails.
+#[test]
+fn issue_title_redacts_identity() {
+    let title = chat_audit_render::issue_title("@bob +7 (999) 123-45-67").unwrap();
+    assert_eq!(title, "@user [номер]");
+    assert!(chat_audit_render::issue_title("token=abcdef").is_none());
+}
+
 /// The issue body carries every required section and the fingerprint marker.
 #[test]
 /// # Panics

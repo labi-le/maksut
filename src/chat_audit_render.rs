@@ -15,6 +15,8 @@ use sha2::{Digest as _, Sha256};
 
 /// Character cap for one rendered issue body.
 pub(crate) const MAX_BODY_CHARS: usize = 20_000;
+/// Character cap for an issue title.
+pub(crate) const TITLE_CHARS: usize = 70;
 /// Longest quote allowed in a finding field.
 const FIELD_CHARS: usize = 4000;
 /// Longest artifact line quoted in a follow-up comment.
@@ -55,6 +57,12 @@ fn normalize(text: &str) -> String {
         }
     }
     out
+}
+
+/// Redacts a finding title before it can become a public issue title.
+pub(crate) fn issue_title(title: &str) -> Option<String> {
+    let redacted = redact(title, TITLE_CHARS)?;
+    (!redacted.is_empty()).then_some(redacted)
 }
 
 /// Redacts one field and caps it, or returns `None` when it looks like a
@@ -101,6 +109,14 @@ fn redact_token(token: &str) -> String {
     token.to_owned()
 }
 
+/// Appends one whitespace-separated word to a redacted string.
+fn push_word(out: &mut String, word: &str) {
+    if !out.is_empty() {
+        out.push(' ');
+    }
+    out.push_str(word);
+}
+
 /// Replaces a phone number spread over several whitespace tokens.
 fn redact_phones(text: &str) -> String {
     let mut out = String::new();
@@ -110,9 +126,9 @@ fn redact_phones(text: &str) -> String {
             return;
         }
         if digit_count(buffer) >= 10 {
-            target.push_str("[номер]");
+            push_word(target, "[номер]");
         } else {
-            target.push_str(buffer);
+            push_word(target, buffer);
         }
         buffer.clear();
     };
@@ -124,10 +140,7 @@ fn redact_phones(text: &str) -> String {
             pending.push_str(word);
         } else {
             flush(&mut out, &mut pending);
-            if !out.is_empty() {
-                out.push(' ');
-            }
-            out.push_str(word);
+            push_word(&mut out, word);
         }
     }
     flush(&mut out, &mut pending);

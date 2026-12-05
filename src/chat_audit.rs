@@ -241,7 +241,13 @@ async fn process_findings(
         updated: 0,
         skipped: 0,
     };
-    for finding in findings {
+    for mut finding in findings {
+        let Some(title) = chat_audit_render::issue_title(&finding.title) else {
+            tracing::warn!("chat audit finding skipped: title withheld");
+            report.skipped = report.skipped.saturating_add(1);
+            continue;
+        };
+        finding.title = title;
         let module_hint = format!("{}|{}", finding.root_cause, finding.fingerprint_hint);
         let fingerprint =
             chat_audit_render::fingerprint(&finding.severity, &finding.symptom, &module_hint);
