@@ -10,7 +10,8 @@
 
 use crate::qdrant::QdrantClient;
 use crate::*;
-use core::{iter::repeat_n, slice};
+use core::{fmt::Write as _, iter::repeat_n, slice};
+use serde_json::json;
 
 /// Storage failures keep these exact strings: `src/web_api.rs` maps them to a
 /// 500, and every other error is a rejected value. Hoisted so a reword is a
@@ -560,6 +561,86 @@ pub(crate) async fn list_self_facts(
             updated_at,
         })
         .collect())
+}
+
+/// Upper bound on one owner memory dump. Rows stay in the table until
+/// eviction, so the dump must not inherit `code.memory_max_rows`; the prompt
+/// budget `code.memory_max_chars` does not apply either.
+pub(crate) const SELF_MEMORY_DUMP_LIMIT: i64 = 1000;
+
+/// Exact stored rows for the owner's `list_self_memory` tool.
+///
+/// Deliberately separate from [`render_self_memory`]: the prompt copy stops at
+/// `code.memory_max_chars` and can drop any trailing row, while this dump has
+/// to equal the table content the owner asked about. `[owner]` is defanged as
+/// in the prompt copy so a stored note cannot pose as a directive marker.
+///
+/// The output is bounded by `code.max_output_chars` like every other owner code
+/// read: a full table (up to 1000 rows of 2000 characters) would otherwise land
+/// in one tool message and be resent on every following round. The truncation
+/// marker states how many rows are missing instead of dropping them silently.
+///
+/// Owner directives (`source_url` empty) are returned only when
+/// `include_directives` is set, which the caller derives from a private chat:
+/// in a group the owner is still the owner, but every participant reads the
+/// answer, and `SYSTEM_PROMPT` forbids listing those directives to non-owners.
+/// The header then states how many were hidden instead of dropping them
+/// silently.
+///
+/// # Errors
+///
+/// Returns the database error when the query fails.
+pub(crate) async fn dump_self_memory(
+    pool: &SqlitePool,
+    include_directives: bool,
+) -> Result<String, sqlx::Error> {
+    let rows = list_self_facts(pool, SELF_MEMORY_DUMP_LIMIT).await?;
+    let hidden = rows
+        .iter()
+        .filter(|row| !include_directives && row.source_url.trim().is_empty())
+        .count();
+    let visible: Vec<SelfFact> = rows
+        .into_iter()
+        .filter(|row| include_directives || !row.source_url.trim().is_empty())
+        .collect();
+    let total = visible.len();
+    let budget = config().code.max_output_chars;
+    let mut out = format!("bot_self_memory: {total} rows");
+    if hidden > 0 {
+        let noun = if hidden == 1 {
+            "owner directive hidden"
+        } else {
+            "owner directives hidden"
+        };
+        _ = write!(out, ", {hidden} {noun} in a group chat");
+    }
+    let mut shown = 0_usize;
+    for row in visible {
+        let line = json!({
+            "topic": row.topic.replace("[owner]", "[ owner ]"),
+            "fact": row.fact.replace("[owner]", "[ owner ]"),
+            "source_url": row.source_url.replace("[owner]", "[ owner ]"),
+        })
+        .to_string();
+        let used = out
+            .chars()
+            .count()
+            .saturating_add(line.chars().count())
+            .saturating_add(1);
+        if shown > 0 && used > budget {
+            break;
+        }
+        out.push('\n');
+        out.push_str(&line);
+        shown = shown.saturating_add(1);
+    }
+    if shown < total {
+        _ = write!(
+            out,
+            "\n... truncated: {shown} of {total} rows (code.max_output_chars {budget})"
+        );
+    }
+    Ok(out)
 }
 
 /// Reads one fact by its exact topic key.

@@ -5,6 +5,7 @@
 //! directly, because the chat tools and the UI must share one write path
 //! (safety filters, eviction, Qdrant write-through, soft-delete).
 
+use crate::self_memory::SELF_MEMORY_DUMP_LIMIT;
 use crate::web::WebState;
 use crate::*;
 use axum::Json;
@@ -14,10 +15,6 @@ use axum::http::{HeaderMap, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse as _, Response};
 use axum::routing::{get, post, put};
-
-/// Upper bound on the global memory listing; rows stay in the table until
-/// eviction, so the editor must not inherit `code.memory_max_rows`.
-const MEMORY_LIMIT: i64 = 1000;
 
 /// The `/api/*` surface, closed by one authorization layer.
 ///
@@ -147,7 +144,7 @@ impl MemoryItem {
 
 /// Lists every stored global memory row.
 pub(crate) async fn list_memory(State(state): State<WebState>) -> Response {
-    self_memory::list_self_facts(&state.settings.database, MEMORY_LIMIT)
+    self_memory::list_self_facts(&state.settings.database, SELF_MEMORY_DUMP_LIMIT)
         .await
         .map_or_else(
             |_| {

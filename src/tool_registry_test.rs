@@ -121,6 +121,7 @@ fn assert_default_payload_lists(registry: &ToolRegistry) {
             "github_search".to_owned(),
             "github_comment".to_owned(),
             "remember_self".to_owned(),
+            "list_self_memory".to_owned(),
             "chat_profile".to_owned(),
             "usage_stats".to_owned(),
             "find_stickers".to_owned(),
@@ -168,6 +169,7 @@ fn assert_default_payload_lists(registry: &ToolRegistry) {
             "github_search".to_owned(),
             "github_comment".to_owned(),
             "remember_self".to_owned(),
+            "list_self_memory".to_owned(),
             "chat_profile".to_owned(),
             "usage_stats".to_owned(),
             "find_stickers".to_owned(),
@@ -304,6 +306,11 @@ fn builtin_names_match_their_kinds_and_visibility() {
         (
             ToolKind::RememberSelf,
             "remember_self",
+            ToolVisibility::Owner,
+        ),
+        (
+            ToolKind::ListSelfMemory,
+            "list_self_memory",
             ToolVisibility::Owner,
         ),
         (ToolKind::ChatProfile, "chat_profile", ToolVisibility::All),
