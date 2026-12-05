@@ -535,3 +535,16 @@ async fn digest_includes_compacted_messages_within_window() {
     let digest = chat_audit_digest::build_digest(&settings, 0).await.unwrap();
     assert!(digest.text.contains("не работает"), "{}", digest.text);
 }
+/// One run processes at most `MAX_FINDINGS_PER_RUN` findings.
+///
+/// # Panics
+///
+/// Panics when an assertion fails.
+#[test]
+fn audit_caps_findings_per_run() {
+    let findings: Vec<Finding> = vec![Finding::default(); 25];
+    assert_eq!(
+        chat_audit::cap_findings(findings).len(),
+        chat_audit::MAX_FINDINGS_PER_RUN
+    );
+}

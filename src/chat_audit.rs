@@ -19,6 +19,8 @@ use tokio::task::spawn_blocking;
 
 /// How often the scheduler wakes up to compare the local hour.
 const CHECK_INTERVAL: Duration = Duration::from_secs(300);
+/// Findings processed per run: bounds GitHub calls and public issues.
+pub(crate) const MAX_FINDINGS_PER_RUN: usize = 20;
 /// Audit progress written to `self-improve/audit/state.json`.
 #[derive(Clone, Debug, Default)]
 struct AuditState {
@@ -249,6 +251,19 @@ async fn gated_digest(cfg: &Settings, prepared: &Prepared<'_>) -> Result<Digest,
     Ok(digest)
 }
 
+/// Truncates a model answer to the per-run safety bound.
+pub(crate) fn cap_findings(
+    mut findings: Vec<chat_audit_llm::Finding>,
+) -> Vec<chat_audit_llm::Finding> {
+    if findings.len() <= MAX_FINDINGS_PER_RUN {
+        return findings;
+    }
+    let dropped = findings.len().saturating_sub(MAX_FINDINGS_PER_RUN);
+    tracing::warn!(dropped, "chat audit findings capped");
+    findings.truncate(MAX_FINDINGS_PER_RUN);
+    findings
+}
+
 /// Deduplicates and queues every finding from one model answer.
 async fn process_findings(
     cfg: &Settings,
@@ -261,7 +276,7 @@ async fn process_findings(
         updated: 0,
         skipped: 0,
     };
-    for mut finding in findings {
+    for mut finding in cap_findings(findings) {
         let Some(title) = chat_audit_render::issue_title(&finding.title) else {
             tracing::warn!("chat audit finding skipped: title withheld");
             report.skipped = report.skipped.saturating_add(1);
