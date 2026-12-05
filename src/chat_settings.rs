@@ -137,7 +137,7 @@ pub(crate) async fn router_settings(pool: &SqlitePool, chat_id: ChatId) -> ChatR
 }
 
 /// One request-shaped update; fields the caller omitted keep their current
-/// effective value. Shared by the owner tool and the Mini App.
+/// effective value. Shared by the owner tool and the web settings page.
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct RouterSettingsUpdate {
     /// Replacement router mode, when supplied.
@@ -197,7 +197,7 @@ impl RouterSettingsUpdate {
 }
 
 /// Writes the per-chat override and refreshes the cache in one place, so the
-/// tool, the Mini App and any future caller cannot drift.
+/// tool, the web settings page and any future caller cannot drift.
 ///
 /// # Errors
 ///

@@ -668,12 +668,11 @@ pub(crate) struct UsageSettings {
     pub output_price_per_m: f64,
 }
 
-/// HTTP surface for the Telegram Mini App.
+/// HTTP surface for the web settings page.
 ///
 /// The process serves plain HTTP on `listen`; TLS terminates at the host
-/// reverse proxy, and `public_url` is the https address Telegram opens through
-/// the chat button. `enabled = false` keeps the listener closed, which is the
-/// default.
+/// reverse proxy, and `public_url` is the public address the page is reached
+/// at. `enabled = false` keeps the listener closed, which is the default.
 #[derive(Clone, Debug, serde::Deserialize, serde::Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub(crate) struct WebSettings {
@@ -681,9 +680,9 @@ pub(crate) struct WebSettings {
     pub enabled: bool,
     /// Address the HTTP server binds to.
     pub listen: String,
-    /// Public https URL Telegram opens for the Mini App.
+    /// Public https URL the web settings page is served at.
     pub public_url: Option<String>,
-    /// Rejects an `initData` older than this, so a captured payload expires.
+    /// Lifetime of the web session cookie, in seconds.
     pub auth_max_age_secs: u64,
     /// Cap for a JSON request body; every endpoint takes one small object.
     pub max_body_bytes: usize,

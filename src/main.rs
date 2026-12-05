@@ -83,9 +83,8 @@ pub(crate) use prompts::{
     CHAT_AUDIT_PROMPT, EXPLICIT_STICKER_PROMPT, FOLLOWUP_PROMPT, INSPECT_REMINDER_PROMPT,
     JEV_INSTRUCTIONS_PROMPT, JEV_REPLY_PROMPT, JEV_SILENT_PROMPT, JEV_STICKER_PROMPT,
     JEV_WAIT_PROMPT, MEDIA_DESCRIBE_PROMPT, MEDIA_DIRECT_PROMPT, MEDIA_FOLLOWUP_PROMPT,
-    MEDIA_TRANSCRIBE_PROMPT,
-    MEMORY_FOOTER_PROMPT, OWNER_CODE_PROMPT, OWNER_FEATURE_PROMPT, RESEARCH_MODE_PROMPT,
-    SPEAKER_DIRECTIVE_HEADER, STICKER_MODE_PROMPT,
+    MEDIA_TRANSCRIBE_PROMPT, MEMORY_FOOTER_PROMPT, OWNER_CODE_PROMPT, OWNER_FEATURE_PROMPT,
+    RESEARCH_MODE_PROMPT, SPEAKER_DIRECTIVE_HEADER, STICKER_MODE_PROMPT,
 };
 #[cfg(test)]
 pub(crate) use prompts::{COMMUNICATION_GUIDE, FEATURE_TITLE_PROMPT, SYSTEM_PROMPT, trim_prompt};
@@ -576,7 +575,7 @@ async fn main() -> ExitCode {
     ));
     let _audit_task: JoinHandle<()> = tokio::spawn(chat_audit::daily(Arc::clone(&settings)));
     tracing::info!("background tasks started");
-    web::start(Arc::clone(&settings), token);
+    web::start(Arc::clone(&settings));
     let handler = dptree::entry()
         .branch(Update::filter_message().endpoint(message_endpoint))
         .branch(Update::filter_callback_query().endpoint(callback_endpoint));

@@ -1,17 +1,35 @@
 :root {
-  --bg: var(--tg-theme-bg-color, #ffffff);
-  --fg: var(--tg-theme-text-color, #111111);
-  --hint: var(--tg-theme-hint-color, #707579);
-  --link: var(--tg-theme-link-color, #2481cc);
-  --button: var(--tg-theme-button-color, #2481cc);
-  --button-text: var(--tg-theme-button-text-color, #ffffff);
-  --secondary: var(--tg-theme-secondary-bg-color, #f4f4f5);
+  --bg: #ffffff;
+  --fg: #111111;
+  --hint: #707579;
+  --link: #2481cc;
+  --button: #2481cc;
+  --button-text: #ffffff;
+  --secondary: #f4f4f5;
   --border: rgba(127, 127, 127, 0.25);
   --danger: #d0342c;
 }
 
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #17212b;
+    --fg: #f5f5f5;
+    --hint: #8b969e;
+    --link: #6ab2f2;
+    --button: #2b5278;
+    --button-text: #ffffff;
+    --secondary: #232e3c;
+    --border: rgba(255, 255, 255, 0.15);
+    --danger: #ef6b6b;
+  }
+}
+
 * {
   box-sizing: border-box;
+}
+
+[hidden] {
+  display: none !important;
 }
 
 body {
@@ -25,6 +43,39 @@ body {
 h1 {
   margin: 0 0 4px;
   font-size: 22px;
+}
+
+.top {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.top button {
+  flex: 0 0 auto;
+  padding: 6px 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: transparent;
+  color: var(--danger);
+  font-size: 14px;
+}
+
+.auth {
+  max-width: 480px;
+}
+
+.auth h2 {
+  margin-bottom: 4px;
+}
+
+.auth form {
+  margin-top: 4px;
+}
+
+.auth .actions {
+  margin-top: 12px;
 }
 
 h2 {

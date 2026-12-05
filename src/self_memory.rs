@@ -523,7 +523,7 @@ async fn delete_self_fact(pool: &SqlitePool, topic: &str) -> Result<Vec<String>,
     Ok(doomed)
 }
 
-/// One `bot_self_memory` row as the Mini App renders it.
+/// One `bot_self_memory` row as the web settings page renders it.
 #[derive(Clone, Debug)]
 pub(crate) struct SelfFact {
     /// Topic key of the fact.

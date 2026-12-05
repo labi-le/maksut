@@ -1,11 +1,12 @@
 #![cfg(unix)]
-//! HTTP surface tests: authorization gates, the memory write path, the config
-//! tree, the chat inventory and per-chat memory, and the router wiring (static
-//! assets, CSP, body limit).
+//! HTTP surface tests: the password session gate, the memory write path, the
+//! config tree, the chat inventory and per-chat memory, and the router wiring
+//! (static assets, CSP, body limit).
 
 use crate::web::WebState;
 use crate::*;
 use axum::body::{Body, to_bytes};
+use axum::extract::ConnectInfo;
 use axum::http::{Request, StatusCode, header};
 use axum::response::Response;
 use core::fmt::{Result as FmtResult, Write as _};
@@ -13,8 +14,6 @@ use sqlx::sqlite::SqliteQueryResult;
 use tokio::net::TcpListener;
 use tokio::sync::Mutex;
 use tower::ServiceExt as _;
-
-const TOKEN: &str = "123456:test-token";
 
 fn now() -> i64 {
     SystemTime::now()
@@ -49,43 +48,89 @@ async fn fixture() -> (tempfile::TempDir, WebState) {
     settings.chat = Some(chat_config(dir.path()));
     let state = WebState {
         settings: Arc::new(settings),
-        bot_token: Arc::from(TOKEN),
         config_lock: Arc::new(Mutex::new(())),
     };
     (dir, state)
 }
 
-fn auth_value(user_id: u64) -> String {
-    format!(
-        "tma {}",
-        test_support::signed_init_data(TOKEN, user_id, now())
-    )
+/// Creates a live session and returns the `Cookie` header value that carries it.
+///
+/// # Panics
+///
+/// When the session cannot be stored.
+async fn auth_cookie(state: &WebState) -> String {
+    let token = web_auth::create_session(&state.settings.database, config().web.auth_max_age_secs)
+        .await
+        .unwrap();
+    format!("maksut_web={token}")
 }
 
 /// # Panics
 ///
 /// When the builder rejects the method, URI, or body.
-fn request(
+fn request_with_ip(
     method: &str,
     uri: &str,
-    authorized_as: Option<&str>,
+    cookie: Option<&str>,
     body: Option<&str>,
+    peer: SocketAddr,
 ) -> Request<Body> {
     let mut builder = Request::builder().method(method).uri(uri);
-    if let Some(value) = authorized_as {
-        builder = builder.header(header::AUTHORIZATION, value);
+    if let Some(value) = cookie {
+        builder = builder.header(header::COOKIE, value);
     }
-    match body {
+    let mut request = match body {
         Some(text) => builder
             .header(header::CONTENT_TYPE, "application/json")
             .body(Body::from(text.to_owned()))
             .unwrap(),
         None => builder.body(Body::empty()).unwrap(),
-    }
+    };
+    let _replaced: Option<ConnectInfo<SocketAddr>> =
+        request.extensions_mut().insert(ConnectInfo(peer));
+    request
 }
 
-/// Every endpoint sits behind the router, where the authorization layer sees
-/// the headers before any body extractor runs.
+/// # Panics
+///
+/// When the builder rejects the method, URI, or body.
+fn request(method: &str, uri: &str, cookie: Option<&str>, body: Option<&str>) -> Request<Body> {
+    request_with_ip(
+        method,
+        uri,
+        cookie,
+        body,
+        SocketAddr::from(([127, 0, 0, 1], 0)),
+    )
+}
+
+/// Builds a login request from `peer` so tests do not share one limiter entry.
+fn login_request(peer: [u8; 4], body: &str) -> Request<Body> {
+    request_with_ip(
+        "POST",
+        "/api/auth/login",
+        None,
+        Some(body),
+        SocketAddr::from((peer, 0)),
+    )
+}
+
+/// Returns the raw `Set-Cookie` header of a response.
+///
+/// # Panics
+///
+/// When the response carries no `Set-Cookie` header.
+fn set_cookie(response: &Response) -> &str {
+    response
+        .headers()
+        .get(header::SET_COOKIE)
+        .unwrap()
+        .to_str()
+        .unwrap()
+}
+
+/// Every endpoint sits behind the router, where the session layer sees the
+/// headers before any body extractor runs.
 ///
 /// # Panics
 ///
@@ -147,12 +192,12 @@ async fn rejects_requests_without_auth() {
 
 /// # Panics
 ///
-/// When the body is read before authorization.
+/// When the body is read before the session check.
 #[tokio::test]
 async fn rejects_an_unauthenticated_body_before_reading_it() {
     let (_dir, state) = fixture().await;
     // Over `web.max_body_bytes` and not JSON: a gate that read the body first
-    // would answer 413 or 400, the authorization layer answers from headers.
+    // would answer 413 or 400, the session layer answers from headers.
     let payload = "x".repeat(20_000);
     let response = call(
         state,
@@ -164,29 +209,169 @@ async fn rejects_an_unauthenticated_body_before_reading_it() {
 
 /// # Panics
 ///
-/// When another user or an expired payload is accepted.
+/// When the reported state does not follow the stored password and session.
 #[tokio::test]
-async fn rejects_another_user_and_expired_payloads() {
+async fn auth_state_reports_setup_login_and_ok() {
     let (_dir, state) = fixture().await;
-    let forbidden = call(
+    let setup = call(state.clone(), request("GET", "/api/auth", None, None)).await;
+    assert_eq!(json(setup).await["state"], "setup");
+
+    web_auth::set_initial(&state.settings.database, "correct horse battery")
+        .await
+        .unwrap();
+    let login = call(state.clone(), request("GET", "/api/auth", None, None)).await;
+    assert_eq!(json(login).await["state"], "login");
+
+    let cookie = auth_cookie(&state).await;
+    let signed_in = call(state, request("GET", "/api/auth", Some(&cookie), None)).await;
+    assert_eq!(json(signed_in).await["state"], "ok");
+}
+
+/// # Panics
+///
+/// When the first setup does not sign the browser in or a repeat succeeds.
+#[tokio::test]
+async fn setup_sets_the_password_and_refuses_a_second_time() {
+    let (_dir, state) = fixture().await;
+    let body = r#"{"password":"correct horse battery"}"#;
+    let first = call(
         state.clone(),
-        request("GET", "/api/memory", Some(&auth_value(2)), None),
+        request("POST", "/api/auth/setup", None, Some(body)),
     )
     .await;
-    assert_eq!(forbidden.status(), StatusCode::FORBIDDEN);
+    assert_eq!(first.status(), StatusCode::OK);
+    let cookie = set_cookie(&first).to_owned();
+    assert!(cookie.starts_with("maksut_web="), "{cookie}");
+    assert!(cookie.contains("HttpOnly"), "{cookie}");
 
-    let stale_token = test_support::signed_init_data(TOKEN, 1, now() - 3 * 86_400);
-    let expired = call(
+    let second = call(state, request("POST", "/api/auth/setup", None, Some(body))).await;
+    assert_eq!(second.status(), StatusCode::CONFLICT);
+}
+
+/// # Panics
+///
+/// When a wrong password is accepted.
+#[tokio::test]
+async fn login_rejects_a_wrong_password() {
+    let (_dir, state) = fixture().await;
+    web_auth::set_initial(&state.settings.database, "correct horse battery")
+        .await
+        .unwrap();
+    let response = call(
         state,
+        login_request([127, 0, 0, 2], r#"{"password":"wrong password"}"#),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+}
+
+/// # Panics
+///
+/// When a correct password does not yield a working session cookie.
+#[tokio::test]
+async fn login_sets_the_session_cookie() {
+    let (_dir, state) = fixture().await;
+    web_auth::set_initial(&state.settings.database, "correct horse battery")
+        .await
+        .unwrap();
+    let response = call(
+        state.clone(),
+        login_request([127, 0, 0, 3], r#"{"password":"correct horse battery"}"#),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let cookie = set_cookie(&response).to_owned();
+    let token = cookie.split(';').next().unwrap().to_owned();
+    let memory = call(state, request("GET", "/api/memory", Some(&token), None)).await;
+    assert_eq!(memory.status(), StatusCode::OK);
+}
+
+/// # Panics
+///
+/// When failures do not eventually block the address.
+#[tokio::test]
+async fn login_is_rate_limited_after_five_failures() {
+    let (_dir, state) = fixture().await;
+    web_auth::set_initial(&state.settings.database, "correct horse battery")
+        .await
+        .unwrap();
+    for _ in 0_usize..5 {
+        let response = call(
+            state.clone(),
+            login_request([127, 0, 0, 4], r#"{"password":"wrong password"}"#),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    }
+    let blocked = call(
+        state,
+        login_request([127, 0, 0, 4], r#"{"password":"correct horse battery"}"#),
+    )
+    .await;
+    assert_eq!(blocked.status(), StatusCode::TOO_MANY_REQUESTS);
+}
+
+/// # Panics
+///
+/// When a wrong current password is accepted or changing drops this session.
+#[tokio::test]
+async fn password_change_rejects_a_wrong_current_password() {
+    let (_dir, state) = fixture().await;
+    web_auth::set_initial(&state.settings.database, "correct horse battery")
+        .await
+        .unwrap();
+    let cookie = auth_cookie(&state).await;
+
+    let wrong = call(
+        state.clone(),
         request(
-            "GET",
-            "/api/memory",
-            Some(&format!("tma {stale_token}")),
-            None,
+            "POST",
+            "/api/auth/password",
+            Some(&cookie),
+            Some(r#"{"current":"nope nope nope","new":"another strong password"}"#),
         ),
     )
     .await;
-    assert_eq!(expired.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(wrong.status(), StatusCode::UNAUTHORIZED);
+
+    let changed = call(
+        state.clone(),
+        request(
+            "POST",
+            "/api/auth/password",
+            Some(&cookie),
+            Some(r#"{"current":"correct horse battery","new":"another strong password"}"#),
+        ),
+    )
+    .await;
+    assert_eq!(changed.status(), StatusCode::OK);
+
+    let still = call(state, request("GET", "/api/memory", Some(&cookie), None)).await;
+    assert_eq!(
+        still.status(),
+        StatusCode::OK,
+        "the current session must survive the change"
+    );
+}
+
+/// # Panics
+///
+/// When logout leaves the session usable or keeps the cookie.
+#[tokio::test]
+async fn logout_drops_the_session() {
+    let (_dir, state) = fixture().await;
+    let cookie = auth_cookie(&state).await;
+    let logged_out = call(
+        state.clone(),
+        request("POST", "/api/auth/logout", Some(&cookie), None),
+    )
+    .await;
+    assert_eq!(logged_out.status(), StatusCode::NO_CONTENT);
+    let cleared = set_cookie(&logged_out).to_owned();
+    assert!(cleared.contains("Max-Age=0"), "{cleared}");
+
+    let after = call(state, request("GET", "/api/memory", Some(&cookie), None)).await;
+    assert_eq!(after.status(), StatusCode::UNAUTHORIZED);
 }
 
 /// # Panics
@@ -195,13 +380,10 @@ async fn rejects_another_user_and_expired_payloads() {
 #[tokio::test]
 async fn lists_memory_for_the_owner() {
     let (_dir, state) = fixture().await;
+    let auth = auth_cookie(&state).await;
     insert_row(&state, "src/main.rs", "факт один", SOURCE).await;
     insert_row(&state, "директива", "директива владельца", "").await;
-    let response = call(
-        state,
-        request("GET", "/api/memory", Some(&auth_value(1)), None),
-    )
-    .await;
+    let response = call(state, request("GET", "/api/memory", Some(&auth), None)).await;
     assert_eq!(response.status(), StatusCode::OK);
     let items = json(response).await;
     let rows = items.as_array().unwrap();
@@ -218,6 +400,7 @@ async fn lists_memory_for_the_owner() {
 #[tokio::test]
 async fn lists_more_rows_than_the_eviction_limit() {
     let (_dir, state) = fixture().await;
+    let auth = auth_cookie(&state).await;
     let limit = config().code.memory_max_rows.max(1);
     for index in 0..=limit {
         let topic = format!("тема {index}");
@@ -225,7 +408,7 @@ async fn lists_more_rows_than_the_eviction_limit() {
     }
     let response = call(
         state.clone(),
-        request("GET", "/api/memory", Some(&auth_value(1)), None),
+        request("GET", "/api/memory", Some(&auth), None),
     )
     .await;
     let rows = json(response).await;
@@ -246,6 +429,7 @@ async fn lists_more_rows_than_the_eviction_limit() {
 #[tokio::test]
 async fn edits_a_code_fact_through_the_shared_write_path() {
     let (dir, state) = fixture().await;
+    let auth = auth_cookie(&state).await;
     fs::create_dir_all(dir.path().join("src")).unwrap();
     fs::write(dir.path().join("src/main.rs"), "fn main() {}\n").unwrap();
     insert_row(&state, "main fn", "старый факт", SOURCE).await;
@@ -255,7 +439,7 @@ async fn edits_a_code_fact_through_the_shared_write_path() {
         request(
             "PUT",
             &topic_uri("main fn"),
-            Some(&auth_value(1)),
+            Some(&auth),
             Some(r#"{"fact":"новый факт"}"#),
         ),
     )
@@ -279,6 +463,7 @@ async fn edits_a_code_fact_through_the_shared_write_path() {
 #[tokio::test]
 async fn rejects_an_overlong_new_topic() {
     let (dir, state) = fixture().await;
+    let auth = auth_cookie(&state).await;
     fs::create_dir_all(dir.path().join("src")).unwrap();
     fs::write(dir.path().join("src/main.rs"), "fn main() {}\n").unwrap();
     insert_row(&state, "старый", "факт", SOURCE).await;
@@ -286,12 +471,7 @@ async fn rejects_an_overlong_new_topic() {
     let body = serde_json::json!({ "fact": "факт", "new_topic": long }).to_string();
     let response = call(
         state.clone(),
-        request(
-            "PUT",
-            &topic_uri("старый"),
-            Some(&auth_value(1)),
-            Some(&body),
-        ),
+        request("PUT", &topic_uri("старый"), Some(&auth), Some(&body)),
     )
     .await;
     assert_eq!(response.status(), StatusCode::BAD_REQUEST);
@@ -309,6 +489,7 @@ async fn rejects_an_overlong_new_topic() {
 #[tokio::test]
 async fn normalizes_a_row_that_predates_the_repository_rename() {
     let (dir, state) = fixture().await;
+    let auth = auth_cookie(&state).await;
     fs::create_dir_all(dir.path().join("src")).unwrap();
     fs::write(dir.path().join("src/main.rs"), "fn main() {}\n").unwrap();
     insert_row(&state, "main fn", "старый факт", LEGACY_SOURCE).await;
@@ -318,7 +499,7 @@ async fn normalizes_a_row_that_predates_the_repository_rename() {
         request(
             "PUT",
             &topic_uri("main fn"),
-            Some(&auth_value(1)),
+            Some(&auth),
             Some(r#"{"fact":"новый факт"}"#),
         ),
     )
@@ -344,6 +525,7 @@ async fn normalizes_a_row_that_predates_the_repository_rename() {
 #[tokio::test]
 async fn edits_and_deletes_an_owner_directive() {
     let (_dir, state) = fixture().await;
+    let auth = auth_cookie(&state).await;
     insert_row(&state, "директива", "не трогать", "").await;
 
     let edit = call(
@@ -351,7 +533,7 @@ async fn edits_and_deletes_an_owner_directive() {
         request(
             "PUT",
             &topic_uri("директива"),
-            Some(&auth_value(1)),
+            Some(&auth),
             Some(r#"{"fact":"новое правило"}"#),
         ),
     )
@@ -363,12 +545,7 @@ async fn edits_and_deletes_an_owner_directive() {
 
     let delete = call(
         state.clone(),
-        request(
-            "DELETE",
-            &topic_uri("директива"),
-            Some(&auth_value(1)),
-            None,
-        ),
+        request("DELETE", &topic_uri("директива"), Some(&auth), None),
     )
     .await;
     assert_eq!(delete.status(), StatusCode::OK);
@@ -376,12 +553,7 @@ async fn edits_and_deletes_an_owner_directive() {
 
     let missing = call(
         state,
-        request(
-            "DELETE",
-            &topic_uri("нет такой"),
-            Some(&auth_value(1)),
-            None,
-        ),
+        request("DELETE", &topic_uri("нет такой"), Some(&auth), None),
     )
     .await;
     assert_eq!(missing.status(), StatusCode::NOT_FOUND);
@@ -395,6 +567,7 @@ async fn edits_and_deletes_an_owner_directive() {
 #[tokio::test]
 async fn refuses_source_url_conversions() {
     let (_dir, state) = fixture().await;
+    let auth = auth_cookie(&state).await;
     insert_row(&state, "директива", "правило", "").await;
     insert_row(&state, "код", "факт", SOURCE).await;
 
@@ -403,7 +576,7 @@ async fn refuses_source_url_conversions() {
         request(
             "PUT",
             &topic_uri("директива"),
-            Some(&auth_value(1)),
+            Some(&auth),
             Some(&format!(r#"{{"fact":"правило","source_url":"{SOURCE}"}}"#)),
         ),
     )
@@ -415,7 +588,7 @@ async fn refuses_source_url_conversions() {
         request(
             "PUT",
             &topic_uri("код"),
-            Some(&auth_value(1)),
+            Some(&auth),
             Some(r#"{"fact":"факт","source_url":""}"#),
         ),
     )
@@ -429,12 +602,13 @@ async fn refuses_source_url_conversions() {
 #[tokio::test]
 async fn creates_a_memory_row_and_rejects_unsafe_text() {
     let (_dir, state) = fixture().await;
+    let auth = auth_cookie(&state).await;
     let created = call(
         state.clone(),
         request(
             "POST",
             "/api/memory",
-            Some(&auth_value(1)),
+            Some(&auth),
             Some(r#"{"topic":"новая тема","fact":"обычный факт"}"#),
         ),
     )
@@ -449,7 +623,7 @@ async fn creates_a_memory_row_and_rejects_unsafe_text() {
         request(
             "POST",
             "/api/memory",
-            Some(&auth_value(1)),
+            Some(&auth),
             Some(r#"{"topic":"новая тема","fact":"другой факт"}"#),
         ),
     )
@@ -461,7 +635,7 @@ async fn creates_a_memory_row_and_rejects_unsafe_text() {
         request(
             "POST",
             "/api/memory",
-            Some(&auth_value(1)),
+            Some(&auth),
             Some(r#"{"topic":"ссылка","fact":"см. https://example.org"}"#),
         ),
     )
@@ -507,6 +681,7 @@ async fn concurrent_creates_cannot_overwrite_the_stored_fact() {
 #[tokio::test]
 async fn renames_a_memory_topic_and_refuses_a_conflict() {
     let (dir, state) = fixture().await;
+    let auth = auth_cookie(&state).await;
     fs::create_dir_all(dir.path().join("src")).unwrap();
     fs::write(dir.path().join("src/main.rs"), "fn main() {}\n").unwrap();
     insert_row(&state, "старый", "факт", SOURCE).await;
@@ -517,7 +692,7 @@ async fn renames_a_memory_topic_and_refuses_a_conflict() {
         request(
             "PUT",
             &topic_uri("старый"),
-            Some(&auth_value(1)),
+            Some(&auth),
             Some(r#"{"fact":"факт","new_topic":"новый"}"#),
         ),
     )
@@ -536,7 +711,7 @@ async fn renames_a_memory_topic_and_refuses_a_conflict() {
         request(
             "PUT",
             &topic_uri("новый"),
-            Some(&auth_value(1)),
+            Some(&auth),
             Some(r#"{"fact":"факт","new_topic":"занятый"}"#),
         ),
     )
@@ -550,15 +725,11 @@ async fn renames_a_memory_topic_and_refuses_a_conflict() {
 #[tokio::test]
 async fn deletes_a_code_fact() {
     let (_dir, state) = fixture().await;
+    let auth = auth_cookie(&state).await;
     insert_row(&state, "src/main.rs", "факт", SOURCE).await;
     let response = call(
         state.clone(),
-        request(
-            "DELETE",
-            &topic_uri("src/main.rs"),
-            Some(&auth_value(1)),
-            None,
-        ),
+        request("DELETE", &topic_uri("src/main.rs"), Some(&auth), None),
     )
     .await;
     assert_eq!(response.status(), StatusCode::OK);
@@ -576,6 +747,7 @@ async fn deletes_a_code_fact() {
 #[tokio::test]
 async fn rejects_an_empty_fact_edit() {
     let (dir, state) = fixture().await;
+    let auth = auth_cookie(&state).await;
     fs::create_dir_all(dir.path().join("src")).unwrap();
     fs::write(dir.path().join("src/main.rs"), "fn main() {}\n").unwrap();
     insert_row(&state, "main fn", "факт", SOURCE).await;
@@ -584,7 +756,7 @@ async fn rejects_an_empty_fact_edit() {
         request(
             "PUT",
             &topic_uri("main fn"),
-            Some(&auth_value(1)),
+            Some(&auth),
             Some(r#"{"fact":" "}"#),
         ),
     )
@@ -598,11 +770,8 @@ async fn rejects_an_empty_fact_edit() {
 #[tokio::test]
 async fn exposes_every_config_leaf_with_types() {
     let (_dir, state) = fixture().await;
-    let response = call(
-        state,
-        request("GET", "/api/config", Some(&auth_value(1)), None),
-    )
-    .await;
+    let auth = auth_cookie(&state).await;
+    let response = call(state, request("GET", "/api/config", Some(&auth), None)).await;
     assert_eq!(response.status(), StatusCode::OK);
     let tree = json(response).await;
     let sections = tree.as_array().unwrap();
@@ -654,14 +823,12 @@ async fn serves_public_static_assets_with_a_strict_csp() {
         .to_str()
         .unwrap()
         .to_owned();
-    assert!(csp.contains("default-src 'none'"), "{csp}");
-    assert!(
-        csp.contains("script-src 'self' https://telegram.org"),
-        "{csp}"
+    assert_eq!(
+        csp,
+        "default-src 'none'; script-src 'self'; style-src 'self'; \
+connect-src 'self'; img-src 'self' data:; \
+base-uri 'none'; form-action 'none'; frame-ancestors 'self'"
     );
-    // The Telegram Web SDK injects its iframe stylesheet; tightening this
-    // without moving the SDK to a same-origin copy breaks the Web client.
-    assert!(csp.contains("style-src 'self' 'unsafe-inline'"), "{csp}");
     assert_eq!(response.headers().get("cache-control").unwrap(), "no-store");
     let bytes = to_bytes(response.into_body(), 1 << 20).await.unwrap();
     let html = String::from_utf8(bytes.to_vec()).unwrap();
@@ -691,15 +858,13 @@ async fn serves_public_static_assets_with_a_strict_csp() {
 #[tokio::test]
 async fn rejects_a_body_over_the_configured_limit() {
     let (_dir, state) = fixture().await;
+    let auth = auth_cookie(&state).await;
     let app = web::router(state);
     let payload = "x".repeat(20_000);
     let request = Request::builder()
         .method("PUT")
         .uri("/api/memory/topic")
-        .header(
-            header::AUTHORIZATION,
-            format!("tma {}", test_support::signed_init_data(TOKEN, 1, now())),
-        )
+        .header(header::COOKIE, auth)
         .header(header::CONTENT_TYPE, "application/json")
         .header(header::CONTENT_LENGTH, payload.len())
         .body(Body::from(payload))
@@ -710,9 +875,9 @@ async fn rejects_a_body_over_the_configured_limit() {
 
 /// # Panics
 ///
-/// When the web app button appears without a configured base URL.
+/// When the URL button appears without a configured base URL.
 #[test]
-fn settings_reply_builds_a_web_app_button_only_when_configured() {
+fn settings_reply_builds_a_url_button_only_when_configured() {
     use crate::web::{SettingsReply, settings_reply};
     let mut web = Config::default().web;
     assert!(matches!(settings_reply(&web), SettingsReply::Text(_)));
@@ -724,7 +889,7 @@ fn settings_reply_builds_a_web_app_button_only_when_configured() {
     };
     let value = serde_json::to_value(keyboard).unwrap();
     assert_eq!(
-        value["inline_keyboard"][0][0]["web_app"]["url"],
+        value["inline_keyboard"][0][0]["url"],
         "https://example.org/"
     );
     web.public_url = Some("not a url".into());
@@ -750,10 +915,17 @@ fn settings_command_matches_only_its_forms() {
 #[tokio::test]
 async fn serves_the_api_over_real_http() {
     let (_dir, state) = fixture().await;
+    let cookie = auth_cookie(&state).await;
     let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
     let address = listener.local_addr().unwrap();
     let app = web::router(state);
-    let server = tokio::spawn(async move { axum::serve(listener, app).await });
+    let server = tokio::spawn(async move {
+        axum::serve(
+            listener,
+            app.into_make_service_with_connect_info::<SocketAddr>(),
+        )
+        .await
+    });
     let base = format!("http://{address}");
     let client = reqwest::Client::new();
 
@@ -768,10 +940,9 @@ async fn serves_the_api_over_real_http() {
         .unwrap();
     assert_eq!(anonymous.status(), 401);
 
-    let data = test_support::signed_init_data(TOKEN, 1, now());
     let owned = client
         .get(format!("{base}/api/memory"))
-        .header("Authorization", format!("tma {data}"))
+        .header("Cookie", cookie)
         .send()
         .await
         .unwrap();
@@ -832,7 +1003,7 @@ async fn settings_command_answers_the_owner_and_ignores_everyone_else() {
 #[tokio::test]
 async fn chats_crud_roundtrip_and_reset() {
     let (_dir, state) = fixture().await;
-    let auth = auth_value(1);
+    let auth = auth_cookie(&state).await;
     let chat_id = -910_007_i32;
 
     let empty = call(
@@ -911,7 +1082,7 @@ async fn chats_crud_roundtrip_and_reset() {
 #[tokio::test]
 async fn rejects_a_chat_update_before_writing_the_group_toggle() {
     let (_dir, state) = fixture().await;
-    let auth = auth_value(1);
+    let auth = auth_cookie(&state).await;
     let chat_id = -910_030_i64;
     let response = call(
         state.clone(),
@@ -972,7 +1143,7 @@ async fn seeded_chat(chat_id: i64) -> (tempfile::TempDir, WebState, i64) {
 async fn chat_memory_lists_summary_and_messages() {
     let chat_id = -910_020_i64;
     let (_dir, state, _message_id) = seeded_chat(chat_id).await;
-    let auth = auth_value(1);
+    let auth = auth_cookie(&state).await;
 
     let listed = call(
         state.clone(),
@@ -1013,7 +1184,7 @@ async fn chat_memory_lists_summary_and_messages() {
 async fn chat_memory_writes_summary_forget_and_delete() {
     let chat_id = -910_021_i64;
     let (_dir, state, message_id) = seeded_chat(chat_id).await;
-    let auth = auth_value(1);
+    let auth = auth_cookie(&state).await;
 
     let replaced = call(
         state.clone(),

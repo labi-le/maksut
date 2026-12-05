@@ -1,15 +1,12 @@
 "use strict";
 
-const telegram = window.Telegram && window.Telegram.WebApp ? window.Telegram.WebApp : null;
-if (telegram) {
-  telegram.ready();
-  telegram.expand();
-}
-
-export const initData = telegram ? telegram.initData : "";
-export const telegramUser = telegram && telegram.initDataUnsafe ? telegram.initDataUnsafe.user : null;
-
 const statusEl = document.getElementById("status");
+
+let unauthorizedHandler = null;
+
+export function setUnauthorizedHandler(handler) {
+  unauthorizedHandler = handler;
+}
 
 export function setStatus(text, isError) {
   statusEl.textContent = text || "";
@@ -22,9 +19,10 @@ export function reportError(error) {
 
 export async function api(path, options) {
   const request = Object.assign({}, options);
+  request.credentials = "same-origin";
   request.headers = Object.assign(
-    { Authorization: "tma " + initData },
-    options && options.headers ? options.headers : {}
+    options && options.headers ? options.headers : {},
+    { "Content-Type": "application/json" }
   );
   const response = await fetch(path, request);
   const text = await response.text();
@@ -38,13 +36,22 @@ export async function api(path, options) {
   }
   if (!response.ok) {
     const message = body && body.error ? body.error : "HTTP " + response.status;
-    throw new Error(message);
+    const failure = new Error(message);
+    failure.status = response.status;
+    if (
+      response.status === 401 &&
+      unauthorizedHandler &&
+      !path.startsWith("/api/auth")
+    ) {
+      unauthorizedHandler();
+    }
+    throw failure;
   }
   return body;
 }
 
 export function send(path, method, body) {
-  const options = { method: method, headers: { "Content-Type": "application/json" } };
+  const options = { method: method };
   if (body !== undefined) {
     options.body = JSON.stringify(body);
   }

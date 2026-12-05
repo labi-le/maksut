@@ -336,8 +336,8 @@ fn jev_endpoint(settings: &RouterSettings) -> Result<(String, Url), String> {
 }
 
 /// Whether a per-chat `router_mode = "jev"` can work right now. The owner tool
-/// and the Mini App refuse to store a mode that would only fall back to the
-/// rules table.
+/// and the web settings page refuse to store a mode that would only fall back
+/// to the rules table.
 pub(crate) fn jev_available() -> bool {
     jev_endpoint(&config().router).is_ok()
 }

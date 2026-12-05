@@ -27,7 +27,7 @@ impl VoiceSettings {
 }
 
 impl WebSettings {
-    /// Checks the Mini App listener, public URL, and body limits.
+    /// Checks the web settings listener, public URL, and body limits.
     ///
     /// # Errors
     ///

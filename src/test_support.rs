@@ -1,6 +1,5 @@
 use crate::*;
 extern crate alloc;
-use core::fmt::Write as _;
 use core::str::from_utf8;
 use core::sync::atomic::{AtomicUsize, Ordering};
 use flate2::Compression;
@@ -10,49 +9,6 @@ use std::sync::LazyLock;
 pub(crate) use tokio::io::AsyncWriteExt;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::Mutex as TokioMutex;
-use url::form_urlencoded::Serializer;
-
-/// Builds a Telegram `initData` string.
-///
-/// `signed_user` is the id inside the signed payload and `sent_user` the id
-/// actually sent, so a test can prove a tampered payload fails the signature
-/// instead of merely the owner check.
-pub(crate) fn signed_init_data_with(
-    token: &str,
-    signed_user: u64,
-    sent_user: u64,
-    auth_date: i64,
-) -> String {
-    let signed_payload = format!(r#"{{"id":{signed_user},"first_name":"Test"}}"#);
-    let sent_payload = format!(r#"{{"id":{sent_user},"first_name":"Test"}}"#);
-    let mut signed = [
-        ("auth_date".to_owned(), auth_date.to_string()),
-        ("user".to_owned(), signed_payload),
-    ];
-    signed.sort_by(|left, right| left.0.cmp(&right.0));
-    let check = signed
-        .iter()
-        .map(|(key, value)| format!("{key}={value}"))
-        .collect::<Vec<_>>()
-        .join("\n");
-    let secret = web_auth::hmac_sha256(b"WebAppData", token.as_bytes());
-    let digest = web_auth::hmac_sha256(&secret, check.as_bytes());
-    let mut digest_hex = String::new();
-    for byte in &digest {
-        if write!(digest_hex, "{byte:02x}").is_err() {
-            break;
-        }
-    }
-    let mut query = Serializer::new(String::new());
-    let _: &mut Serializer<'_, String> = query.append_pair("auth_date", &auth_date.to_string());
-    let _: &mut Serializer<'_, String> = query.append_pair("user", &sent_payload);
-    let _: &mut Serializer<'_, String> = query.append_pair("hash", &digest_hex);
-    query.finish()
-}
-
-pub(crate) fn signed_init_data(token: &str, user_id: u64, auth_date: i64) -> String {
-    signed_init_data_with(token, user_id, user_id, auth_date)
-}
 
 pub(crate) fn av_fixture() -> &'static Path {
     static FILE: LazyLock<tempfile::NamedTempFile> = LazyLock::new(|| {

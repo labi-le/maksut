@@ -59,7 +59,7 @@ pub(crate) struct Config {
     pub cleanup: CleanupSettings,
     /// Usage accounting retention and prices.
     pub usage: UsageSettings,
-    /// Mini App listener and public URL.
+    /// Web settings listener and public URL.
     pub web: WebSettings,
     /// Per-plan retry budgets.
     pub retry: RetrySettings,
@@ -318,8 +318,8 @@ pub(crate) fn explicit_config_path() -> Option<String> {
         .filter(|raw| !raw.is_empty())
 }
 
-/// The file startup reads and the Mini App rewrites: `MAKSUT_CONFIG` when set,
-/// otherwise `config.toml` in the process working directory.
+/// The file startup reads and the web settings page rewrites: `MAKSUT_CONFIG`
+/// when set, otherwise `config.toml` in the process working directory.
 pub(crate) fn config_path() -> PathBuf {
     explicit_config_path()
         .as_deref()

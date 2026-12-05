@@ -1,8 +1,7 @@
-//! HTTP surface for the owner-only Telegram Mini App.
+//! HTTP surface for the owner-only web settings page.
 //!
-//! Router, state, startup, and the `/settings` chat button live here; parsing
-//! and signing live in `src/web_auth.rs`, the JSON endpoints in `src/web_api.rs`,
-//! the config file in `src/web_config.rs`, and the page in `src/web_static.rs`.
+//! Auth lives in `src/web_auth.rs`, endpoints in `src/web_api.rs`, the config
+//! file in `src/web_config.rs`, and the page in `src/web_static.rs`.
 
 use crate::*;
 use axum::Router;
@@ -11,9 +10,7 @@ use axum::http::StatusCode;
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse as _, Response};
 use axum::routing::get;
-use teloxide::types::{
-    InlineKeyboardButton, InlineKeyboardButtonKind, InlineKeyboardMarkup, WebAppInfo,
-};
+use teloxide::types::{InlineKeyboardButton, InlineKeyboardButtonKind, InlineKeyboardMarkup};
 use tokio::net::TcpListener;
 use tokio::sync::Mutex;
 
@@ -23,19 +20,17 @@ use tokio::sync::Mutex;
 /// write, so ten seconds only bounds a wedged handler.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 
-/// Shared state of the Mini App router.
+/// Shared state of the web settings router.
 #[derive(Clone)]
 pub(crate) struct WebState {
     /// Runtime settings.
     pub settings: Arc<Settings>,
-    /// Telegram bot token used to verify init data.
-    pub bot_token: Arc<str>,
     /// Serializes `config.toml` rewrites so two tabs cannot interleave a
     /// backup and a rename.
     pub config_lock: Arc<Mutex<()>>,
 }
 
-/// Builds the Mini App router with its middleware layers.
+/// Builds the web settings router with its middleware layers.
 pub(crate) fn router(state: WebState) -> Router {
     let limit = config().web.max_body_bytes;
     Router::new()
@@ -63,14 +58,14 @@ async fn request_timeout(request: Request, next: Next) -> Response {
         .await
         .unwrap_or_else(|_| {
             // Debug level keeps an unauthenticated stall out of the log ring.
-            tracing::debug!(stage = "web-timeout", "mini app request timed out");
+            tracing::debug!(stage = "web-timeout", "web request timed out");
             (StatusCode::GATEWAY_TIMEOUT, "request timed out").into_response()
         })
 }
 
 /// Starts the listener when `web.enabled`; a failure leaves the bot running
-/// without the Mini App instead of crashing the process.
-pub(crate) fn start(settings: Arc<Settings>, bot_token: String) {
+/// without the settings page instead of crashing the process.
+pub(crate) fn start(settings: Arc<Settings>) {
     if !config().web.enabled {
         return;
     }
@@ -80,27 +75,32 @@ pub(crate) fn start(settings: Arc<Settings>, bot_token: String) {
     };
     let state = WebState {
         settings,
-        bot_token: Arc::from(bot_token),
         config_lock: Arc::new(Mutex::new(())),
     };
     let app = router(state);
     drop(tokio::spawn(async move {
         let Ok(listener) = TcpListener::bind(address).await else {
-            tracing::error!(stage = "web-bind", address = %address, "unable to bind mini app listener");
+            tracing::error!(stage = "web-bind", address = %address, "unable to bind web listener");
             return;
         };
-        tracing::info!(address = %address, "mini app listening");
-        if axum::serve(listener, app).await.is_err() {
-            tracing::error!(stage = "web-serve", "mini app server stopped");
+        tracing::info!(address = %address, "web settings listening");
+        if axum::serve(
+            listener,
+            app.into_make_service_with_connect_info::<SocketAddr>(),
+        )
+        .await
+        .is_err()
+        {
+            tracing::error!(stage = "web-serve", "web settings server stopped");
         }
     }));
 }
 
 /// The `/settings` answer: a button or a configuration hint.
 pub(crate) enum SettingsReply {
-    /// Web App button to open the Mini App.
+    /// URL button that opens the settings page in a browser.
     Button(InlineKeyboardMarkup),
-    /// Hint shown when the Mini App cannot be opened.
+    /// Hint shown when the settings page cannot be opened.
     Text(&'static str),
 }
 
@@ -108,27 +108,25 @@ pub(crate) enum SettingsReply {
 pub(crate) fn settings_reply(web: &WebSettings) -> SettingsReply {
     if !web.enabled {
         return SettingsReply::Text(
-            "Мини-апп выключен: включите секцию [web] (enabled = true) в config.toml и перезапустите бота.",
+            "Веб-настройки выключены: включите секцию [web] (enabled = true) в config.toml и перезапустите бота.",
         );
     }
     let Some(raw) = web.public_url.as_deref() else {
         return SettingsReply::Text(
-            "Задайте web.public_url (https-адрес мини-аппа) в config.toml и перезапустите бота.",
+            "Задайте web.public_url (внешний https-адрес страницы настроек) в config.toml и перезапустите бота.",
         );
     };
     let Ok(url) = Url::parse(raw) else {
         return SettingsReply::Text("web.public_url в config.toml некорректен.");
     };
     SettingsReply::Button(InlineKeyboardMarkup::new(vec![vec![
-        InlineKeyboardButton::new(
-            "Открыть настройки",
-            InlineKeyboardButtonKind::WebApp(WebAppInfo { url }),
-        ),
+        InlineKeyboardButton::new("Открыть настройки", InlineKeyboardButtonKind::Url(url)),
     ]]))
 }
 
-/// Owner-only `/settings` in a private chat: reply with a `web_app` button.
-/// Every other sender, chat kind, or command is left alone.
+/// Owner-only `/settings` in a private chat: reply with a URL button that opens
+/// the password-protected page. Every other sender, chat kind, or command is
+/// left alone.
 pub(crate) async fn handle_settings_command(bot: &Bot, message: &Message, cfg: &Settings) -> bool {
     let Some(text) = message.text() else {
         return false;
@@ -146,13 +144,16 @@ pub(crate) async fn handle_settings_command(bot: &Bot, message: &Message, cfg: &
     match settings_reply(&config().web) {
         SettingsReply::Button(keyboard) => {
             if bot
-                .send_message(message.chat.id, "Настройки Максута:")
+                .send_message(
+                    message.chat.id,
+                    "Настройки Максута (страница защищена паролем):",
+                )
                 .reply_markup(keyboard)
                 .disable_notification(true)
                 .await
                 .is_err()
             {
-                tracing::warn!(stage = "web-button", "unable to send web app button");
+                tracing::warn!(stage = "web-button", "unable to send web settings button");
             }
         }
         SettingsReply::Text(notice) => send_text(bot, message, notice).await,
@@ -160,10 +161,10 @@ pub(crate) async fn handle_settings_command(bot: &Bot, message: &Message, cfg: &
     true
 }
 
-/// Sends the Mini App hint as a quiet reply.
+/// Sends the settings hint as a quiet reply.
 async fn send_text(bot: &Bot, message: &Message, text: &str) {
     if !rich_message::send_quiet_message(bot, message.chat.id, text).await {
-        tracing::warn!(stage = "web-button", "unable to send mini app notice");
+        tracing::warn!(stage = "web-button", "unable to send web settings notice");
     }
 }
 

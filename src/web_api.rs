@@ -1,28 +1,39 @@
-//! JSON endpoints behind `Authorization: tma <initData>`.
+//! JSON endpoints for the password-protected settings page.
 //!
-//! Authorization is the first statement in every handler; nothing in this
-//! module writes SQL against `bot_self_memory` or the chat memory tables
-//! directly, because the chat tools and the UI must share one write path
-//! (safety filters, eviction, Qdrant write-through, soft-delete).
+//! Every handler reaches memory only through `self_memory`, so the UI and the
+//! chat tools share one write path (safety filters, eviction, Qdrant, soft
+//! delete).
 
 use crate::self_memory::SELF_MEMORY_DUMP_LIMIT;
 use crate::web::WebState;
+use crate::web_auth::PasswordError;
 use crate::*;
 use axum::Json;
 use axum::Router;
-use axum::extract::{Path, Request, State};
+use axum::extract::{ConnectInfo, Path, Request, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse as _, Response};
 use axum::routing::{get, post, put};
+use std::sync::{LazyLock, Mutex, MutexGuard, PoisonError};
+use std::time::Instant;
 
-/// The `/api/*` surface, closed by one authorization layer.
+/// Name of the browser session cookie.
+const SESSION_COOKIE: &str = "maksut_web";
+/// Failed logins one address may produce inside [`LOGIN_WINDOW`].
+const LOGIN_MAX_FAILURES: u32 = 5;
+/// How long one failed-login record stays live.
+const LOGIN_WINDOW: Duration = Duration::from_mins(10);
+/// Bound on distinct addresses the login guard remembers.
+const LOGIN_MAX_ENTRIES: usize = 1024;
+
+/// The `/api/*` surface: a public auth router plus everything behind a session.
 ///
-/// The layer runs before any body extractor, so an unauthenticated peer is
-/// rejected from the headers alone instead of streaming up to
+/// The session layer runs before any body extractor, so an unauthenticated peer
+/// is rejected from the headers alone instead of streaming up to
 /// `web.max_body_bytes` first.
 pub(crate) fn router(state: WebState) -> Router<WebState> {
-    Router::new()
+    let protected = Router::new()
         .route("/memory", get(list_memory).post(create_memory))
         .route("/memory/{topic}", put(update_memory).delete(delete_memory))
         .route(
@@ -44,21 +55,43 @@ pub(crate) fn router(state: WebState) -> Router<WebState> {
             "/chats/{chat_id}/forget",
             post(web_api_chats::forget_chat_message),
         )
-        .route_layer(middleware::from_fn_with_state(state, require_owner))
+        .route("/auth/password", post(change_password))
+        .route_layer(middleware::from_fn_with_state(state, require_session));
+    Router::new()
+        .route("/auth", get(auth_state))
+        .route("/auth/setup", post(setup))
+        .route("/auth/login", post(login))
+        .route("/auth/logout", post(logout))
+        .merge(protected)
 }
 
-/// Rejects requests that fail owner authentication and forwards the rest.
-async fn require_owner(State(state): State<WebState>, request: Request, next: Next) -> Response {
-    match authenticate(&state, request.headers()) {
-        Some(response) => response,
-        None => next.run(request).await,
+/// Rejects requests whose session cookie names no live session.
+async fn require_session(State(state): State<WebState>, request: Request, next: Next) -> Response {
+    let Some(token) = session_token(request.headers()).map(str::to_owned) else {
+        return unauthorized();
+    };
+    match web_auth::session_valid(&state.settings.database, &token).await {
+        Ok(true) => next.run(request).await,
+        Ok(false) => unauthorized(),
+        Err(failure) => {
+            tracing::error!(%failure, "web session lookup failed");
+            error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "не удалось проверить сессию",
+            )
+        }
     }
+}
+
+/// The one rejection shape the frontend acts on.
+fn unauthorized() -> Response {
+    error(StatusCode::UNAUTHORIZED, "нужна авторизация")
 }
 
 #[derive(serde::Serialize)]
 /// JSON body carrying one human-readable error message.
 struct ErrorBody {
-    /// Message shown to the Mini App.
+    /// Message shown to the browser.
     error: String,
 }
 
@@ -73,42 +106,320 @@ pub(crate) fn error(status: StatusCode, message: impl Into<String>) -> Response 
         .into_response()
 }
 
-/// Returns the rejection response when the headers carry no valid owner auth.
-fn authenticate(state: &WebState, headers: &HeaderMap) -> Option<Response> {
-    let header = headers
-        .get(header::AUTHORIZATION)
-        .and_then(|value| value.to_str().ok());
-    let Some(init_data) = web_auth::init_data_from_authorization(header) else {
-        return Some(error(
-            StatusCode::UNAUTHORIZED,
-            "нужна авторизация Telegram",
-        ));
+/// Returns the `maksut_web` cookie value, if the headers carry one.
+fn session_token(headers: &HeaderMap) -> Option<&str> {
+    headers
+        .get(header::COOKIE)?
+        .to_str()
+        .ok()?
+        .split(';')
+        .find_map(|pair| {
+            let (name, value) = pair.split_once('=')?;
+            let trimmed = value.trim();
+            (name.trim() == SESSION_COOKIE && !trimmed.is_empty()).then_some(trimmed)
+        })
+}
+
+/// Whether the public URL requires `Secure` cookies.
+fn secure_cookies() -> bool {
+    config()
+        .web
+        .public_url
+        .as_deref()
+        .is_some_and(|url| url.starts_with("https"))
+}
+
+/// Builds the `Set-Cookie` value that installs `token`.
+fn session_cookie(token: &str) -> String {
+    let max_age = config().web.auth_max_age_secs;
+    let mut cookie =
+        format!("{SESSION_COOKIE}={token}; HttpOnly; Path=/; SameSite=Strict; Max-Age={max_age}");
+    if secure_cookies() {
+        cookie.push_str("; Secure");
+    }
+    cookie
+}
+
+/// Builds the `Set-Cookie` value that removes the browser cookie.
+fn cleared_cookie() -> String {
+    let mut cookie = format!("{SESSION_COOKIE}=; HttpOnly; Path=/; SameSite=Strict; Max-Age=0");
+    if secure_cookies() {
+        cookie.push_str("; Secure");
+    }
+    cookie
+}
+
+/// Answers with a fresh cookie so the browser can authenticate the next call.
+fn session_response(token: &str) -> Response {
+    let Ok(value) = header::HeaderValue::from_str(&session_cookie(token)) else {
+        tracing::error!("web session cookie is not a valid header value");
+        return error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "не удалось выдать сессию",
+        );
     };
-    match web_auth::verify(
-        init_data,
-        &state.bot_token,
-        state.settings.owner_id,
-        config().web.auth_max_age_secs,
-    ) {
-        Ok(_) => None,
-        Err(web_auth::AuthError::NotOwner { user_id }) => {
-            // A valid signed payload for another user cannot be forged, so this
-            // is the one rejection worth a warning.
-            tracing::warn!(user_id, "mini app auth rejected: not owner");
-            Some(error(StatusCode::FORBIDDEN, "доступ только владельцу бота"))
-        }
-        Err(reason) => {
-            // Anyone who can reach the listener can produce these, and every
-            // formatted event lands in the bounded ring behind `read_logs`:
-            // warn-level here would let a prober flush the owner's diagnostics.
-            // The payload itself is never logged: it is a bearer credential.
-            tracing::debug!(reason = ?reason, "mini app auth rejected");
-            Some(error(
-                StatusCode::UNAUTHORIZED,
-                "нужна авторизация Telegram",
-            ))
+    let mut response = Json(serde_json::json!({ "ok": true })).into_response();
+    let _replaced: Option<header::HeaderValue> =
+        response.headers_mut().insert(header::SET_COOKIE, value);
+    response
+}
+
+/// Issues a session for a peer that just proved the password.
+async fn issue_session(state: &WebState) -> Response {
+    match web_auth::create_session(&state.settings.database, config().web.auth_max_age_secs).await {
+        Ok(token) => session_response(&token),
+        Err(failure) => {
+            tracing::error!(%failure, "web session create failed");
+            error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "не удалось создать сессию",
+            )
         }
     }
+}
+
+#[derive(serde::Serialize)]
+/// Body of `GET /api/auth`.
+struct AuthStateBody {
+    /// `setup`, `login`, or `ok`.
+    state: &'static str,
+}
+
+/// Reports whether a password exists and whether this browser is signed in.
+async fn auth_state(State(state): State<WebState>, headers: HeaderMap) -> Response {
+    match web_auth::configured(&state.settings.database).await {
+        Ok(false) => Json(AuthStateBody { state: "setup" }).into_response(),
+        Ok(true) => match signed_in(&state, &headers).await {
+            Ok(true) => Json(AuthStateBody { state: "ok" }).into_response(),
+            Ok(false) => Json(AuthStateBody { state: "login" }).into_response(),
+            Err(failure) => {
+                tracing::error!(%failure, "web session lookup failed");
+                error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "не удалось проверить сессию",
+                )
+            }
+        },
+        Err(failure) => {
+            tracing::error!(%failure, "web password lookup failed");
+            error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "не удалось прочитать настройки",
+            )
+        }
+    }
+}
+
+/// Reports whether the request carries a live session cookie.
+///
+/// # Errors
+///
+/// Returns the SQLite error when the session lookup fails.
+async fn signed_in(state: &WebState, headers: &HeaderMap) -> Result<bool, sqlx::Error> {
+    match session_token(headers) {
+        Some(token) => web_auth::session_valid(&state.settings.database, token).await,
+        None => Ok(false),
+    }
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+/// Password submitted by the setup form.
+struct SetupBody {
+    /// First password.
+    password: String,
+}
+
+/// Creates the first password and signs the browser in.
+async fn setup(State(state): State<WebState>, Json(body): Json<SetupBody>) -> Response {
+    match web_auth::set_initial(&state.settings.database, &body.password).await {
+        Ok(()) => issue_session(&state).await,
+        Err(PasswordError::AlreadyConfigured) => error(
+            StatusCode::CONFLICT,
+            PasswordError::AlreadyConfigured.message(),
+        ),
+        Err(failure @ (PasswordError::TooShort | PasswordError::TooLong)) => {
+            error(StatusCode::UNPROCESSABLE_ENTITY, failure.message())
+        }
+        Err(PasswordError::Storage | PasswordError::Wrong | PasswordError::NotConfigured) => error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            PasswordError::Storage.message(),
+        ),
+    }
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+/// Password submitted by the login form.
+struct LoginBody {
+    /// Candidate password.
+    password: String,
+}
+
+/// Checks the password and, on success, issues a session.
+async fn login(
+    State(state): State<WebState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    Json(body): Json<LoginBody>,
+) -> Response {
+    let peer_ip = peer.ip();
+    if login_limited(peer_ip) {
+        return error(
+            StatusCode::TOO_MANY_REQUESTS,
+            "слишком много попыток входа; повторите позже",
+        );
+    }
+    match web_auth::verify(&state.settings.database, &body.password).await {
+        Ok(true) => {
+            reset_failures(peer_ip);
+            issue_session(&state).await
+        }
+        Ok(false) => {
+            note_failure(peer_ip);
+            error(StatusCode::UNAUTHORIZED, PasswordError::Wrong.message())
+        }
+        Err(failure) => {
+            tracing::error!(%failure, "web password check failed");
+            error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                PasswordError::Storage.message(),
+            )
+        }
+    }
+}
+
+/// Drops the server-side session and clears the browser cookie.
+async fn logout(State(state): State<WebState>, headers: HeaderMap) -> Response {
+    if let Some(session) = session_token(&headers)
+        && let Err(failure) = web_auth::delete_session(&state.settings.database, session).await
+    {
+        tracing::warn!(%failure, "web session delete failed");
+    }
+    let mut response = StatusCode::NO_CONTENT.into_response();
+    if let Ok(value) = header::HeaderValue::from_str(&cleared_cookie()) {
+        let _replaced: Option<header::HeaderValue> =
+            response.headers_mut().insert(header::SET_COOKIE, value);
+    }
+    response
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+/// Password change submitted by a signed-in browser.
+struct PasswordBody {
+    /// Existing password.
+    current: String,
+    /// Replacement password.
+    new: String,
+}
+
+/// Replaces the password and keeps only the current session.
+async fn change_password(
+    State(state): State<WebState>,
+    headers: HeaderMap,
+    Json(body): Json<PasswordBody>,
+) -> Response {
+    let Some(session) = session_token(&headers).map(str::to_owned) else {
+        return unauthorized();
+    };
+    match web_auth::change(&state.settings.database, &body.current, &body.new).await {
+        Ok(()) => match web_auth::delete_other_sessions(&state.settings.database, &session).await {
+            Ok(()) => Json(serde_json::json!({ "ok": true })).into_response(),
+            Err(failure) => {
+                tracing::error!(%failure, "web session cleanup failed");
+                error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "не удалось завершить другие сессии",
+                )
+            }
+        },
+        Err(failure @ PasswordError::Wrong) => error(StatusCode::UNAUTHORIZED, failure.message()),
+        Err(failure @ (PasswordError::TooShort | PasswordError::TooLong)) => {
+            error(StatusCode::UNPROCESSABLE_ENTITY, failure.message())
+        }
+        Err(
+            PasswordError::Storage
+            | PasswordError::NotConfigured
+            | PasswordError::AlreadyConfigured,
+        ) => error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            PasswordError::Storage.message(),
+        ),
+    }
+}
+
+/// One address's recent password failures.
+struct LoginEntry {
+    /// Client address the failures came from.
+    ip: IpAddr,
+    /// Failures inside the current window.
+    failures: u32,
+    /// Instant of the most recent failure.
+    last: Instant,
+}
+
+/// Failed logins, bounded by [`LOGIN_MAX_ENTRIES`].
+static LOGIN_FAILURES: LazyLock<Mutex<Vec<LoginEntry>>> = LazyLock::new(|| Mutex::new(Vec::new()));
+
+/// Locks the failed-login table, recovering from a poisoned writer.
+fn lock_failures() -> MutexGuard<'static, Vec<LoginEntry>> {
+    LOGIN_FAILURES
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Drops records that outlived [`LOGIN_WINDOW`].
+fn prune_failures(entries: &mut Vec<LoginEntry>) {
+    entries.retain(|entry| entry.last.elapsed() < LOGIN_WINDOW);
+}
+
+/// Reports whether `ip` must wait out the current window.
+fn login_limited(ip: IpAddr) -> bool {
+    let mut entries = lock_failures();
+    prune_failures(&mut entries);
+    entries
+        .iter()
+        .find(|entry| entry.ip == ip)
+        .is_some_and(|entry| entry.failures >= LOGIN_MAX_FAILURES)
+}
+
+/// Removes the oldest record to keep room for a new address.
+fn evict_oldest(entries: &mut Vec<LoginEntry>) {
+    let Some(index) = entries
+        .iter()
+        .enumerate()
+        .min_by_key(|(_, entry)| entry.last)
+        .map(|(index, _)| index)
+    else {
+        return;
+    };
+    let _removed: LoginEntry = entries.swap_remove(index);
+}
+
+/// Counts one failed password for `ip`.
+fn note_failure(ip: IpAddr) {
+    let mut entries = lock_failures();
+    prune_failures(&mut entries);
+    if let Some(entry) = entries.iter_mut().find(|entry| entry.ip == ip) {
+        entry.failures = entry.failures.saturating_add(1);
+        entry.last = Instant::now();
+        return;
+    }
+    if entries.len() >= LOGIN_MAX_ENTRIES {
+        evict_oldest(&mut entries);
+    }
+    entries.push(LoginEntry {
+        ip,
+        failures: 1,
+        last: Instant::now(),
+    });
+}
+
+/// Forgets `ip` once it proves the password.
+fn reset_failures(ip: IpAddr) {
+    let mut entries = lock_failures();
+    prune_failures(&mut entries);
+    entries.retain(|entry| entry.ip != ip);
 }
 
 #[derive(serde::Serialize)]

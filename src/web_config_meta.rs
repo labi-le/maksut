@@ -1,7 +1,7 @@
 //! Metadata for the `config.toml` editor.
 //!
 //! Kinds, defaults, labels and the environment map are derived from serialized
-//! `Config` / `Config::default()`, so a new field appears in the Mini App
+//! `Config` / `Config::default()`, so a new field appears in the web editor
 //! without a second list. Kinds a default cannot reveal are overridden here.
 
 use crate::*;
@@ -41,7 +41,7 @@ pub(crate) struct KeyMeta {
     pub key: String,
     /// Top-level section name.
     pub section: String,
-    /// Russian label shown in the Mini App.
+    /// Russian label shown in the web editor.
     pub label: String,
     /// Accepted value kind.
     pub kind: EditKind,
@@ -53,7 +53,7 @@ pub(crate) struct KeyMeta {
     pub secret: bool,
 }
 
-/// A section with its keys, as rendered by the Mini App.
+/// A section with its keys, as rendered by the web editor.
 #[derive(Clone, Debug, serde::Serialize)]
 pub(crate) struct SectionView {
     /// Top-level TOML section name.
@@ -69,7 +69,7 @@ pub(crate) struct SectionView {
 pub(crate) struct KeyView {
     /// Dotted TOML path.
     pub key: String,
-    /// Russian label shown in the Mini App, or the key when unmapped.
+    /// Russian label shown in the web editor, or the key when unmapped.
     pub label: String,
     /// Accepted value kind.
     pub kind: EditKind,
@@ -113,7 +113,7 @@ const SECTION_TITLES: &[(&str, &str)] = &[
     ("image_fetch", "Загрузка картинок"),
     ("cleanup", "Очистка"),
     ("usage", "Статистика"),
-    ("web", "Mini App"),
+    ("web", "Веб-настройки"),
     ("retry", "Повторы"),
 ];
 
@@ -146,10 +146,10 @@ const KEY_LABELS: &[(&str, &str)] = &[
     ("read_url.max_chars", "Символов из страницы"),
     ("code.memory_max_rows", "Строк памяти бота"),
     ("usage.retention_days", "Хранение статистики, дней"),
-    ("web.enabled", "Mini App включён"),
+    ("web.enabled", "Веб-настройки включены"),
     ("web.listen", "Адрес прослушивания"),
     ("web.public_url", "Публичный HTTPS-адрес"),
-    ("web.auth_max_age_secs", "Свежесть initData, с"),
+    ("web.auth_max_age_secs", "Время жизни сессии, секунд"),
     ("llm.base_url", "Адрес модели"),
     ("llm.model", "Название модели"),
     ("llm.reasoning_effort", "Усилие рассуждения"),

@@ -1,6 +1,6 @@
 //! Owner-facing inventory of chats and their stored memory.
 //!
-//! The Mini App must not read `chat_messages`, `chat_summaries`,
+//! The web settings page must not read `chat_messages`, `chat_summaries`,
 //! `group_settings`, or `chat_settings` directly: the same rows back prompt
 //! assembly, so the queries and the soft-delete live here and reuse the memory
 //! module's validation.
@@ -35,7 +35,7 @@ pub(crate) struct ChatOverview {
     pub summary_chars: i64,
 }
 
-/// One stored summary rendered for the Mini App.
+/// One stored summary rendered for the web settings page.
 #[derive(Clone, Debug)]
 pub(crate) struct SummaryView {
     /// Plain text reconstructed from the snapcompact archive or legacy text.

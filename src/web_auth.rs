@@ -1,220 +1,305 @@
-//! Telegram Mini App authorization: `initData` is the only credential.
-//!
-//! Telegram signs the launch payload with the bot token, so a valid signature
-//! proves the payload came from Telegram for this bot. The HTTP surface then
-//! admits exactly one user, `cfg.owner_id`; static assets stay public because
-//! the page has to load before JavaScript can read `initData`.
+//! Password authentication backed by `Argon2id` hashes and opaque sessions.
 
+use crate::media_cache::hex_lower;
 use crate::*;
-use core::hint::black_box;
+use argon2::Argon2;
+use argon2::password_hash::phc::PasswordHash;
+use argon2::password_hash::{PasswordHasher as _, PasswordVerifier as _};
 use sha2::{Digest as _, Sha256};
-use std::collections::HashSet;
-use url::form_urlencoded;
+use sqlx::sqlite::SqliteQueryResult;
+use std::io;
 
-/// Every `initData` this bot accepts is far smaller; the cap keeps a hostile
-/// header from turning parsing into work.
-const MAX_INIT_DATA_BYTES: usize = 8 * 1024;
-/// KDF label Telegram uses when deriving the payload signing key.
-const WEB_APP_KEY: &[u8] = b"WebAppData";
-/// A payload whose `auth_date` lies further ahead is a clock anomaly, not a
-/// launch. Telegram's own clock is never this far off.
-const FUTURE_SKEW_SECS: u64 = 300;
+/// Shortest password accepted.
+const PASSWORD_MIN_CHARS: usize = 10;
+/// Longest password accepted.
+const PASSWORD_MAX_CHARS: usize = 256;
+/// `CSPRNG` bytes behind one session token.
+const SESSION_TOKEN_BYTES: usize = 32;
 
-/// Reasons `verify` refuses a launch payload.
+/// Why a password change was refused.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum AuthError {
-    /// No payload was supplied.
-    Missing,
-    /// The payload is structurally invalid.
-    Malformed,
-    /// The signature does not match the bot token.
-    BadSignature,
-    /// `auth_date` is outside the accepted freshness window.
-    Expired,
-    /// The signature is valid but the user is not the owner.
-    NotOwner {
-        /// Telegram user id read from the payload.
-        user_id: u64,
-    },
+pub(crate) enum PasswordError {
+    /// The new password is shorter than the minimum.
+    TooShort,
+    /// The new password is longer than the maximum.
+    TooLong,
+    /// The current password did not match the stored hash.
+    Wrong,
+    /// No password has been set yet.
+    NotConfigured,
+    /// A password has already been set.
+    AlreadyConfigured,
+    /// The password store could not be read or written.
+    Storage,
 }
 
-/// The single decision endpoint: which owner, or which rejection.
+impl PasswordError {
+    /// Returns the visitor-facing message for this refusal.
+    pub(crate) const fn message(self) -> &'static str {
+        match self {
+            Self::TooShort => "Пароль должен быть не короче 10 символов",
+            Self::TooLong => "Пароль должен быть не длиннее 256 символов",
+            Self::Wrong => "Неверный пароль",
+            Self::NotConfigured => "Пароль ещё не задан",
+            Self::AlreadyConfigured => "Пароль уже задан",
+            Self::Storage => "Не удалось сохранить пароль",
+        }
+    }
+}
+
+/// Reports whether a password hash exists.
 ///
 /// # Errors
 ///
-/// Returns the rejection reason when the payload is missing, malformed, has a
-/// bad signature, is outside the freshness window, or names another user.
-pub(crate) fn verify(
-    init_data: &str,
-    bot_token: &str,
-    owner_id: UserId,
-    max_age_secs: u64,
-) -> Result<u64, AuthError> {
-    let raw = init_data.trim();
-    if raw.is_empty() {
-        return Err(AuthError::Missing);
-    }
-    if raw.len() > MAX_INIT_DATA_BYTES {
-        return Err(AuthError::Malformed);
-    }
-    let pairs = parse_pairs(raw)?;
-    let provided = pairs
-        .iter()
-        .find(|(key, _)| key == "hash")
-        .map(|(_, value)| value.as_str())
-        .ok_or(AuthError::Malformed)?;
-    let provided_digest = decode_hex(provided).ok_or(AuthError::Malformed)?;
+/// Returns the SQLite error when the lookup fails.
+pub(crate) async fn configured(pool: &SqlitePool) -> Result<bool, sqlx::Error> {
+    let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM web_auth WHERE id = 1")
+        .fetch_one(pool)
+        .await?;
+    Ok(count > 0)
+}
 
-    let mut signed: Vec<&(String, String)> =
-        pairs.iter().filter(|(key, _)| key != "hash").collect();
-    signed.sort_by(|(left, _), (right, _)| left.cmp(right));
-    let mut check = String::new();
-    for (index, (key, value)) in signed.iter().enumerate() {
-        if index > 0 {
-            check.push('\n');
-        }
-        check.push_str(key);
-        check.push('=');
-        check.push_str(value);
+/// Sets the first password, refusing once a hash exists.
+///
+/// # Errors
+///
+/// Returns [`PasswordError::TooShort`] or [`PasswordError::TooLong`] outside
+/// `10..=256` characters, [`PasswordError::AlreadyConfigured`] when a hash is
+/// already stored, and [`PasswordError::Storage`] on a database failure.
+pub(crate) async fn set_initial(pool: &SqlitePool, password: &str) -> Result<(), PasswordError> {
+    check_length(password)?;
+    let hash = hash_password(password)?;
+    let inserted: SqliteQueryResult = sqlx::query(
+        "INSERT INTO web_auth (id, password_hash, updated_at) VALUES (1, ?, ?) \
+         ON CONFLICT(id) DO NOTHING",
+    )
+    .bind(hash)
+    .bind(now_secs())
+    .execute(pool)
+    .await
+    .map_err(|error| storage_error(&error))?;
+    if inserted.rows_affected() == 0 {
+        return Err(PasswordError::AlreadyConfigured);
     }
+    Ok(())
+}
 
-    let secret = hmac_sha256(WEB_APP_KEY, bot_token.as_bytes());
-    let expected = hmac_sha256(&secret, check.as_bytes());
-    if !constant_time_eq(&expected, &provided_digest) {
-        return Err(AuthError::BadSignature);
-    }
-
-    let auth_date = pairs
-        .iter()
-        .find(|(key, _)| key == "auth_date")
-        .map(|(_, value)| value.as_str())
-        .and_then(|value| value.parse::<u64>().ok())
-        .ok_or(AuthError::Malformed)?;
-    let now = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |elapsed| elapsed.as_secs());
-    if auth_date > now.saturating_add(FUTURE_SKEW_SECS)
-        || now.saturating_sub(auth_date) > max_age_secs
-    {
-        return Err(AuthError::Expired);
-    }
-
-    let user = pairs
-        .iter()
-        .find(|(key, _)| key == "user")
-        .map(|(_, value)| value.as_str())
-        .ok_or(AuthError::Malformed)?;
-    let user_json = serde_json::from_str::<Value>(user).map_err(|error| {
-        tracing::debug!(%error, "initData user payload is not valid JSON");
-        AuthError::Malformed
+/// Replaces the password after checking the current one.
+///
+/// # Errors
+///
+/// Returns [`PasswordError::NotConfigured`] when no hash exists,
+/// [`PasswordError::Wrong`] when `current` does not match, the length variants
+/// for a bad `new`, and [`PasswordError::Storage`] on a database failure.
+pub(crate) async fn change(
+    pool: &SqlitePool,
+    current: &str,
+    new: &str,
+) -> Result<(), PasswordError> {
+    let Some(hash) = stored_hash(pool)
+        .await
+        .map_err(|error| storage_error(&error))?
+    else {
+        return Err(PasswordError::NotConfigured);
+    };
+    let parsed = PasswordHash::new(&hash).map_err(|error| {
+        tracing::error!(%error, "stored password hash is malformed");
+        PasswordError::Storage
     })?;
-    let user_id = user_json
-        .get("id")
-        .and_then(Value::as_u64)
-        .ok_or(AuthError::Malformed)?;
-    if user_id != owner_id.0 {
-        return Err(AuthError::NotOwner { user_id });
+    if Argon2::default()
+        .verify_password(current.as_bytes(), &parsed)
+        .is_err()
+    {
+        return Err(PasswordError::Wrong);
     }
-    Ok(user_id)
+    check_length(new)?;
+    let new_hash = hash_password(new)?;
+    let _: SqliteQueryResult =
+        sqlx::query("UPDATE web_auth SET password_hash = ?, updated_at = ? WHERE id = 1")
+            .bind(new_hash)
+            .bind(now_secs())
+            .execute(pool)
+            .await
+            .map_err(|error| storage_error(&error))?;
+    Ok(())
 }
 
-/// `Authorization: tma <initData>`. The scheme is case-insensitive and the
-/// payload itself may contain spaces after decoding, so only the first space
-/// separates them.
-pub(crate) fn init_data_from_authorization(header: Option<&str>) -> Option<&str> {
-    let (scheme, data) = header?.split_once(' ')?;
-    let trimmed = data.trim();
-    (scheme.eq_ignore_ascii_case("tma") && !trimmed.is_empty()).then_some(trimmed)
-}
-
-/// Splits `initData` into decoded pairs, rejecting duplicate keys.
+/// Checks `password` against the stored hash; unset means no match.
 ///
 /// # Errors
 ///
-/// Returns `Malformed` when the same key appears more than once.
-fn parse_pairs(raw: &str) -> Result<Vec<(String, String)>, AuthError> {
-    let pairs: Vec<(String, String)> = form_urlencoded::parse(raw.as_bytes())
-        .map(|(key, value)| (key.into_owned(), value.into_owned()))
-        .collect();
-    let mut seen = HashSet::new();
-    for (key, _) in &pairs {
-        if !seen.insert(key.as_str()) {
-            return Err(AuthError::Malformed);
+/// Returns the SQLite error when the lookup fails.
+pub(crate) async fn verify(pool: &SqlitePool, password: &str) -> Result<bool, sqlx::Error> {
+    let Some(hash) = stored_hash(pool).await? else {
+        return Ok(false);
+    };
+    let Ok(parsed) = PasswordHash::new(&hash) else {
+        tracing::warn!("stored password hash is malformed");
+        return Ok(false);
+    };
+    Ok(Argon2::default()
+        .verify_password(password.as_bytes(), &parsed)
+        .is_ok())
+}
+
+/// Creates a session and returns its token; only the digest is stored.
+///
+/// # Errors
+///
+/// Returns an error when the token cannot be generated or the row cannot be
+/// written.
+pub(crate) async fn create_session(
+    pool: &SqlitePool,
+    ttl_secs: u64,
+) -> Result<String, sqlx::Error> {
+    let token = random_token_hex()?;
+    let token_hash = token_digest(&token);
+    let now = now_secs();
+    let expires_at = i64::try_from(ttl_secs).map_or(i64::MAX, |ttl| now.saturating_add(ttl));
+    let _: SqliteQueryResult = sqlx::query(
+        "INSERT INTO web_sessions (token_hash, created_at, expires_at) VALUES (?, ?, ?)",
+    )
+    .bind(&token_hash)
+    .bind(now)
+    .bind(expires_at)
+    .execute(pool)
+    .await?;
+    Ok(token)
+}
+
+/// Reports whether `token` names a live session, pruning it when expired.
+///
+/// # Errors
+///
+/// Returns the SQLite error when the row cannot be read or deleted.
+pub(crate) async fn session_valid(pool: &SqlitePool, token: &str) -> Result<bool, sqlx::Error> {
+    let token_hash = token_digest(token);
+    let stored_expiry: Option<i64> =
+        sqlx::query_scalar("SELECT expires_at FROM web_sessions WHERE token_hash = ?")
+            .bind(&token_hash)
+            .fetch_optional(pool)
+            .await?;
+    match stored_expiry {
+        None => Ok(false),
+        Some(expires_at) if expires_at <= now_secs() => {
+            delete_token_hash(pool, &token_hash).await?;
+            Ok(false)
         }
-    }
-    Ok(pairs)
-}
-
-/// Decodes a 64-character hex SHA-256 digest.
-fn decode_hex(raw: &str) -> Option<[u8; 32]> {
-    let bytes = raw.as_bytes();
-    if bytes.len() != 64 {
-        return None;
-    }
-    let (pairs, remainder) = bytes.as_chunks::<2>();
-    if !remainder.is_empty() {
-        return None;
-    }
-    let mut digest = [0_u8; 32];
-    for (slot, pair) in digest.iter_mut().zip(pairs) {
-        let &[high, low] = pair;
-        *slot = (nibble(high)? << 4_u8) | nibble(low)?;
-    }
-    Some(digest)
-}
-
-/// Maps one ASCII hex digit to its value; other bytes yield `None`.
-const fn nibble(byte: u8) -> Option<u8> {
-    match byte {
-        b'0'..=b'9' => byte.checked_sub(b'0'),
-        b'a'..=b'f' => match byte.checked_sub(b'a') {
-            Some(offset) => offset.checked_add(10),
-            None => None,
-        },
-        b'A'..=b'F' => match byte.checked_sub(b'A') {
-            Some(offset) => offset.checked_add(10),
-            None => None,
-        },
-        _ => None,
+        Some(_) => Ok(true),
     }
 }
 
-/// HMAC-SHA256 built from the already-present `sha2`: one keyed inner hash and
-/// one outer hash, with the key block zero-padded to 64 bytes or hashed first.
-pub(crate) fn hmac_sha256(key: &[u8], message: &[u8]) -> [u8; 32] {
-    let mut block = [0_u8; 64];
-    if key.len() > block.len() {
-        let digest = Sha256::digest(key);
-        for (slot, byte) in block.iter_mut().zip(digest.iter()) {
-            *slot = *byte;
-        }
-    } else {
-        for (slot, byte) in block.iter_mut().zip(key.iter()) {
-            *slot = *byte;
-        }
-    }
-    let mut inner = Sha256::new();
-    for byte in &block {
-        inner.update([byte ^ 0x36]);
-    }
-    inner.update(message);
-    let inner_digest = inner.finalize();
-    let mut outer = Sha256::new();
-    for byte in &block {
-        outer.update([byte ^ 0x5c]);
-    }
-    outer.update(inner_digest);
-    outer.finalize().into()
+/// Deletes the session named by `token`.
+///
+/// # Errors
+///
+/// Returns the SQLite error when the delete fails.
+pub(crate) async fn delete_session(pool: &SqlitePool, token: &str) -> Result<(), sqlx::Error> {
+    delete_token_hash(pool, &token_digest(token)).await
 }
 
-/// Compares digests in time independent of where they first differ.
-fn constant_time_eq(left: &[u8], right: &[u8]) -> bool {
-    if left.len() != right.len() {
-        return false;
+/// Deletes every session except the one named by `keep`.
+///
+/// # Errors
+///
+/// Returns the SQLite error when the delete fails.
+pub(crate) async fn delete_other_sessions(
+    pool: &SqlitePool,
+    keep: &str,
+) -> Result<(), sqlx::Error> {
+    let token_hash = token_digest(keep);
+    let _: SqliteQueryResult = sqlx::query("DELETE FROM web_sessions WHERE token_hash <> ?")
+        .bind(token_hash)
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
+/// Returns the stored `PHC` string, or `None` when no password is set.
+///
+/// # Errors
+///
+/// Returns the SQLite error when the lookup fails.
+async fn stored_hash(pool: &SqlitePool) -> Result<Option<String>, sqlx::Error> {
+    sqlx::query_scalar("SELECT password_hash FROM web_auth WHERE id = 1")
+        .fetch_optional(pool)
+        .await
+}
+
+/// Rejects passwords outside the accepted length range.
+///
+/// # Errors
+///
+/// Returns [`PasswordError::TooShort`] or [`PasswordError::TooLong`].
+fn check_length(password: &str) -> Result<(), PasswordError> {
+    let chars = password.chars().count();
+    if chars < PASSWORD_MIN_CHARS {
+        return Err(PasswordError::TooShort);
     }
-    let mut diff = 0_u8;
-    for (left_byte, right_byte) in left.iter().zip(right) {
-        diff |= left_byte ^ right_byte;
+    if chars > PASSWORD_MAX_CHARS {
+        return Err(PasswordError::TooLong);
     }
-    black_box(diff) == 0
+    Ok(())
+}
+
+/// Hashes `password` with `Argon2id` and a fresh random salt.
+///
+/// # Errors
+///
+/// Returns [`PasswordError::Storage`] when hashing fails.
+fn hash_password(password: &str) -> Result<String, PasswordError> {
+    Argon2::default()
+        .hash_password(password.as_bytes())
+        .map(|hash| hash.to_string())
+        .map_err(|error| {
+            tracing::error!(%error, "password hash failed");
+            PasswordError::Storage
+        })
+}
+
+/// Logs and classifies a store failure without leaking row data.
+fn storage_error(error: &sqlx::Error) -> PasswordError {
+    tracing::error!(%error, "password store operation failed");
+    PasswordError::Storage
+}
+
+/// Generates a fresh session token as lowercase hex.
+///
+/// # Errors
+///
+/// Returns an error when the system random source fails.
+fn random_token_hex() -> Result<String, sqlx::Error> {
+    let mut bytes = [0_u8; SESSION_TOKEN_BYTES];
+    getrandom::fill(&mut bytes).map_err(|error| {
+        tracing::error!(%error, "session token generation failed");
+        sqlx::Error::Io(io::Error::other("session token RNG failure"))
+    })?;
+    Ok(hex_lower(&bytes))
+}
+
+/// Returns the `SHA-256` hex digest that stands in for a token in storage.
+fn token_digest(token: &str) -> String {
+    hex_lower(&Sha256::digest(token.as_bytes()))
+}
+
+/// Deletes the row whose digest is `token_hash`.
+///
+/// # Errors
+///
+/// Returns the SQLite error when the delete fails.
+async fn delete_token_hash(pool: &SqlitePool, token_hash: &str) -> Result<(), sqlx::Error> {
+    let _: SqliteQueryResult = sqlx::query("DELETE FROM web_sessions WHERE token_hash = ?")
+        .bind(token_hash)
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
+/// Returns the current Unix time in whole seconds.
+fn now_secs() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |elapsed| {
+            i64::try_from(elapsed.as_secs()).unwrap_or(i64::MAX)
+        })
 }

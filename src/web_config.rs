@@ -1,4 +1,4 @@
-//! Editing `config.toml` from the Mini App.
+//! Editing `config.toml` from the web settings page.
 //!
 //! The running process keeps its installed `Config`, so an edit is a file
 //! change that applies on the next start. Two rules keep that honest: a

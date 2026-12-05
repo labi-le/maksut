@@ -6,21 +6,44 @@
   <meta name="color-scheme" content="light dark">
   <title>Максут — настройки</title>
   <link rel="stylesheet" href="/style.css">
-  <script src="https://telegram.org/js/telegram-web-app.js"></script>
   <script type="module" src="/app.js"></script>
 </head>
 <body>
   <header class="top">
-    <h1>Максут</h1>
-    <p class="hint" id="who"></p>
+    <div>
+      <h1>Максут</h1>
+      <p class="hint" id="who"></p>
+    </div>
+    <button type="button" id="logout" hidden>Выйти</button>
   </header>
-  <nav class="tabs" role="tablist">
-    <button type="button" role="tab" id="tab-memory" aria-selected="true">Память</button>
-    <button type="button" role="tab" id="tab-config" aria-selected="false">Настройки</button>
-    <button type="button" role="tab" id="tab-chats" aria-selected="false">Чаты</button>
+  <section class="auth card" id="auth" hidden>
+    <h2 id="auth-title">Вход</h2>
+    <form id="auth-setup" hidden novalidate>
+      <label>Пароль
+        <input id="setup-password" type="password" minlength="10" maxlength="256" autocomplete="new-password" required>
+      </label>
+      <label>Повторите пароль
+        <input id="setup-repeat" type="password" minlength="10" maxlength="256" autocomplete="new-password" required>
+      </label>
+      <div class="actions"><button type="submit">Задать пароль</button></div>
+      <p class="hint">Пароль должен быть не короче 10 символов.</p>
+    </form>
+    <form id="auth-login" hidden novalidate>
+      <label>Пароль
+        <input id="login-password" type="password" autocomplete="current-password" required>
+      </label>
+      <div class="actions"><button type="submit">Войти</button></div>
+    </form>
+    <p class="status error" id="auth-status" role="alert" aria-live="polite"></p>
+  </section>
+  <nav class="tabs" id="tabs" role="tablist" hidden>
+    <button type="button" role="tab" id="tab-memory" aria-selected="true" disabled>Память</button>
+    <button type="button" role="tab" id="tab-config" aria-selected="false" disabled>Настройки</button>
+    <button type="button" role="tab" id="tab-chats" aria-selected="false" disabled>Чаты</button>
+    <button type="button" role="tab" id="tab-access" aria-selected="false" disabled>Доступ</button>
   </nav>
-  <p class="status" id="status" role="status" aria-live="polite"></p>
-  <main id="panel-memory">
+  <p class="status" id="status" role="status" aria-live="polite" hidden></p>
+  <main id="panel-memory" hidden>
     <div class="scopes" role="group" aria-label="Область памяти">
       <button type="button" id="scope-global" aria-pressed="true">Глобальная память</button>
       <button type="button" id="scope-chat" aria-pressed="false">Память чата</button>
@@ -80,6 +103,24 @@
         <button type="button" id="chat-router-reset" class="secondary">Сбросить</button>
       </div>
       <div id="chat-memory-view"></div>
+    </section>
+  </main>
+  <main id="panel-access" hidden>
+    <section class="card">
+      <h2>Сменить пароль</h2>
+      <form id="access-form" novalidate>
+        <label>Текущий пароль
+          <input id="access-current" type="password" autocomplete="current-password" required>
+        </label>
+        <label>Новый пароль
+          <input id="access-new" type="password" minlength="10" maxlength="256" autocomplete="new-password" required>
+        </label>
+        <label>Повторите новый пароль
+          <input id="access-repeat" type="password" minlength="10" maxlength="256" autocomplete="new-password" required>
+        </label>
+        <div class="actions"><button type="submit" id="access-save">Сменить пароль</button></div>
+      </form>
+      <p class="status" id="access-status" role="status" aria-live="polite"></p>
     </section>
   </main>
 </body>
