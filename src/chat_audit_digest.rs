@@ -35,14 +35,33 @@ pub(crate) struct Digest {
     pub incidents: i64,
 }
 
+/// Closing boundary that must always survive the budget.
+const CLOSE_TAG: &str = "</chat_digest>\n";
+
 /// Builds the bounded digest sent to the model.
 ///
 /// # Errors
 ///
 /// Returns the SQLite error when a window query fails.
 pub(crate) async fn build_digest(cfg: &Settings, since: i64) -> Result<Digest, sqlx::Error> {
+    build_digest_with_cap(cfg, since, config().chat_audit.max_digest_chars).await
+}
+
+/// Builds the digest for an explicit character cap.
+///
+/// # Errors
+///
+/// Returns the SQLite error when a window query fails.
+pub(crate) async fn build_digest_with_cap(
+    cfg: &Settings,
+    since: i64,
+    cap: usize,
+) -> Result<Digest, sqlx::Error> {
     let audit = &config().chat_audit;
-    let max = audit.max_digest_chars.saturating_sub(128);
+    // The closing tag is appended below, outside this content budget.
+    let max = cap
+        .saturating_sub(128)
+        .saturating_sub(CLOSE_TAG.chars().count());
     let mut text = String::new();
     let mut used = 0_usize;
     push(&mut text, &mut used, "<chat_digest type=\"data\">\n", max);
@@ -111,7 +130,7 @@ pub(crate) async fn build_digest(cfg: &Settings, since: i64) -> Result<Digest, s
         push(&mut text, &mut used, "## llm_usage\n", max);
         push(&mut text, &mut used, &format!("- {line}\n"), max);
     }
-    push(&mut text, &mut used, "</chat_digest>\n", max);
+    text.push_str(CLOSE_TAG);
     Ok(Digest {
         text,
         burst: !facts.bursts.is_empty(),

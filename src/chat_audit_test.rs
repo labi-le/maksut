@@ -394,3 +394,34 @@ async fn digest_reads_newest_window_messages() {
     assert!(digest.burst, "{}", digest.text);
     assert!(digest.text.contains("user:1"), "{}", digest.text);
 }
+/// The untrusted-data wrapper closes even when content fills the budget.
+///
+/// # Panics
+///
+/// Panics when the database fixture or the assertion fails.
+#[cfg(unix)]
+#[tokio::test]
+async fn digest_always_closes_its_wrapper() {
+    let dir = tempfile::tempdir().unwrap();
+    let settings = fake_settings(dir.path(), "#!/bin/sh\nexit 1\n").await;
+    for index in 0_i32..40_i32 {
+        let kind = format!("kind{index}");
+        chat_incidents::record(
+            &settings.database,
+            chat_incidents::Incident {
+                chat_id: 0,
+                message_id: index,
+                kind: &kind,
+                detail: "detail",
+                value: 0,
+            },
+        )
+        .await;
+    }
+    let digest = chat_audit_digest::build_digest_with_cap(&settings, 0, 800)
+        .await
+        .unwrap();
+    assert!(digest.text.ends_with("</chat_digest>\n"), "{}", digest.text);
+    assert!(digest.text.chars().count() <= 800);
+}
+
