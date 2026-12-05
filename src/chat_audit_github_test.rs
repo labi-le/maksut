@@ -325,3 +325,43 @@ async fn artifacts_in_older_comment_pages_are_known() {
     assert_eq!(server.requests.lock().unwrap().len(), 4);
     server.task.abort();
 }
+/// The character cap is spent on the newest comments first.
+///
+/// # Panics
+///
+/// Panics when the HTTP fixture or the assertion fails.
+#[tokio::test]
+async fn newest_comments_are_read_before_the_cap() {
+    let long = "x".repeat(6000);
+    let old_page: Vec<Value> = vec![json!({"body": long}); 20];
+    let new_page: Vec<Value> = vec![json!({"body": "429 host x7"}); 20];
+    let server = mock_server(vec![
+        search_hit(42),
+        json!({
+            "number": 42_i64,
+            "title": "chat: пустые ответы",
+            "body": "self-audit-fingerprint: 0123456789abcdef",
+            "state": "open",
+            "state_reason": null,
+            "comments": 40_i64
+        })
+        .to_string(),
+        json!(new_page).to_string(),
+        json!(old_page).to_string(),
+    ])
+    .await;
+    let outcome = lookup(
+        &settings(server.url.as_str()),
+        Some("token"),
+        FINGERPRINT,
+        &["429 host x7".to_owned()],
+        "2026-12-04",
+    )
+    .await
+    .unwrap();
+    assert!(matches!(outcome, Lookup::Unchanged(42)));
+    let requests = server.requests.lock().unwrap().clone();
+    assert!(requests[2].contains("page=2"), "{}", requests[2]);
+    assert_eq!(requests.len(), 4, "{requests:?}");
+    server.task.abort();
+}

@@ -167,7 +167,9 @@ async fn read_comments(
         .div_ceil(COMMENTS_PER_PAGE)
         .clamp(1, MAX_COMMENT_PAGES);
     let mut chars = corpus.chars().count();
-    for page in 1..=pages {
+    // Newest pages first: the audit appends artifacts to fresh comments, and
+    // the character cap must never hide those behind an old discussion.
+    for page in (1..=pages).rev() {
         if chars >= MAX_COMMENT_CHARS {
             break;
         }
