@@ -166,6 +166,7 @@ function appendMedia(item, media, chatId, messageId) {
     video.playsInline = true;
     video.loop = media.kind === "animation" || media.kind === "video_note";
     video.autoplay = video.loop;
+    video.muted = video.loop;
     video.preload = "metadata";
     video.src = url;
     item.append(video);
