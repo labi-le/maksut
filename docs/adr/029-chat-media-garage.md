@@ -27,7 +27,9 @@ forever, ingest every attachment of enabled chats, use `aws-sdk-s3`, and keep
 chat_media_blobs(sha256 TEXT PRIMARY KEY, kind TEXT NOT NULL,
                  bytes INTEGER NOT NULL, created_at INTEGER NOT NULL,
                  description TEXT NOT NULL DEFAULT '',
-                 described_at INTEGER NOT NULL DEFAULT 0)
+                 described_at INTEGER NOT NULL DEFAULT 0,
+                 transcription TEXT NOT NULL DEFAULT '',
+                 transcribed_at INTEGER NOT NULL DEFAULT 0)
 ```
 
 `chat_media` binds a message to that blob:
