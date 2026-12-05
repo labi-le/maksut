@@ -144,7 +144,7 @@ pub(crate) async fn handle_settings_command(bot: &Bot, message: &Message, cfg: &
     match settings_reply(&config().web) {
         SettingsReply::Button(keyboard) => {
             if bot
-                .send_message(message.chat.id, "Настройки Максута:")
+                .send_message(message.chat.id, "Настройки")
                 .reply_markup(keyboard)
                 .disable_notification(true)
                 .await
