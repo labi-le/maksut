@@ -90,7 +90,7 @@ pub(crate) async fn lookup(
         .iter()
         .map(|artifact| artifact.trim().to_owned())
         .filter(|artifact| !artifact.is_empty())
-        .filter(|artifact| !normalized_corpus.contains(&normalize(artifact)))
+        .filter(|artifact| !contains_artifact(&normalized_corpus, &normalize(artifact)))
         .collect();
     if fresh.is_empty() {
         return Ok(Lookup::Unchanged(number));
@@ -169,6 +169,28 @@ async fn reopen_if_completed(settings: &GithubSettings, token: &str, path: &str,
     {
         tracing::warn!(%failure, "chat audit reopen failed");
     }
+}
+
+/// Reports whether `artifact` occurs as a whole token sequence.
+///
+/// A plain substring search would treat `x1` as already known when the issue
+/// only contains `x10`, so both ends must sit on a non-alphanumeric boundary.
+fn contains_artifact(corpus: &str, artifact: &str) -> bool {
+    let mut rest = corpus;
+    while let Some(index) = rest.find(artifact) {
+        let start_ok = rest
+            .get(..index)
+            .and_then(|prefix| prefix.chars().next_back())
+            .is_none_or(|ch| !ch.is_alphanumeric());
+        let tail = rest
+            .get(index.saturating_add(artifact.len())..)
+            .unwrap_or_default();
+        if start_ok && tail.chars().next().is_none_or(|ch| !ch.is_alphanumeric()) {
+            return true;
+        }
+        rest = tail;
+    }
+    false
 }
 
 /// Lowercases text and collapses whitespace for artifact comparison.

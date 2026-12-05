@@ -222,3 +222,67 @@ async fn absent_issue_is_not_found() {
     assert!(matches!(outcome, Lookup::NotFound));
     server.task.abort();
 }
+/// A shorter count is not the same artifact as a longer one.
+///
+/// # Panics
+///
+/// Panics when the HTTP fixture or the assertion fails.
+#[tokio::test]
+async fn artifact_prefix_of_longer_count_is_new() {
+    let server = mock_server(vec![
+        search_hit(42),
+        issue(
+            "open",
+            "",
+            "self-audit-fingerprint: 0123456789abcdef\n429 host x10",
+        ),
+        json!([]).to_string(),
+        json!({"html_url": "https://github.com/labi-le/maksut/issues/42"}).to_string(),
+    ])
+    .await;
+    let outcome = lookup(
+        &settings(server.url.as_str()),
+        Some("token"),
+        FINGERPRINT,
+        &["429 host x1".to_owned()],
+        "2026-12-04",
+    )
+    .await
+    .unwrap();
+    assert!(matches!(outcome, Lookup::Updated(42)));
+    let requests = server.requests.lock().unwrap().clone();
+    assert_eq!(requests.len(), 4, "{requests:?}");
+    assert!(requests[3].contains("429 host x1"), "{}", requests[3]);
+    server.task.abort();
+}
+
+/// The exact count stays known and produces no write.
+///
+/// # Panics
+///
+/// Panics when the HTTP fixture or the assertion fails.
+#[tokio::test]
+async fn exact_artifact_is_known() {
+    let server = mock_server(vec![
+        search_hit(42),
+        issue(
+            "open",
+            "",
+            "self-audit-fingerprint: 0123456789abcdef\n429 host x1",
+        ),
+        json!([]).to_string(),
+    ])
+    .await;
+    let outcome = lookup(
+        &settings(server.url.as_str()),
+        Some("token"),
+        FINGERPRINT,
+        &["429 host x1".to_owned()],
+        "2026-12-04",
+    )
+    .await
+    .unwrap();
+    assert!(matches!(outcome, Lookup::Unchanged(42)));
+    assert_eq!(server.requests.lock().unwrap().len(), 3);
+    server.task.abort();
+}
