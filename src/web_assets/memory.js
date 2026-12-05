@@ -149,8 +149,7 @@ async function loadChatScope() {
     if (active !== null) {
       rememberChatId(active);
     }
-    await renderChatMemory(memoryChatView, active);
-    return true;
+    return renderChatMemory(memoryChatView, active);
   } catch (error) {
     reportError(error);
     return false;
