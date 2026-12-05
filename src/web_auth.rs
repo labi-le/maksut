@@ -68,6 +68,12 @@ pub(crate) async fn configured(pool: &SqlitePool) -> Result<bool, sqlx::Error> {
 /// already stored, and [`PasswordError::Storage`] on a database failure.
 pub(crate) async fn set_initial(pool: &SqlitePool, password: &str) -> Result<(), PasswordError> {
     check_length(password)?;
+    if configured(pool)
+        .await
+        .map_err(|error| storage_error(&error))?
+    {
+        return Err(PasswordError::AlreadyConfigured);
+    }
     let hash = hash_password(password)?;
     let inserted: SqliteQueryResult = sqlx::query(
         "INSERT INTO web_auth (id, password_hash, updated_at) VALUES (1, ?, ?) \

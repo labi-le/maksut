@@ -106,6 +106,19 @@ pub(crate) fn error(status: StatusCode, message: impl Into<String>) -> Response 
         .into_response()
 }
 
+/// The client address to charge login failures to.
+///
+/// The listener is published on loopback only and nginx overwrites
+/// `X-Real-IP` with the peer address, so the header is trustworthy here; the
+/// socket peer is a single `127.0.0.1` for every proxied request.
+fn client_ip(headers: &HeaderMap, peer: SocketAddr) -> IpAddr {
+    headers
+        .get("x-real-ip")
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.trim().parse().ok())
+        .unwrap_or_else(|| peer.ip())
+}
+
 /// Returns the `maksut_web` cookie value, if the headers carry one.
 fn session_token(headers: &HeaderMap) -> Option<&str> {
     headers
@@ -260,10 +273,11 @@ struct LoginBody {
 async fn login(
     State(state): State<WebState>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
     Json(body): Json<LoginBody>,
 ) -> Response {
-    let peer_ip = peer.ip();
-    if login_limited(peer_ip) {
+    let client = client_ip(&headers, peer);
+    if login_limited(client) {
         return error(
             StatusCode::TOO_MANY_REQUESTS,
             "слишком много попыток входа; повторите позже",
@@ -271,11 +285,11 @@ async fn login(
     }
     match web_auth::verify(&state.settings.database, &body.password).await {
         Ok(true) => {
-            reset_failures(peer_ip);
+            reset_failures(client);
             issue_session(&state).await
         }
         Ok(false) => {
-            note_failure(peer_ip);
+            note_failure(client);
             error(StatusCode::UNAUTHORIZED, PasswordError::Wrong.message())
         }
         Err(failure) => {

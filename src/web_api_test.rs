@@ -115,6 +115,19 @@ fn login_request(peer: [u8; 4], body: &str) -> Request<Body> {
     )
 }
 
+/// Builds a login request as nginx would forward it: socket peer plus the real client address.
+///
+/// # Panics
+///
+/// When the address is not a valid header value.
+fn login_request_via(peer: [u8; 4], real_ip: &str, body: &str) -> Request<Body> {
+    let mut request = login_request(peer, body);
+    let _replaced: Option<header::HeaderValue> = request
+        .headers_mut()
+        .insert("x-real-ip", header::HeaderValue::from_str(real_ip).unwrap());
+    request
+}
+
 /// Returns the raw `Set-Cookie` header of a response.
 ///
 /// # Panics
@@ -309,6 +322,49 @@ async fn login_is_rate_limited_after_five_failures() {
     )
     .await;
     assert_eq!(blocked.status(), StatusCode::TOO_MANY_REQUESTS);
+}
+
+/// # Panics
+///
+/// When the limiter buckets two clients behind the same proxy socket.
+#[tokio::test]
+async fn login_limiter_separates_forwarded_clients() {
+    let (_dir, state) = fixture().await;
+    web_auth::set_initial(&state.settings.database, "correct horse battery")
+        .await
+        .unwrap();
+    for _ in 0_usize..5 {
+        let response = call(
+            state.clone(),
+            login_request_via(
+                [127, 0, 0, 5],
+                "203.0.113.7",
+                r#"{"password":"wrong password"}"#,
+            ),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    }
+    let blocked = call(
+        state.clone(),
+        login_request_via(
+            [127, 0, 0, 5],
+            "203.0.113.7",
+            r#"{"password":"correct horse battery"}"#,
+        ),
+    )
+    .await;
+    assert_eq!(blocked.status(), StatusCode::TOO_MANY_REQUESTS);
+    let other = call(
+        state,
+        login_request_via(
+            [127, 0, 0, 5],
+            "203.0.113.8",
+            r#"{"password":"correct horse battery"}"#,
+        ),
+    )
+    .await;
+    assert_eq!(other.status(), StatusCode::OK);
 }
 
 /// # Panics
