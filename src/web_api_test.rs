@@ -915,7 +915,7 @@ async fn serves_public_static_assets_with_a_strict_csp() {
     assert_eq!(
         csp,
         "default-src 'none'; script-src 'self'; style-src 'self'; \
-connect-src 'self'; img-src 'self' data:; \
+connect-src 'self'; img-src 'self' data:; media-src 'self'; \
 base-uri 'none'; form-action 'none'; frame-ancestors 'self'"
     );
     assert_eq!(response.headers().get("cache-control").unwrap(), "no-store");

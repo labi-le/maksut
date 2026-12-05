@@ -26,7 +26,7 @@ const STYLE: &str = include_str!("web_assets/style.css");
 
 /// Content security policy sent with every embedded asset.
 const CSP: &str = "default-src 'none'; script-src 'self'; style-src 'self'; \
-connect-src 'self'; img-src 'self' data:; \
+connect-src 'self'; img-src 'self' data:; media-src 'self'; \
 base-uri 'none'; form-action 'none'; frame-ancestors 'self'";
 
 /// Serves the settings page.
