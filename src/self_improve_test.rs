@@ -1861,6 +1861,7 @@ fn chat_audit_task_is_queued_with_auto_issue_contract() {
     .unwrap();
     assert!(id.starts_with("audit-0123456789abcdef-"), "{id}");
     let value = read_json(&dir.path().join("inbox").join(format!("{id}.json"))).unwrap();
+    assert_eq!(value["id"].as_str(), Some(id.as_str()));
     assert_eq!(value["chat_id"], 0_i64);
     assert_eq!(value["source"], "chat_audit");
     assert_eq!(value["auto_issue"], true);

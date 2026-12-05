@@ -83,6 +83,7 @@ pub(crate) fn queue_chat_audit(task: &ChatAuditTask<'_>) -> io::Result<String> {
     let _guard = ID_ALLOC.lock().unwrap_or_else(PoisonError::into_inner);
     let id = next_named_id(task.dir, &base);
     let value = json!({
+        "id": &id,
         "requested_by": task.owner.0,
         "chat_id": 0_i64,
         "source_chat_id": task.source_chat_id,
