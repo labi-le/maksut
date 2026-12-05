@@ -411,6 +411,29 @@ async fn the_vision_mime_follows_the_stored_bytes_not_the_media_kind() {
 ///
 /// Panics when the mock servers or database are unavailable.
 #[tokio::test]
+async fn the_newest_message_wins_even_when_ingested_out_of_order() {
+    let llm = mock_server(vec![response("Цена 7")]).await;
+    let bytes = mock_server(vec![IMAGE_BYTES.to_owned()]).await;
+    let fixture = fixture(llm.url.clone()).await;
+    let newer = "77".repeat(32);
+    let older = "88".repeat(32);
+    // The newer Telegram message is persisted first; the older one lands later
+    // because ingest tasks run under `garage.concurrency`.
+    seed(&fixture.pool, 1, 41, "photo", &newer, 50).await;
+    seed(&fixture.pool, 1, 40, "photo", &older, 60).await;
+    let garage = garage(&bytes.url);
+    let ctx = context(&fixture);
+
+    let out = run(&ctx, Some(&garage), None).await;
+
+    let rendered: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(rendered.get("message_id").and_then(Value::as_i64), Some(41));
+}
+
+/// # Panics
+///
+/// Panics when the mock servers or database are unavailable.
+#[tokio::test]
 async fn a_blob_over_the_image_cap_is_refused_before_the_download() {
     let llm = mock_server(vec![]).await;
     let bytes = mock_server(vec![IMAGE_BYTES.to_owned()]).await;

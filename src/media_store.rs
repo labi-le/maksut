@@ -237,12 +237,15 @@ pub(crate) async fn latest_image_binding(
     pool: &SqlitePool,
     chat_id: i64,
 ) -> Result<Option<StoredChatMedia>, sqlx::Error> {
+    // `created_at` is the ingest time: per-message persist tasks run under
+    // `garage.concurrency`, so an older photo may be written later. Telegram
+    // message ids are the chat's real order and index through the PK.
     let row: Option<(i64, i64, String, String, String, String)> = sqlx::query_as(
         "SELECT c.chat_id, c.message_id, c.kind, c.file_id, c.storage_key, COALESCE(b.description, '') \
          FROM chat_media c \
          LEFT JOIN chat_media_blobs b ON b.sha256 = c.storage_key \
          WHERE c.chat_id = ? AND c.kind IN ('photo', 'sticker') \
-         ORDER BY c.created_at DESC, c.message_id DESC LIMIT 1",
+         ORDER BY c.message_id DESC LIMIT 1",
     )
     .bind(chat_id)
     .fetch_optional(pool)
