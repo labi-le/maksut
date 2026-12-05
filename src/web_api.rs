@@ -26,6 +26,11 @@ const LOGIN_MAX_FAILURES: u32 = 5;
 const LOGIN_WINDOW: Duration = Duration::from_mins(10);
 /// Bound on distinct addresses the login guard remembers.
 const LOGIN_MAX_ENTRIES: usize = 1024;
+/// Failed logins the whole instance may run inside [`LOGIN_WINDOW`].
+///
+/// Per-address buckets are bypassable by address rotation and each guess costs
+/// one Argon2id run, so the instance keeps a global ceiling as well.
+const LOGIN_MAX_FAILURES_GLOBAL: u32 = 30;
 
 /// The `/api/*` surface: a public auth router plus everything behind a session.
 ///
@@ -108,15 +113,29 @@ pub(crate) fn error(status: StatusCode, message: impl Into<String>) -> Response 
 
 /// The client address to charge login failures to.
 ///
-/// The listener is published on loopback only and nginx overwrites
-/// `X-Real-IP` with the peer address, so the header is trustworthy here; the
-/// socket peer is a single `127.0.0.1` for every proxied request.
+/// nginx overwrites `X-Real-IP` with the peer address, but the header is
+/// honoured only from a loopback or private proxy socket; a listener reached
+/// directly from a public address never trusts it.
 fn client_ip(headers: &HeaderMap, peer: SocketAddr) -> IpAddr {
+    let peer_ip = peer.ip();
+    if !proxy_peer(peer_ip) {
+        return peer_ip;
+    }
     headers
         .get("x-real-ip")
         .and_then(|value| value.to_str().ok())
         .and_then(|value| value.trim().parse().ok())
-        .unwrap_or_else(|| peer.ip())
+        .unwrap_or(peer_ip)
+}
+
+/// Whether `ip` can be the local reverse proxy rather than a remote client.
+const fn proxy_peer(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(address) => address.is_loopback() || address.is_private(),
+        IpAddr::V6(address) => {
+            address.is_loopback() || address.is_unique_local() || address.is_unicast_link_local()
+        }
+    }
 }
 
 /// Returns the `maksut_web` cookie value, if the headers carry one.
@@ -375,6 +394,63 @@ struct LoginEntry {
 /// Failed logins, bounded by [`LOGIN_MAX_ENTRIES`].
 static LOGIN_FAILURES: LazyLock<Mutex<Vec<LoginEntry>>> = LazyLock::new(|| Mutex::new(Vec::new()));
 
+/// Instance-wide failed logins inside the rolling window.
+struct GlobalFailures {
+    /// Failures counted since the window opened.
+    failures: u32,
+    /// Start of the current window; `None` when the window is empty.
+    first: Option<Instant>,
+}
+
+/// Recent failures across every address, capped by [`LOGIN_MAX_FAILURES_GLOBAL`].
+static GLOBAL_FAILURES: LazyLock<Mutex<GlobalFailures>> = LazyLock::new(|| {
+    Mutex::new(GlobalFailures {
+        failures: 0,
+        first: None,
+    })
+});
+
+/// Empties the global window once it outlived [`LOGIN_WINDOW`].
+fn prune_global(global: &mut GlobalFailures) {
+    if global
+        .first
+        .is_some_and(|first| first.elapsed() >= LOGIN_WINDOW)
+    {
+        global.failures = 0;
+        global.first = None;
+    }
+}
+
+/// Reports whether the instance-wide failure ceiling is reached.
+fn global_limited() -> bool {
+    let mut global = GLOBAL_FAILURES
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    prune_global(&mut global);
+    global.failures >= LOGIN_MAX_FAILURES_GLOBAL
+}
+
+/// Counts one failed password towards the instance-wide ceiling.
+fn note_global_failure() {
+    let mut global = GLOBAL_FAILURES
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    prune_global(&mut global);
+    if global.first.is_none() {
+        global.first = Some(Instant::now());
+    }
+    global.failures = global.failures.saturating_add(1);
+}
+
+/// Clears the instance-wide ceiling after a proved password.
+fn reset_global() {
+    let mut global = GLOBAL_FAILURES
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    global.failures = 0;
+    global.first = None;
+}
+
 /// Locks the failed-login table, recovering from a poisoned writer.
 fn lock_failures() -> MutexGuard<'static, Vec<LoginEntry>> {
     LOGIN_FAILURES
@@ -389,6 +465,9 @@ fn prune_failures(entries: &mut Vec<LoginEntry>) {
 
 /// Reports whether `ip` must wait out the current window.
 fn login_limited(ip: IpAddr) -> bool {
+    if global_limited() {
+        return true;
+    }
     let mut entries = lock_failures();
     prune_failures(&mut entries);
     entries
@@ -412,6 +491,7 @@ fn evict_oldest(entries: &mut Vec<LoginEntry>) {
 
 /// Counts one failed password for `ip`.
 fn note_failure(ip: IpAddr) {
+    note_global_failure();
     let mut entries = lock_failures();
     prune_failures(&mut entries);
     if let Some(entry) = entries.iter_mut().find(|entry| entry.ip == ip) {
@@ -431,13 +511,14 @@ fn note_failure(ip: IpAddr) {
 
 /// Forgets `ip` once it proves the password.
 fn reset_failures(ip: IpAddr) {
+    reset_global();
     let mut entries = lock_failures();
     prune_failures(&mut entries);
     entries.retain(|entry| entry.ip != ip);
 }
 
 #[derive(serde::Serialize)]
-/// One global memory row as rendered by the Mini App.
+/// One global memory row as rendered by the settings page.
 struct MemoryItem {
     /// Memory topic used as the row key.
     topic: String,

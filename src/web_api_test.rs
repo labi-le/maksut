@@ -369,6 +369,39 @@ async fn login_limiter_separates_forwarded_clients() {
 
 /// # Panics
 ///
+/// When a public peer can pick its limiter bucket with a header.
+#[tokio::test]
+async fn login_limiter_ignores_forwarded_ip_from_a_public_peer() {
+    let (_dir, state) = fixture().await;
+    web_auth::set_initial(&state.settings.database, "correct horse battery")
+        .await
+        .unwrap();
+    for _ in 0_usize..5 {
+        let response = call(
+            state.clone(),
+            login_request_via(
+                [198, 51, 100, 9],
+                "203.0.113.99",
+                r#"{"password":"wrong password"}"#,
+            ),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    }
+    let blocked = call(
+        state,
+        login_request_via(
+            [198, 51, 100, 9],
+            "203.0.113.100",
+            r#"{"password":"correct horse battery"}"#,
+        ),
+    )
+    .await;
+    assert_eq!(blocked.status(), StatusCode::TOO_MANY_REQUESTS);
+}
+
+/// # Panics
+///
 /// When a wrong current password is accepted or changing drops this session.
 #[tokio::test]
 async fn password_change_rejects_a_wrong_current_password() {
