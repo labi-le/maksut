@@ -22,7 +22,6 @@ const accessCurrent = document.getElementById("access-current");
 const accessNew = document.getElementById("access-new");
 const accessRepeat = document.getElementById("access-repeat");
 const accessSave = document.getElementById("access-save");
-const accessStatus = document.getElementById("access-status");
 
 const tabs = [
   ["memory", document.getElementById("tab-memory"), document.getElementById("panel-memory")],
@@ -177,41 +176,36 @@ logoutEl.addEventListener("click", async () => {
   }
 });
 
-function setAccessMessage(text, isError) {
-  accessStatus.textContent = text || "";
-  accessStatus.classList.toggle("error", Boolean(isError));
-}
-
 accessForm.addEventListener("submit", async (event) => {
   event.preventDefault();
   const current = accessCurrent.value;
   const next = accessNew.value;
   const repeat = accessRepeat.value;
   if (!current) {
-    setAccessMessage("Введите текущий пароль.", true);
+    setStatus("Введите текущий пароль.", true);
     return;
   }
   if (next.length < 10) {
-    setAccessMessage("Новый пароль должен быть не короче 10 символов.", true);
+    setStatus("Новый пароль должен быть не короче 10 символов.", true);
     return;
   }
   if (next !== repeat) {
-    setAccessMessage("Новые пароли не совпадают.", true);
+    setStatus("Новые пароли не совпадают.", true);
     return;
   }
   accessSave.disabled = true;
-  setAccessMessage("");
+  setStatus("");
   try {
     await send("/api/auth/password", "POST", { current: current, new: next });
     accessCurrent.value = "";
     accessNew.value = "";
     accessRepeat.value = "";
-    setAccessMessage("Пароль изменён.", false);
+    setStatus("Пароль изменён.", false);
   } catch (error) {
     if (error.status === 401) {
-      setAccessMessage("Неверный текущий пароль.", true);
+      setStatus("Неверный текущий пароль.", true);
     } else {
-      setAccessMessage(error.message || "Не удалось сменить пароль.", true);
+      setStatus(error.message || "Не удалось сменить пароль.", true);
     }
   } finally {
     accessSave.disabled = false;
