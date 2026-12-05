@@ -26,6 +26,7 @@ pub(crate) async fn run(
         | ToolKind::ChatProfile
         | ToolKind::UsageStats
         | ToolKind::RememberSelf
+        | ToolKind::ListSelfMemory
         | ToolKind::FindStickers
         | ToolKind::SendSticker
         | ToolKind::ChatSearch
