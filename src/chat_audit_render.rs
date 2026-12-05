@@ -10,7 +10,7 @@ use crate::improve_store::truncate_chars;
 use crate::media_cache::hex_lower;
 use crate::memory::{FLAG_INJECTION, FLAG_SECRET};
 use crate::memory_guard::detect_flags;
-use crate::sanitize_text;
+use crate::sanitize_text_with_limit;
 use sha2::{Digest as _, Sha256};
 
 /// Character cap for one rendered issue body.
@@ -71,7 +71,7 @@ pub(crate) fn redact(text: &str, limit: usize) -> Option<String> {
         .split_whitespace()
         .map(redact_token)
         .collect();
-    let sanitized = sanitize_text(&redacted.join(" "));
+    let sanitized = sanitize_text_with_limit(&redacted.join(" "), limit);
     let capped: String = sanitized.chars().take(limit).collect();
     Some(capped.trim().to_owned())
 }

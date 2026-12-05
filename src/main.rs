@@ -53,9 +53,9 @@ pub(crate) use log_fields::{
     chat_context, chat_reply_delivered, code_inspect_finished, content_kind, delivery_batch,
     download_failed, elapsed_ms, llm_request_built, llm_response, llm_round, media_finished,
     media_not_selected, queue_write_failed, read_url_extracted, read_url_response_type,
-    sanitize_json_text, sanitize_text, search_failed, search_finished, search_request,
-    search_response, telegraph_fallback, telegraph_finished, telegraph_start, tool_call_args,
-    tool_finished, tool_outcome,
+    sanitize_json_text, sanitize_text, sanitize_text_with_limit, search_failed, search_finished,
+    search_request, search_response, telegraph_fallback, telegraph_finished, telegraph_start,
+    tool_call_args, tool_finished, tool_outcome,
 };
 pub(crate) use maksut_macros::retryable;
 use reqwest::Error;

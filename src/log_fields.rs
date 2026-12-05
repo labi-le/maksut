@@ -35,6 +35,14 @@ pub(crate) fn mask_secret(value: &str) -> String {
 /// This is the `trace` backstop: raw user messages, prompts and model replies
 /// must not be logged at `info` or `debug` in the first place.
 pub(crate) fn sanitize_text(text: &str) -> String {
+    sanitize_text_with_limit(text, MAX_TEXT_CHARS)
+}
+
+/// Masks credential-like tokens and caps the result at `max` characters.
+///
+/// The chat audit needs its own field and artifact limits, which are larger
+/// than a log line.
+pub(crate) fn sanitize_text_with_limit(text: &str, max: usize) -> String {
     let mut out = String::new();
     for word in text.split_whitespace() {
         if !out.is_empty() {
@@ -51,11 +59,11 @@ pub(crate) fn sanitize_text(text: &str) -> String {
         } else {
             out.push_str(word);
         }
-        if out.chars().count() >= MAX_TEXT_CHARS {
+        if out.chars().count() >= max {
             break;
         }
     }
-    cap(&out, MAX_TEXT_CHARS)
+    cap(&out, max)
 }
 
 /// Masks sensitive object fields and credential-like values inside JSON tool

@@ -56,6 +56,25 @@ fn redaction_strips_identity_and_queries() {
     assert_eq!(capped.chars().count(), 120);
 }
 
+/// The caller's field limit survives the credential masker.
+///
+/// # Panics
+///
+/// Panics when an assertion fails.
+#[test]
+fn redaction_keeps_long_fields_above_the_log_cap() {
+    let text = "шаг ".repeat(100);
+    let redacted = chat_audit_render::redact(&text, 4000).unwrap();
+    assert!(
+        redacted.chars().count() > 200,
+        "{}",
+        redacted.chars().count()
+    );
+    let artifact = "a".repeat(250);
+    let artifact_text = chat_audit_render::redact(&artifact, 300).unwrap();
+    assert_eq!(artifact_text.chars().count(), 250);
+}
+
 /// Credential and injection lines are dropped instead of quoted.
 #[test]
 /// # Panics
