@@ -354,3 +354,43 @@ async fn retention_runs_with_audit_disabled() {
         .unwrap();
     assert_eq!(remaining, 0);
 }
+/// The digest scans the newest messages, not the oldest page of a busy window.
+///
+/// # Panics
+///
+/// Panics when the database fixture or the assertion fails.
+#[cfg(unix)]
+#[tokio::test]
+async fn digest_reads_newest_window_messages() {
+    let dir = tempfile::tempdir().unwrap();
+    let settings = fake_settings(dir.path(), "#!/bin/sh\nexit 1\n").await;
+    let now = unix_now();
+    let _old = sqlx::query(
+        "WITH RECURSIVE seq(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM seq WHERE n < 1000) \
+         INSERT INTO chat_messages (chat_id, author_id, author_name, role, text, message_id, created_at) \
+         SELECT 0, 1, 'u', 'user', 'обычное', n, ? FROM seq",
+    )
+    .bind(now)
+    .execute(&settings.database)
+    .await
+    .unwrap();
+    for message_id in 1001_i32..=1003_i32 {
+        let _burst = sqlx::query(
+            "INSERT INTO chat_messages (chat_id, author_id, author_name, role, text, message_id, created_at) \
+             VALUES (?, ?, ?, ?, ?, ?, ?)",
+        )
+        .bind(0_i64)
+        .bind(1_i64)
+        .bind("u")
+        .bind("user")
+        .bind("привет @MyBot")
+        .bind(message_id)
+        .bind(now)
+        .execute(&settings.database)
+        .await
+        .unwrap();
+    }
+    let digest = chat_audit_digest::build_digest(&settings, 0).await.unwrap();
+    assert!(digest.burst, "{}", digest.text);
+    assert!(digest.text.contains("user:1"), "{}", digest.text);
+}

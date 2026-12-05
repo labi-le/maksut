@@ -193,15 +193,18 @@ async fn chat_facts(cfg: &Settings, since: i64) -> Result<ChatFacts, sqlx::Error
     .bind(since)
     .fetch_all(&cfg.database)
     .await?;
-    let rows: Vec<(i64, i64, String, Option<i64>, String)> = query_as(
+    let mut rows: Vec<(i64, i64, String, Option<i64>, String)> = query_as(
         "SELECT id, author_id, role, message_id, text FROM chat_messages \
-         WHERE chat_id = ? AND created_at >= ? ORDER BY id LIMIT ?",
+         WHERE chat_id = ? AND created_at >= ? ORDER BY id DESC LIMIT ?",
     )
     .bind(chat_id)
     .bind(since)
     .bind(SAMPLE_ROWS)
     .fetch_all(&cfg.database)
     .await?;
+    // The scan walks the window in arrival order, so reverse the newest-first
+    // page instead of reading the oldest `SAMPLE_ROWS` of a busy chat.
+    rows.reverse();
     let (bursts, complaints) = scan_rows(&rows, &cfg.bot_username);
     Ok(ChatFacts {
         bot_empty: bot_empty
