@@ -9,6 +9,7 @@ use axum::body::Body;
 use axum::extract::{Path, State};
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse as _, Response};
+use std::sync::LazyLock;
 
 #[derive(serde::Serialize)]
 /// Effective router settings and memory counters of one chat.
@@ -327,6 +328,10 @@ pub(crate) async fn get_chat_memory(
     }
 }
 
+/// Shared Garage client for media responses, built once on first use.
+static MEDIA_GARAGE: LazyLock<Option<garage::GarageClient>> =
+    LazyLock::new(garage::GarageClient::from_config);
+
 /// Streams the stored bytes of one message attachment.
 pub(crate) async fn get_chat_media(
     State(state): State<WebState>,
@@ -345,7 +350,7 @@ pub(crate) async fn get_chat_media(
     let Some((storage_key, kind)) = binding else {
         return error(StatusCode::NOT_FOUND, "медиа не найдено");
     };
-    let Some(garage) = garage::GarageClient::from_config() else {
+    let Some(garage) = MEDIA_GARAGE.as_ref() else {
         return error(StatusCode::NOT_FOUND, "медиа не найдено");
     };
     let bytes = match garage.get(&storage_key).await {
@@ -355,16 +360,52 @@ pub(crate) async fn get_chat_media(
             return error(StatusCode::NOT_FOUND, "медиа не найдено");
         }
     };
-    let content_type = sniff_content_type(&bytes, &kind);
+    // Attachments are untrusted same-origin content: only raster images keep an
+    // inline image type, everything else downloads as opaque bytes.
+    let image_type = image_content_type(&bytes);
     let length = bytes.len().to_string();
     let mut response = Response::new(Body::from(bytes));
     let headers = response.headers_mut();
-    let _replaced: Option<HeaderValue> =
+    let content_type = image_type.unwrap_or("application/octet-stream");
+    let _previous_type: Option<HeaderValue> =
         headers.insert(header::CONTENT_TYPE, HeaderValue::from_static(content_type));
+    let _previous_sniff: Option<HeaderValue> = headers.insert(
+        "x-content-type-options",
+        HeaderValue::from_static("nosniff"),
+    );
+    let _previous_cache: Option<HeaderValue> = headers.insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("private, max-age=3600"),
+    );
+    if image_type.is_none()
+        && let Ok(value) = HeaderValue::from_str(&format!(
+            "attachment; filename=\"{}\"",
+            attachment_name(&kind, &storage_key)
+        ))
+    {
+        let _previous_disposition: Option<HeaderValue> =
+            headers.insert(header::CONTENT_DISPOSITION, value);
+    }
     if let Ok(value) = length.parse::<HeaderValue>() {
         let _previous_length: Option<HeaderValue> = headers.insert(header::CONTENT_LENGTH, value);
     }
     response
+}
+
+/// Names a non-image attachment without trusting stored text.
+fn attachment_name(kind: &str, storage_key: &str) -> String {
+    let safe: String = kind
+        .chars()
+        .filter(|value| value.is_ascii_alphanumeric() || *value == '_')
+        .take(16)
+        .collect();
+    let label = if safe.is_empty() {
+        "media".to_owned()
+    } else {
+        safe
+    };
+    let prefix = storage_key.get(..12).unwrap_or("000000000000");
+    format!("{label}-{prefix}.bin")
 }
 
 /// Finds the stored object behind a Telegram message id or a `chat_messages.id`.
@@ -400,40 +441,21 @@ async fn media_binding(
     Ok(fallback)
 }
 
-/// Names the response type from the object's magic bytes, else from its kind.
-fn sniff_content_type(bytes: &[u8], kind: &str) -> &'static str {
+/// Returns an inline image type only for raster images; every other object is
+/// served as opaque bytes so a stored SVG/HTML can never run on this origin.
+fn image_content_type(bytes: &[u8]) -> Option<&'static str> {
     if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
-        "image/jpeg"
+        Some("image/jpeg")
     } else if bytes.starts_with(&[0x89, 0x50, 0x4E, 0x47]) {
-        "image/png"
+        Some("image/png")
     } else if bytes.get(..4).is_some_and(|head| head == b"RIFF")
         && bytes.get(8..12).is_some_and(|head| head == b"WEBP")
     {
-        "image/webp"
+        Some("image/webp")
     } else if bytes.starts_with(b"GIF8") {
-        "image/gif"
-    } else if bytes.get(4..8).is_some_and(|head| head == b"ftyp") {
-        "video/mp4"
-    } else if bytes.starts_with(b"OggS") {
-        "audio/ogg"
-    } else if bytes.starts_with(b"ID3")
-        || (bytes.first() == Some(&0xFF) && bytes.get(1) == Some(&0xFB))
-    {
-        "audio/mpeg"
+        Some("image/gif")
     } else {
-        kind_content_type(kind)
-    }
-}
-
-/// Fallback content type for an object whose magic bytes are not recognised.
-fn kind_content_type(kind: &str) -> &'static str {
-    match kind {
-        "photo" => "image/jpeg",
-        "sticker" => "image/webp",
-        "animation" | "video" => "video/mp4",
-        "voice" => "audio/ogg",
-        "audio" => "audio/mpeg",
-        _ => "application/octet-stream",
+        None
     }
 }
 

@@ -59,7 +59,7 @@ function appendMedia(item, media, chatId, messageId) {
     image.src = url;
     item.append(image);
   } else {
-    const link = element("a", "chat-media-link", "открыть " + media.kind);
+    const link = element("a", "chat-media-link", "скачать " + media.kind);
     link.href = url;
     link.target = "_blank";
     link.rel = "noopener noreferrer";
