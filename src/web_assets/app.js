@@ -5,7 +5,6 @@ import { initChats } from "./chats.js";
 import { initConfig } from "./config.js";
 import { initMemory } from "./memory.js";
 
-const whoEl = document.getElementById("who");
 const statusEl = document.getElementById("status");
 const logoutEl = document.getElementById("logout");
 const tabsEl = document.getElementById("tabs");
@@ -47,7 +46,6 @@ function showAuth(state) {
   tabsEl.hidden = true;
   statusEl.hidden = true;
   logoutEl.hidden = true;
-  whoEl.textContent = "";
   authTitle.textContent = setup ? "Первый запуск" : "Вход";
   setupForm.hidden = !setup;
   loginForm.hidden = setup;
@@ -72,7 +70,6 @@ function showApp() {
   tabsEl.hidden = false;
   statusEl.hidden = false;
   logoutEl.hidden = false;
-  whoEl.textContent = "Защищено паролем";
   setAuthMessage("");
   setStatus("");
   for (const [, tab] of tabs) {

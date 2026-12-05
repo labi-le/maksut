@@ -144,10 +144,7 @@ pub(crate) async fn handle_settings_command(bot: &Bot, message: &Message, cfg: &
     match settings_reply(&config().web) {
         SettingsReply::Button(keyboard) => {
             if bot
-                .send_message(
-                    message.chat.id,
-                    "Настройки Максута (страница защищена паролем):",
-                )
+                .send_message(message.chat.id, "Настройки Максута:")
                 .reply_markup(keyboard)
                 .disable_notification(true)
                 .await
