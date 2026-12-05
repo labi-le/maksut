@@ -28,7 +28,7 @@
 ### Fixed
 
 - The web settings panel now works with assistive technology: control boundaries are visible at 3:1, every input, select and textarea has an accessible name, the tabs are wired to their panels, and failures are announced assertively in a dedicated `role="alert"` region while progress stays polite ([#163](https://github.com/labi-le/maksut/issues/163))
-- Loading a tab or a chat in the web settings panel now shows «Загрузка…» in the live status region and disables the control that started the load instead of leaving the view blank
+- Loading a tab or a chat in the web settings panel now shows «Загрузка…» in the live status region and disables the control that started the load instead of leaving the view blank ([#163](https://github.com/labi-le/maksut/issues/163))
 - The web settings page's settings view now shows the value written in `config.toml` instead of the environment-overridden running value, and reports an unreadable or invalid file instead of silently showing the installed configuration ([#153](https://github.com/labi-le/maksut/issues/153))
 - Creating a web settings memory row for an existing topic now returns `409` instead of overwriting the stored fact; the edit action remains the way to change it ([#153](https://github.com/labi-le/maksut/issues/153))
 - Clearing an optional string in the web settings page now saves an explicit empty value, so `llm.reasoning_effort` can be turned off instead of being reset to its non-empty default ([#153](https://github.com/labi-le/maksut/issues/153))
