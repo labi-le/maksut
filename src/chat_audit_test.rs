@@ -484,3 +484,17 @@ async fn digest_skips_forgotten_and_ignored_messages() {
     assert!(!digest.text.contains("забытое"), "{}", digest.text);
     assert!(!digest.text.contains("игнор"), "{}", digest.text);
 }
+/// The scheduler attempts one run per local day even if state persistence fails.
+///
+/// # Panics
+///
+/// Panics when an assertion fails.
+#[test]
+fn scheduled_run_happens_once_per_day() {
+    assert!(chat_audit::due(true, 10, 10, "", "2026-12-05"));
+    assert!(!chat_audit::due(true, 10, 10, "2026-12-05", "2026-12-05"));
+    assert!(chat_audit::due(true, 10, 10, "2026-12-04", "2026-12-05"));
+    assert!(!chat_audit::due(true, 10, 9, "", "2026-12-05"));
+    assert!(!chat_audit::due(false, 10, 10, "", "2026-12-05"));
+    assert!(!chat_audit::due(true, 10, 11, "", "2026-12-05"));
+}

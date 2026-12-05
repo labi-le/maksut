@@ -55,20 +55,40 @@ impl RunReport {
 )]
 pub(crate) async fn daily(cfg: Arc<Settings>) {
     let mut purge_day = String::new();
+    let mut attempted_day = String::new();
     loop {
         let now = chrono::Local::now();
         let today = now.format("%Y-%m-%d").to_string();
         if today != purge_day {
             purge_incidents(&cfg).await;
-            purge_day = today;
+            purge_day = today.clone();
         }
         let audit = &config().chat_audit;
-        if audit.enabled && now.hour() == u32::from(audit.hour) {
+        if due(
+            audit.enabled,
+            audit.hour,
+            now.hour(),
+            &attempted_day,
+            &today,
+        ) {
+            // A failed state write must not turn into one model call per tick.
+            attempted_day = today;
             let report = run(&cfg, false).await;
             tracing::info!(reason = %report, "chat audit scheduled run finished");
         }
         time::sleep(CHECK_INTERVAL).await;
     }
+}
+
+/// Whether the scheduler should attempt the daily run now.
+pub(crate) fn due(
+    enabled: bool,
+    configured_hour: u8,
+    hour: u32,
+    attempted_day: &str,
+    today: &str,
+) -> bool {
+    enabled && hour == u32::from(configured_hour) && attempted_day != today
 }
 
 /// Applies incident retention even when the audit is disabled or never runs.
@@ -381,5 +401,9 @@ async fn save_state(path: &Path, day: &str) {
     });
     let file = path.to_owned();
     let bytes = value.to_string().into_bytes();
-    let _saved = spawn_blocking(move || atomic_write(&file, &bytes)).await;
+    match spawn_blocking(move || atomic_write(&file, &bytes)).await {
+        Ok(Ok(())) => {}
+        Ok(Err(error)) => tracing::warn!(%error, "chat audit state write failed"),
+        Err(error) => tracing::warn!(%error, "chat audit state task failed"),
+    }
 }
