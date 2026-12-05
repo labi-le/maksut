@@ -95,18 +95,39 @@ fn redact_token(token: &str) -> String {
     if trimmed.starts_with('@') && trimmed.chars().count() > 1 {
         return "@user".to_owned();
     }
-    if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
-        let Ok(mut url) = Url::parse(trimmed) else {
-            return "[ссылка]".to_owned();
-        };
-        url.set_query(None);
-        url.set_fragment(None);
-        return url.to_string();
+    if let Some((prefix, url_part)) = split_http(trimmed) {
+        let cleaned = Url::parse(url_part).map_or_else(
+            |_| "[ссылка]".to_owned(),
+            |mut url| {
+                url.set_query(None);
+                url.set_fragment(None);
+                url.to_string()
+            },
+        );
+        return format!("{prefix}{cleaned}");
     }
     if is_phone_like(trimmed) {
         return "[номер]".to_owned();
     }
     token.to_owned()
+}
+
+/// Splits a token at an embedded HTTP(S) URL, ignoring the scheme case.
+fn split_http(token: &str) -> Option<(&str, &str)> {
+    let lower = token.to_ascii_lowercase();
+    let start = ["https://", "http://"]
+        .iter()
+        .filter_map(|scheme| lower.find(scheme))
+        .min()?;
+    let prefix = token.get(..start)?;
+    if prefix
+        .chars()
+        .next_back()
+        .is_some_and(char::is_alphanumeric)
+    {
+        return None;
+    }
+    Some((prefix, token.get(start..)?))
 }
 
 /// Appends one whitespace-separated word to a redacted string.
