@@ -170,6 +170,9 @@ function show(index) {
   view.index = index;
   const item = view.items[index];
   const video = isVideo(item);
+  if (view.current && view.current.tagName === "VIDEO") {
+    view.current.pause();
+  }
   view.media.replaceChildren();
   view.media.removeAttribute("data-dragging");
   view.pointer = null;
@@ -364,6 +367,16 @@ function attachHandlers(state) {
   state.dialog.addEventListener("close", () => reset());
 }
 
+// A detached or hidden <video> keeps playing audio while the overlay shows
+// another item, so silence the inline players the modal covers.
+function pauseInlineVideos() {
+  for (const inline of document.querySelectorAll("video")) {
+    if (!view.dialog.contains(inline)) {
+      inline.pause();
+    }
+  }
+}
+
 export function openMediaLightbox(items, startIndex, fallback) {
   if (!Array.isArray(items) || items.length === 0) {
     return;
@@ -380,5 +393,6 @@ export function openMediaLightbox(items, startIndex, fallback) {
     view.opener = document.activeElement;
     view.dialog.showModal();
   }
+  pauseInlineVideos();
   view.close.focus();
 }
