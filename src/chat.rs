@@ -271,7 +271,7 @@ async fn finish_chat_turn(
             }
             if let Some(pending) = finish.stub {
                 let text = turn_error_text(message.chat.is_private(), &reason);
-                if rich_message::edit_chat_chunk(bot, message.chat.id, pending, &text).await {
+                if message_edit::edit_chat_chunk(bot, message.chat.id, pending, &text).await {
                     return;
                 }
                 chat_stub::discard(bot, message.chat.id, Some(pending)).await;

@@ -156,7 +156,7 @@ async fn deliver_edited_text(
     let Some(first) = chunks.first() else {
         return false;
     };
-    if !rich_message::edit_chat_chunk(bot, message.chat.id, stub, first).await {
+    if !message_edit::edit_chat_chunk(bot, message.chat.id, stub, first).await {
         return false;
     }
     for chunk in chunks.iter().skip(1) {

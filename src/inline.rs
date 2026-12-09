@@ -128,7 +128,7 @@ async fn answer(
                 clamp_answer(&style_chat_reply(raw))
             };
             record_row(&cfg.database, chat_id, &user, &author, "assistant", &text).await;
-            let edited = rich_message::edit_inline_text(&bot, &inline_message_id, &text).await;
+            let edited = message_edit::edit_inline_text(&bot, &inline_message_id, &text).await;
             tracing::info!(
                 elapsed_ms = elapsed_ms(started),
                 edited,
@@ -138,7 +138,7 @@ async fn answer(
         Err(reason) => {
             tracing::warn!(reason = %reason, "inline answer failed");
             let _edited: bool =
-                rich_message::edit_inline_text(&bot, &inline_message_id, ERROR_TEXT).await;
+                message_edit::edit_inline_text(&bot, &inline_message_id, ERROR_TEXT).await;
         }
     }
 }

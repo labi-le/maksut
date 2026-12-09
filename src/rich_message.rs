@@ -168,7 +168,7 @@ pub(crate) fn delivery_deadline() -> time::Instant {
 }
 
 /// Whether Telegram rejected the message because of its HTML entities.
-fn parse_entities_rejected(error: &teloxide::RequestError) -> bool {
+pub(crate) fn parse_entities_rejected(error: &teloxide::RequestError) -> bool {
     match error {
         teloxide::RequestError::Api(teloxide::ApiError::CantParseEntities(_)) => true,
         teloxide::RequestError::Api(teloxide::ApiError::Unknown(description)) => {
@@ -184,7 +184,7 @@ fn parse_entities_rejected(error: &teloxide::RequestError) -> bool {
 }
 
 /// Logs one failed delivery with its timeout and connect flags.
-fn log_send_failure(message: &'static str, error: &teloxide::RequestError) {
+pub(crate) fn log_send_failure(message: &'static str, error: &teloxide::RequestError) {
     tracing::warn!(
         timeout = matches!(error, teloxide::RequestError::Network(err) if err.is_timeout()),
         connect = matches!(error, teloxide::RequestError::Network(err) if err.is_connect()),
@@ -426,122 +426,6 @@ pub(crate) async fn send_chat_chunk(
             None
         }
     }
-}
-
-#[retryable(plan = Delivery, at_most_once)]
-#[expect(
-    clippy::used_underscore_binding,
-    reason = "the retry wrapper forwards these parameters; the body never reads them"
-)]
-async fn edit_once(
-    _ctx: AttemptCtx,
-    _deadline: time::Instant,
-    bot: &Bot,
-    chat_id: ChatId,
-    message_id: MessageId,
-    text: &str,
-    html: bool,
-) -> Result<(), AttemptFailure<teloxide::RequestError>> {
-    let request = bot.edit_message_text(chat_id, message_id, text.to_owned());
-    let request_with_mode = if html {
-        request.parse_mode(ParseMode::Html)
-    } else {
-        request
-    };
-    request_with_mode
-        .await
-        .map(|_| ())
-        .map_err(delivery_failure)
-}
-
-#[retryable(plan = Delivery, at_most_once)]
-#[expect(
-    clippy::used_underscore_binding,
-    reason = "the retry wrapper forwards these parameters; the body never reads them"
-)]
-async fn edit_inline_once(
-    _ctx: AttemptCtx,
-    _deadline: time::Instant,
-    bot: &Bot,
-    inline_message_id: &str,
-    text: &str,
-    html: bool,
-) -> Result<(), AttemptFailure<teloxide::RequestError>> {
-    let request = bot.edit_message_text_inline(inline_message_id, text.to_owned());
-    let request_with_mode = if html {
-        request.parse_mode(ParseMode::Html)
-    } else {
-        request
-    };
-    request_with_mode
-        .await
-        .map(|_| ())
-        .map_err(delivery_failure)
-}
-
-/// Edits one bot message to `text`, rendering Telegram HTML and retrying
-/// without `parse_mode` when the entities are rejected. Returns whether the
-/// message now carries the text.
-pub(crate) async fn edit_chat_chunk(
-    bot: &Bot,
-    chat_id: ChatId,
-    message_id: MessageId,
-    text: &str,
-) -> bool {
-    let clamped = edit_text(text);
-    let deadline = delivery_deadline();
-    if let Some(html) = render_telegram_html(&clamped) {
-        match edit_once(deadline, bot, chat_id, message_id, &html, true).await {
-            Ok(()) => return true,
-            Err(failure) if !failure.ambiguous && parse_entities_rejected(&failure.error) => {}
-            Err(failure) => {
-                log_send_failure("editMessageText HTML failed", &failure.error);
-                return false;
-            }
-        }
-    }
-    match edit_once(deadline, bot, chat_id, message_id, &clamped, false).await {
-        Ok(()) => true,
-        Err(failure) => {
-            log_send_failure("editMessageText plain failed", &failure.error);
-            false
-        }
-    }
-}
-
-/// Edits an inline message (the one Telegram sent for a chosen inline result).
-/// The 48-hour edit window starts when that message was sent.
-pub(crate) async fn edit_inline_text(bot: &Bot, inline_message_id: &str, text: &str) -> bool {
-    let clamped = edit_text(text);
-    let deadline = delivery_deadline();
-    if let Some(html) = render_telegram_html(&clamped) {
-        match edit_inline_once(deadline, bot, inline_message_id, &html, true).await {
-            Ok(()) => return true,
-            Err(failure) if !failure.ambiguous && parse_entities_rejected(&failure.error) => {}
-            Err(failure) => {
-                log_send_failure("inline editMessageText HTML failed", &failure.error);
-                return false;
-            }
-        }
-    }
-    match edit_inline_once(deadline, bot, inline_message_id, &clamped, false).await {
-        Ok(()) => true,
-        Err(failure) => {
-            log_send_failure("inline editMessageText plain failed", &failure.error);
-            false
-        }
-    }
-}
-
-/// Telegram rejects an edit above 4096 characters; the marker tells the reader
-/// the answer was cut instead of ending mid-sentence in silence.
-fn edit_text(text: &str) -> String {
-    const EDIT_MAX_CHARS: usize = 4096;
-    let mut clamped = truncate_text(text, EDIT_MAX_CHARS - 100);
-    if clamped.chars().count() < text.chars().count() {
-        clamped.push('…');
-    }
-    clamped
 }
 
 #[retryable(plan = Delivery, at_most_once)]

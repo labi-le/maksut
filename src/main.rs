@@ -178,6 +178,8 @@ mod inline;
 mod inline_access;
 /// Jev router prompt handling.
 mod jev;
+/// In-place edits of chat and inline messages.
+mod message_edit;
 /// Reaction lookups.
 mod reaction;
 /// Rich message rendering.
