@@ -1,5 +1,7 @@
 "use strict";
 
+import { openMediaLightbox } from "./media-lightbox.js";
+import { appendInlineText } from "./message-text.js";
 import {
   api,
   button,
@@ -152,25 +154,63 @@ function mediaDownloadLink(media, url) {
   return link;
 }
 
-function appendMedia(item, media, chatId, messageId) {
+const LIGHTBOX_KINDS = ["photo", "sticker", "animation", "video", "video_note"];
+
+function opensLightbox(media) {
+  if (!media || !media.available) {
+    return false;
+  }
+  const mime = typeof media.mime === "string" ? media.mime : "";
+  if (mime.startsWith("image/") || mime.startsWith("video/")) {
+    return true;
+  }
+  return !mime && LIGHTBOX_KINDS.includes(media.kind);
+}
+
+function lightboxItem(message, chatId) {
+  return {
+    messageId: message.id,
+    url: "/api/chats/" + encodeURIComponent(chatId) + "/media/" + message.id,
+    kind: message.media.kind,
+    mime: typeof message.media.mime === "string" ? message.media.mime : "",
+    description: message.media.description ? message.media.description : ""
+  };
+}
+
+function appendMedia(item, media, chatId, messageId, lightbox, focusTarget) {
   const url = "/api/chats/" + encodeURIComponent(chatId) + "/media/" + messageId;
   const mime = typeof media.mime === "string" ? media.mime : "";
   const imageKind = media.kind === "photo" || media.kind === "sticker";
   const videoKind =
     media.kind === "animation" || media.kind === "video" || media.kind === "video_note";
   const audioKind = media.kind === "voice" || media.kind === "audio";
+  const index = lightbox.findIndex((entry) => entry.messageId === messageId);
   if (!media.available) {
     item.append(element("p", "hint", "медиа не сохранено"));
   } else if (mime.startsWith("image/") || (!mime && imageKind)) {
     const image = document.createElement("img");
     image.className = "chat-media";
     image.loading = "lazy";
-    image.alt = "медиа";
+    image.alt = media.description ? media.description : "медиа";
     image.src = url;
     image.onerror = () => {
-      image.replaceWith(mediaDownloadLink(media, url));
+      const target =
+        image.parentElement && image.parentElement.classList.contains("chat-media-frame")
+          ? image.parentElement
+          : image;
+      target.replaceWith(mediaDownloadLink(media, url));
     };
-    item.append(image);
+    if (index >= 0) {
+      const frame = document.createElement("button");
+      frame.type = "button";
+      frame.className = "chat-media-frame";
+      frame.setAttribute("aria-label", "Открыть медиа");
+      frame.append(image);
+      frame.addEventListener("click", () => openMediaLightbox(lightbox, index, focusTarget));
+      item.append(frame);
+    } else {
+      item.append(image);
+    }
   } else if (mime.startsWith("video/") || (!mime && videoKind)) {
     const video = document.createElement("video");
     video.className = "chat-media";
@@ -183,6 +223,13 @@ function appendMedia(item, media, chatId, messageId) {
     video.preload = "metadata";
     video.src = url;
     item.append(video);
+    if (index >= 0) {
+      item.append(
+        button("Раскрыть", "chat-media-expand", () =>
+          openMediaLightbox(lightbox, index, focusTarget)
+        )
+      );
+    }
   } else if (mime.startsWith("audio/") || (!mime && audioKind)) {
     const audio = document.createElement("audio");
     audio.className = "chat-media";
@@ -193,16 +240,15 @@ function appendMedia(item, media, chatId, messageId) {
   } else {
     item.append(mediaDownloadLink(media, url));
   }
-  item.append(
-    element(
-      "p",
-      "chat-media-desc",
-      media.description ? media.description : "описание отсутствует"
-    )
+  const description = element("p", "chat-media-desc");
+  appendInlineText(
+    description,
+    media.description ? media.description : "описание отсутствует"
   );
+  item.append(description);
 }
 
-function messageRow(message, chatId, rerender) {
+function messageRow(message, chatId, rerender, lightbox, focusTarget) {
   const item = element("li", "message");
   const head = element("p", "meta");
   const stamp = formatTime(message.created_at);
@@ -217,12 +263,14 @@ function messageRow(message, chatId, rerender) {
   if (message.compacted) head.append(badge("compacted", "muted"));
   item.append(head);
   if (message.text !== "[вложение]") {
-    item.append(element("p", "body", message.text));
+    const body = element("p", "body");
+    appendInlineText(body, message.text);
+    item.append(body);
   } else if (!message.media) {
     item.append(element("p", "hint", "медиа не сохранено"));
   }
   if (message.media) {
-    appendMedia(item, message.media, chatId, message.id);
+    appendMedia(item, message.media, chatId, message.id, lightbox, focusTarget);
   }
   if (!message.compacted) {
     const actions = element("div", "actions");
@@ -256,8 +304,11 @@ function renderMessageBlocks(host, chatId, messages, rerender) {
     return;
   }
   const list = element("ul", "messages");
+  const lightbox = messages
+    .filter((message) => opensLightbox(message.media))
+    .map((message) => lightboxItem(message, chatId));
   for (const message of messages) {
-    list.append(messageRow(message, chatId, rerender));
+    list.append(messageRow(message, chatId, rerender, lightbox, host));
   }
   host.append(list);
 }
@@ -339,6 +390,7 @@ export async function renderChatMemory(container, chatId) {
 
   container.append(element("h3", null, "Последние сообщения"));
   const messagesHost = element("div", "messages-host");
+  messagesHost.tabIndex = -1;
   renderMessageBlocks(messagesHost, chatId, data.messages, rerender);
   container.append(messagesHost);
   startChatPolling(chatId, container, messagesHost, data.messages);

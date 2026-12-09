@@ -931,6 +931,8 @@ base-uri 'none'; form-action 'none'; frame-ancestors 'self'"
         "/config.js",
         "/chats.js",
         "/chat-view.js",
+        "/message-text.js",
+        "/media-lightbox.js",
     ] {
         let script = app
             .clone()
