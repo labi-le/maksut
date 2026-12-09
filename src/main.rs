@@ -203,7 +203,9 @@ pub(crate) use reaction::mark_lookup;
 mod research;
 pub(crate) use research::{ResearchRequest, ResearchSource, ResearchState};
 #[cfg(test)]
-pub(crate) use research::{collect_research, normalize_url, sanitize_research_text};
+pub(crate) use research::{
+    collect_research, normalize_url, run_search_pass, sanitize_research_text,
+};
 /// Attachment handling for research.
 mod research_attachments;
 /// Research dossier rendering.

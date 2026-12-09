@@ -247,22 +247,14 @@ pub(crate) async fn collect_research(
     if let Some(writer) = progress {
         writer.show(&progress_start_text(queries)).await;
     }
-    let started = time::Instant::now();
-    let (results, status) =
+    let (results, status, remaining) =
         run_search_pass(&client, queries, timeout, job.as_ref(), progress).await;
     let (completed_queries, sources_collected) = research_progress(&results);
     let interrupted = (status != ResearchStatus::Completed)
         .then(|| Interrupted::new(completed_queries, queries.len(), sources_collected));
     let (by_key, failures) = merge_search_results(results);
-    let (torrent_hits, tracker_failed) = tracker_pass(
-        question,
-        queries,
-        timeout,
-        started,
-        interrupted.as_ref(),
-        progress,
-    )
-    .await;
+    let (torrent_hits, tracker_failed) =
+        tracker_pass(question, queries, remaining, interrupted.as_ref(), progress).await;
     if by_key.is_empty() && torrent_hits.is_empty() {
         let result = empty_dossier(
             interrupted.as_ref(),
@@ -304,7 +296,10 @@ pub(crate) async fn collect_research(
 }
 
 /// Runs the queries within the pass deadline and records their outcomes.
-async fn run_search_pass(
+///
+/// Returns the search budget left unspent, which becomes the tracker window;
+/// progress edits do not count against it.
+pub(crate) async fn run_search_pass(
     client: &Arc<SearchClient>,
     queries: &[String],
     timeout: Duration,
@@ -313,6 +308,7 @@ async fn run_search_pass(
 ) -> (
     Vec<(usize, Result<Vec<SearchHit>, SearchFailure>)>,
     ResearchStatus,
+    Duration,
 ) {
     let mut tasks = JoinSet::new();
     let mut task_indices = HashMap::new();
@@ -390,7 +386,7 @@ async fn run_search_pass(
         }
     }
     results.sort_by_key(|(index, _)| *index);
-    (results, status)
+    (results, status, remaining)
 }
 
 /// Merges per-query hits into deduplicated sources and records failures.
@@ -442,11 +438,13 @@ fn merge_search_results(
 }
 
 /// Runs the tracker pass when the question asks for media and time remains.
+///
+/// `remaining` is the search budget `run_search_pass` left unspent, so slow
+/// progress edits never shrink the tracker window.
 async fn tracker_pass(
     question: &str,
     queries: &[String],
-    timeout: Duration,
-    started: time::Instant,
+    remaining: Duration,
     interrupted: Option<&Interrupted>,
     progress: Option<&ThinkingProgress>,
 ) -> (Vec<TorrentHit>, bool) {
@@ -455,7 +453,6 @@ async fn tracker_pass(
     }
     let tracker_query = queries.first().map_or(question, String::as_str);
     let bounded_query = truncate_text(tracker_query.trim(), config().research.query_max_chars);
-    let remaining = timeout.saturating_sub(started.elapsed());
     if let Some(writer) = progress {
         writer.show(&tracker_progress_text()).await;
     }

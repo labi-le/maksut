@@ -1234,3 +1234,49 @@ async fn a_slow_progress_edit_does_not_time_out_a_finished_pass() {
     llm.task.abort();
     search_server.abort();
 }
+
+/// Checks that a stalled progress edit leaves the unspent search budget for
+/// the tracker pass.
+///
+/// # Panics
+///
+/// Panics when an assertion fails.
+#[tokio::test]
+async fn a_slow_progress_edit_does_not_spend_the_tracker_budget() {
+    let (bot_url, stub) = stall_after_first_edit().await;
+    let bot = Bot::new("123:features-token-one").set_api_url(bot_url);
+    let progress = chat_stub::ThinkingProgress::new(bot, ChatId(-920_007), MessageId(74));
+    let llm = mock_server(vec![]).await;
+    let (search_url, search_server) = delayed_search(Duration::from_millis(1_300)).await;
+    let config = ChatConfig::new(
+        llm.url.clone(),
+        "key".into(),
+        "deepseek-v4.1-flash".into(),
+        search_url,
+        SearchProvider::Firecrawl,
+        None,
+    );
+    let queries = vec![
+        "rust telegram bot".to_owned(),
+        "teloxide production".to_owned(),
+    ];
+    progress.show("думаю… ищу: «a»").await;
+
+    let (_results, status, remaining) = run_search_pass(
+        &config.search,
+        &queries,
+        Duration::from_secs(2),
+        None,
+        Some(&progress),
+    )
+    .await;
+
+    assert_eq!(status, ResearchStatus::Completed);
+    assert!(
+        remaining >= Duration::from_millis(500),
+        "the stalled edit spent the tracker budget: {remaining:?}"
+    );
+    stub.abort();
+    llm.task.abort();
+    search_server.abort();
+}
