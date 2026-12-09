@@ -28,6 +28,11 @@ const AUDIT_LOG_MAX_BYTES: u64 = 4 * 1024 * 1024;
 /// Writer queue depth; a full queue drops lines instead of blocking.
 const AUDIT_LOG_QUEUE: usize = 256;
 
+/// Reports whether an event belongs in the durable audit log.
+pub(crate) const fn audits(level: tracing::Level) -> bool {
+    matches!(level, tracing::Level::WARN | tracing::Level::ERROR)
+}
+
 /// Per-turn context budget shared by the header and the selected lines.
 const ANSWER_MAX_CHARS: usize = 4000;
 /// Opening line that marks the tool output as data rather than instructions.
@@ -288,7 +293,7 @@ impl Drop for TeeWriter {
         if let Some(ring) = ring().as_mut() {
             ring.push(LogLine::new(level, &self.target, &self.buffer));
         }
-        if level >= tracing::Level::WARN {
+        if audits(level) {
             let _sent = AUDIT_LOG.try_send(self.buffer.clone());
         }
     }
