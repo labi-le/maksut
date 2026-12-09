@@ -52,11 +52,15 @@ function buildView() {
 
   const prev = actionButton("Назад", "lightbox-nav");
   const next = actionButton("Вперёд", "lightbox-nav");
+  const navGroup = document.createElement("div");
+  navGroup.className = "lightbox-controls";
+  navGroup.append(prev, next);
+
   const zoomIn = actionButton("Крупнее", "lightbox-zoom");
   const zoomOut = actionButton("Мельче", "lightbox-zoom");
   const zoomGroup = document.createElement("div");
   zoomGroup.className = "lightbox-controls";
-  zoomGroup.append(prev, next, zoomOut, zoomIn);
+  zoomGroup.append(zoomOut, zoomIn);
 
   const close = actionButton("Закрыть", "lightbox-close");
   const controls = document.createElement("div");
@@ -65,7 +69,7 @@ function buildView() {
 
   const head = document.createElement("div");
   head.className = "lightbox-head";
-  head.append(counter, zoomGroup, controls);
+  head.append(counter, navGroup, zoomGroup, controls);
 
   const bar = document.createElement("div");
   bar.className = "lightbox-bar";
@@ -81,6 +85,7 @@ function buildView() {
     caption,
     prev,
     next,
+    navGroup,
     zoomIn,
     zoomOut,
     zoomGroup,
@@ -194,6 +199,7 @@ function show(index) {
   appendInlineText(view.caption, item.description ? item.description : "описание отсутствует");
   view.prev.disabled = index === 0;
   view.next.disabled = index === view.items.length - 1;
+  view.navGroup.hidden = view.items.length < 2;
   view.zoomGroup.hidden = video;
   applyTransform();
 }
@@ -240,11 +246,14 @@ function reset() {
 }
 
 function onPointerDown(event) {
-  if (!view || event.button !== 0 || event.target.tagName === "VIDEO") {
+  if (!view || event.button !== 0) {
     return;
   }
   view.suppressClick = false;
-  const dragging = view.scale > SCALE_MIN;
+  // A video keeps its native controls and never pans, but a horizontal swipe
+  // over it must still reach the neighbouring item.
+  const video = event.target.tagName === "VIDEO";
+  const dragging = !video && view.scale > SCALE_MIN;
   view.pointer = {
     id: event.pointerId,
     x: event.clientX,
