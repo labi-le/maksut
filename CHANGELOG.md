@@ -24,7 +24,7 @@
 
 ### Changed
 
-- All user-facing timestamps (prompts, search results, audit digests, issue bodies and log lines) follow the display zone from the new `[time] utc_offset_hours` setting, or the process `TZ` when unset, instead of UTC; the web settings page edits that section.
+- All user-facing timestamps and date filters (prompts, search results, `chat_search` since/until, audit digests, issue bodies and log lines) follow the display zone from the new `[time] utc_offset_hours` setting, or the process `TZ` when unset, instead of UTC; the web settings page edits that section.
 - The web settings panel's memory and chat views now name their save actions — «Сохранить запись», «Сохранить порог», «Сохранить группу» — and keep at most two prominent buttons per view ([#163](https://github.com/labi-le/maksut/issues/163))
 - Веб-настройки открываются в браузере по `web.public_url`: пароль задаётся при первом входе и хранится в SQLite хэшем Argon2id, сессия — HttpOnly-cookie; Telegram Mini App и `initData` больше не используются
 - The bot now silently skips videos longer than `media.max_video_duration_secs`, live streams, files over `media.max_bytes` and posts with more than `media.max_files` items, logging the reason and recording it in the failure journal instead of posting an error message; `media.max_bytes` defaults to 200 MiB and `-1` or `0` in either limit removes the ceiling ([#130](https://github.com/labi-le/maksut/issues/130))
