@@ -688,6 +688,12 @@ mod chat_profile_test;
 mod chat_settings_test;
 
 #[cfg(test)]
+mod chat_stub_test;
+
+#[cfg(test)]
+mod message_edit_test;
+
+#[cfg(test)]
 mod chat_prefs_test;
 
 #[cfg(test)]

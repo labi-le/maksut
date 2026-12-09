@@ -367,6 +367,7 @@ async fn serve_request(
     drop(api_state);
     let media = request.media();
     let method = request.method.clone();
+    let inline_edit = request.fields.get("inline_message_id").is_some();
     let file_id = request.fields["file_id"]
         .as_str()
         .unwrap_or("file-1")
@@ -387,6 +388,11 @@ async fn serve_request(
             Some(messages_response(&method, messages))
         }
         None if method == "deletemessage" => Some(delete_response(delete_fails)),
+        // Telegram answers an inline `editMessageText` with `True`, not with a
+        // message object; a chat edit answers with the edited message.
+        None if method == "editmessagetext" && inline_edit => {
+            Some(serde_json::json!({"ok": true, "result": true}))
+        }
         None if method == "getfile" => Some(getfile_response(&file_id)),
         None if method == "test.jpg" || method == "test.png" => {
             write_fixture_file(stream, &method).await;
