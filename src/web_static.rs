@@ -21,6 +21,10 @@ const CONFIG_JS: &str = include_str!("web_assets/config.js");
 const CHATS_JS: &str = include_str!("web_assets/chats.js");
 /// Shared chat list cache and chat-memory renderer.
 const CHAT_VIEW_JS: &str = include_str!("web_assets/chat-view.js");
+/// Inline code and link rendering for stored message text.
+const MESSAGE_TEXT_JS: &str = include_str!("web_assets/message-text.js");
+/// Full-screen media overlay.
+const MEDIA_LIGHTBOX_JS: &str = include_str!("web_assets/media-lightbox.js");
 /// Settings page stylesheet.
 const STYLE: &str = include_str!("web_assets/style.css");
 
@@ -62,6 +66,16 @@ pub(crate) async fn chats_js() -> Response {
 /// Serves the shared chat-memory view module.
 pub(crate) async fn chat_view_js() -> Response {
     asset(CHAT_VIEW_JS, "text/javascript; charset=utf-8")
+}
+
+/// Serves the message text renderer module.
+pub(crate) async fn message_text_js() -> Response {
+    asset(MESSAGE_TEXT_JS, "text/javascript; charset=utf-8")
+}
+
+/// Serves the media lightbox module.
+pub(crate) async fn media_lightbox_js() -> Response {
+    asset(MEDIA_LIGHTBOX_JS, "text/javascript; charset=utf-8")
 }
 
 /// Serves the settings page stylesheet.

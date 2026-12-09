@@ -4,9 +4,9 @@
 
 ### Added
 
+- The owner web panel opens chat media in a full-screen lightbox: tap a photo or sticker, or press «Раскрыть» under a video, to swipe or arrow through the chat's media, zoom an image up to 4×, and close with Esc, a background tap or a downward swipe ([#165](https://github.com/labi-le/maksut/issues/165))
 - The bot answers inline: `@maksut <question>` typed in any chat offers one result whose sent message is edited into the answer within Telegram's 48-hour edit window, and the owner manages who may use it through the new `inline_access` tool (the owner is always allowed, an empty list refuses everyone else, and a refused caller spends no model call); the deployment must enable inline mode and inline feedback in @BotFather ([#168](https://github.com/labi-le/maksut/issues/168))
 - A chat can show a «думаю» reply stub and have the same message edited into the final answer instead of sending a second one, controlled globally by `chat.thinking_stub` and per chat through `chat_settings` ([#168](https://github.com/labi-le/maksut/issues/168))
-
 - `transcribe_image` reads the visible text of an archived screenshot on demand — table headers, rows and numbers — and caches it per image, so a question about prices or figures in a screenshot is answered from its text instead of «скинь текстом»; when the numbers cannot be read the bot says so ([#148](https://github.com/labi-le/maksut/issues/148))
 - The bot now reads attached `.xlsx`, `.docx`, and `.pptx` files: worksheet rows arrive as tab-separated cells (shared and inline strings included, first 200 rows × 64 columns, `усечено` marker) and document/slide text as plain paragraphs, up to 10 MiB per file and 12,000 characters of extracted text
 - Added owner-only `/settings` web page for editing code facts in bot memory and whitelisted `config.toml` settings ([#117](https://github.com/labi-le/maksut/pull/117) by [@int8-ptr](https://github.com/int8-ptr))
@@ -30,6 +30,7 @@
 
 ### Fixed
 
+- The web panel renders inline code and `[text](https://…)` links in message text and media descriptions instead of showing raw backticks and markdown links ([#165](https://github.com/labi-le/maksut/issues/165))
 - The web settings panel now works with assistive technology: control boundaries are visible at 3:1, every input, select and textarea has an accessible name, the tabs are wired to their panels, and failures are announced assertively in a dedicated `role="alert"` region while progress stays polite ([#163](https://github.com/labi-le/maksut/issues/163))
 - Loading a tab or a chat in the web settings panel now shows «Загрузка…» in the live status region and disables the control that started the load instead of leaving the view blank ([#163](https://github.com/labi-le/maksut/issues/163))
 - The web settings page's settings view now shows the value written in `config.toml` instead of the environment-overridden running value, and reports an unreadable or invalid file instead of silently showing the installed configuration ([#153](https://github.com/labi-le/maksut/issues/153))
