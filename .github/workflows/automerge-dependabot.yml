@@ -77,6 +77,8 @@ jobs:
               skip "#$pr has no changed files"
               return 1
             fi
+            # Bumps may touch a workspace member manifest (`maksut-macros/Cargo.toml`),
+            # so the guard allows a directory prefix instead of root files only.
             unexpected=$(printf '%s\n' "$changed" | grep -vE '^(.*/)?Cargo\.(toml|lock)$' || true)
             if [ -n "$unexpected" ]; then
               skip "#$pr touches non-manifest paths: $(printf '%s' "$unexpected" | tr '\n' ' ')"
