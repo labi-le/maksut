@@ -34,7 +34,8 @@ pub(crate) async fn block(since: i64) -> Option<String> {
                 continue;
             }
             let sanitized = sanitize_line(line, &secrets);
-            let Some(capped) = redact(&sanitized, LINE_CHARS) else {
+            let public = public_fields(&sanitized);
+            let Some(capped) = redact(&public, LINE_CHARS) else {
                 continue;
             };
             if capped.is_empty() {
@@ -61,4 +62,23 @@ pub(crate) async fn block(since: i64) -> Option<String> {
     }
     selected.reverse();
     Some(selected.join("\n"))
+}
+
+/// Replaces fields that must not reach a public issue.
+pub(crate) fn public_fields(line: &str) -> String {
+    let mut out = String::with_capacity(line.len());
+    for (index, token) in line.split(' ').enumerate() {
+        if index > 0 {
+            out.push(' ');
+        }
+        if let Some((key, _)) = token.split_once('=')
+            && matches!(key, "path" | "url_path" | "chat_id")
+        {
+            out.push_str(key);
+            out.push_str("=[redacted]");
+        } else {
+            out.push_str(token);
+        }
+    }
+    out
 }

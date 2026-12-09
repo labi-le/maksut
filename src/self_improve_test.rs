@@ -1857,9 +1857,11 @@ fn chat_audit_task_is_queued_with_auto_issue_contract() {
         symptom: "бот молчит",
         body: "## Что происходит\n\nбот молчит\n",
         artifacts: &artifacts,
+        day: "2026-12-09",
     })
     .unwrap();
     assert!(id.starts_with("audit-0123456789abcdef-"), "{id}");
+    assert!(id.ends_with("-20261209"), "{id}");
     let value = read_json(&dir.path().join("inbox").join(format!("{id}.json"))).unwrap();
     assert_eq!(value["id"].as_str(), Some(id.as_str()));
     assert_eq!(value["chat_id"], 0_i64);
@@ -1887,6 +1889,7 @@ fn chat_audit_task_is_queued_with_auto_issue_contract() {
         symptom: "x",
         body: "x",
         artifacts: &[],
+        day: "2026-12-09",
     });
     let error = invalid.unwrap_err();
     assert!(error.to_string().contains("invalid"));

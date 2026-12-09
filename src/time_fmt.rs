@@ -1,44 +1,58 @@
 //! Wall-clock formatting for user-facing timestamps.
 
 use crate::*;
+use chrono::TimeZone as _;
 use core::fmt;
 
-/// Seconds east of UTC for display.
-pub(crate) fn offset_seconds() -> i64 {
+/// Seconds east of UTC at `unix_secs` for display.
+pub(crate) fn offset_seconds_at(unix_secs: i64) -> i64 {
     config().time.utc_offset_hours.map_or_else(
-        || i64::from(chrono::Local::now().offset().local_minus_utc()),
+        || {
+            chrono::Local
+                .timestamp_opt(unix_secs, 0)
+                .single()
+                .map_or_else(
+                    || i64::from(chrono::Local::now().offset().local_minus_utc()),
+                    |time| i64::from(time.offset().local_minus_utc()),
+                )
+        },
         |hours| i64::from(hours).saturating_mul(3_600),
     )
 }
 
 /// `2026-11-01 (вс) 16:04 UTC+3`.
 pub(crate) fn format_weekday_time(unix_secs: i64) -> String {
-    format_weekday_time_with(unix_secs, offset_seconds())
+    format_weekday_time_with(unix_secs, offset_seconds_at(unix_secs))
 }
 
 /// `2026-11-01 16:04`.
 pub(crate) fn format_stamp(unix_secs: i64) -> String {
-    format_stamp_with(unix_secs, offset_seconds())
+    format_stamp_with(unix_secs, offset_seconds_at(unix_secs))
 }
 
 /// `2026-11-01 16:04:05 UTC+3`.
 pub(crate) fn format_log_stamp(unix_secs: i64) -> String {
-    format_log_stamp_with(unix_secs, offset_seconds())
+    format_log_stamp_with(unix_secs, offset_seconds_at(unix_secs))
 }
 
 /// `2026-11-01`.
 pub(crate) fn format_day(unix_secs: i64) -> String {
-    format_day_with(unix_secs, offset_seconds())
-}
-
-/// `20261101`.
-pub(crate) fn format_compact_day(unix_secs: i64) -> String {
-    format_compact_day_with(unix_secs, offset_seconds())
+    format_day_with(unix_secs, offset_seconds_at(unix_secs))
 }
 
 /// Display hour (`0..=23`).
 pub(crate) fn hour(unix_secs: i64) -> u32 {
-    hour_with(unix_secs, offset_seconds())
+    hour_with(unix_secs, offset_seconds_at(unix_secs))
+}
+
+/// `2026-11-01 16:04 UTC+3` for issue bodies.
+pub(crate) fn format_issue_time(unix_secs: i64) -> String {
+    let offset = offset_seconds_at(unix_secs);
+    format!(
+        "{} {}",
+        format_stamp_with(unix_secs, offset),
+        ZoneLabel(offset)
+    )
 }
 
 /// `2026-11-01 (вс) 16:04 UTC+3` at a fixed offset.
@@ -84,12 +98,6 @@ pub(crate) fn format_log_stamp_with(unix_secs: i64, offset_secs: i64) -> String 
 pub(crate) fn format_day_with(unix_secs: i64, offset_secs: i64) -> String {
     let parts = parts(unix_secs, offset_secs);
     format!("{:04}-{:02}-{:02}", parts.year, parts.month, parts.day)
-}
-
-/// `20261101` at a fixed offset.
-pub(crate) fn format_compact_day_with(unix_secs: i64, offset_secs: i64) -> String {
-    let parts = parts(unix_secs, offset_secs);
-    format!("{:04}{:02}{:02}", parts.year, parts.month, parts.day)
 }
 
 /// Display hour at a fixed offset.

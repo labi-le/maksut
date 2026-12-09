@@ -1,8 +1,7 @@
 //! Tests for display-time formatting.
 
 use crate::time_fmt::{
-    format_compact_day_with, format_day_with, format_log_stamp_with, format_stamp_with,
-    format_weekday_time_with, hour_with,
+    format_day_with, format_log_stamp_with, format_stamp_with, format_weekday_time_with, hour_with,
 };
 
 /// # Panics
@@ -22,7 +21,6 @@ fn formats_a_fixed_offset() {
         "2026-11-01 18:34:00 UTC+5:30"
     );
     assert_eq!(format_day_with(ts, 10_800), "2026-11-01");
-    assert_eq!(format_compact_day_with(ts, 10_800), "20261101");
     assert_eq!(hour_with(ts, 10_800), 16);
 }
 

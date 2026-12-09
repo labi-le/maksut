@@ -22,6 +22,17 @@ fn finding() -> Finding {
     .unwrap()
 }
 
+/// # Panics
+///
+/// Panics when an assertion fails.
+#[test]
+fn public_log_fields_hide_paths_and_chat_ids() {
+    assert_eq!(
+        chat_audit_logs::public_fields("WARN path=/private/a chat_id=-1001 retry=2"),
+        "WARN path=[redacted] chat_id=[redacted] retry=2"
+    );
+}
+
 /// Fingerprints ignore message ids and numbers but react to severity.
 #[test]
 /// # Panics

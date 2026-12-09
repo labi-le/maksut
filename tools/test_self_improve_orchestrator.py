@@ -242,6 +242,35 @@ class ApprovalTests(unittest.TestCase):
                 (pathlib.Path(tmp) / "queue" / "tmp" / "propose-bob-issue.md").exists()
             )
 
+    def test_create_issue_uses_the_bot_display_stamp(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            module = load(tmp)
+            captured_body = []
+
+            def fake_run(args, **kwargs):
+                body_file = pathlib.Path(args[args.index("--body-file") + 1])
+                captured_body.append(body_file.read_text())
+                return type(
+                    "P",
+                    (),
+                    {
+                        "returncode": 0,
+                        "stdout": "https://github.com/labi-le/maksut/issues/9\n",
+                    },
+                )()
+
+            module.run = fake_run
+            module.create_issue(
+                {
+                    "id": "propose-bob",
+                    "goal": "кнопка",
+                    "proposed_by": 7,
+                    "created_at": 1700000000,
+                    "display_time": "2023-11-15 01:13 UTC+3",
+                }
+            )
+            self.assertIn("время: 2023-11-15 01:13 UTC+3", captured_body[0])
+
     def test_missing_gh_auth_names_the_missing_token(self):
         with tempfile.TemporaryDirectory() as tmp:
             module = load(tmp)

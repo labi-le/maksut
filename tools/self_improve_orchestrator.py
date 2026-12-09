@@ -207,9 +207,8 @@ def create_issue(task: dict) -> str:
             lines.append(f"предложение от {proposed_by}")
         created = int(task.get("created_at") or 0)
         if created:
-            lines.append(
-                "время: " + display_stamp(created)
-            )
+            stamp = str(task.get("display_time") or "").strip() or display_stamp(created)
+            lines.append("время: " + stamp)
         lines.append(f"Цель: {task.get('goal', '')}")
         feedback = str(task.get("feedback") or "").strip()
         if feedback and feedback != str(task.get("goal") or "").strip():

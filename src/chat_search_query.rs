@@ -91,11 +91,8 @@ fn parse_date_display(raw: &str) -> Option<i64> {
         return None;
     }
     // A date without a time means the start of that day in the display zone.
-    Some(
-        days_from_civil(year, month, day)
-            .saturating_mul(86_400)
-            .saturating_sub(time_fmt::offset_seconds()),
-    )
+    let utc_midnight = days_from_civil(year, month, day).saturating_mul(86_400);
+    Some(utc_midnight.saturating_sub(time_fmt::offset_seconds_at(utc_midnight)))
 }
 
 /// Length of `month`, honouring the Gregorian leap rule for February.

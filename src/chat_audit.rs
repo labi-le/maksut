@@ -308,7 +308,7 @@ async fn process_findings(
         }
         apply_queue(
             &mut report,
-            queue_finding(dir, cfg, &finding, &fingerprint, &body).await,
+            queue_finding(dir, cfg, &finding, &fingerprint, &body, day).await,
         );
     }
     report
@@ -352,10 +352,12 @@ async fn queue_finding(
     finding: &chat_audit_llm::Finding,
     fingerprint: &str,
     body: &str,
+    day: &str,
 ) -> io::Result<bool> {
     let dir_owned = dir.to_owned();
     let fingerprint_owned = fingerprint.to_owned();
     let body_owned = body.to_owned();
+    let day_owned = day.to_owned();
     let owner = cfg.owner_id;
     let source_chat_id = config().chat_audit.chat_id;
     let severity = finding.severity.clone();
@@ -376,6 +378,7 @@ async fn queue_finding(
             symptom: &symptom,
             body: &body_owned,
             artifacts: &artifacts,
+            day: &day_owned,
         })
         .map(|_id| true)
     })
