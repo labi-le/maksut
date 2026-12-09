@@ -1,6 +1,7 @@
 //! Wall-clock formatting for user-facing timestamps.
 
 use crate::*;
+use core::fmt;
 
 /// Seconds east of UTC for display.
 pub(crate) fn offset_seconds() -> i64 {
@@ -51,7 +52,7 @@ pub(crate) fn format_weekday_time_with(unix_secs: i64, offset_secs: i64) -> Stri
         weekday(parts.days),
         parts.hour,
         parts.minute,
-        zone_label(offset_secs)
+        ZoneLabel(offset_secs)
     )
 }
 
@@ -75,7 +76,7 @@ pub(crate) fn format_log_stamp_with(unix_secs: i64, offset_secs: i64) -> String 
         parts.hour,
         parts.minute,
         parts.second,
-        zone_label(offset_secs)
+        ZoneLabel(offset_secs)
     )
 }
 
@@ -168,18 +169,26 @@ fn weekday(days: i64) -> &'static str {
         .unwrap_or("сб")
 }
 
-/// `UTC+3` or `UTC+3:30` for an offset.
-fn zone_label(offset_secs: i64) -> String {
-    if offset_secs == 0 {
-        return "UTC".to_owned();
-    }
-    let sign = if offset_secs < 0 { '-' } else { '+' };
-    let abs = offset_secs.abs();
-    let hours = abs.div_euclid(3600);
-    let minutes = abs.rem_euclid(3600).div_euclid(60);
-    if minutes == 0 {
-        format!("UTC{sign}{hours}")
-    } else {
-        format!("UTC{sign}{hours}:{minutes:02}")
+/// `UTC+3` or `UTC+3:30` for an offset, rendered without allocation.
+struct ZoneLabel(
+    /// Seconds east of UTC.
+    i64,
+);
+
+impl fmt::Display for ZoneLabel {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let offset_secs = self.0;
+        if offset_secs == 0 {
+            return f.write_str("UTC");
+        }
+        let sign = if offset_secs < 0 { '-' } else { '+' };
+        let abs = offset_secs.abs();
+        let hours = abs.div_euclid(3600);
+        let minutes = abs.rem_euclid(3600).div_euclid(60);
+        if minutes == 0 {
+            write!(f, "UTC{sign}{hours}")
+        } else {
+            write!(f, "UTC{sign}{hours}:{minutes:02}")
+        }
     }
 }
