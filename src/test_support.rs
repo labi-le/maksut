@@ -1083,6 +1083,7 @@ macro_rules! chat_reply {
                 bot: None,
             },
             None,
+            None,
         )
     };
 }
@@ -1112,6 +1113,7 @@ macro_rules! chat_reply_with_proposal {
                 bot: None,
             },
             $proposal,
+            None,
         )
     };
 }

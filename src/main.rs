@@ -201,13 +201,17 @@ mod telegraph;
 pub(crate) use reaction::mark_lookup;
 /// Research collection and normalization.
 mod research;
-pub(crate) use research::{ResearchSource, ResearchState};
+pub(crate) use research::{ResearchRequest, ResearchSource, ResearchState};
 #[cfg(test)]
-pub(crate) use research::{collect_research, normalize_url, sanitize_research_text};
+pub(crate) use research::{
+    collect_research, normalize_url, run_search_pass, sanitize_research_text,
+};
 /// Attachment handling for research.
 mod research_attachments;
 /// Research dossier rendering.
 mod research_dossier;
+/// Phase texts for the «думаю» stub during research.
+mod research_progress;
 /// Registry of running research jobs.
 mod research_registry;
 pub(crate) use research_registry::ResearchRegistry;

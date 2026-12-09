@@ -60,6 +60,8 @@ pub(crate) async fn reply_with_chat(
     let typing = (!input.followup && generating)
         .then(|| spawn_typing_keepalive(bot.clone(), message.chat.id));
     let stub = maybe_thinking_stub(bot, message, cfg, decision, &input).await;
+    let progress =
+        stub.map(|id| chat_stub::ThinkingProgress::new(bot.clone(), message.chat.id, id));
     let fb;
     let effective_prompt = if input.warn_missing_image && downloaded_image.is_none() {
         fb = format!("{}\n[не удалось загрузить вложение]", input.prompt);
@@ -97,6 +99,7 @@ pub(crate) async fn reply_with_chat(
         &catalog,
         turn,
         Some(&proposal),
+        progress.as_ref(),
     )
     .await;
     drop(catalog);
@@ -342,6 +345,7 @@ pub(crate) async fn chat_reply_with_proposal(
     catalog: &StickerCatalog,
     turn: &ChatTurn<'_>,
     proposal: Option<&FeatureProposal>,
+    progress: Option<&chat_stub::ThinkingProgress>,
 ) -> Result<ChatReply, String> {
     let Some((prompt, memory)) = prepare_turn(chat, pool, turn).await? else {
         return Ok(ChatReply::default());
@@ -364,6 +368,7 @@ pub(crate) async fn chat_reply_with_proposal(
         message_id: turn.message_id,
         reply_user_id: turn.reply_user_id,
         bot: turn.bot,
+        progress,
         read_url_targets: read_url_targets.as_slice(),
     };
     let state = ToolState::new(allow_sticker, allow_feature);

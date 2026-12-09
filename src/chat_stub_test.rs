@@ -1,6 +1,8 @@
-use crate::feature_support::FeatureApi;
+use crate::feature_support::{FeatureApi, FeatureRequest};
 use crate::*;
+use core::sync::atomic::{AtomicUsize, Ordering};
 use serde_json::json;
+use tokio::net::TcpListener;
 
 #[tokio::test]
 /// # Panics
@@ -46,4 +48,88 @@ async fn discarding_no_stub_touches_nothing() {
     let api = FeatureApi::new().await;
     chat_stub::discard(&api.bot, ChatId(-920_003), None).await;
     assert!(api.snapshot().await.is_empty());
+}
+
+/// Bot API `editMessageText` requests the stub server received, in order.
+async fn edit_requests(api: &FeatureApi) -> Vec<FeatureRequest> {
+    api.snapshot()
+        .await
+        .into_iter()
+        .filter(|request| request.method == "editmessagetext")
+        .collect()
+}
+
+#[tokio::test]
+/// # Panics
+///
+/// Panics when an assertion on the edit requests fails.
+async fn thinking_progress_edits_only_when_due() {
+    let api = FeatureApi::new().await;
+    let progress =
+        chat_stub::ThinkingProgress::new(api.bot.clone(), ChatId(-920_004), MessageId(71));
+
+    progress.show("думаю… ищу: «a»").await;
+    progress.show("думаю… ищу: «a»").await;
+    progress.show("думаю… 1/2 запросов, источников: 3").await;
+
+    let edits = edit_requests(&api).await;
+    assert_eq!(edits.len(), 1);
+    assert_eq!(edits[0].fields["chat_id"], json!(-920_004_i64));
+    assert_eq!(edits[0].fields["message_id"], json!(71_i32));
+    assert_eq!(edits[0].fields["text"], json!("думаю… ищу: «a»"));
+
+    time::sleep(Duration::from_millis(1_300)).await;
+    progress.show("думаю… 2/2 запросов, источников: 5").await;
+    progress.show_final("думаю… пишу ответ").await;
+
+    let all_edits = edit_requests(&api).await;
+    let texts: Vec<&str> = all_edits
+        .iter()
+        .map(|edit| edit.fields["text"].as_str().unwrap_or_default())
+        .collect();
+    assert_eq!(
+        texts,
+        [
+            "думаю… ищу: «a»",
+            "думаю… 2/2 запросов, источников: 5",
+            "думаю… пишу ответ",
+        ]
+    );
+}
+
+#[tokio::test]
+/// # Panics
+///
+/// Panics when the stalled listener cannot bind or an assertion fails.
+async fn a_stalled_edit_is_bounded_and_disables_progress() {
+    let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let url = Url::parse(&format!("http://{address}/")).unwrap();
+    let bot = Bot::new("123:features-token-one").set_api_url(url);
+    let connections = Arc::new(AtomicUsize::new(0));
+    let seen = Arc::clone(&connections);
+    let server = tokio::spawn(async move {
+        let mut held = Vec::new();
+        loop {
+            let Ok((stream, _)) = listener.accept().await else {
+                break;
+            };
+            let _: usize = seen.fetch_add(1, Ordering::SeqCst);
+            held.push(stream);
+        }
+        drop(held);
+    });
+    let progress = chat_stub::ThinkingProgress::new(bot, ChatId(-920_005), MessageId(72));
+
+    let started = time::Instant::now();
+    progress.show("думаю… ищу: «a»").await;
+    let elapsed = started.elapsed();
+    assert!(elapsed >= Duration::from_secs(2), "{elapsed:?}");
+    assert!(elapsed < Duration::from_secs(5), "{elapsed:?}");
+
+    progress.show("думаю… 1/2 запросов, источников: 3").await;
+    progress.show_final("думаю… пишу ответ").await;
+    time::sleep(Duration::from_millis(50)).await;
+    assert_eq!(connections.load(Ordering::SeqCst), 1);
+    server.abort();
 }

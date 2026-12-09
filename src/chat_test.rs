@@ -2224,6 +2224,7 @@ async fn research_request_marks_the_message_with_eyes() {
         &StickerCatalog::default(),
         &turn,
         None,
+        None,
     )
     .await
     .unwrap();
@@ -2302,6 +2303,7 @@ async fn plain_reply_does_not_react_to_the_message() {
         &StickerCatalog::default(),
         &turn,
         None,
+        None,
     )
     .await
     .unwrap();
@@ -2372,6 +2374,7 @@ async fn web_search_marks_the_message_once_per_turn() {
         &StickerReplies::for_tests(),
         &StickerCatalog::default(),
         &turn,
+        None,
         None,
     )
     .await
@@ -2468,6 +2471,7 @@ async fn read_url_marks_the_message_once_per_turn() {
         &StickerCatalog::default(),
         &turn,
         None,
+        None,
     )
     .await
     .unwrap();
@@ -2563,6 +2567,7 @@ async fn mixed_lookup_tools_mark_the_message_once_per_turn() {
         &StickerReplies::for_tests(),
         &StickerCatalog::default(),
         &turn,
+        None,
         None,
     )
     .await
@@ -3464,6 +3469,7 @@ async fn sticker_mode_turn_finishes_in_one_round_without_verbose_second_round() 
         &catalog,
         &turn,
         None,
+        None,
     )
     .await
     .unwrap();
@@ -3521,6 +3527,7 @@ async fn sticker_mode_pass_fallbacks(
         catalog,
         turn,
         None,
+        None,
     )
     .await
     .unwrap();
@@ -3539,6 +3546,7 @@ async fn sticker_mode_pass_fallbacks(
         &StickerReplies::for_tests(),
         &StickerCatalog::default(),
         turn,
+        None,
         None,
     )
     .await
@@ -3579,6 +3587,7 @@ async fn sticker_mode_text_rules(
         catalog,
         followup_turn,
         None,
+        None,
     )
     .await
     .unwrap();
@@ -3593,6 +3602,7 @@ async fn sticker_mode_text_rules(
         &StickerReplies::for_tests(),
         catalog,
         turn,
+        None,
         None,
     )
     .await
@@ -3622,6 +3632,7 @@ async fn sticker_mode_text_rules(
         &StickerReplies::for_tests(),
         catalog,
         &non_sticker_direct_turn,
+        None,
         None,
     )
     .await
@@ -3670,6 +3681,7 @@ async fn sticker_mode_followup_pass(
         &StickerReplies::for_tests(),
         catalog,
         followup_turn,
+        None,
         None,
     )
     .await
@@ -3730,6 +3742,7 @@ async fn normal_turn_sticker_placeholder_picks_sticker_and_burst_dedup_detects_a
         &StickerReplies::for_tests(),
         &catalog,
         &turn,
+        None,
         None,
     )
     .await
@@ -4013,6 +4026,7 @@ async fn final_tool_round_forces_tool_free_synthesis_instead_of_tools_error() {
         &StickerCatalog::default(),
         &turn,
         None,
+        None,
     )
     .await
     .unwrap();
@@ -4080,6 +4094,7 @@ async fn forced_synthesis_sends_none_and_never_retries_the_same_non_reasoning_ca
         &StickerReplies::for_tests(),
         &StickerCatalog::default(),
         &turn,
+        None,
         None,
     )
     .await;
@@ -4179,6 +4194,7 @@ async fn provider_markup_on_forced_synthesis_restores_tools_and_delivers_a_reply
         &StickerCatalog::default(),
         &turn,
         None,
+        None,
     )
     .await
     .expect("markup-only synthesis must not fail the turn");
@@ -4249,6 +4265,7 @@ async fn provider_markup_recovery_is_granted_once() {
         &StickerCatalog::default(),
         &turn,
         None,
+        None,
     )
     .await;
     match result {
@@ -4316,6 +4333,7 @@ async fn read_url_queues_direct_image_attachment_for_telegram_upload() {
         &StickerReplies::for_tests(),
         &StickerCatalog::default(),
         &turn,
+        None,
         None,
     )
     .await
@@ -4450,6 +4468,7 @@ async fn read_url_does_not_queue_an_image_the_site_refused() {
         &StickerCatalog::default(),
         &image_turn("прочитай https://files.catbox.moe/blocked.png"),
         None,
+        None,
     )
     .await
     .expect("a refused image must not fail the turn");
@@ -4514,6 +4533,7 @@ async fn read_url_honours_a_second_image_url_in_the_same_turn() {
         &image_turn(
             "сравни https://files.catbox.moe/blocked.png и https://files.catbox.moe/ok.png",
         ),
+        None,
         None,
     )
     .await

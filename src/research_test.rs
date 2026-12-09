@@ -1,3 +1,5 @@
+use crate::feature_support::{FeatureApi, feature_read_request};
+use crate::research_progress::{progress_count_text, progress_start_text};
 use crate::test_support::chat_reply;
 use crate::test_support::*;
 use crate::*;
@@ -820,6 +822,7 @@ async fn research_timeout_returns_a_partial_dossier_with_a_header() {
         0,
         Duration::from_millis(500),
         None,
+        None,
     )
     .await;
 
@@ -858,7 +861,15 @@ async fn research_cancel_returns_a_partial_dossier_and_records_the_status() {
         "teloxide production".to_owned(),
     ];
 
-    let research = config.research(false, UserId(2), ChatId(1), "вопрос", &queries, 6);
+    let research = config.research(ResearchRequest {
+        owner: false,
+        user_id: UserId(2),
+        chat_id: ChatId(1),
+        question: "вопрос",
+        raw_queries: &queries,
+        budget: 6,
+        progress: None,
+    });
     let cancel = async move {
         time::sleep(Duration::from_millis(100)).await;
         registry
@@ -1029,4 +1040,247 @@ async fn research_cancel_payload_reports_the_canceled_pass_then_refuses_a_repeat
     job.finish(ResearchStatus::Canceled, 0, 0).await;
     llm.task.abort();
     search.task.abort();
+}
+
+/// Checks the phase texts rendered into the «думаю» stub.
+///
+/// # Panics
+///
+/// Panics when an assertion fails.
+#[test]
+fn research_progress_text_names_queries_and_counts() {
+    let queries = vec!["rust".to_owned(), "teloxide".to_owned(), "bots".to_owned()];
+    assert_eq!(
+        progress_start_text(&queries),
+        "думаю… ищу: «rust», «teloxide» и ещё 1"
+    );
+
+    let long = "я".repeat(100);
+    let text = progress_start_text(&[long]);
+    assert!(text.contains("…»"), "{text}");
+
+    let words = "слово ".repeat(20);
+    let words_text = progress_start_text(&[words]);
+    assert!(words_text.contains("…»"), "{words_text}");
+    assert_eq!(
+        progress_count_text(2, 3, 7),
+        "думаю… 2/3 запросов, источников: 7"
+    );
+}
+
+/// Checks that a live pass publishes its phases into the stub.
+///
+/// # Panics
+///
+/// Panics when an assertion fails.
+#[tokio::test]
+async fn research_progress_writes_phases_to_the_stub() {
+    let api = FeatureApi::new().await;
+    let llm = mock_server(vec![]).await;
+    let page = json!({"success": true, "data": [
+        {"title": "First", "url": "https://example.com/one", "description": "one"},
+    ]})
+    .to_string();
+    let search = mock_server(vec![page.clone(), page]).await;
+    let config = ChatConfig::new(
+        llm.url.clone(),
+        "key".into(),
+        "deepseek-v4.1-flash".into(),
+        search.url.clone(),
+        SearchProvider::Firecrawl,
+        None,
+    );
+    let queries = vec![
+        "rust telegram bot".to_owned(),
+        "teloxide production".to_owned(),
+    ];
+    let progress =
+        chat_stub::ThinkingProgress::new(api.bot.clone(), ChatId(-920_005), MessageId(72));
+
+    let (_dossier, sources, _attachments) = collect_research(
+        Arc::clone(&config.search),
+        "вопрос",
+        &queries,
+        0,
+        Duration::from_secs(5),
+        None,
+        Some(&progress),
+    )
+    .await;
+
+    assert!(!sources.is_empty(), "the pass must collect sources");
+    let edits = api
+        .snapshot()
+        .await
+        .into_iter()
+        .filter(|request| request.method == "editmessagetext")
+        .collect::<Vec<_>>();
+    assert!(
+        edits.iter().any(|edit| edit.fields["text"]
+            .as_str()
+            .is_some_and(|text| text.contains("ищу: «rust telegram bot»"))),
+        "{edits:?}"
+    );
+    let last = edits.last().expect("terminal progress edit").fields["text"]
+        .as_str()
+        .unwrap_or_default();
+    assert_eq!(last, "думаю… пишу ответ");
+    llm.task.abort();
+    search.task.abort();
+}
+
+/// Answers the first edit request and holds every later connection open, so
+/// the next progress edit stalls like a delayed Telegram request.
+///
+/// # Panics
+///
+/// Panics when the listener cannot bind or the Bot API URL cannot be parsed.
+async fn stall_after_first_edit() -> (Url, JoinHandle<()>) {
+    let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let task = tokio::spawn(async move {
+        let mut held = Vec::new();
+        let mut first = true;
+        while let Ok((mut stream, _)) = listener.accept().await {
+            if first {
+                first = false;
+                let _request = feature_read_request(&mut stream).await;
+                let message = json!({"ok": true, "result": {
+                    "message_id": 1_i64,
+                    "date": 1_700_000_000_i64,
+                    "chat": {"id": -920_006_i64, "type": "supergroup"},
+                }})
+                .to_string();
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{message}",
+                    message.len(),
+                );
+                drop(stream.write_all(response.as_bytes()).await);
+            } else {
+                held.push(stream);
+            }
+        }
+        drop(held);
+    });
+    let url = Url::parse(&format!("http://{address}/")).unwrap();
+    (url, task)
+}
+
+/// Answers every search request after `delay`, so a completed query reaches
+/// the join loop once the progress throttle allows another edit.
+///
+/// # Panics
+///
+/// Panics when the listener cannot bind or the base URL cannot be parsed.
+async fn delayed_search(delay: Duration) -> (Url, JoinHandle<()>) {
+    let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let task = tokio::spawn(async move {
+        while let Ok((mut stream, _)) = listener.accept().await {
+            let page = json!({"success": true, "data": [
+                {"title": "First", "url": "https://example.com/one", "description": "one"},
+            ]})
+            .to_string();
+            drop(tokio::spawn(async move {
+                time::sleep(delay).await;
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{page}",
+                    page.len(),
+                );
+                drop(stream.write_all(response.as_bytes()).await);
+            }));
+        }
+    });
+    let url = Url::parse(&format!("http://{address}/")).unwrap();
+    (url, task)
+}
+
+/// Checks that a stalled progress edit does not turn a finished pass into a
+/// timeout.
+///
+/// # Panics
+///
+/// Panics when an assertion fails.
+#[tokio::test]
+async fn a_slow_progress_edit_does_not_time_out_a_finished_pass() {
+    let (bot_url, stub) = stall_after_first_edit().await;
+    let bot = Bot::new("123:features-token-one").set_api_url(bot_url);
+    let progress = chat_stub::ThinkingProgress::new(bot, ChatId(-920_006), MessageId(73));
+    let llm = mock_server(vec![]).await;
+    let (search_url, search_server) = delayed_search(Duration::from_millis(1_300)).await;
+    let config = ChatConfig::new(
+        llm.url.clone(),
+        "key".into(),
+        "deepseek-v4.1-flash".into(),
+        search_url,
+        SearchProvider::Firecrawl,
+        None,
+    );
+    let queries = vec![
+        "rust telegram bot".to_owned(),
+        "teloxide production".to_owned(),
+    ];
+
+    let (dossier, sources, _attachments) = collect_research(
+        Arc::clone(&config.search),
+        "вопрос",
+        &queries,
+        0,
+        Duration::from_secs(2),
+        None,
+        Some(&progress),
+    )
+    .await;
+
+    assert!(!dossier.contains("прерван по таймауту"), "{dossier}");
+    assert_eq!(sources.len(), 1);
+    stub.abort();
+    llm.task.abort();
+    search_server.abort();
+}
+
+/// Checks that a stalled progress edit leaves the unspent search budget for
+/// the tracker pass.
+///
+/// # Panics
+///
+/// Panics when an assertion fails.
+#[tokio::test]
+async fn a_slow_progress_edit_does_not_spend_the_tracker_budget() {
+    let (bot_url, stub) = stall_after_first_edit().await;
+    let bot = Bot::new("123:features-token-one").set_api_url(bot_url);
+    let progress = chat_stub::ThinkingProgress::new(bot, ChatId(-920_007), MessageId(74));
+    let llm = mock_server(vec![]).await;
+    let (search_url, search_server) = delayed_search(Duration::from_millis(1_300)).await;
+    let config = ChatConfig::new(
+        llm.url.clone(),
+        "key".into(),
+        "deepseek-v4.1-flash".into(),
+        search_url,
+        SearchProvider::Firecrawl,
+        None,
+    );
+    let queries = vec![
+        "rust telegram bot".to_owned(),
+        "teloxide production".to_owned(),
+    ];
+    progress.show("думаю… ищу: «a»").await;
+
+    let (_results, status, remaining) = run_search_pass(
+        &config.search,
+        &queries,
+        Duration::from_secs(2),
+        None,
+        Some(&progress),
+    )
+    .await;
+
+    assert_eq!(status, ResearchStatus::Completed);
+    assert!(
+        remaining >= Duration::from_millis(500),
+        "the stalled edit spent the tracker budget: {remaining:?}"
+    );
+    stub.abort();
+    llm.task.abort();
+    search_server.abort();
 }

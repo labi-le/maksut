@@ -305,6 +305,7 @@ async fn chat_search_tool_scopes_to_the_current_chat() {
         message_id: 0,
         reply_user_id: None,
         bot: None,
+        progress: None,
         read_url_targets: &[],
     };
     let mut state = ToolState::new(false, false);
