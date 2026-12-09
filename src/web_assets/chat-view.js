@@ -177,7 +177,7 @@ function lightboxItem(message, chatId) {
   };
 }
 
-function appendMedia(item, media, chatId, messageId, lightbox) {
+function appendMedia(item, media, chatId, messageId, lightbox, focusTarget) {
   const url = "/api/chats/" + encodeURIComponent(chatId) + "/media/" + messageId;
   const mime = typeof media.mime === "string" ? media.mime : "";
   const imageKind = media.kind === "photo" || media.kind === "sticker";
@@ -206,7 +206,7 @@ function appendMedia(item, media, chatId, messageId, lightbox) {
       frame.className = "chat-media-frame";
       frame.setAttribute("aria-label", "Открыть медиа");
       frame.append(image);
-      frame.addEventListener("click", () => openMediaLightbox(lightbox, index));
+      frame.addEventListener("click", () => openMediaLightbox(lightbox, index, focusTarget));
       item.append(frame);
     } else {
       item.append(image);
@@ -225,7 +225,9 @@ function appendMedia(item, media, chatId, messageId, lightbox) {
     item.append(video);
     if (index >= 0) {
       item.append(
-        button("Раскрыть", "chat-media-expand", () => openMediaLightbox(lightbox, index))
+        button("Раскрыть", "chat-media-expand", () =>
+          openMediaLightbox(lightbox, index, focusTarget)
+        )
       );
     }
   } else if (mime.startsWith("audio/") || (!mime && audioKind)) {
@@ -246,7 +248,7 @@ function appendMedia(item, media, chatId, messageId, lightbox) {
   item.append(description);
 }
 
-function messageRow(message, chatId, rerender, lightbox) {
+function messageRow(message, chatId, rerender, lightbox, focusTarget) {
   const item = element("li", "message");
   const head = element("p", "meta");
   const stamp = formatTime(message.created_at);
@@ -268,7 +270,7 @@ function messageRow(message, chatId, rerender, lightbox) {
     item.append(element("p", "hint", "медиа не сохранено"));
   }
   if (message.media) {
-    appendMedia(item, message.media, chatId, message.id, lightbox);
+    appendMedia(item, message.media, chatId, message.id, lightbox, focusTarget);
   }
   if (!message.compacted) {
     const actions = element("div", "actions");
@@ -306,7 +308,7 @@ function renderMessageBlocks(host, chatId, messages, rerender) {
     .filter((message) => opensLightbox(message.media))
     .map((message) => lightboxItem(message, chatId));
   for (const message of messages) {
-    list.append(messageRow(message, chatId, rerender, lightbox));
+    list.append(messageRow(message, chatId, rerender, lightbox, host));
   }
   host.append(list);
 }
@@ -388,6 +390,7 @@ export async function renderChatMemory(container, chatId) {
 
   container.append(element("h3", null, "Последние сообщения"));
   const messagesHost = element("div", "messages-host");
+  messagesHost.tabIndex = -1;
   renderMessageBlocks(messagesHost, chatId, data.messages, rerender);
   container.append(messagesHost);
   startChatPolling(chatId, container, messagesHost, data.messages);

@@ -89,6 +89,8 @@ function buildView() {
     current: null,
     pointer: null,
     suppressClick: false,
+    opener: null,
+    fallback: null,
     scale: SCALE_MIN,
     x: 0,
     y: 0
@@ -221,6 +223,19 @@ function reset() {
   view.scale = SCALE_MIN;
   view.x = 0;
   view.y = 0;
+  const opener = view.opener;
+  const target =
+    opener &&
+    opener !== document.body &&
+    opener !== document.documentElement &&
+    opener.isConnected
+      ? opener
+      : view.fallback;
+  view.opener = null;
+  view.fallback = null;
+  if (target && target.isConnected) {
+    target.focus();
+  }
 }
 
 function onPointerDown(event) {
@@ -329,7 +344,7 @@ function attachHandlers(state) {
   state.dialog.addEventListener("close", () => reset());
 }
 
-export function openMediaLightbox(items, startIndex) {
+export function openMediaLightbox(items, startIndex, fallback) {
   if (!Array.isArray(items) || items.length === 0) {
     return;
   }
@@ -339,8 +354,10 @@ export function openMediaLightbox(items, startIndex) {
   const last = items.length - 1;
   const index = Math.min(Math.max(Number.isInteger(startIndex) ? startIndex : 0, 0), last);
   view.items = items;
+  view.fallback = fallback && fallback.isConnected ? fallback : null;
   show(index);
   if (!view.dialog.open) {
+    view.opener = document.activeElement;
     view.dialog.showModal();
   }
   view.close.focus();
