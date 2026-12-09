@@ -11,9 +11,11 @@ const PROGRESS_EDIT_INTERVAL: Duration = Duration::from_millis(1_200);
 
 /// Deadline for one progress edit.
 ///
-/// `run_search_pass` publishes inside its own 15 s `research.timeout_secs`
-/// budget, and one stalled Telegram edit must not exhaust that budget or turn
-/// a finished pass into `timed_out`.
+/// A stalled Telegram request costs at most this delay, and the first failure
+/// latches `broken`, so every later phase skips the edit. Progress edits stay
+/// out of the research pass budget (`run_search_pass` spends it only on query
+/// waits), so this deadline bounds the delay and never turns a finished pass
+/// into `timed_out`.
 const PROGRESS_EDIT_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// Edits the «думаю» stub in place while a long tool pass runs.
