@@ -243,20 +243,23 @@ pub(crate) async fn set(
     Ok(settings)
 }
 
-/// Drops the per-chat override; the chat returns to the global section at once.
+/// Drops every per-chat override; the chat returns to the global defaults at
+/// once. The owner tool and the web `/api/chats` delete route share this one
+/// write path, so the two tables cannot drift apart.
 ///
 /// # Errors
 ///
-/// Returns [`SettingsError::Storage`] when the row cannot be deleted.
+/// Returns [`SettingsError::Storage`] when either row cannot be deleted.
 pub(crate) async fn reset(pool: &SqlitePool, chat_id: ChatId) -> Result<bool, SettingsError> {
-    let deleted = delete_chat_router_row(pool, chat_id)
+    let router_deleted = delete_chat_router_row(pool, chat_id)
         .await
         .map_err(|error| {
             tracing::warn!(error = %error, "chat settings reset failed");
             SettingsError::Storage("не удалось сбросить настройки чата")
         })?;
     invalidate(chat_id).await;
-    Ok(deleted)
+    let prefs_deleted = chat_prefs::reset(pool, chat_id).await?;
+    Ok(router_deleted || prefs_deleted)
 }
 
 /// The owner-only `chat_settings` tool: read, change or reset the router
@@ -371,18 +374,11 @@ async fn apply_settings(
     parts.join("; ")
 }
 
-/// Drops the per-chat router and stub overrides.
+/// Drops every per-chat override through the shared reset path.
 async fn reset_settings(ctx: &ToolContext<'_>, chat_id: ChatId) -> String {
-    let router_result = reset(ctx.pool, chat_id).await;
-    let prefs_result = chat_prefs::reset(ctx.pool, chat_id).await;
-    match (router_result, prefs_result) {
-        (Ok(router_changed), Ok(prefs_changed)) => {
-            if router_changed || prefs_changed {
-                format!("сбросил настройки чата {} к глобальному конфигу", chat_id.0)
-            } else {
-                format!("у чата {} не было своих настроек", chat_id.0)
-            }
-        }
-        (Err(error), _) | (_, Err(error)) => error.message(),
+    match reset(ctx.pool, chat_id).await {
+        Ok(true) => format!("сбросил настройки чата {} к глобальному конфигу", chat_id.0),
+        Ok(false) => format!("у чата {} не было своих настроек", chat_id.0),
+        Err(error) => error.message(),
     }
 }

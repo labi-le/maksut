@@ -971,7 +971,11 @@ async fn the_panel_answers_over_a_real_socket() {
         .to_owned();
     assert!(csp.contains("media-src 'self'"), "{csp}");
 
-    let sheet = client.get(format!("{base}/style.css")).send().await.unwrap();
+    let sheet = client
+        .get(format!("{base}/style.css"))
+        .send()
+        .await
+        .unwrap();
     assert_eq!(sheet.status(), StatusCode::OK);
     assert!(
         sheet
@@ -1232,6 +1236,11 @@ async fn chats_crud_roundtrip_and_reset() {
     let unauthorized = call(state.clone(), request("GET", "/api/chats", None, None)).await;
     assert_eq!(unauthorized.status(), StatusCode::UNAUTHORIZED);
 
+    let _stub = sqlx::query("INSERT INTO chat_prefs (chat_id, thinking_stub) VALUES (?, 1)")
+        .bind(chat_id)
+        .execute(&state.settings.database)
+        .await
+        .unwrap();
     let deleted = call(
         state.clone(),
         request(
@@ -1244,6 +1253,15 @@ async fn chats_crud_roundtrip_and_reset() {
     .await;
     assert_eq!(deleted.status(), StatusCode::OK);
     assert_eq!(json(deleted).await["deleted"], serde_json::json!(true));
+    let stubs: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM chat_prefs WHERE chat_id = ?")
+        .bind(chat_id)
+        .fetch_one(&state.settings.database)
+        .await
+        .unwrap();
+    assert_eq!(
+        stubs, 0,
+        "the panel delete must return the chat to the global defaults"
+    );
 }
 
 /// # Panics

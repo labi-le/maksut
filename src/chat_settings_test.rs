@@ -40,11 +40,16 @@ async fn set_resolve_and_reset_roundtrip_through_the_cache() {
         "a cached chat must not pay for a SQLite read per message"
     );
 
+    chat_prefs::set(&pool, chat, true).await.unwrap();
     assert!(chat_settings::reset(&pool, chat).await.unwrap());
     assert_eq!(
         router_settings(&pool, chat).await,
         ChatRouterSettings::global(),
         "reset must drop the cached override at once"
+    );
+    assert!(
+        chat_prefs::stored(&pool, chat).await.unwrap().is_none(),
+        "the shared reset path must clear the thinking-stub override too"
     );
     assert!(
         !chat_settings::reset(&pool, chat).await.unwrap(),
