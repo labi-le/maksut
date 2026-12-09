@@ -3,8 +3,8 @@
 # pull_request_target, not pull_request: runs triggered by Dependabot events get
 # a read-only GITHUB_TOKEN, while pull_request_target runs in the base-repository
 # context with the permissions below. workflow_dispatch is the catch-up path: it
-# merges every open Dependabot PR, which is what to run after this file lands or
-# when an earlier run failed for an unrelated reason.
+# verifies and merges every open Dependabot PR, which is what to run after this
+# file lands or when an earlier run failed for an unrelated reason.
 ---
 name: dependabot automerge
 on:
@@ -17,29 +17,55 @@ permissions:
 jobs:
   auto-merge:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 30
     if: >-
       github.event_name == 'workflow_dispatch' ||
       github.event.pull_request.user.login == 'dependabot[bot]'
     steps:
-      - name: Merge the Dependabot PR(s)
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Verify and merge the Dependabot PR(s)
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           PR_URL: ${{ github.event.pull_request.html_url }}
+          REPO: ${{ github.repository }}
         run: |
-          merge() {
+          verify_and_merge() {
+            url="$1"
+            number="${url##*/}"
+            paths=$(gh api "repos/$REPO/pulls/$number/files" --paginate --jq '.[].filename')
+            unexpected=$(printf '%s\n' "$paths" | grep -vxE 'Cargo\.toml|Cargo\.lock' || true)
+            if [ -n "$unexpected" ]; then
+              echo "unexpected paths in $url:" >&2
+              printf '%s\n' "$unexpected" >&2
+              return 1
+            fi
+            if ! git fetch --depth=1 origin "refs/pull/$number/head"; then
+              echo "cannot fetch the head of $url" >&2
+              return 1
+            fi
+            if ! git checkout --detach FETCH_HEAD; then
+              echo "cannot check out the head of $url" >&2
+              return 1
+            fi
+            if ! cargo check --all-targets; then
+              echo "cargo check failed for $url" >&2
+              return 1
+            fi
             for attempt in 1 2 3 4 5 6; do
-              if gh pr merge --squash --delete-branch "$1"; then return 0; fi
+              if gh pr merge --squash --delete-branch "$url"; then return 0; fi
               sleep $((attempt * 5))
             done
             return 1
           }
           if [ -n "$PR_URL" ]; then
-            merge "$PR_URL"
+            verify_and_merge "$PR_URL"
             exit
           fi
           failed=0
           for url in $(gh pr list --app dependabot --state open --limit 100 --json url --jq '.[].url'); do
-            merge "$url" || failed=1
+            verify_and_merge "$url" || failed=1
           done
           exit "$failed"
