@@ -44,9 +44,14 @@ pub(crate) fn answer_progress_text() -> String {
 }
 
 /// One query for the status line, sanitized and capped.
+///
+/// The cap cuts on a word boundary, so the truncated text can be shorter than
+/// `PROGRESS_QUERY_CHARS`; whether it lost content is decided by sanitizing
+/// the whole query and comparing its length with the cap.
 fn progress_query(query: &str) -> String {
     let mut text = sanitize_research_text(query, PROGRESS_QUERY_CHARS);
-    if text.chars().count() >= PROGRESS_QUERY_CHARS {
+    let full = sanitize_research_text(query, query.chars().count().max(PROGRESS_QUERY_CHARS));
+    if full.chars().count() > PROGRESS_QUERY_CHARS {
         text.push('…');
     }
     text

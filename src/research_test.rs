@@ -1058,6 +1058,10 @@ fn research_progress_text_names_queries_and_counts() {
     let long = "я".repeat(100);
     let text = progress_start_text(&[long]);
     assert!(text.contains("…»"), "{text}");
+
+    let words = "слово ".repeat(20);
+    let words_text = progress_start_text(&[words]);
+    assert!(words_text.contains("…»"), "{words_text}");
     assert_eq!(
         progress_count_text(2, 3, 7),
         "думаю… 2/3 запросов, источников: 7"
