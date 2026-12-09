@@ -262,8 +262,9 @@ pub(crate) async fn reset(pool: &SqlitePool, chat_id: ChatId) -> Result<bool, Se
     Ok(router_deleted || prefs_deleted)
 }
 
-/// The owner-only `chat_settings` tool: read, change or reset the router
-/// override of one chat. `chat_id` defaults to the current chat.
+/// The owner-only `chat_settings` tool: read, change or reset one chat's
+/// router override and «думаю» stub flag. `chat_id` defaults to the current
+/// chat; `reset` drops both rows.
 pub(crate) async fn run_tool(args: &Value, ctx: &ToolContext<'_>) -> String {
     if !ctx.owner {
         return "chat_settings доступен только владельцу бота".to_owned();

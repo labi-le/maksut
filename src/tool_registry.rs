@@ -65,7 +65,7 @@ pub(crate) enum ToolKind {
     ChatSearch,
     /// Index unseen chat messages.
     ChatIndex,
-    /// Read or change per-chat router settings.
+    /// Read or change per-chat router and «думаю» stub settings.
     ChatSettings,
     /// Read or change the inline-mode allowlist.
     InlineAccess,
