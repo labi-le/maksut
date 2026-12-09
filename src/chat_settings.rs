@@ -316,9 +316,12 @@ async fn settings_view(ctx: &ToolContext<'_>, chat_id: ChatId) -> String {
     let Ok(stored) = chat_router_row(ctx.pool, chat_id).await else {
         return "не удалось прочитать настройки чата".to_owned();
     };
-    let per_chat = stored.is_some();
+    let Ok(stub_row) = chat_prefs::stored(ctx.pool, chat_id).await else {
+        return "не удалось прочитать настройки чата".to_owned();
+    };
+    let per_chat = stored.is_some() || stub_row.is_some();
     let effective = ChatRouterSettings::compose(chat_id, stored);
-    let stub = chat_prefs::thinking_stub(ctx.pool, chat_id).await;
+    let stub = stub_row.unwrap_or_else(|| config().chat.thinking_stub);
     let json = serde_json::json!({
         "chat_id": chat_id.0,
         "router_mode": effective.mode.as_str(),

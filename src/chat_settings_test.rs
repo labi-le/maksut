@@ -193,6 +193,10 @@ async fn owner_tool_gets_sets_and_resets_the_current_chat() {
     assert!(stub_set.contains("включена"), "{stub_set}");
     let read_stub = run_tool(&json!({"action": "get"}), &ctx).await;
     assert!(read_stub.contains("\"thinking_stub\":true"), "{read_stub}");
+    assert!(
+        read_stub.contains("\"per_chat\":true"),
+        "a chat with only a stub override still has per-chat settings: {read_stub}"
+    );
     let stub_reset = run_tool(&json!({"action": "reset"}), &ctx).await;
     assert!(stub_reset.contains("сбросил"), "{stub_reset}");
     let read_default = run_tool(&json!({"action": "get"}), &ctx).await;
