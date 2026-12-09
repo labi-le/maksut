@@ -244,10 +244,10 @@ pub(crate) async fn collect_research(
     job: Option<ResearchJob<'_>>,
     progress: Option<&ThinkingProgress>,
 ) -> (String, Vec<ResearchSource>, Vec<ResearchAttachment>) {
-    let started = time::Instant::now();
     if let Some(writer) = progress {
         writer.show(&progress_start_text(queries)).await;
     }
+    let started = time::Instant::now();
     let (results, status) =
         run_search_pass(&client, queries, timeout, job.as_ref(), progress).await;
     let (completed_queries, sources_collected) = research_progress(&results);
@@ -332,19 +332,30 @@ async fn run_search_pass(
     let mut completed = vec![false; queries.len()];
     let mut results = Vec::new();
     let mut receiver = job.map(ResearchJob::receiver);
+    let mut remaining = timeout;
     #[expect(
         clippy::integer_division_remainder_used,
         reason = "tokio::select! expansion uses modulo on an internal counter"
     )]
-    let collected = time::timeout(timeout, async {
+    let collected = async {
         loop {
+            // Only waiting for queries spends the pass budget: the progress
+            // edits below are not search time and must not shorten it.
+            let waited_at = time::Instant::now();
             let joined = match receiver.as_mut() {
                 Some(cancel_receiver) => tokio::select! {
-                    joined = tasks.join_next() => joined,
-                    () = wait_cancel(cancel_receiver) => return Err(()),
+                    awaited = time::timeout(remaining, tasks.join_next()) => match awaited {
+                        Ok(joined) => joined,
+                        Err(_) => return Err(ResearchStatus::TimedOut),
+                    },
+                    () = wait_cancel(cancel_receiver) => return Err(ResearchStatus::Canceled),
                 },
-                None => tasks.join_next().await,
+                None => match time::timeout(remaining, tasks.join_next()).await {
+                    Ok(joined) => joined,
+                    Err(_) => return Err(ResearchStatus::TimedOut),
+                },
             };
+            remaining = remaining.saturating_sub(waited_at.elapsed());
             let Some(task_result) = joined else {
                 return Ok(());
             };
@@ -361,12 +372,11 @@ async fn run_search_pass(
                 }
             }
         }
-    })
+    }
     .await;
     let status = match collected {
-        Ok(Ok(())) => ResearchStatus::Completed,
-        Ok(Err(())) => ResearchStatus::Canceled,
-        Err(_) => ResearchStatus::TimedOut,
+        Ok(()) => ResearchStatus::Completed,
+        Err(status) => status,
     };
     if status != ResearchStatus::Completed {
         tasks.abort_all();
@@ -443,12 +453,12 @@ async fn tracker_pass(
     if interrupted.is_some() || !wants_torrents(question, queries) {
         return (Vec::new(), false);
     }
-    if let Some(writer) = progress {
-        writer.show(&tracker_progress_text()).await;
-    }
     let tracker_query = queries.first().map_or(question, String::as_str);
     let bounded_query = truncate_text(tracker_query.trim(), config().research.query_max_chars);
     let remaining = timeout.saturating_sub(started.elapsed());
+    if let Some(writer) = progress {
+        writer.show(&tracker_progress_text()).await;
+    }
     match time::timeout(
         remaining,
         search_torrents(&bounded_query, config().research.torrent_hits),

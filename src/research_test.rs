@@ -1,4 +1,4 @@
-use crate::feature_support::FeatureApi;
+use crate::feature_support::{FeatureApi, feature_read_request};
 use crate::research_progress::{progress_count_text, progress_start_text};
 use crate::test_support::chat_reply;
 use crate::test_support::*;
@@ -1123,4 +1123,114 @@ async fn research_progress_writes_phases_to_the_stub() {
     assert_eq!(last, "думаю… пишу ответ");
     llm.task.abort();
     search.task.abort();
+}
+
+/// Answers the first edit request and holds every later connection open, so
+/// the next progress edit stalls like a delayed Telegram request.
+///
+/// # Panics
+///
+/// Panics when the listener cannot bind or the Bot API URL cannot be parsed.
+async fn stall_after_first_edit() -> (Url, JoinHandle<()>) {
+    let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let task = tokio::spawn(async move {
+        let mut held = Vec::new();
+        let mut first = true;
+        while let Ok((mut stream, _)) = listener.accept().await {
+            if first {
+                first = false;
+                let _request = feature_read_request(&mut stream).await;
+                let message = json!({"ok": true, "result": {
+                    "message_id": 1_i64,
+                    "date": 1_700_000_000_i64,
+                    "chat": {"id": -920_006_i64, "type": "supergroup"},
+                }})
+                .to_string();
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{message}",
+                    message.len(),
+                );
+                drop(stream.write_all(response.as_bytes()).await);
+            } else {
+                held.push(stream);
+            }
+        }
+        drop(held);
+    });
+    let url = Url::parse(&format!("http://{address}/")).unwrap();
+    (url, task)
+}
+
+/// Answers every search request after `delay`, so a completed query reaches
+/// the join loop once the progress throttle allows another edit.
+///
+/// # Panics
+///
+/// Panics when the listener cannot bind or the base URL cannot be parsed.
+async fn delayed_search(delay: Duration) -> (Url, JoinHandle<()>) {
+    let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let task = tokio::spawn(async move {
+        while let Ok((mut stream, _)) = listener.accept().await {
+            let page = json!({"success": true, "data": [
+                {"title": "First", "url": "https://example.com/one", "description": "one"},
+            ]})
+            .to_string();
+            drop(tokio::spawn(async move {
+                time::sleep(delay).await;
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{page}",
+                    page.len(),
+                );
+                drop(stream.write_all(response.as_bytes()).await);
+            }));
+        }
+    });
+    let url = Url::parse(&format!("http://{address}/")).unwrap();
+    (url, task)
+}
+
+/// Checks that a stalled progress edit does not turn a finished pass into a
+/// timeout.
+///
+/// # Panics
+///
+/// Panics when an assertion fails.
+#[tokio::test]
+async fn a_slow_progress_edit_does_not_time_out_a_finished_pass() {
+    let (bot_url, stub) = stall_after_first_edit().await;
+    let bot = Bot::new("123:features-token-one").set_api_url(bot_url);
+    let progress = chat_stub::ThinkingProgress::new(bot, ChatId(-920_006), MessageId(73));
+    let llm = mock_server(vec![]).await;
+    let (search_url, search_server) = delayed_search(Duration::from_millis(1_300)).await;
+    let config = ChatConfig::new(
+        llm.url.clone(),
+        "key".into(),
+        "deepseek-v4.1-flash".into(),
+        search_url,
+        SearchProvider::Firecrawl,
+        None,
+    );
+    let queries = vec![
+        "rust telegram bot".to_owned(),
+        "teloxide production".to_owned(),
+    ];
+
+    let (dossier, sources, _attachments) = collect_research(
+        Arc::clone(&config.search),
+        "вопрос",
+        &queries,
+        0,
+        Duration::from_secs(2),
+        None,
+        Some(&progress),
+    )
+    .await;
+
+    assert!(!dossier.contains("прерван по таймауту"), "{dossier}");
+    assert_eq!(sources.len(), 1);
+    stub.abort();
+    llm.task.abort();
+    search_server.abort();
 }
