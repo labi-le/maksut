@@ -58,6 +58,7 @@ cooldown_ms = 3000
 followup_window_secs = 180
 reply_max_chars = 3900
 rich_messages = true
+thinking_stub = false
 rich_max_chars = 16000
 research_body_chars = 4800
 research_sources_chars = 1200

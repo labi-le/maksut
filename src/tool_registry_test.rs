@@ -64,6 +64,7 @@ fn builtin_visibility_matches_current_roles() {
         "remember_self",
         "chat_index",
         "chat_settings",
+        "inline_access",
     ] {
         assert!(
             registry.find(name, false).is_none(),
@@ -76,6 +77,37 @@ fn builtin_visibility_matches_current_roles() {
     }
     assert!(registry.find("unknown_tool", true).is_none());
     assert!(registry.find("unknown_tool", false).is_none());
+}
+
+/// Wire names the owner sees by default.
+fn owner_names() -> Vec<String> {
+    vec![
+        "web_search".to_owned(),
+        "research".to_owned(),
+        "research_status".to_owned(),
+        "research_cancel".to_owned(),
+        "read_url".to_owned(),
+        "propose_feature".to_owned(),
+        "feature_status".to_owned(),
+        "feature_confirmation".to_owned(),
+        "inspect_code".to_owned(),
+        "read_logs".to_owned(),
+        "github_issue".to_owned(),
+        "github_search".to_owned(),
+        "github_comment".to_owned(),
+        "remember_self".to_owned(),
+        "list_self_memory".to_owned(),
+        "chat_profile".to_owned(),
+        "usage_stats".to_owned(),
+        "find_stickers".to_owned(),
+        "send_sticker".to_owned(),
+        "chat_search".to_owned(),
+        "send_chat_media".to_owned(),
+        "transcribe_image".to_owned(),
+        "chat_index".to_owned(),
+        "chat_settings".to_owned(),
+        "inline_access".to_owned(),
+    ]
 }
 
 /// # Panics
@@ -104,35 +136,7 @@ fn assert_default_payload_lists(registry: &ToolRegistry) {
             "transcribe_image".to_owned(),
         ],
     );
-    assert_eq!(
-        payload_names(registry.payload(true)),
-        vec![
-            "web_search".to_owned(),
-            "research".to_owned(),
-            "research_status".to_owned(),
-            "research_cancel".to_owned(),
-            "read_url".to_owned(),
-            "propose_feature".to_owned(),
-            "feature_status".to_owned(),
-            "feature_confirmation".to_owned(),
-            "inspect_code".to_owned(),
-            "read_logs".to_owned(),
-            "github_issue".to_owned(),
-            "github_search".to_owned(),
-            "github_comment".to_owned(),
-            "remember_self".to_owned(),
-            "list_self_memory".to_owned(),
-            "chat_profile".to_owned(),
-            "usage_stats".to_owned(),
-            "find_stickers".to_owned(),
-            "send_sticker".to_owned(),
-            "chat_search".to_owned(),
-            "send_chat_media".to_owned(),
-            "transcribe_image".to_owned(),
-            "chat_index".to_owned(),
-            "chat_settings".to_owned(),
-        ],
-    );
+    assert_eq!(payload_names(registry.payload(true)), owner_names());
     assert_eq!(
         payload_names(registry.payload_for(false, false)),
         vec![
@@ -179,6 +183,7 @@ fn assert_default_payload_lists(registry: &ToolRegistry) {
             "transcribe_image".to_owned(),
             "chat_index".to_owned(),
             "chat_settings".to_owned(),
+            "inline_access".to_owned(),
         ],
     );
 }
@@ -332,6 +337,11 @@ fn builtin_names_match_their_kinds_and_visibility() {
         (
             ToolKind::ChatSettings,
             "chat_settings",
+            ToolVisibility::Owner,
+        ),
+        (
+            ToolKind::InlineAccess,
+            "inline_access",
             ToolVisibility::Owner,
         ),
     ];

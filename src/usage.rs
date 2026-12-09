@@ -24,6 +24,8 @@ pub(crate) const KIND_MEDIA_DESCRIBE: &str = "media_describe";
 pub(crate) const KIND_CHAT_AUDIT: &str = "chat_audit";
 /// Usage kind for on-demand media transcription.
 pub(crate) const KIND_MEDIA_TRANSCRIBE: &str = "media_transcribe";
+/// Usage kind for an inline-query answer, which has no chat log.
+pub(crate) const KIND_INLINE: &str = "inline";
 
 /// Seconds in one billing day.
 const SECONDS_PER_DAY: i64 = 86_400;

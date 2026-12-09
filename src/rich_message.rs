@@ -168,7 +168,7 @@ pub(crate) fn delivery_deadline() -> time::Instant {
 }
 
 /// Whether Telegram rejected the message because of its HTML entities.
-fn parse_entities_rejected(error: &teloxide::RequestError) -> bool {
+pub(crate) fn parse_entities_rejected(error: &teloxide::RequestError) -> bool {
     match error {
         teloxide::RequestError::Api(teloxide::ApiError::CantParseEntities(_)) => true,
         teloxide::RequestError::Api(teloxide::ApiError::Unknown(description)) => {
@@ -184,7 +184,7 @@ fn parse_entities_rejected(error: &teloxide::RequestError) -> bool {
 }
 
 /// Logs one failed delivery with its timeout and connect flags.
-fn log_send_failure(message: &'static str, error: &teloxide::RequestError) {
+pub(crate) fn log_send_failure(message: &'static str, error: &teloxide::RequestError) {
     tracing::warn!(
         timeout = matches!(error, teloxide::RequestError::Network(err) if err.is_timeout()),
         connect = matches!(error, teloxide::RequestError::Network(err) if err.is_connect()),

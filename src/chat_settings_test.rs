@@ -40,11 +40,16 @@ async fn set_resolve_and_reset_roundtrip_through_the_cache() {
         "a cached chat must not pay for a SQLite read per message"
     );
 
+    chat_prefs::set(&pool, chat, true).await.unwrap();
     assert!(chat_settings::reset(&pool, chat).await.unwrap());
     assert_eq!(
         router_settings(&pool, chat).await,
         ChatRouterSettings::global(),
         "reset must drop the cached override at once"
+    );
+    assert!(
+        chat_prefs::stored(&pool, chat).await.unwrap().is_none(),
+        "the shared reset path must clear the thinking-stub override too"
     );
     assert!(
         !chat_settings::reset(&pool, chat).await.unwrap(),
@@ -183,6 +188,28 @@ async fn owner_tool_gets_sets_and_resets_the_current_chat() {
     assert!(reset.contains("сбросил"), "{reset}");
     let again = run_tool(&json!({"action": "reset"}), &ctx).await;
     assert!(again.contains("не было"), "{again}");
+
+    let stub_set = run_tool(&json!({"action": "set", "thinking_stub": true}), &ctx).await;
+    assert!(stub_set.contains("включена"), "{stub_set}");
+    let read_stub = run_tool(&json!({"action": "get"}), &ctx).await;
+    assert!(read_stub.contains("\"thinking_stub\":true"), "{read_stub}");
+    assert!(
+        read_stub.contains("\"per_chat\":true"),
+        "a chat with only a stub override still has per-chat settings: {read_stub}"
+    );
+    let stub_reset = run_tool(&json!({"action": "reset"}), &ctx).await;
+    assert!(stub_reset.contains("сбросил"), "{stub_reset}");
+    let read_default = run_tool(&json!({"action": "get"}), &ctx).await;
+    assert!(
+        read_default.contains(&format!(
+            "\"thinking_stub\":{}",
+            config().chat.thinking_stub
+        )),
+        "{read_default}"
+    );
+
+    let empty_set = run_tool(&json!({"action": "set"}), &ctx).await;
+    assert!(empty_set.contains("thinking_stub"), "{empty_set}");
 
     let bad_action = run_tool(&json!({"action": "wat"}), &ctx).await;
     assert!(bad_action.contains("get, set или reset"), "{bad_action}");

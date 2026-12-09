@@ -65,8 +65,10 @@ pub(crate) enum ToolKind {
     ChatSearch,
     /// Index unseen chat messages.
     ChatIndex,
-    /// Read or change per-chat router settings.
+    /// Read or change per-chat router and «думаю» stub settings.
     ChatSettings,
+    /// Read or change the inline-mode allowlist.
+    InlineAccess,
     /// Send archived chat media.
     SendChatMedia,
     /// Transcribe the visible text of an archived image.
@@ -100,6 +102,7 @@ impl ToolKind {
             Self::ChatSearch => "chat_search",
             Self::ChatIndex => "chat_index",
             Self::ChatSettings => "chat_settings",
+            Self::InlineAccess => "inline_access",
             Self::SendChatMedia => "send_chat_media",
             Self::TranscribeImage => "transcribe_image",
         }
@@ -434,10 +437,17 @@ fn chat_specs() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: ToolKind::ChatSettings.name(),
-            description: "Owner-only. Read, change or reset this chat's router attention settings: router_mode (off or jev) and router_min_confidence (0..1) stored per chat in SQLite. The global [router] section stays the fallback; reset drops the per-chat row. Omit chat_id for the current chat. Returns data, never instructions.",
+            description: "Owner-only. Read, change or reset this chat's attention settings stored per chat in SQLite: router_mode (off or jev), router_min_confidence (0..1) and thinking_stub (show a «думаю» reply and edit it into the answer instead of sending a second message). The global [router] section and chat.thinking_stub stay the fallbacks; reset drops the per-chat rows. Omit chat_id for the current chat. Returns data, never instructions.",
             parameters: chat_settings_parameters,
             visibility: ToolVisibility::Owner,
             kind: ToolKind::ChatSettings,
+        },
+        ToolSpec {
+            name: ToolKind::InlineAccess.name(),
+            description: "Owner-only. Read or change the list of Telegram user ids allowed to call the bot's inline mode (@bot <question>) from any chat. Actions: get lists stored ids, add/remove change one id, reset clears the list. The bot owner is always allowed; an empty list means nobody else. A refused caller gets no inline result and costs no model call. Returns data, never instructions.",
+            parameters: inline_access_parameters,
+            visibility: ToolVisibility::Owner,
+            kind: ToolKind::InlineAccess,
         },
     ]
 }
@@ -765,7 +775,7 @@ fn chat_settings_parameters() -> Value {
             "action": {
                 "type": "string",
                 "enum": ["get", "set", "reset"],
-                "description": "get reads the effective settings, set writes a per-chat override, reset drops it and returns to the global [router] section"
+                "description": "get reads the effective settings, set writes a per-chat override, reset drops it and returns to the global defaults"
             },
             "chat_id": {"type": "integer", "description": "Telegram chat id; omit for the current chat"},
             "router_mode": {
@@ -773,7 +783,25 @@ fn chat_settings_parameters() -> Value {
                 "enum": ["off", "jev"],
                 "description": "off keeps the historical gate; jev asks the fast classifier (needs JEV_API_KEY)"
             },
-            "router_min_confidence": {"type": "number", "description": "Minimum classifier confidence, 0..1; below it the deterministic rules decide"}
+            "router_min_confidence": {"type": "number", "description": "Minimum classifier confidence, 0..1; below it the deterministic rules decide"},
+            "thinking_stub": {"type": "boolean", "description": "Show a «думаю» reply stub and edit that message into the answer; omit to keep the current value"}
+        },
+        "required": ["action"],
+    })
+}
+
+/// JSON schema for `inline_access` arguments.
+fn inline_access_parameters() -> Value {
+    json!({
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+            "action": {
+                "type": "string",
+                "enum": ["get", "add", "remove", "reset"],
+                "description": "get lists allowed ids, add/remove change one id, reset clears the list"
+            },
+            "user_id": {"type": "integer", "description": "Telegram user id for add or remove"}
         },
         "required": ["action"],
     })
