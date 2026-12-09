@@ -125,8 +125,9 @@ function clampPan() {
   if (!canZoom()) {
     return;
   }
-  const limitX = (view.stage.clientWidth * (view.scale - SCALE_MIN)) / 2;
-  const limitY = (view.stage.clientHeight * (view.scale - SCALE_MIN)) / 2;
+  const image = view.current;
+  const limitX = Math.max(0, (image.clientWidth * view.scale - view.stage.clientWidth) / 2);
+  const limitY = Math.max(0, (image.clientHeight * view.scale - view.stage.clientHeight) / 2);
   view.x = Math.min(limitX, Math.max(-limitX, view.x));
   view.y = Math.min(limitY, Math.max(-limitY, view.y));
 }
