@@ -66,10 +66,6 @@ impl ThinkingProgress {
     }
 
     /// Shared path of `show` and `show_final`; `force` bypasses the interval.
-    #[expect(
-        clippy::significant_drop_tightening,
-        reason = "the guard must span the edit await: dropping it early would let a parallel phase reorder edits and overwrite the answer"
-    )]
     async fn edit(&self, text: &str, force: bool) {
         let trimmed = text.trim();
         if trimmed.is_empty() {
@@ -95,6 +91,7 @@ impl ThinkingProgress {
         .await;
         if !matches!(edited, Ok(true)) {
             state.broken = true;
+            drop(state);
             tracing::debug!(
                 message_id = self.message_id.0,
                 "thinking progress edit failed"
