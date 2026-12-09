@@ -176,7 +176,7 @@ fn issue_title_redacts_identity() {
 ///
 /// Panics when an assertion fails.
 fn issue_body_has_sections_and_marker() {
-    let body = chat_audit_render::issue_body(&finding(), "0123456789abcdef");
+    let body = chat_audit_render::issue_body(&finding(), "0123456789abcdef", None);
     for heading in [
         "## Что происходит",
         "## Доказательства",
@@ -189,6 +189,25 @@ fn issue_body_has_sections_and_marker() {
         assert!(body.contains(heading), "missing {heading}: {body}");
     }
     assert!(body.chars().count() <= chat_audit_render::MAX_BODY_CHARS);
+}
+
+/// The log block follows the fingerprint marker and keeps its lines.
+#[test]
+/// # Panics
+///
+/// Panics when an assertion fails.
+fn issue_body_appends_logs_after_the_marker() {
+    let body = chat_audit_render::issue_body(
+        &finding(),
+        "0123456789abcdef",
+        Some("2026-12-09 14:14:58 UTC+3  WARN chat: boom"),
+    );
+    let marker = body
+        .find("self-audit-fingerprint: 0123456789abcdef")
+        .expect("marker");
+    let logs = body.find("## Логи (WARN/ERROR)").expect("logs");
+    assert!(marker < logs, "{body}");
+    assert!(body.contains("WARN chat: boom"), "{body}");
 }
 
 /// Long artifact lists split into bounded comment chunks.

@@ -15,6 +15,14 @@ pub(crate) struct LogSettings {
 
 #[derive(Clone, Debug, serde::Deserialize, serde::Serialize)]
 #[serde(default, deny_unknown_fields)]
+/// Display time zone for user-facing timestamps.
+pub(crate) struct TimeSettings {
+    /// Fixed UTC offset in hours; unset follows the process zone.
+    pub utc_offset_hours: Option<i32>,
+}
+
+#[derive(Clone, Debug, serde::Deserialize, serde::Serialize)]
+#[serde(default, deny_unknown_fields)]
 /// Filesystem locations for persistent state, downloads, and helper binaries.
 pub(crate) struct PathSettings {
     /// Connection string of the `SQLite` database.
@@ -618,7 +626,7 @@ pub(crate) struct ChatAuditSettings {
     pub enabled: bool,
     /// Chat whose messages and incidents are audited.
     pub chat_id: i64,
-    /// Local hour of the container when the daily run fires.
+    /// Display-zone hour when the daily run fires.
     pub hour: u8,
     /// Window read by one run.
     pub lookback_hours: u64,
@@ -733,6 +741,10 @@ defaults!(LogSettings {
     level: "info".into(),
     ring_lines: 500,
     ring_max_bytes: 0x0004_0000
+});
+
+defaults!(TimeSettings {
+    utc_offset_hours: None
 });
 
 defaults!(PathSettings {

@@ -11,13 +11,13 @@ use crate::chat_audit_digest::Digest;
 use crate::chat_audit_github::Lookup;
 use crate::improve_audit::{ChatAuditTask, queue_chat_audit, queued_fingerprint};
 use crate::improve_store::{atomic_write, read_json};
+use crate::time_fmt::{format_day, hour};
 use crate::usage::KIND_CHAT_AUDIT;
 use crate::*;
-use chrono::Timelike as _;
 use std::io;
 use tokio::task::spawn_blocking;
 
-/// How often the scheduler wakes up to compare the local hour.
+/// How often the scheduler wakes up to compare the configured hour.
 const CHECK_INTERVAL: Duration = Duration::from_secs(300);
 /// Findings processed per run: bounds GitHub calls and public issues.
 pub(crate) const MAX_FINDINGS_PER_RUN: usize = 20;
@@ -26,7 +26,7 @@ pub(crate) const MAX_FINDINGS_PER_RUN: usize = 20;
 struct AuditState {
     /// Unix seconds of the last accepted run.
     last_run_at: i64,
-    /// Local date of the last accepted run.
+    /// Display-zone date of the last accepted run.
     last_day: String,
 }
 
@@ -59,20 +59,14 @@ pub(crate) async fn daily(cfg: Arc<Settings>) {
     let mut purge_day = String::new();
     let mut attempted_day = String::new();
     loop {
-        let now = chrono::Local::now();
-        let today = now.format("%Y-%m-%d").to_string();
+        let now = unix_now();
+        let today = format_day(now);
         if today != purge_day {
             purge_incidents(&cfg).await;
             purge_day = today.clone();
         }
         let audit = &config().chat_audit;
-        if due(
-            audit.enabled,
-            audit.hour,
-            now.hour(),
-            &attempted_day,
-            &today,
-        ) {
+        if due(audit.enabled, audit.hour, hour(now), &attempted_day, &today) {
             // A failed state write must not turn into one model call per tick.
             attempted_day = today;
             let report = run(&cfg, false).await;
@@ -172,8 +166,7 @@ async fn prepare_run(cfg: &Settings, force: bool) -> Result<Prepared<'_>, String
     let Some(chat) = cfg.chat.as_ref() else {
         return Err("LLM не настроен: аудит пропущен".to_owned());
     };
-    let now = chrono::Local::now();
-    let day = now.format("%Y-%m-%d").to_string();
+    let day = format_day(unix_now());
     let state_path = dir.join("audit").join("state.json");
     let load_path = state_path.clone();
     let state = load_state(load_path).await;
@@ -204,6 +197,7 @@ pub(crate) async fn run(cfg: &Settings, force: bool) -> String {
         Ok(digest) => digest,
         Err(reason) => return reason,
     };
+    let logs = chat_audit_logs::block(prepared.since).await;
     let reply = match chat_audit_llm::complete(prepared.chat, &digest.text).await {
         Ok(reply) => reply,
         Err(error) => {
@@ -223,7 +217,14 @@ pub(crate) async fn run(cfg: &Settings, force: bool) -> String {
         reply.usage,
     )
     .await;
-    let report = process_findings(cfg, reply.findings, &prepared.day, &prepared.dir).await;
+    let report = process_findings(
+        cfg,
+        reply.findings,
+        &prepared.day,
+        &prepared.dir,
+        logs.as_deref(),
+    )
+    .await;
     report.summary()
 }
 
@@ -270,6 +271,7 @@ async fn process_findings(
     findings: Vec<chat_audit_llm::Finding>,
     day: &str,
     dir: &Path,
+    logs: Option<&str>,
 ) -> RunReport {
     let mut report = RunReport {
         queued: 0,
@@ -286,7 +288,7 @@ async fn process_findings(
         let module_hint = format!("{}|{}", finding.root_cause, finding.fingerprint_hint);
         let fingerprint =
             chat_audit_render::fingerprint(&finding.severity, &finding.symptom, &module_hint);
-        let body = chat_audit_render::issue_body(&finding, &fingerprint);
+        let body = chat_audit_render::issue_body(&finding, &fingerprint, logs);
         let token = github_tools::token_from_env();
         match chat_audit_github::lookup(
             &config().github,

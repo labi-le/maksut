@@ -548,4 +548,5 @@ pub(crate) fn truncate_text(text: &str, max_chars: usize) -> String {
     shorten(text, max_chars).to_owned()
 }
 
-pub(crate) use crate::chat_urls::{format_moscow_time, is_bidi_or_control, strip_url_schemes};
+pub(crate) use crate::chat_urls::{is_bidi_or_control, strip_url_schemes};
+pub(crate) use crate::time_fmt::format_weekday_time;

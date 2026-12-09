@@ -1,3 +1,4 @@
+use crate::config_sections::TimeSettings;
 use crate::*;
 use std::io::ErrorKind;
 use std::sync::OnceLock;
@@ -17,6 +18,8 @@ const DEFAULT_CONFIG_PATH: &str = "config.toml";
 pub(crate) struct Config {
     /// Logging and in-process log ring.
     pub log: LogSettings,
+    /// Display time zone for user-facing timestamps.
+    pub time: TimeSettings,
     /// Filesystem and database locations.
     pub paths: PathSettings,
     /// Telegram client transport limits.

@@ -599,7 +599,7 @@ fn push_entry(target: &mut Vec<Value>, state: &mut ResultState, entry: &Entry<'_
     let mut value = json!({
         "message_id": entry.id,
         "created_at": entry.created_at,
-        "date": format_moscow_time(entry.created_at),
+        "date": format_weekday_time(entry.created_at),
         "author": entry.author_name,
         "author_id": entry.author_id,
         "text": text,

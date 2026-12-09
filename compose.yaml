@@ -23,6 +23,7 @@ services:
         required: false
     environment:
       DATABASE_URL: sqlite:///data/maksut.db
+      TZ: Europe/Moscow
       DOWNLOAD_DIR: /tmp/maksut
       YTDLP_BIN: yt-dlp
       MAX_MEDIA_BYTES: ${MAX_MEDIA_BYTES:-47185920}
@@ -49,7 +50,7 @@ services:
       - data:/data
       # Bind the directory so atomic replacement of cookies.txt stays visible.
       - ${MAKSUT_COOKIES_DIR:-/home/eden/.local/share/maksut/cookies}:/run/secrets/maksut/:ro
-      # Local zone for the daily chat audit hour; the bot never hardcodes one.
+      # Zone for container tools and log lines; timestamps follow [time] in config.
       - /etc/localtime:/etc/localtime:ro
       - ./self-improve:/var/lib/maksut/self-improve:rw
       # Deploys point these at a `git archive` export of the deployed commit so

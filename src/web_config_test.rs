@@ -587,7 +587,7 @@ fn describe_covers_every_config_leaf() {
     let sections = editor(path)
         .describe(&Config::default(), &Config::default())
         .expect("default config serializes");
-    assert_eq!(sections.len(), 24, "one section per top-level key");
+    assert_eq!(sections.len(), 25, "one section per top-level key");
 
     let mut keys = Vec::new();
     let mut kinds = Vec::new();

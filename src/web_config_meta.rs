@@ -93,6 +93,7 @@ pub(crate) struct KeyView {
 /// Russian titles for the top-level sections.
 const SECTION_TITLES: &[(&str, &str)] = &[
     ("log", "Логи"),
+    ("time", "Время"),
     ("paths", "Пути и файлы"),
     ("telegram", "Telegram"),
     ("chat", "Чат"),
@@ -121,6 +122,7 @@ const SECTION_TITLES: &[(&str, &str)] = &[
 /// falls back to its dotted path, so an unmapped field still appears.
 const KEY_LABELS: &[(&str, &str)] = &[
     ("log.level", "Уровень логов"),
+    ("time.utc_offset_hours", "Смещение от UTC, часов"),
     ("chat.reply_max_chars", "Максимальная длина ответа"),
     ("chat.tool_rounds", "Раундов вызова инструментов на ответ"),
     ("chat.followup_window_secs", "Окно продолжения разговора, с"),
@@ -269,6 +271,7 @@ pub(crate) fn flatten_json(config: &Config) -> Result<Vec<(String, Value)>, serd
 /// and `llm.reasoning_effort` defaults to `"auto"` rather than `null`, so
 /// these kinds are stated instead of inferred.
 const KIND_OVERRIDES: &[(&str, EditKind)] = &[
+    ("time.utc_offset_hours", EditKind::OptionalInt),
     ("paths.cookies_file", EditKind::OptionalStr),
     ("paths.rutracker_cookies_file", EditKind::OptionalStr),
     ("paths.cookie_refresh_url", EditKind::OptionalStr),

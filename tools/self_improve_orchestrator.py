@@ -134,6 +134,10 @@ def status(task: dict, state: str, summary: str = "", **extra) -> None:
 TITLE_LIMIT = 120
 
 
+def display_stamp(seconds: int) -> str:
+    return time.strftime("%Y-%m-%d %H:%M %Z", time.localtime(seconds))
+
+
 def issue_title(task: dict) -> str:
     if task.get("source") == "chat_audit":
         audit_title = " ".join(str(task.get("title") or "").split())
@@ -204,7 +208,7 @@ def create_issue(task: dict) -> str:
         created = int(task.get("created_at") or 0)
         if created:
             lines.append(
-                "время: " + time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime(created))
+                "время: " + display_stamp(created)
             )
         lines.append(f"Цель: {task.get('goal', '')}")
         feedback = str(task.get("feedback") or "").strip()

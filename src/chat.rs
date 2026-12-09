@@ -536,8 +536,8 @@ fn build_user_text(
     remembered_urls: &[Url],
 ) -> String {
     let mut user_text = String::new();
-    let now_msk = format_moscow_time(unix_now());
-    _ = writeln!(user_text, "сейчас: {now_msk}");
+    let now = format_weekday_time(unix_now());
+    _ = writeln!(user_text, "сейчас: {now}");
     if !remembered_urls.is_empty() {
         user_text.push_str("недавно найденные ссылки в этом чате (доступны для read_url):\n");
         for url in remembered_urls.iter().rev().take(8) {
