@@ -45,25 +45,6 @@ fn long_questions_keep_the_title_bounded() {
 /// # Panics
 ///
 /// Panics when an assertion or fixture unwrap in the test body fails.
-fn the_synthetic_chat_is_stable_negative_and_distinct() {
-    let first = inline::inline_chat_id("inline-message-a");
-    let again = inline::inline_chat_id("inline-message-a");
-    let other = inline::inline_chat_id("inline-message-b");
-    assert_eq!(
-        first, again,
-        "the same inline message must map to one chat id"
-    );
-    assert_ne!(first, other);
-    assert!(
-        first.0 < 0,
-        "a synthetic chat id must not collide with a real one"
-    );
-}
-
-#[test]
-/// # Panics
-///
-/// Panics when an assertion or fixture unwrap in the test body fails.
 fn an_overlong_answer_is_clamped_and_marked() {
     let long = "ответ ".repeat(2000);
     let clamped = inline::clamp_answer(&long);

@@ -1,5 +1,4 @@
 use crate::*;
-use sha2::{Digest as _, Sha256};
 use teloxide::types::{
     InlineQueryResult, InlineQueryResultArticle, InputMessageContent, InputMessageContentText, User,
 };
@@ -99,9 +98,11 @@ async fn answer(
     let Some(_permit) = chat.acquire().await else {
         return;
     };
-    let chat_id = inline_chat_id(&inline_message_id);
+    // Inline results carry no `chat_id`, so there is no chat log to append to.
+    // The spend still belongs to the requester: a private chat id equals the
+    // user's id, which is where their DM with the bot would report it.
+    let chat_id = ChatId(i64::try_from(user.id.0).unwrap_or(i64::MAX));
     let author = display_author_name(&user);
-    record_row(&cfg.database, chat_id, &user, &author, "user", &question).await;
     let started = time::Instant::now();
     match chat
         .one_shot(&chat.system_prompt, &question, config().chat.max_tokens)
@@ -120,14 +121,18 @@ async fn answer(
                 user_id: user.id,
                 author_name: author.clone(),
             }
-            .record(&cfg.database, &chat.model, KIND_CHAT, completion.usage)
+            .record(
+                &cfg.database,
+                &chat.model,
+                usage::KIND_INLINE,
+                completion.usage,
+            )
             .await;
             let text = if raw.is_empty() {
                 ERROR_TEXT.to_owned()
             } else {
                 clamp_answer(&style_chat_reply(raw))
             };
-            record_row(&cfg.database, chat_id, &user, &author, "assistant", &text).await;
             let edited = message_edit::edit_inline_text(&bot, &inline_message_id, &text).await;
             tracing::info!(
                 elapsed_ms = elapsed_ms(started),
@@ -143,19 +148,6 @@ async fn answer(
     }
 }
 
-/// Negative, deterministic pseudo-chat for inline logs, so the question and
-/// answer are still embedded and searchable without inventing a real chat id.
-pub(crate) fn inline_chat_id(inline_message_id: &str) -> ChatId {
-    let digest = Sha256::digest(inline_message_id.as_bytes());
-    let mut head = [0_u8; 8];
-    for (slot, byte) in head.iter_mut().zip(digest.iter()) {
-        *slot = *byte;
-    }
-    let value = (u64::from_be_bytes(head) >> 1_u32) | 1_u64;
-    let positive = i64::try_from(value).unwrap_or(i64::MAX);
-    ChatId(positive.checked_neg().unwrap_or(i64::MIN))
-}
-
 /// Clamps an answer to what one edited message can carry.
 pub(crate) fn clamp_answer(text: &str) -> String {
     let mut clamped = truncate_text(text, ANSWER_MAX_CHARS);
@@ -163,25 +155,4 @@ pub(crate) fn clamp_answer(text: &str) -> String {
         clamped.push('…');
     }
     clamped
-}
-
-/// Records one inline message row, ignoring storage failures.
-async fn record_row(
-    pool: &SqlitePool,
-    chat_id: ChatId,
-    user: &User,
-    author_name: &str,
-    role: &str,
-    text: &str,
-) {
-    let record = RecordMessage::new(
-        chat_id,
-        i64::try_from(user.id.0).unwrap_or(i64::MAX),
-        author_name,
-        role,
-        text,
-    );
-    if let Err(error) = record_message(pool, record).await {
-        tracing::debug!(%error, "inline message record failed");
-    }
 }
