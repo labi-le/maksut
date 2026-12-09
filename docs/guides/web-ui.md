@@ -23,14 +23,14 @@ Cite every finding as `page.md › Heading` with measured numbers. Contrast floo
 
 1. **One design system: dark, flat, quiet.** Background `--bg`, surfaces one step up, a single blue accent for primary actions. No gradients, shadows, or decorative borders.
 2. **Tokens only.** Colors, radii, and scrollbar colors come from `:root` in `style.css`. A raw `#hex`, `rgb()`, or `rgba()` outside `:root` is a bug: add a named token instead.
-3. **Styles live in `style.css`.** No `style=` attributes, no `element.style.*` in JS. Markup carries classes; CSS carries geometry.
+3. **Styles live in `style.css`.** No `style=` attributes. Markup carries classes; CSS carries geometry. The one exception is pointer-driven geometry: the lightbox writes `--lightbox-scale`/`--lightbox-x`/`--lightbox-y` custom properties because a drag cannot live in a static rule; every other value is a class or an attribute.
 4. **Classes are a public API.** Reuse the blocks below. A genuinely new component is a new block in `style.css` plus a section in this guide, in the same change.
 5. **Rows have one job.** `.actions` holds buttons only. `.fields` holds labeled controls plus their buttons. Putting a labeled input into `.actions` is what produced the misaligned "Роутер / Порог" row; never repeat it.
 6. **State lives in attributes.** `hidden`, `disabled`, `aria-selected`, `aria-pressed`. CSS reacts to them; do not invent `is-open`-style classes.
 7. **Touch and focus.** Interactive elements are at least 44 px tall, hover is never the only affordance, and `:focus-visible` keeps its 2 px accent ring.
 8. **Copy.** Russian, sentence case, no emoji, no exclamation marks, no trailing punctuation in labels. Numbers via `formatTime`/`displayValue`.
 9. **Long data scrolls.** A textarea or `pre` that can hold unbounded text uses `.mono` (`max-height: 50vh`); a 400 000-character dump must never stretch the page.
-10. **Media is explicit.** Use `.chat-media` (`max-height: 320px`, `object-fit: contain`). Mute a video only when it autoplays; autoplay only for `animation`/`video_note`.
+10. **Media is explicit.** Use `.chat-media` (`max-height: 320px`, `object-fit: contain`). A photo or sticker sits inside a `.chat-media-frame` button; a video gets a «Раскрыть» `.chat-media-expand` button because its own controls own the click. Both open `.lightbox`. Mute a video only when it autoplays; autoplay only for `animation`/`video_note`.
 11. **No new dependency, no inline script, no new CSP source.** `script-src 'self'`; images may be `data:`; `media-src 'self'`. Anything else needs a security review of `src/web_static.rs`.
 12. **Errors are visible and human.** Server failures go through `reportError` into `#error` (`role="alert"`, assertive); progress and confirmations stay in `#status` (`role="status"`, polite). Never `console` alone and never a raw response body.
 
@@ -62,7 +62,9 @@ Cite every finding as `page.md › Heading` with measured numbers. Contrast floo
 - **Fields row**: `.fields` for one horizontal group of labeled controls and its buttons. Labels stack above their control (13 px, muted); the primary button carries `.primary`. Stacks full-width below 900 px.
 - **Actions row**: `.actions` for buttons under a card or form; the default button is the primary one, `.secondary` is the alternative. One primary per section.
 - **Lists**: `.topics` / `.settings` for card lists, `.messages` for chat rows. Each row is one subject: title, `.meta` line, controls.
-- **Media**: `.chat-media` for `img`/`video`/`audio`; `.chat-media-desc` for the caption; `.chat-media-link` when the file cannot be shown inline.
+- **Media**: `.chat-media` for `img`/`video`/`audio`; `.chat-media-desc` for the caption; `.chat-media-link` when the file cannot be shown inline. `.chat-media-frame` wraps an openable image or sticker and `.chat-media-expand` labels a video's open action.
+- **Media lightbox**: `.lightbox` is a modal `<dialog>` created lazily by `openMediaLightbox(items, index)` in `media-lightbox.js` and appended to `<body>`, so a 5 s chat poll that replaces the message list cannot destroy it mid-view. It reuses `/api/chats/{id}/media/{id}`, shows one item with `.lightbox-counter` and `.lightbox-caption`, navigates by swipe, ←/→, «Назад»/«Вперёд», closes on Esc, a background tap or a downward swipe, and zooms images 1–4× (wheel, `+`/`-`, «Крупнее»/«Мельче», double click) with bounded pan.
+- **Message text**: `.body` and `.chat-media-desc` go through `appendInlineText` (`message-text.js`): a backtick span becomes `<code>`, `[text](https://…)` becomes a link, and every other character stays literal, so `<`, `>` and `&` cannot break the panel.
 - **Badges**: `.badge` with `.owner` / `.changed` / `.bad` / `.warn`; they follow the text they qualify, never replace it.
 - **Hints**: `.hint` for empty states and behavior notes ("применяется после рестарта").
 
@@ -82,6 +84,7 @@ A panel change moves through four stages. Each leaves an artifact; "done" means 
 3. Console must be clean, especially of CSP refusals (`media-src`, `img-src`, `script-src`).
 4. Toggle every state the change introduces (disabled, selected, error) and confirm focus rings.
 5. If the change touches media, play it: `readyState >= 2`, `currentTime` advances, sound on unless autoplaying.
+6. If the change opens an overlay, walk it: open a photo, reach the last item with a swipe and with →, zoom to 4× and back, close with Esc, a background tap and a downward swipe, and confirm focus returns to the message list instead of `<body>`.
 
 ## Review checklist
 
