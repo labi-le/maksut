@@ -39,6 +39,17 @@ pub(crate) async fn list(pool: &SqlitePool) -> Result<Vec<i64>, sqlx::Error> {
     .await
 }
 
+/// Total stored ids, independent of the display limit.
+///
+/// # Errors
+///
+/// Returns the SQLite error when the count cannot be read.
+pub(crate) async fn count(pool: &SqlitePool) -> Result<i64, sqlx::Error> {
+    sqlx::query_scalar("SELECT COUNT(*) FROM inline_allowlist")
+        .fetch_one(pool)
+        .await
+}
+
 /// Adds an id, reporting whether it was new.
 ///
 /// # Errors
@@ -108,11 +119,10 @@ pub(crate) async fn run_tool(args: &Value, ctx: &ToolContext<'_>) -> String {
     };
     match action {
         "get" => {
-            let Ok(mut ids) = list(ctx.pool).await else {
+            let (Ok(mut ids), Ok(total)) = (list(ctx.pool).await, count(ctx.pool).await) else {
                 return "не удалось прочитать список доступа".to_owned();
             };
-            let total = ids.len();
-            let truncated = total > LIST_LIMIT;
+            let truncated = total > i64::try_from(LIST_LIMIT).unwrap_or(i64::MAX);
             ids.truncate(LIST_LIMIT);
             let json = serde_json::json!({
                 "allowed_user_ids": ids,

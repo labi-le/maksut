@@ -111,4 +111,22 @@ async fn the_owner_tool_lists_adds_removes_and_clears() {
             .await
             .contains("нужен user_id")
     );
+
+    for user_id in 1..=501_i64 {
+        let _row = sqlx::query("INSERT INTO inline_allowlist (user_id, added_at) VALUES (?, ?)")
+            .bind(user_id)
+            .bind(user_id)
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
+    let long = inline_access::run_tool(&json!({"action": "get"}), &ctx).await;
+    let payload = long.split_once("JSON):\n").unwrap().1;
+    let value: Value = serde_json::from_str(payload).unwrap();
+    assert_eq!(value["count"], 500_i64);
+    assert_eq!(
+        value["total"], 501_i64,
+        "total must count every stored id, not the display page"
+    );
+    assert_eq!(value["truncated"], true);
 }
