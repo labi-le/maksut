@@ -1,5 +1,12 @@
 name: dependabot automerge
 
+# This workflow holds `contents: write` and `GH_TOKEN`, so it never checks out or
+# builds a pull request head: build scripts and proc macros of an updated crate
+# would execute with a token that can push. Untrusted code is compiled only by
+# dependabot-check.yml, whose job runs with `contents: read`, no token on the
+# checkout/compile steps, and the pinned Dockerfile toolchain; this workflow
+# merges only after that run succeeds, so the token stays on the merge step.
+
 on:
   workflow_run:
     workflows:
