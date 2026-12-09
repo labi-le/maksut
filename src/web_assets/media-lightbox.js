@@ -166,6 +166,13 @@ function toggleZoom() {
   applyTransform();
 }
 
+function mediaError() {
+  const message = document.createElement("p");
+  message.className = "lightbox-error";
+  message.textContent = "не удалось открыть медиа";
+  return message;
+}
+
 function show(index) {
   view.index = index;
   const item = view.items[index];
@@ -193,6 +200,14 @@ function show(index) {
     node = document.createElement("img");
     node.alt = item.description ? item.description : "медиа";
   }
+  node.addEventListener("error", () => {
+    if (!view || view.current !== node) {
+      return;
+    }
+    view.current = null;
+    view.zoomGroup.hidden = true;
+    view.media.replaceChildren(mediaError());
+  });
   node.src = item.url;
   view.current = node;
   view.media.append(node);

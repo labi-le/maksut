@@ -460,6 +460,14 @@ audio.chat-media {
   gap: 8px;
 }
 
+.lightbox-error {
+  margin: 0;
+  padding: 24px;
+  color: var(--muted);
+  font-size: 15px;
+  text-align: center;
+}
+
 .lightbox-caption {
   margin: 0;
   max-height: 25vh;
