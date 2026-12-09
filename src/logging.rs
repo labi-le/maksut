@@ -6,6 +6,7 @@ extern crate alloc;
 
 use self::alloc::collections::VecDeque;
 use core::fmt;
+use core::mem;
 use std::io;
 use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 use std::sync::{LazyLock, Mutex, MutexGuard, PoisonError};
@@ -27,6 +28,8 @@ pub(crate) const AUDIT_LOG_PATH: &str = "/data/logs/maksut.log";
 const AUDIT_LOG_MAX_BYTES: u64 = 4 * 1024 * 1024;
 /// Writer queue depth; a full queue drops lines instead of blocking.
 const AUDIT_LOG_QUEUE: usize = 256;
+/// Per-event byte cap for the durable log.
+const AUDIT_LOG_LINE_MAX_BYTES: usize = 64 * 1024;
 
 /// Reports whether an event belongs in the durable audit log.
 pub(crate) const fn audits(level: tracing::Level) -> bool {
@@ -294,7 +297,16 @@ impl Drop for TeeWriter {
             ring.push(LogLine::new(level, &self.target, &self.buffer));
         }
         if audits(level) {
-            let _sent = AUDIT_LOG.try_send(self.buffer.clone());
+            let mut line = mem::take(&mut self.buffer);
+            if line.len() > AUDIT_LOG_LINE_MAX_BYTES {
+                let mut cut = AUDIT_LOG_LINE_MAX_BYTES.saturating_sub(1);
+                while cut > 0 && !line.is_char_boundary(cut) {
+                    cut = cut.saturating_sub(1);
+                }
+                line.truncate(cut);
+                line.push('\n');
+            }
+            let _sent = AUDIT_LOG.try_send(line);
         }
     }
 }

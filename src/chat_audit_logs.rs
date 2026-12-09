@@ -1,12 +1,9 @@
 //! Durable log lines for chat-audit issues.
 
-extern crate alloc;
-
 use crate::chat_audit_render::redact;
 use crate::log_redact::{sanitize_line, secret_values};
 use crate::logging::AUDIT_LOG_PATH;
 use crate::time_fmt::format_log_stamp;
-use alloc::collections::VecDeque;
 use tokio::fs::read_to_string;
 
 /// Lines kept for one issue.
@@ -19,15 +16,21 @@ const LINE_CHARS: usize = 300;
 /// Returns redacted WARN/ERROR lines since `since`, or `None`.
 pub(crate) async fn block(since: i64) -> Option<String> {
     let since_stamp: String = format_log_stamp(since).chars().take(19).collect();
+    let since_bytes = since_stamp.as_bytes();
     let secrets = secret_values();
-    let mut kept: VecDeque<String> = VecDeque::new();
-    for path in [format!("{AUDIT_LOG_PATH}.1"), AUDIT_LOG_PATH.to_owned()] {
+    let mut kept: Vec<String> = Vec::with_capacity(MAX_LINES);
+    for path in [AUDIT_LOG_PATH.to_owned(), format!("{AUDIT_LOG_PATH}.1")] {
+        if kept.len() >= MAX_LINES {
+            break;
+        }
         let Ok(text) = read_to_string(&path).await else {
             continue;
         };
-        for line in text.lines() {
-            let stamp: String = line.chars().take(19).collect();
-            if stamp.len() < 19 || stamp.as_str() < since_stamp.as_str() {
+        for line in text.lines().rev() {
+            let Some(stamp) = line.as_bytes().get(..19) else {
+                continue;
+            };
+            if stamp < since_bytes {
                 continue;
             }
             let sanitized = sanitize_line(line, &secrets);
@@ -37,24 +40,24 @@ pub(crate) async fn block(since: i64) -> Option<String> {
             if capped.is_empty() {
                 continue;
             }
-            kept.push_back(capped);
-            while kept.len() > MAX_LINES {
-                let _dropped = kept.pop_front();
+            kept.push(capped);
+            if kept.len() >= MAX_LINES {
+                break;
             }
         }
     }
     if kept.is_empty() {
         return None;
     }
-    let mut selected: Vec<String> = Vec::new();
+    let mut selected: Vec<&str> = Vec::new();
     let mut used = 0_usize;
-    for line in kept.iter().rev() {
+    for line in &kept {
         let cost = line.chars().count().saturating_add(1);
         if !selected.is_empty() && used.saturating_add(cost) > MAX_CHARS {
             break;
         }
         used = used.saturating_add(cost);
-        selected.push(line.clone());
+        selected.push(line);
     }
     selected.reverse();
     Some(selected.join("\n"))
