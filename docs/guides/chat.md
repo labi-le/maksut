@@ -37,7 +37,7 @@ Free chat is split by concern across focused modules and subsystem test files:
 | `src/inline.rs` | `src/inline_test.rs` | inline-query answering (`handle_query`, one article result, no model call) and chosen-result generation (`handle_chosen`, `editMessageText` by `inline_message_id`; inline results have no chat log, so the spend is recorded under the requester's private chat id with kind `inline`) |
 | `src/inline_access.rs` | `src/inline_access_test.rs` | `inline_allowlist` storage and the owner-only `inline_access` tool |
 | `src/chat_prefs.rs` | `src/chat_prefs_test.rs` | per-chat `thinking_stub` override (`chat_prefs` table, global `chat.thinking_stub` fallback) |
-| `src/chat_stub.rs` | `src/chat_stub_test.rs` | «думаю» reply stub send and discard |
+| `src/chat_stub.rs` | `src/chat_stub_test.rs` | «думаю» reply stub send and discard, plus `ThinkingProgress` live phase edits during `research` (1.2 s throttle, 2 s per-edit deadline, `broken` latch after the first failure) |
 | `src/usage.rs` | `src/usage_test.rs` | LLM token/money accounting (`llm_usage`), `/usage` parsing, USD pricing, retention pruning, `usage_stats` report |
 | `src/github_tools.rs` | `src/github_tools_test.rs` | GitHub API reads and owner comments for the fixed `github.repo`, with a per-issue TTL cache, byte cap and no model-chosen `owner/repo` |
 | `src/read_url.rs`, `src/read_url_html.rs`, `src/read_url_sites.rs`, `src/read_url_telegram.rs`, `src/read_url_text.rs` | `src/read_url_test.rs` | public page reader, `:A-B`/`:-N`/`:raw` selectors, special site handlers (GitHub/Reddit/Wikipedia/HN/crates.io/PyPI/Telegram `t.me/s/`), RSS/Atom markdown, HTML extraction, complexity guard, and turn URL collection (`collect_turn_urls`) |
