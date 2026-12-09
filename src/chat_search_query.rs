@@ -1,7 +1,7 @@
 //! `chat_search` argument parsing and the bounded lexical scorer.
 //!
 //! Kept apart from retrieval so `src/chat_search.rs` stays inside the module
-//! size bound. Dates are MSK calendar days; the scorer only reads the query
+//! size bound. Dates are display-zone calendar days; the scorer only reads the query
 //! words and one candidate row.
 
 use crate::*;
@@ -22,7 +22,7 @@ pub(crate) struct SearchRequest {
 }
 
 /// Parses `chat_search` arguments. `since`/`until` are `YYYY-MM-DD` dates in
-/// MSK; a malformed date is a caller error, never silently dropped.
+/// the display zone; a malformed date is a caller error, never silently dropped.
 ///
 /// # Errors
 ///
@@ -73,13 +73,13 @@ fn parse_optional_date(args: &Value, key: &str) -> Result<Option<i64>, String> {
     if raw.is_empty() {
         return Ok(None);
     }
-    parse_date_msk(raw)
+    parse_date_display(raw)
         .map(Some)
         .ok_or_else(|| format!("{key}: ожидается дата YYYY-MM-DD"))
 }
 
-/// Midnight MSK of a `YYYY-MM-DD` date as unix seconds.
-fn parse_date_msk(raw: &str) -> Option<i64> {
+/// Midnight in the display zone of a `YYYY-MM-DD` date as unix seconds.
+fn parse_date_display(raw: &str) -> Option<i64> {
     let mut parts = raw.split('-');
     let year: i64 = parts.next()?.parse().ok()?;
     let month: i64 = parts.next()?.parse().ok()?;
@@ -90,12 +90,9 @@ fn parse_date_msk(raw: &str) -> Option<i64> {
     if !(1..=12).contains(&month) || day < 1 || day > days_in_month(year, month) {
         return None;
     }
-    // A date without a time means the start of that day in MSK (UTC+3).
-    Some(
-        days_from_civil(year, month, day)
-            .saturating_mul(86_400)
-            .saturating_sub(3 * 3_600),
-    )
+    // A date without a time means the start of that day in the display zone.
+    let utc_midnight = days_from_civil(year, month, day).saturating_mul(86_400);
+    Some(utc_midnight.saturating_sub(time_fmt::offset_seconds_at(utc_midnight)))
 }
 
 /// Length of `month`, honouring the Gregorian leap rule for February.

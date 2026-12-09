@@ -29,6 +29,18 @@ fn texts(ring: &LogRing, query: &LogQuery<'_>) -> Vec<String> {
 /// # Panics
 ///
 /// Panics when an assertion in the test body fails.
+fn durable_log_takes_errors_and_warnings_only() {
+    assert!(audits(tracing::Level::ERROR));
+    assert!(audits(tracing::Level::WARN));
+    assert!(!audits(tracing::Level::INFO));
+    assert!(!audits(tracing::Level::DEBUG));
+    assert!(!audits(tracing::Level::TRACE));
+}
+
+#[test]
+/// # Panics
+///
+/// Panics when an assertion in the test body fails.
 fn ring_drops_the_oldest_lines_at_the_line_cap() {
     let mut ring = LogRing::new(3, 1 << 20);
     for index in 0_i32..5_i32 {

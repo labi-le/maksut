@@ -6,6 +6,7 @@
 
 use crate::chat_incidents::{IncidentExample, IncidentGroup};
 use crate::memory_guard::detect_flags;
+use crate::time_fmt::format_stamp;
 use crate::*;
 use sqlx::query_as;
 
@@ -87,7 +88,10 @@ pub(crate) async fn build_digest_with_cap(
             push(
                 &mut text,
                 &mut used,
-                &format!("- message_id={message_id} at {}\n", utc_stamp(*created_at)),
+                &format!(
+                    "- message_id={message_id} at {}\n",
+                    format_stamp(*created_at)
+                ),
                 max,
             );
         }
@@ -98,7 +102,10 @@ pub(crate) async fn build_digest_with_cap(
             push(
                 &mut text,
                 &mut used,
-                &format!("- message_id={message_id} at {}\n", utc_stamp(*created_at)),
+                &format!(
+                    "- message_id={message_id} at {}\n",
+                    format_stamp(*created_at)
+                ),
                 max,
             );
         }
@@ -177,7 +184,7 @@ fn format_example(example: &IncidentExample) -> String {
     format!(
         "  - message_id={} at {} {}\n",
         example.message_id,
-        utc_stamp(example.created_at),
+        format_stamp(example.created_at),
         escape_digest(&detail)
     )
 }
@@ -375,14 +382,6 @@ async fn llm_usage(cfg: &Settings, since: i64) -> Result<Option<String>, sqlx::E
         totals.2,
         totals.3
     )))
-}
-
-/// Unix seconds as a UTC timestamp, or the raw number when conversion fails.
-fn utc_stamp(seconds: i64) -> String {
-    chrono::DateTime::from_timestamp(seconds, 0).map_or_else(
-        || seconds.to_string(),
-        |time| time.format("%Y-%m-%d %H:%M").to_string(),
-    )
 }
 
 /// Unix seconds in the ISO shape stored by `download_failures`.

@@ -1,20 +1,40 @@
+use crate::time_fmt::format_log_stamp;
 use crate::*;
 
 /// Allocator-backed collections used without the `std` re-export.
 extern crate alloc;
 
 use self::alloc::collections::VecDeque;
+use core::fmt;
+use core::mem;
 use std::io;
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
+use std::sync::{LazyLock, Mutex, MutexGuard, PoisonError};
+use std::thread;
 use tracing::Metadata;
 use tracing::dispatcher::has_been_set;
 use tracing_subscriber::filter::LevelFilter;
 use tracing_subscriber::fmt::MakeWriter;
+use tracing_subscriber::fmt::format::Writer;
+use tracing_subscriber::fmt::time::FormatTime;
 
 /// Default number of newest matching lines returned by `read_logs`.
 pub(crate) const DEFAULT_LOG_LIMIT: usize = 50;
 /// Hard cap on the number of lines a single `read_logs` call may return.
 pub(crate) const MAX_LOG_LIMIT: usize = 200;
+/// Durable WARN/ERROR log that the chat audit attaches to issues.
+pub(crate) const AUDIT_LOG_PATH: &str = "/data/logs/maksut.log";
+/// Rotation cap for the durable log.
+const AUDIT_LOG_MAX_BYTES: u64 = 4 * 1024 * 1024;
+/// Writer queue depth; a full queue drops lines instead of blocking.
+const AUDIT_LOG_QUEUE: usize = 256;
+/// Per-event byte cap for the durable log.
+const AUDIT_LOG_LINE_MAX_BYTES: usize = 64 * 1024;
+
+/// Reports whether an event belongs in the durable audit log.
+pub(crate) const fn audits(level: tracing::Level) -> bool {
+    matches!(level, tracing::Level::WARN | tracing::Level::ERROR)
+}
 
 /// Per-turn context budget shared by the header and the selected lines.
 const ANSWER_MAX_CHARS: usize = 4000;
@@ -156,6 +176,8 @@ impl LogRing {
 
 /// Global ring installed by `init`.
 static RING: Mutex<Option<LogRing>> = Mutex::new(None);
+/// Sender for the durable WARN/ERROR log.
+static AUDIT_LOG: LazyLock<SyncSender<String>> = LazyLock::new(start_audit_log);
 
 /// Locks the global ring, recovering from a poisoned mutex.
 fn ring() -> MutexGuard<'static, Option<LogRing>> {
@@ -193,6 +215,7 @@ pub(crate) fn init() -> Result<(), String> {
     *ring() = Some(LogRing::new(settings.ring_lines, settings.ring_max_bytes));
     tracing_subscriber::fmt()
         .with_max_level(level)
+        .with_timer(LocalTimer)
         .with_target(true)
         .with_file(true)
         .with_line_number(true)
@@ -202,6 +225,15 @@ pub(crate) fn init() -> Result<(), String> {
         .map_err(|error| format!("logging subscriber was already installed: {error}"))?;
     tracing::info!(level = %config().log.level, "logging installed");
     Ok(())
+}
+
+/// Timer that stamps every line in the display zone.
+struct LocalTimer;
+
+impl FormatTime for LocalTimer {
+    fn format_time(&self, w: &mut Writer<'_>) -> fmt::Result {
+        write!(w, "{}", format_log_stamp(unix_now()))
+    }
 }
 
 /// Writer factory that tees formatted events to stderr and the ring.
@@ -264,6 +296,56 @@ impl Drop for TeeWriter {
         if let Some(ring) = ring().as_mut() {
             ring.push(LogLine::new(level, &self.target, &self.buffer));
         }
+        if audits(level) {
+            let mut line = mem::take(&mut self.buffer);
+            if line.len() > AUDIT_LOG_LINE_MAX_BYTES {
+                let mut cut = AUDIT_LOG_LINE_MAX_BYTES.saturating_sub(1);
+                while cut > 0 && !line.is_char_boundary(cut) {
+                    cut = cut.saturating_sub(1);
+                }
+                line.truncate(cut);
+                line.push('\n');
+            }
+            let _sent = AUDIT_LOG.try_send(line);
+        }
+    }
+}
+
+/// Starts the writer thread for the durable log.
+fn start_audit_log() -> SyncSender<String> {
+    let (sender, receiver) = sync_channel(AUDIT_LOG_QUEUE);
+    let _writer = thread::spawn(move || audit_log_writer(&receiver));
+    sender
+}
+
+/// Appends WARN/ERROR lines and rotates at the size cap.
+fn audit_log_writer(receiver: &Receiver<String>) {
+    let path = Path::new(AUDIT_LOG_PATH);
+    let Some(dir) = path.parent() else {
+        return;
+    };
+    if fs::create_dir_all(dir).is_err() {
+        return;
+    }
+    let Ok(mut file) = fs::OpenOptions::new().create(true).append(true).open(path) else {
+        return;
+    };
+    let mut written = file.metadata().map_or(0, |meta| meta.len());
+    while let Ok(line) = receiver.recv() {
+        let size = u64::try_from(line.len()).unwrap_or(u64::MAX);
+        if written.saturating_add(size) > AUDIT_LOG_MAX_BYTES {
+            let _renamed = fs::rename(path, path.with_extension("log.1"));
+            let Ok(reopened) = fs::OpenOptions::new().create(true).append(true).open(path) else {
+                return;
+            };
+            file = reopened;
+            written = 0;
+        }
+        if Write::write_all(&mut file, line.as_bytes()).is_err() {
+            continue;
+        }
+        let _flushed = Write::flush(&mut file);
+        written = written.saturating_add(size);
     }
 }
 

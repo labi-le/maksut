@@ -153,7 +153,7 @@ pub(crate) use chat_style::{
 /// Telegram HTML rendering and text splitting.
 mod chat_text;
 pub(crate) use chat_text::{
-    escape_html, format_moscow_time, render_telegram_html, split_message, truncate_text,
+    escape_html, format_weekday_time, render_telegram_html, split_message, truncate_text,
 };
 /// Tool-call execution for chat turns.
 mod chat_tools;
@@ -186,6 +186,8 @@ mod reaction;
 mod rich_message;
 /// Chat routing decisions.
 mod router;
+/// Wall-clock formatting for user-facing timestamps.
+mod time_fmt;
 /// Voice message transcription.
 mod voice;
 pub(crate) use router::{Decision, Router, clamp_state, jev_available};
@@ -284,6 +286,8 @@ mod chat_audit_digest;
 mod chat_audit_github;
 /// Chat audit model call and JSONL parser.
 mod chat_audit_llm;
+/// Durable log lines attached to chat-audit issues.
+mod chat_audit_logs;
 /// Chat audit deterministic rendering.
 mod chat_audit_render;
 /// Runtime chat incidents.
@@ -701,6 +705,9 @@ mod inline_access_test;
 
 #[cfg(test)]
 mod chat_status_test;
+#[cfg(test)]
+mod time_fmt_test;
+
 #[cfg(test)]
 mod chat_test;
 #[cfg(test)]

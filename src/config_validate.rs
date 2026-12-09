@@ -1,3 +1,4 @@
+use crate::config_sections::TimeSettings;
 use crate::*;
 
 /// Accepted `log.level` names.
@@ -16,6 +17,7 @@ impl Config {
     /// Returns the first failing section's error.
     pub(crate) fn validate(&self) -> Result<(), String> {
         self.log.validate()?;
+        self.time.validate()?;
         self.paths.validate()?;
         self.telegram.validate()?;
         self.chat.validate()?;
@@ -39,6 +41,20 @@ impl Config {
         self.usage.validate()?;
         self.web.validate()?;
         self.retry.validate()
+    }
+}
+
+impl TimeSettings {
+    /// # Errors
+    ///
+    /// Returns an error when the offset is outside `-12..=14` hours.
+    pub(crate) fn validate(&self) -> Result<(), String> {
+        match self.utc_offset_hours {
+            Some(hours) if !(-12..=14).contains(&hours) => {
+                Err("time.utc_offset_hours must be between -12 and 14".to_owned())
+            }
+            _ => Ok(()),
+        }
     }
 }
 

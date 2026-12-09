@@ -201,7 +201,7 @@ fn is_phone_like(token: &str) -> bool {
 }
 
 /// Renders the issue body from a finding, in the fixed section order.
-pub(crate) fn issue_body(finding: &Finding, fingerprint: &str) -> String {
+pub(crate) fn issue_body(finding: &Finding, fingerprint: &str, log_block: Option<&str>) -> String {
     let mut body = String::new();
     for (heading, value) in [
         ("Что происходит", finding.symptom.as_str()),
@@ -220,6 +220,11 @@ pub(crate) fn issue_body(finding: &Finding, fingerprint: &str) -> String {
     body.push_str("self-audit-fingerprint: ");
     body.push_str(fingerprint);
     body.push('\n');
+    if let Some(logs) = log_block.filter(|block| !block.is_empty()) {
+        body.push_str("\n## Логи (WARN/ERROR)\n\n");
+        body.push_str(logs);
+        body.push('\n');
+    }
     truncate_chars(&body, MAX_BODY_CHARS)
 }
 

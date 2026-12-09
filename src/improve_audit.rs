@@ -2,11 +2,12 @@
 //!
 //! The orchestrator treats `source = "chat_audit"` with `auto_issue = true` as
 //! the only task that may create an issue without an owner button. The id
-//! carries the fingerprint and the UTC day, so a failed run does not block the
-//! next day's retry.
+//! carries the fingerprint and the display day, so a failed run does not block
+//! the next day's retry.
 
 use crate::chat_audit_render::MAX_BODY_CHARS;
 use crate::improve_store::{ID_ALLOC, atomic_write, id_taken, read_json, truncate_chars};
+use crate::time_fmt::format_issue_time;
 use crate::*;
 use serde_json::json;
 use std::io;
@@ -40,6 +41,8 @@ pub(crate) struct ChatAuditTask<'task> {
     pub body: &'task str,
     /// Artifacts used to recognise a repeated failure.
     pub artifacts: &'task [String],
+    /// Display day `YYYY-MM-DD` of the audit run.
+    pub day: &'task str,
 }
 
 /// Queues one chat-audit finding with a stable per-day id.
@@ -78,10 +81,11 @@ pub(crate) fn queue_chat_audit(task: &ChatAuditTask<'_>) -> io::Result<String> {
         goal_limit(config().improve.goal_max_chars),
     );
     let short: String = task.fingerprint.chars().take(16).collect();
-    let date = chrono::Utc::now().format("%Y%m%d");
+    let date = task.day.replace('-', "");
     let base = format!("audit-{short}-{date}");
     let _guard = ID_ALLOC.lock().unwrap_or_else(PoisonError::into_inner);
     let id = next_named_id(task.dir, &base);
+    let created_at = unix_now();
     let value = json!({
         "id": &id,
         "requested_by": task.owner.0,
@@ -96,7 +100,8 @@ pub(crate) fn queue_chat_audit(task: &ChatAuditTask<'_>) -> io::Result<String> {
         "fingerprint": task.fingerprint,
         "body": task.body,
         "artifacts": task.artifacts,
-        "created_at": unix_now(),
+        "created_at": created_at,
+        "display_time": format_issue_time(created_at),
     });
     atomic_write(
         &task.dir.join("inbox").join(format!("{id}.json")),

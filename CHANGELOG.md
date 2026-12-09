@@ -4,6 +4,7 @@
 
 ### Added
 
+- Daily chat-audit issues now attach the newest redacted WARN/ERROR log lines from a durable `/data/logs/maksut.log`, so a finding reaches the issue with reproduction context.
 - The owner web panel opens chat media in a full-screen lightbox: tap a photo or sticker, or press «Раскрыть» under a video, to swipe or arrow through the chat's media, zoom an image up to 4×, and close with Esc, a background tap or a downward swipe ([#165](https://github.com/labi-le/maksut/issues/165))
 - The bot answers inline: `@maksut <question>` typed in any chat offers one result whose sent message is edited into the answer within Telegram's 48-hour edit window, and the owner manages who may use it through the new `inline_access` tool (the owner is always allowed, an empty list refuses everyone else, and a refused caller spends no model call); the deployment must enable inline mode and inline feedback in @BotFather ([#168](https://github.com/labi-le/maksut/issues/168))
 - A chat can show a «думаю» reply stub and have the same message edited into the final answer instead of sending a second one, controlled globally by `chat.thinking_stub` and per chat through `chat_settings` ([#168](https://github.com/labi-le/maksut/issues/168))
@@ -23,6 +24,8 @@
 
 ### Changed
 
+- Chat-audit issues mask URL paths and chat IDs in the log excerpt before publishing, so a finding never exposes a private path or chat id.
+- All user-facing timestamps and date filters (prompts, search results, `chat_search` since/until, audit digests, issue bodies and log lines) follow the display zone from the new `[time] utc_offset_hours` setting, or the process `TZ` when unset, instead of UTC; the web settings page edits that section.
 - The web settings panel's memory and chat views now name their save actions — «Сохранить запись», «Сохранить порог», «Сохранить группу» — and keep at most two prominent buttons per view ([#163](https://github.com/labi-le/maksut/issues/163))
 - Веб-настройки открываются в браузере по `web.public_url`: пароль задаётся при первом входе и хранится в SQLite хэшем Argon2id, сессия — HttpOnly-cookie; Telegram Mini App и `initData` больше не используются
 - The bot now silently skips videos longer than `media.max_video_duration_secs`, live streams, files over `media.max_bytes` and posts with more than `media.max_files` items, logging the reason and recording it in the failure journal instead of posting an error message; `media.max_bytes` defaults to 200 MiB and `-1` or `0` in either limit removes the ceiling ([#130](https://github.com/labi-le/maksut/issues/130))

@@ -864,7 +864,7 @@ async fn exposes_every_config_leaf_with_types() {
     assert_eq!(response.status(), StatusCode::OK);
     let tree = json(response).await;
     let sections = tree.as_array().unwrap();
-    assert_eq!(sections.len(), 24);
+    assert_eq!(sections.len(), 25);
     let keys: Vec<&Value> = sections
         .iter()
         .flat_map(|section| section["keys"].as_array().unwrap())

@@ -725,8 +725,8 @@ fn chat_search_parameters() -> Value {
         "properties": {
             "query": {"type": "string", "description": "What to find in the chat history, in natural language"},
             "author_id": {"type": "integer", "description": "Optional Telegram user id to restrict the search to one participant"},
-            "since": {"type": "string", "description": "Optional start date YYYY-MM-DD (МСК), inclusive"},
-            "until": {"type": "string", "description": "Optional end date YYYY-MM-DD (МСК), exclusive"},
+            "since": {"type": "string", "description": "Optional start date YYYY-MM-DD (display zone), inclusive"},
+            "until": {"type": "string", "description": "Optional end date YYYY-MM-DD (display zone), exclusive"},
             "limit": {"type": "integer", "description": "Max semantic matches (default 5)"},
         },
         "required": ["query"],

@@ -25,6 +25,11 @@ level = "info"
 ring_lines = 500
 ring_max_bytes = 262144
 
+[time]
+# Fixed UTC offset for display timestamps; unset follows the process zone (TZ).
+# The deployment sets 3.
+utc_offset_hours = 3
+
 [paths]
 database_url = "sqlite:///data/maksut.db"
 download_dir = "/tmp/maksut"

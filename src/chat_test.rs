@@ -1576,13 +1576,9 @@ async fn explicit_add_packs_request_still_sends_an_existing_sticker() {
 
 /// # Panics
 ///
-/// When a time, emotion, or stop helper returns another value.
+/// When an emotion or stop helper returns another value.
 #[test]
-fn moscow_time_and_emotion_and_stop_helpers_behave_deterministically() {
-    assert_eq!(
-        format_moscow_time(1_793_538_240),
-        "2026-11-01 (вс) 16:04 МСК (UTC+3)"
-    );
+fn emotion_and_stop_helpers_behave_deterministically() {
     assert!(is_stop_followup("сука да завали ебало"));
     assert!(is_stop_followup("пошёл нахуй тупорылый"));
     let sticker_reply: Message = serde_json::from_value(serde_json::json!({

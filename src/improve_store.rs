@@ -4,6 +4,7 @@ use crate::memory::unix_now;
 use crate::prelude::*;
 use crate::queue_write_failed;
 use crate::settings::Settings;
+use crate::time_fmt::format_issue_time;
 use core::sync::atomic::{AtomicU64, Ordering};
 use serde_json::json;
 use std::collections::HashSet;
@@ -170,12 +171,14 @@ pub(crate) fn queue_owner_goal(
     username: Option<&str>,
     goal: &str,
 ) -> io::Result<String> {
+    let created_at = unix_now();
     let task = json!({
         "requested_by": owner.0,
         "chat_id": chat_id,
         "proposed_by": owner.0,
         "goal": goal,
-        "created_at": unix_now(),
+        "created_at": created_at,
+        "display_time": format_issue_time(created_at),
     });
     write_task(dir, username, owner, task)
 }
@@ -238,6 +241,7 @@ pub(crate) fn queue_plan(proposal: PlanProposal<'_>) -> io::Result<String> {
     if goal.chars().count() > config().improve.goal_max_chars {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, "goal too long"));
     }
+    let created_at = unix_now();
     let task = json!({
         "requested_by": owner.0,
         "chat_id": chat_id,
@@ -254,7 +258,8 @@ pub(crate) fn queue_plan(proposal: PlanProposal<'_>) -> io::Result<String> {
             previous_review,
             config().improve.previous_review_max_chars,
         ),
-        "created_at": unix_now(),
+        "created_at": created_at,
+        "display_time": format_issue_time(created_at),
     });
     write_task(dir, username, proposed_by, task)
 }

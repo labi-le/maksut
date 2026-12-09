@@ -4,6 +4,7 @@ import os
 import pathlib
 import subprocess
 import tempfile
+import time
 import unittest
 from unittest import mock
 
@@ -186,6 +187,18 @@ class ApprovalTests(unittest.TestCase):
     def test_create_issue_returns_the_url_and_cleans_temp_file(self):
         with tempfile.TemporaryDirectory() as tmp:
             module = load(tmp)
+            previous_tz = os.environ.get("TZ")
+            os.environ["TZ"] = "Europe/Moscow"
+            time.tzset()
+
+            def restore_tz():
+                if previous_tz is None:
+                    os.environ.pop("TZ", None)
+                else:
+                    os.environ["TZ"] = previous_tz
+                time.tzset()
+
+            self.addCleanup(restore_tz)
             calls = []
             captured_body = []
 
@@ -218,7 +231,7 @@ class ApprovalTests(unittest.TestCase):
             self.assertIn("--body-file", calls[0])
             self.assertIn("добавь кнопку", captured_body[0])
             self.assertIn("предложение от @bob", captured_body[0])
-            self.assertIn("время: 2023-11-14 22:13 UTC", captured_body[0])
+            self.assertIn("время: 2023-11-15 01:13 MSK", captured_body[0])
             self.assertNotIn("Предложил:", captured_body[0])
             self.assertIn("Уточнение: сделай синей", captured_body[0])
             title = calls[0][calls[0].index("--title") + 1]
@@ -228,6 +241,35 @@ class ApprovalTests(unittest.TestCase):
             self.assertFalse(
                 (pathlib.Path(tmp) / "queue" / "tmp" / "propose-bob-issue.md").exists()
             )
+
+    def test_create_issue_uses_the_bot_display_stamp(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            module = load(tmp)
+            captured_body = []
+
+            def fake_run(args, **kwargs):
+                body_file = pathlib.Path(args[args.index("--body-file") + 1])
+                captured_body.append(body_file.read_text())
+                return type(
+                    "P",
+                    (),
+                    {
+                        "returncode": 0,
+                        "stdout": "https://github.com/labi-le/maksut/issues/9\n",
+                    },
+                )()
+
+            module.run = fake_run
+            module.create_issue(
+                {
+                    "id": "propose-bob",
+                    "goal": "кнопка",
+                    "proposed_by": 7,
+                    "created_at": 1700000000,
+                    "display_time": "2023-11-15 01:13 UTC+3",
+                }
+            )
+            self.assertIn("время: 2023-11-15 01:13 UTC+3", captured_body[0])
 
     def test_missing_gh_auth_names_the_missing_token(self):
         with tempfile.TemporaryDirectory() as tmp:
