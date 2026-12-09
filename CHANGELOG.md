@@ -4,7 +4,7 @@
 
 ### Added
 
-- The bot answers inline: `@maksut <question>` typed in any chat offers one result whose sent message is edited into the answer within Telegram's 48-hour edit window, and the owner manages who may use it through the new `inline_access` tool (the owner is always allowed, an empty list refuses everyone else, and a refused caller spends no model call) ([#168](https://github.com/labi-le/maksut/issues/168))
+- The bot answers inline: `@maksut <question>` typed in any chat offers one result whose sent message is edited into the answer within Telegram's 48-hour edit window, and the owner manages who may use it through the new `inline_access` tool (the owner is always allowed, an empty list refuses everyone else, and a refused caller spends no model call); the deployment must enable inline mode and inline feedback in @BotFather ([#168](https://github.com/labi-le/maksut/issues/168))
 - A chat can show a «думаю» reply stub and have the same message edited into the final answer instead of sending a second one, controlled globally by `chat.thinking_stub` and per chat through `chat_settings` ([#168](https://github.com/labi-le/maksut/issues/168))
 
 - `transcribe_image` reads the visible text of an archived screenshot on demand — table headers, rows and numbers — and caches it per image, so a question about prices or figures in a screenshot is answered from its text instead of «скинь текстом»; when the numbers cannot be read the bot says so ([#148](https://github.com/labi-le/maksut/issues/148))

@@ -59,9 +59,11 @@ pub(crate) fn article(question: &str) -> InlineQueryResult {
 
 /// Starts the answer for a sent inline result.
 ///
-/// `chosen_inline_result` has no `chat_id` and no `message_id`, only
-/// `inline_message_id`, so the bot cannot post into that chat. It edits the
-/// chosen message instead, which is what the participant sees as the answer.
+/// Telegram sends this update only when inline feedback is enabled in
+/// `@BotFather` (`/setinlinefeedback`). `chosen_inline_result` has no `chat_id`
+/// and no `message_id`, only `inline_message_id`, so the bot cannot post into
+/// that chat. It edits the chosen message instead, which is what the
+/// participant sees as the answer.
 pub(crate) async fn handle_chosen(bot: &Bot, chosen: ChosenInlineResult, cfg: &Arc<Settings>) {
     let Some(inline_message_id) = chosen.inline_message_id.clone() else {
         tracing::debug!("inline result without inline_message_id");
