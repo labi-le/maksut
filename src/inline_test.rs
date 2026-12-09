@@ -57,3 +57,21 @@ fn an_overlong_answer_is_clamped_and_marked() {
     let short = "короткий ответ";
     assert_eq!(inline::clamp_answer(short), short);
 }
+
+#[test]
+/// # Panics
+///
+/// Panics when the fallback assertion fails.
+fn provider_markup_only_answer_falls_back_to_the_error() {
+    let dsml = "<｜｜DSML｜｜ calls>\n<｜｜DSML｜｜ invoke name=\"read_url\">\n</｜｜DSML｜｜ invoke>\n</｜｜DSML｜｜ calls>";
+    assert_eq!(
+        inline::answer_text(dsml),
+        "Не получилось ответить, попробуй ещё раз.",
+        "a stripped-to-empty answer must not be sent as an empty edit"
+    );
+    assert_eq!(
+        inline::answer_text(""),
+        "Не получилось ответить, попробуй ещё раз."
+    );
+    assert!(inline::answer_text("обычный ответ").contains("обычный"));
+}

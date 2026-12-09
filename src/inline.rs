@@ -128,11 +128,7 @@ async fn answer(
                 completion.usage,
             )
             .await;
-            let text = if raw.is_empty() {
-                ERROR_TEXT.to_owned()
-            } else {
-                clamp_answer(&style_chat_reply(raw))
-            };
+            let text = answer_text(raw);
             let edited = message_edit::edit_inline_text(&bot, &inline_message_id, &text).await;
             tracing::info!(
                 elapsed_ms = elapsed_ms(started),
@@ -145,6 +141,20 @@ async fn answer(
             let _edited: bool =
                 message_edit::edit_inline_text(&bot, &inline_message_id, ERROR_TEXT).await;
         }
+    }
+}
+
+/// The text an inline message is edited to: the styled model answer, or the
+/// honest error when styling leaves nothing to show.
+///
+/// `style_chat_reply` strips provider tool markup, so a non-empty `content` can
+/// still become empty.
+pub(crate) fn answer_text(raw: &str) -> String {
+    let styled = style_chat_reply(raw);
+    if styled.trim().is_empty() {
+        ERROR_TEXT.to_owned()
+    } else {
+        clamp_answer(&styled)
     }
 }
 
