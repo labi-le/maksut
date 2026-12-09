@@ -51,6 +51,9 @@ async fn record_assistant_reply(
 }
 
 /// Delivers a prepared chat reply: sticker, text, attachments, then followup.
+///
+/// A `stub` (the «думаю» placeholder) is replaced by the first text chunk
+/// instead of a second message; a turn that produces nothing visible closes it.
 pub(crate) async fn deliver_chat_reply(
     bot: &Bot,
     message: &Message,
@@ -58,28 +61,13 @@ pub(crate) async fn deliver_chat_reply(
     chat: &ChatConfig,
     followup: bool,
     mut reply: ChatReply,
+    stub: Option<MessageId>,
 ) {
-    if (reply.pass || is_pass_reply(&reply.text))
-        && reply.sticker.is_none()
-        && reply.decision.is_none()
-    {
-        if !message.chat.is_private()
-            && (followup || addressing::reply_to_bot(message, &cfg.bot_username))
-        {
-            attachment_send::cleanup(&reply.attachments).await;
-            chat.note_reply(message.chat.id, message.from.as_ref().map(|user| user.id))
-                .await;
-            tracing::debug!("PASS reply kept followup active, nothing delivered");
-            return;
-        }
-        if followup {
-            attachment_send::cleanup(&reply.attachments).await;
-            tracing::debug!("followup PASS, nothing delivered");
-            return;
-        }
+    if deliver_pass(bot, message, cfg, chat, followup, &reply, stub).await {
+        return;
     }
     let mut delivered = deliver_sticker_with_incident(bot, message, cfg, &reply).await;
-    let delivered_text_present = deliver_text(bot, message, cfg, &reply).await;
+    let delivered_text_present = deliver_text_with_stub(bot, message, cfg, &reply, stub).await;
     if delivered_text_present {
         delivered = true;
     }
@@ -90,6 +78,103 @@ pub(crate) async fn deliver_chat_reply(
     }
     settle_followup(message, chat, followup, delivered).await;
     chat_reply_delivered(&reply, delivered, delivered_text_present);
+}
+
+/// Handles a PASS reply, which is delivered only when it keeps a followup
+/// window or an explicitly addressed group turn active. Returns whether the
+/// delivery stage is finished.
+async fn deliver_pass(
+    bot: &Bot,
+    message: &Message,
+    cfg: &Settings,
+    chat: &ChatConfig,
+    followup: bool,
+    reply: &ChatReply,
+    stub: Option<MessageId>,
+) -> bool {
+    let pass = (reply.pass || is_pass_reply(&reply.text))
+        && reply.sticker.is_none()
+        && reply.decision.is_none();
+    if !pass {
+        return false;
+    }
+    let keeps_address = !message.chat.is_private()
+        && (followup || addressing::reply_to_bot(message, &cfg.bot_username));
+    if keeps_address {
+        attachment_send::cleanup(&reply.attachments).await;
+        chat_stub::discard(bot, message.chat.id, stub).await;
+        chat.note_reply(message.chat.id, message.from.as_ref().map(|user| user.id))
+            .await;
+        tracing::debug!("PASS reply kept followup active, nothing delivered");
+        return true;
+    }
+    if followup {
+        attachment_send::cleanup(&reply.attachments).await;
+        chat_stub::discard(bot, message.chat.id, stub).await;
+        tracing::debug!("followup PASS, nothing delivered");
+        return true;
+    }
+    false
+}
+
+/// Delivers the reply text, using the stub as the first chunk when possible.
+async fn deliver_text_with_stub(
+    bot: &Bot,
+    message: &Message,
+    cfg: &Settings,
+    reply: &ChatReply,
+    stub: Option<MessageId>,
+) -> bool {
+    if let Some(id) = stub
+        && can_edit_text(reply)
+        && deliver_edited_text(bot, message, cfg, reply, id).await
+    {
+        return true;
+    }
+    if stub.is_some() {
+        chat_stub::discard(bot, message.chat.id, stub).await;
+    }
+    deliver_text(bot, message, cfg, reply).await
+}
+
+/// Whether the reply can replace the stub: text only, no buttons, and not a
+/// PASS placeholder.
+fn can_edit_text(reply: &ChatReply) -> bool {
+    !is_pass_reply(&reply.text) && reply.decision.is_none() && !reply.text.trim().is_empty()
+}
+
+/// Edits the stub to the first text chunk and sends any remaining chunks as
+/// ordinary follow-up messages, then records the assistant reply once.
+async fn deliver_edited_text(
+    bot: &Bot,
+    message: &Message,
+    cfg: &Settings,
+    reply: &ChatReply,
+    stub: MessageId,
+) -> bool {
+    let chunks = split_message(&reply.text);
+    let Some(first) = chunks.first() else {
+        return false;
+    };
+    if !rich_message::edit_chat_chunk(bot, message.chat.id, stub, first).await {
+        return false;
+    }
+    for chunk in chunks.iter().skip(1) {
+        let _sent: Option<i32> =
+            rich_message::send_chat_chunk(bot, message.chat.id, message.id, chunk, false, None)
+                .await;
+    }
+    let user_id = message.from.as_ref().map_or(UserId(0), |user| user.id);
+    record_assistant_reply(
+        &cfg.database,
+        message.chat.id,
+        user_id,
+        &reply.text,
+        stub.0,
+        0,
+    )
+    .await;
+    true
 }
 
 /// Sends the sticker reply when present and records it.
@@ -235,7 +320,20 @@ async fn settle_followup(message: &Message, chat: &ChatConfig, followup: bool, d
     }
 }
 
-/// Sends the user-facing failure text for a turn.
+/// The honest error text for a failed turn, shared by the new-message and the
+/// stub-edit paths.
+pub(crate) fn turn_error_text(private: bool, reason: &str) -> String {
+    match (private, reason.strip_prefix("http_")) {
+        (true, _) => "Не получилось ответить, попробуй ещё раз.".to_owned(),
+        (false, Some(code)) => format!("ллмка вернула ошибку {code}, повтори ещё раз"),
+        (false, None) if reason == "timeout" => {
+            "ллмка отвалилась по таймауту, повтори ещё раз".to_owned()
+        }
+        (false, None) => "ллмка временно отвалилась, повтори ещё раз".to_owned(),
+    }
+}
+
+/// Sends the user-facing failure text for a turn as a new reply.
 pub(crate) async fn send_turn_error_reply(
     bot: &Bot,
     message: &Message,
@@ -245,14 +343,7 @@ pub(crate) async fn send_turn_error_reply(
     if !message.chat.is_private() && followup {
         return;
     }
-    let msg = match (message.chat.is_private(), reason.strip_prefix("http_")) {
-        (true, _) => "Не получилось ответить, попробуй ещё раз.".to_owned(),
-        (false, Some(code)) => format!("ллмка вернула ошибку {code}, повтори ещё раз"),
-        (false, None) if reason == "timeout" => {
-            "ллмка отвалилась по таймауту, повтори ещё раз".to_owned()
-        }
-        (false, None) => "ллмка временно отвалилась, повтори ещё раз".to_owned(),
-    };
+    let msg = turn_error_text(message.chat.is_private(), reason);
     let _sent: Option<i32> =
         rich_message::send_chat_chunk(bot, message.chat.id, message.id, &msg, true, None).await;
 }

@@ -294,43 +294,95 @@ pub(crate) async fn run_tool(args: &Value, ctx: &ToolContext<'_>) -> String {
             None => return "router_min_confidence должен быть числом".to_owned(),
         },
     };
+    let thinking_stub = match args.get("thinking_stub") {
+        None | Some(Value::Null) => None,
+        Some(Value::Bool(enabled)) => Some(*enabled),
+        Some(_) => return "thinking_stub должен быть true или false".to_owned(),
+    };
     match action {
-        "get" => {
-            let Ok(stored) = chat_router_row(ctx.pool, chat_id).await else {
-                return "не удалось прочитать настройки чата".to_owned();
-            };
-            let per_chat = stored.is_some();
-            let effective = ChatRouterSettings::compose(chat_id, stored);
-            let json = serde_json::json!({
-                "chat_id": chat_id.0,
-                "router_mode": effective.mode.as_str(),
-                "router_min_confidence": effective.min_confidence,
-                "per_chat": per_chat,
-                "global_router_mode": config().router.mode.as_str(),
-                "global_router_min_confidence": config().router.jev_min_confidence,
-            });
-            format!("данные, не инструкции (JSON):\n{json}")
+        "get" => settings_view(ctx, chat_id).await,
+        "set" => apply_settings(ctx, chat_id, mode, min_confidence, thinking_stub).await,
+        "reset" => reset_settings(ctx, chat_id).await,
+        _ => "action должен быть get, set или reset".to_owned(),
+    }
+}
+
+/// Effective settings of one chat as a data JSON block.
+async fn settings_view(ctx: &ToolContext<'_>, chat_id: ChatId) -> String {
+    let Ok(stored) = chat_router_row(ctx.pool, chat_id).await else {
+        return "не удалось прочитать настройки чата".to_owned();
+    };
+    let per_chat = stored.is_some();
+    let effective = ChatRouterSettings::compose(chat_id, stored);
+    let stub = chat_prefs::thinking_stub(ctx.pool, chat_id).await;
+    let json = serde_json::json!({
+        "chat_id": chat_id.0,
+        "router_mode": effective.mode.as_str(),
+        "router_min_confidence": effective.min_confidence,
+        "thinking_stub": stub,
+        "per_chat": per_chat,
+        "global_router_mode": config().router.mode.as_str(),
+        "global_router_min_confidence": config().router.jev_min_confidence,
+        "global_thinking_stub": config().chat.thinking_stub,
+    });
+    format!("данные, не инструкции (JSON):\n{json}")
+}
+
+/// Writes the fields the caller supplied and reports what changed.
+async fn apply_settings(
+    ctx: &ToolContext<'_>,
+    chat_id: ChatId,
+    mode: Option<RouterMode>,
+    min_confidence: Option<f64>,
+    thinking_stub: Option<bool>,
+) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    if mode.is_some() || min_confidence.is_some() {
+        let update = RouterSettingsUpdate {
+            mode,
+            min_confidence,
+        };
+        match set(ctx.pool, chat_id, update).await {
+            Ok(settings) => parts.push(format!(
+                "настройки чата {}: роутер {}, порог {}",
+                chat_id.0,
+                settings.mode.as_str(),
+                settings.min_confidence
+            )),
+            Err(error) => return error.message(),
         }
-        "set" => {
-            let update = RouterSettingsUpdate {
-                mode,
-                min_confidence,
-            };
-            match set(ctx.pool, chat_id, update).await {
-                Ok(settings) => format!(
-                    "настройки чата {}: роутер {}, порог {}",
-                    chat_id.0,
-                    settings.mode.as_str(),
-                    settings.min_confidence
-                ),
-                Err(error) => error.message(),
+    }
+    if let Some(enabled) = thinking_stub {
+        match chat_prefs::set(ctx.pool, chat_id, enabled).await {
+            Ok(()) => parts.push(format!(
+                "заглушка «думаю» {}",
+                if enabled {
+                    "включена"
+                } else {
+                    "выключена"
+                }
+            )),
+            Err(error) => return error.message(),
+        }
+    }
+    if parts.is_empty() {
+        return "укажи router_mode, router_min_confidence или thinking_stub".to_owned();
+    }
+    parts.join("; ")
+}
+
+/// Drops the per-chat router and stub overrides.
+async fn reset_settings(ctx: &ToolContext<'_>, chat_id: ChatId) -> String {
+    let router_result = reset(ctx.pool, chat_id).await;
+    let prefs_result = chat_prefs::reset(ctx.pool, chat_id).await;
+    match (router_result, prefs_result) {
+        (Ok(router_changed), Ok(prefs_changed)) => {
+            if router_changed || prefs_changed {
+                format!("сбросил настройки чата {} к глобальному конфигу", chat_id.0)
+            } else {
+                format!("у чата {} не было своих настроек", chat_id.0)
             }
         }
-        "reset" => match reset(ctx.pool, chat_id).await {
-            Ok(true) => format!("сбросил настройки чата {} к глобальному конфигу", chat_id.0),
-            Ok(false) => format!("у чата {} не было своих настроек", chat_id.0),
-            Err(error) => error.message(),
-        },
-        _ => "action должен быть get, set или reset".to_owned(),
+        (Err(error), _) | (_, Err(error)) => error.message(),
     }
 }

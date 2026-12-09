@@ -99,7 +99,9 @@ mod chat_turn;
 pub(crate) use chat_turn::{ChatReply, ChatTurn};
 /// Delivery of chat replies.
 mod chat_delivery;
-pub(crate) use chat_delivery::{deliver_chat_reply, send_turn_error_reply, sticker_once};
+pub(crate) use chat_delivery::{
+    deliver_chat_reply, send_turn_error_reply, sticker_once, turn_error_text,
+};
 /// OpenAI-compatible completion client.
 mod completion;
 pub(crate) use completion::{CompleteError, Completion, CompletionRequest, TitleResult};
@@ -161,11 +163,19 @@ mod chat_settings;
 pub(crate) use chat_settings::{
     ChatRouterSettings, RouterSettingsUpdate, SettingsError, router_settings, run_tool,
 };
+/// Per-chat display preferences (the «думаю» stub).
+mod chat_prefs;
 /// Sanitization of chat input and output.
 ///
 mod chat_sanitize;
+/// The «думаю» reply stub.
+mod chat_stub;
 /// URL handling in chat messages.
 mod chat_urls;
+/// Inline-mode queries and chosen results.
+mod inline;
+/// Inline-mode access list.
+mod inline_access;
 /// Jev router prompt handling.
 mod jev;
 /// Reaction lookups.
@@ -534,7 +544,15 @@ async fn main() -> ExitCode {
     };
     cfg.bot_username = loop {
         match bot.get_me().await {
-            Ok(me) => break me.user.username.unwrap_or_default(),
+            Ok(me) => {
+                // Inline mode is a BotFather switch; this flag only reports it,
+                // so an operator can see why `@bot <question>` stays silent.
+                tracing::info!(
+                    supports_inline_queries = me.supports_inline_queries,
+                    "telegram bot capabilities"
+                );
+                break me.user.username.unwrap_or_default();
+            }
             Err(teloxide::RequestError::Network(err)) => {
                 tracing::warn!(
                     timeout = err.is_timeout(),
@@ -578,7 +596,9 @@ async fn main() -> ExitCode {
     web::start(Arc::clone(&settings));
     let handler = dptree::entry()
         .branch(Update::filter_message().endpoint(message_endpoint))
-        .branch(Update::filter_callback_query().endpoint(callback_endpoint));
+        .branch(Update::filter_callback_query().endpoint(callback_endpoint))
+        .branch(Update::filter_inline_query().endpoint(inline_endpoint))
+        .branch(Update::filter_chosen_inline_result().endpoint(chosen_inline_endpoint));
     Dispatcher::builder(bot, handler)
         // Distribute by nothing (rather than chat id): a slow download in one
         // chat must not serialize unrelated messages or conversations.
@@ -613,6 +633,29 @@ async fn callback_endpoint(
     handle_callback_query(bot, query, cfg).await
 }
 
+/// Answers one inline query (no model call; Telegram waits seconds).
+///
+/// # Errors
+///
+/// Returns the Telegram error when `answerInlineQuery` fails.
+async fn inline_endpoint(bot: Bot, query: InlineQuery, cfg: Arc<Settings>) -> ResponseResult<()> {
+    inline::handle_query(&bot, query, &cfg).await
+}
+
+/// Starts the answer for a sent inline result; the update returns at once.
+///
+/// # Errors
+///
+/// Never fails: the answer is generated and edited in a detached task.
+async fn chosen_inline_endpoint(
+    bot: Bot,
+    chosen: ChosenInlineResult,
+    cfg: Arc<Settings>,
+) -> ResponseResult<()> {
+    inline::handle_chosen(&bot, chosen, &cfg).await;
+    Ok(())
+}
+
 #[cfg(test)]
 mod addressing_test;
 #[cfg(test)]
@@ -641,6 +684,13 @@ mod chat_incidents_test;
 mod chat_profile_test;
 #[cfg(test)]
 mod chat_settings_test;
+
+#[cfg(test)]
+mod chat_prefs_test;
+
+#[cfg(test)]
+mod inline_access_test;
+
 #[cfg(test)]
 mod chat_status_test;
 #[cfg(test)]
@@ -685,6 +735,8 @@ mod image_downscale_test;
 mod image_fetch_test;
 #[cfg(test)]
 mod images_test;
+#[cfg(test)]
+mod inline_test;
 #[cfg(test)]
 mod links_test;
 #[cfg(test)]

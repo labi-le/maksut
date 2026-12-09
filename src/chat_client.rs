@@ -240,12 +240,13 @@ impl ChatConfig {
         url
     }
 
-    /// One model call with no tools, for the internal title generator.
+    /// One model call with no tools, for the internal title generator and the
+    /// inline answer (which has no chat context and no tool rounds).
     ///
     /// # Errors
     ///
     /// Returns the request failure rendered with its debug form.
-    async fn one_shot(
+    pub(crate) async fn one_shot(
         &self,
         system: &str,
         user: &str,

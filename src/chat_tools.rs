@@ -811,6 +811,7 @@ pub(crate) async fn run_tool_call(
         Some(ToolKind::UsageStats) => usage_stats_tool(ctx, state, &args).await,
         Some(ToolKind::ChatIndex) => chat_index_tool(ctx, state, &args).await,
         Some(ToolKind::ChatSettings) => chat_settings_tool(ctx, &args).await,
+        Some(ToolKind::InlineAccess) => inline_access::run_tool(&args, ctx).await,
         Some(ToolKind::ResearchStatus) => research_status_tool(ctx, state, &args).await,
         Some(ToolKind::ResearchCancel) => research_cancel_tool(ctx, state, &args).await,
         Some(ToolKind::FindStickers) => find_stickers_tool(ctx, &args),

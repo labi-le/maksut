@@ -184,6 +184,24 @@ async fn owner_tool_gets_sets_and_resets_the_current_chat() {
     let again = run_tool(&json!({"action": "reset"}), &ctx).await;
     assert!(again.contains("не было"), "{again}");
 
+    let stub_set = run_tool(&json!({"action": "set", "thinking_stub": true}), &ctx).await;
+    assert!(stub_set.contains("включена"), "{stub_set}");
+    let read_stub = run_tool(&json!({"action": "get"}), &ctx).await;
+    assert!(read_stub.contains("\"thinking_stub\":true"), "{read_stub}");
+    let stub_reset = run_tool(&json!({"action": "reset"}), &ctx).await;
+    assert!(stub_reset.contains("сбросил"), "{stub_reset}");
+    let read_default = run_tool(&json!({"action": "get"}), &ctx).await;
+    assert!(
+        read_default.contains(&format!(
+            "\"thinking_stub\":{}",
+            config().chat.thinking_stub
+        )),
+        "{read_default}"
+    );
+
+    let empty_set = run_tool(&json!({"action": "set"}), &ctx).await;
+    assert!(empty_set.contains("thinking_stub"), "{empty_set}");
+
     let bad_action = run_tool(&json!({"action": "wat"}), &ctx).await;
     assert!(bad_action.contains("get, set или reset"), "{bad_action}");
 }

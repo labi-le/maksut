@@ -53,8 +53,13 @@ pub(crate) async fn reply_with_chat(
         return;
     };
     drop(image_permit);
-    let typing = (!input.followup && !input.prompt.trim().is_empty())
+    // A stop phrase ends the turn without an answer, so neither the typing
+    // action nor the «думаю» stub may announce work that never starts.
+    let generating =
+        !input.prompt.trim().is_empty() && !is_stop_turn(&input.prompt, input.followup);
+    let typing = (!input.followup && generating)
         .then(|| spawn_typing_keepalive(bot.clone(), message.chat.id));
+    let stub = maybe_thinking_stub(bot, message, cfg, decision, &input).await;
     let fb;
     let effective_prompt = if input.warn_missing_image && downloaded_image.is_none() {
         fb = format!("{}\n[не удалось загрузить вложение]", input.prompt);
@@ -96,7 +101,19 @@ pub(crate) async fn reply_with_chat(
     .await;
     drop(catalog);
     drop(typing);
-    finish_chat_turn(bot, message, cfg, chat, turn, turn_started, result).await;
+    finish_chat_turn(
+        bot,
+        message,
+        cfg,
+        chat,
+        turn,
+        result,
+        TurnFinish {
+            started: turn_started,
+            stub,
+        },
+    )
+    .await;
 }
 
 /// Resolves the inbound text and applies the router gate, returning the turn
@@ -182,6 +199,38 @@ async fn is_answered_burst(
         .await
 }
 
+/// Sends the per-chat «думаю» stub when this turn will actually generate an
+/// answer: the router already chose a reply, the prompt is not blank, and the
+/// chat has the flag on.
+async fn maybe_thinking_stub(
+    bot: &Bot,
+    message: &Message,
+    cfg: &Settings,
+    decision: Decision,
+    input: &ResolvedChatInput,
+) -> Option<MessageId> {
+    if decision != Decision::Reply
+        || input.followup
+        || input.prompt.trim().is_empty()
+        || is_stop_turn(&input.prompt, input.followup)
+    {
+        return None;
+    }
+    if !chat_prefs::thinking_stub(&cfg.database, message.chat.id).await {
+        return None;
+    }
+    chat_stub::send(bot, message).await
+}
+
+/// Delivery state produced before the model call: when the turn started and
+/// the «думаю» stub it may replace.
+struct TurnFinish {
+    /// Moment the model/tool round started.
+    started: time::Instant,
+    /// Stub message to edit, when the chat enabled it.
+    stub: Option<MessageId>,
+}
+
 /// Logs the finished turn and delivers either the reply or the error reply.
 async fn finish_chat_turn(
     bot: &Bot,
@@ -189,22 +238,22 @@ async fn finish_chat_turn(
     cfg: &Settings,
     chat: &ChatConfig,
     turn: &ChatTurn<'_>,
-    turn_started: time::Instant,
     result: Result<ChatReply, String>,
+    finish: TurnFinish,
 ) {
     match result {
         Ok(reply) => {
             tracing::info!(
-                elapsed_ms = elapsed_ms(turn_started),
+                elapsed_ms = elapsed_ms(finish.started),
                 outcome = "ok",
                 "chat turn finished"
             );
-            deliver_chat_reply(bot, message, cfg, chat, turn.followup, reply).await;
+            deliver_chat_reply(bot, message, cfg, chat, turn.followup, reply, finish.stub).await;
         }
         Err(reason) => {
             tracing::error!(
                 reason = %reason,
-                elapsed_ms = elapsed_ms(turn_started),
+                elapsed_ms = elapsed_ms(finish.started),
                 "Chat reply failed"
             );
             if reason == "empty" {
@@ -215,10 +264,17 @@ async fn finish_chat_turn(
                         message_id: turn.message_id,
                         kind: "empty_reply",
                         detail: "empty",
-                        value: i64::try_from(elapsed_ms(turn_started)).unwrap_or(i64::MAX),
+                        value: i64::try_from(elapsed_ms(finish.started)).unwrap_or(i64::MAX),
                     },
                 )
                 .await;
+            }
+            if let Some(pending) = finish.stub {
+                let text = turn_error_text(message.chat.is_private(), &reason);
+                if rich_message::edit_chat_chunk(bot, message.chat.id, pending, &text).await {
+                    return;
+                }
+                chat_stub::discard(bot, message.chat.id, Some(pending)).await;
             }
             send_turn_error_reply(bot, message, turn.followup, &reason).await;
         }

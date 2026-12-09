@@ -85,6 +85,9 @@ pub(crate) struct ChatSettings {
     pub reply_max_chars: usize,
     /// Whether entity-based rich formatting is enabled.
     pub rich_messages: bool,
+    /// Show a «думаю» reply stub and edit it into the answer instead of
+    /// sending a second message; per-chat rows override this default.
+    pub thinking_stub: bool,
     /// Character cap for a rich-formatted message.
     pub rich_max_chars: usize,
     /// Characters taken by a research answer body.
@@ -766,6 +769,7 @@ defaults!(ChatSettings {
     followup_window_secs: 180,
     reply_max_chars: 3900,
     rich_messages: true,
+    thinking_stub: false,
     rich_max_chars: 16000,
     research_body_chars: 4800,
     research_sources_chars: 1200,

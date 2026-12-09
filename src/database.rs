@@ -38,6 +38,8 @@ pub(crate) async fn open_database(url: &str) -> Result<SqlitePool, sqlx::Error> 
 const SCHEMA: &[&str] = &[
     "CREATE TABLE IF NOT EXISTS group_settings (chat_id INTEGER PRIMARY KEY, enabled INTEGER NOT NULL CHECK(enabled IN (0, 1)))",
     "CREATE TABLE IF NOT EXISTS chat_settings (chat_id INTEGER PRIMARY KEY, router_mode TEXT NOT NULL, router_min_confidence REAL NOT NULL)",
+    "CREATE TABLE IF NOT EXISTS chat_prefs (chat_id INTEGER PRIMARY KEY, thinking_stub INTEGER NOT NULL CHECK(thinking_stub IN (0, 1)))",
+    "CREATE TABLE IF NOT EXISTS inline_allowlist (user_id INTEGER PRIMARY KEY, added_at INTEGER NOT NULL)",
     "CREATE TABLE IF NOT EXISTS download_failures (created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')), url_host TEXT NOT NULL, url_path TEXT NOT NULL, stage TEXT NOT NULL, detail TEXT NOT NULL, exit_code INTEGER)",
     "CREATE TABLE IF NOT EXISTS download_failure_events (failure_rowid INTEGER NOT NULL, event_index INTEGER NOT NULL, stage TEXT NOT NULL, detail TEXT NOT NULL, exit_code INTEGER, PRIMARY KEY(failure_rowid, event_index))",
     "CREATE TABLE IF NOT EXISTS chat_turns (id INTEGER PRIMARY KEY AUTOINCREMENT, chat_id INTEGER NOT NULL, user_id INTEGER NOT NULL, role TEXT NOT NULL CHECK(role IN ('user', 'assistant')), content TEXT NOT NULL, created_at INTEGER NOT NULL)",

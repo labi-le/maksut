@@ -1772,6 +1772,7 @@ async fn stop_phrase_turns(api: &FeatureApi, cfg: &Arc<Settings>, group: ChatId)
             pass: true,
             ..Default::default()
         },
+        None,
     )
     .await;
     assert!(
