@@ -1,5 +1,5 @@
 use crate::*;
-use teloxide::types::{InlineQueryResult, InputMessageContent};
+use teloxide::types::{InlineKeyboardButtonKind, InlineQueryResult, InputMessageContent};
 
 #[test]
 /// # Panics
@@ -7,7 +7,7 @@ use teloxide::types::{InlineQueryResult, InputMessageContent};
 /// Panics when an assertion or fixture unwrap in the test body fails.
 fn the_article_carries_the_question_verbatim() {
     let question = "погода спб";
-    let InlineQueryResult::Article(article) = inline::article(question) else {
+    let InlineQueryResult::Article(article) = inline::article(question, "MyBot") else {
         panic!("the inline result must be an article");
     };
     assert_eq!(article.id, "ask");
@@ -23,6 +23,20 @@ fn the_article_carries_the_question_verbatim() {
         content.message_text, question,
         "the sent message is the question the chosen-result handler answers"
     );
+    let markup = article
+        .reply_markup
+        .expect("the result needs a keyboard for inline_message_id");
+    let button = markup
+        .inline_keyboard
+        .iter()
+        .flatten()
+        .next()
+        .expect("one button");
+    assert!(
+        matches!(&button.kind, InlineKeyboardButtonKind::Url(url) if url.as_str() == "https://t.me/MyBot"),
+        "the button must be a plain URL: {:?}",
+        button.kind
+    );
 }
 
 #[test]
@@ -31,7 +45,7 @@ fn the_article_carries_the_question_verbatim() {
 /// Panics when an assertion or fixture unwrap in the test body fails.
 fn long_questions_keep_the_title_bounded() {
     let question = "очень длинный вопрос ".repeat(20);
-    let InlineQueryResult::Article(article) = inline::article(&question) else {
+    let InlineQueryResult::Article(article) = inline::article(&question, "MyBot") else {
         panic!("the inline result must be an article");
     };
     assert!(

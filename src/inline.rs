@@ -1,6 +1,7 @@
 use crate::*;
 use teloxide::types::{
-    InlineQueryResult, InlineQueryResultArticle, InputMessageContent, InputMessageContentText, User,
+    InlineKeyboardButton, InlineKeyboardMarkup, InlineQueryResult, InlineQueryResultArticle,
+    InputMessageContent, InputMessageContentText, User,
 };
 
 /// Telegram's `editMessageText` limit is 4096 characters; leave room for the
@@ -28,7 +29,7 @@ pub(crate) async fn handle_query(
         && inline_access::allowed(&cfg.database, query.from.id, cfg.owner_id).await;
     let question = query.query.trim();
     let results = if allowed && !question.is_empty() {
-        vec![article(question)]
+        vec![article(question, &cfg.bot_username)]
     } else {
         Vec::new()
     };
@@ -42,19 +43,30 @@ pub(crate) async fn handle_query(
 
 /// One article result whose sent message is the question itself; the answer
 /// later replaces it in place.
-pub(crate) fn article(question: &str) -> InlineQueryResult {
+///
+/// Telegram fills `ChosenInlineResult.inline_message_id` only for a message
+/// that carries an inline keyboard, so the result always attaches one; without
+/// it the answer could never be edited into the sent message.
+pub(crate) fn article(question: &str, bot_username: &str) -> InlineQueryResult {
     let title = format!(
         "Спросить Максута: {}",
         truncate_text(question, TITLE_MAX_CHARS)
     );
-    InlineQueryResult::Article(
-        InlineQueryResultArticle::new(
-            "ask",
-            title,
-            InputMessageContent::Text(InputMessageContentText::new(question)),
-        )
-        .description("Ответ придёт правкой в это же сообщение"),
+    let mut result = InlineQueryResultArticle::new(
+        "ask",
+        title,
+        InputMessageContent::Text(InputMessageContentText::new(question)),
     )
+    .description("Ответ придёт правкой в это же сообщение");
+    if let Ok(url) = Url::parse(&format!("https://t.me/{bot_username}")) {
+        result = result.reply_markup(InlineKeyboardMarkup::new([[InlineKeyboardButton::url(
+            "Открыть чат с Максутом",
+            url,
+        )]]));
+    } else {
+        tracing::warn!("inline result has no usable bot link");
+    }
+    InlineQueryResult::Article(result)
 }
 
 /// Starts the answer for a sent inline result.
