@@ -264,14 +264,13 @@ function reset() {
 }
 
 function onPointerDown(event) {
-  if (!view || event.button !== 0) {
+  // A video owns pointer gestures: dragging its seek or volume control must
+  // not turn into a swipe to the neighbouring item.
+  if (!view || event.button !== 0 || event.target.tagName === "VIDEO") {
     return;
   }
   view.suppressClick = false;
-  // A video keeps its native controls and never pans, but a horizontal swipe
-  // over it must still reach the neighbouring item.
-  const video = event.target.tagName === "VIDEO";
-  const dragging = !video && view.scale > SCALE_MIN;
+  const dragging = view.scale > SCALE_MIN;
   view.pointer = {
     id: event.pointerId,
     x: event.clientX,
@@ -365,6 +364,10 @@ function attachHandlers(state) {
     view.media.removeAttribute("data-dragging");
   });
   state.dialog.addEventListener("keydown", (event) => {
+    // Arrow keys seek a focused video; navigation stays on the buttons then.
+    if (event.target.tagName === "VIDEO") {
+      return;
+    }
     if (event.key === "ArrowLeft") {
       step(-1);
       event.preventDefault();
