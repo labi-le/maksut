@@ -363,7 +363,8 @@ pub(crate) struct ResearchSettings {
     pub snippet_chars: usize,
     /// Character cap for the assembled dossier.
     pub dossier_chars: usize,
-    /// Timeout for one research step.
+    /// Deadline for waiting on the query tasks of one pass; «думаю» progress
+    /// edits are not charged to it.
     pub timeout_secs: u64,
     /// Shortest accepted query.
     pub query_min_chars: usize,
