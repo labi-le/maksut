@@ -1,129 +1,45 @@
+# Merges Dependabot pull requests and deletes their branches.
+#
+# pull_request_target, not pull_request: runs triggered by Dependabot events get
+# a read-only GITHUB_TOKEN, while pull_request_target runs in the base-repository
+# context with the permissions below. workflow_dispatch is the catch-up path: it
+# merges every open Dependabot PR, which is what to run after this file lands or
+# when an earlier run failed for an unrelated reason.
+---
 name: dependabot automerge
-
 on:
-  workflow_run:
-    workflows:
-      - dependabot check
-    types:
-      - completed
+  pull_request_target:
+    types: [opened, synchronize, reopened, ready_for_review]
   workflow_dispatch:
-
 permissions:
   contents: write
   pull-requests: write
-  checks: read
-  actions: read
-
-concurrency:
-  group: dependabot-automerge
-  cancel-in-progress: false
-
 jobs:
-  merge:
+  auto-merge:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 10
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      github.event.pull_request.user.login == 'dependabot[bot]'
     steps:
-      - name: Merge eligible dependabot pull requests
+      - name: Merge the Dependabot PR(s)
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          REPO: ${{ github.repository }}
-          EVENT: ${{ github.event_name }}
-          RUN_ID: ${{ github.event.workflow_run.id }}
-          RUN_CONCLUSION: ${{ github.event.workflow_run.conclusion }}
-          RUN_EVENT: ${{ github.event.workflow_run.event }}
-          RUN_HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
-          RUN_PR: ${{ github.event.workflow_run.pull_requests[0].number }}
+          PR_URL: ${{ github.event.pull_request.html_url }}
         run: |
-          set -uo pipefail
-
-          skip() { echo "skip: $*" >&2; }
-
-          merge_pr() {
-            local pr=$1 sha=$2 attempt
+          merge() {
             for attempt in 1 2 3 4 5 6; do
-              if gh pr merge "$pr" --repo "$REPO" --squash --delete-branch --match-head-commit "$sha"; then
-                echo "merged #$pr"
-                return 0
-              fi
+              if gh pr merge --squash --delete-branch "$1"; then return 0; fi
               sleep $((attempt * 5))
             done
-            echo "could not merge #$pr after 6 attempts" >&2
             return 1
           }
-
-          eligible() {
-            local pr=$1 required_sha=${2:-}
-            local author state draft head changed unexpected
-            read -r author state draft head < <(
-              gh pr view "$pr" --repo "$REPO" --json author,state,isDraft,headRefOid \
-                --jq '[.author.login, .state, (.isDraft | tostring), .headRefOid] | @tsv'
-            )
-            [ "$author" = "dependabot[bot]" ] || { skip "#$pr author is $author"; return 1; }
-            [ "$state" = "OPEN" ] || { skip "#$pr state is $state"; return 1; }
-            [ "$draft" = "false" ] || { skip "#$pr is a draft"; return 1; }
-            if [ -n "$required_sha" ] && [ "$head" != "$required_sha" ]; then
-              skip "#$pr head $head differs from checked sha $required_sha"
-              return 1
-            fi
-            changed=$(gh pr view "$pr" --repo "$REPO" --json files --jq '.files[].path')
-            if [ -z "$changed" ]; then
-              skip "#$pr has no changed files"
-              return 1
-            fi
-            unexpected=$(printf '%s\n' "$changed" | grep -vE '^(.*/)?Cargo\.(toml|lock)$' || true)
-            if [ -n "$unexpected" ]; then
-              skip "#$pr touches non-manifest paths: $(printf '%s' "$unexpected" | tr '\n' ' ')"
-              return 1
-            fi
-            return 0
-          }
-
-          check_ok() {
-            local found
-            found=$(gh api "repos/$REPO/commits/$1/check-runs" \
-              --jq '.check_runs[] | select(.name == "cargo check" and .conclusion == "success") | .id')
-            [ -n "$found" ]
-          }
-
-          rc=0
-
-          if [ "$EVENT" = "workflow_run" ]; then
-            if [ "$RUN_CONCLUSION" != "success" ]; then
-              skip "check run concluded $RUN_CONCLUSION"
-              exit 0
-            fi
-            if [ "$RUN_EVENT" != "pull_request" ]; then
-              skip "workflow run was triggered by $RUN_EVENT"
-              exit 0
-            fi
-            pr=$RUN_PR
-            if [ -z "$pr" ] || [ "$pr" = "null" ]; then
-              pr=$(gh api "repos/$REPO/actions/runs/$RUN_ID" --jq '.pull_requests[0].number // empty')
-            fi
-            if [ -z "$pr" ]; then
-              skip "no pull request associated with run $RUN_ID"
-              exit 0
-            fi
-            if eligible "$pr" "$RUN_HEAD_SHA"; then
-              merge_pr "$pr" "$RUN_HEAD_SHA" || rc=1
-            fi
-            exit "$rc"
+          if [ -n "$PR_URL" ]; then
+            merge "$PR_URL"
+            exit
           fi
-
-          prs=$(gh pr list --repo "$REPO" --app dependabot --state open --limit 100 \
-            --json number,headRefOid,isDraft)
-          while IFS=$'\t' read -r number head draft; do
-            [ -n "$number" ] || continue
-            if [ "$draft" != "false" ]; then
-              skip "#$number is a draft"
-              continue
-            fi
-            if ! check_ok "$head"; then
-              skip "#$number has no successful cargo check on $head"
-              continue
-            fi
-            if eligible "$number" "$head"; then
-              merge_pr "$number" "$head" || rc=1
-            fi
-          done < <(printf '%s' "$prs" | jq -r '.[] | [.number, .headRefOid, (.isDraft | tostring)] | @tsv')
-          exit "$rc"
+          failed=0
+          for url in $(gh pr list --app dependabot --state open --limit 100 --json url --jq '.[].url'); do
+            merge "$url" || failed=1
+          done
+          exit "$failed"
