@@ -72,7 +72,10 @@ jobs:
               skip "#$pr head $head differs from checked sha $required_sha"
               return 1
             fi
-            changed=$(gh pr view "$pr" --repo "$REPO" --json files --jq '.files[].path')
+            if ! changed=$(gh pr view "$pr" --repo "$REPO" --json files --jq '.files[].path'); then
+              skip "#$pr file list unavailable"
+              return 1
+            fi
             if [ -z "$changed" ]; then
               skip "#$pr has no changed files"
               return 1
