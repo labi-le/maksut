@@ -8,15 +8,14 @@ on:
       - completed
   workflow_dispatch:
 
+# No concurrency group: GitHub cancels a still-pending run when a newer run of
+# the same group arrives, and each workflow_run only merges its own PR, so a
+# shared group would drop merges. --match-head-commit covers the duplicate case.
 permissions:
   contents: write
   pull-requests: write
   checks: read
   actions: read
-
-concurrency:
-  group: dependabot-automerge
-  cancel-in-progress: false
 
 jobs:
   merge:
