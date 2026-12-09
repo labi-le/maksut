@@ -202,7 +202,7 @@ pub(crate) fn validate_signature(item: &ItemFn) -> syn::Result<()> {
             "`#[retryable]` requires an `async fn`",
         ));
     }
-    if item.sig.unsafety.is_some() {
+    if matches!(item.sig.safety, syn::Safety::Unsafe(_)) {
         return Err(syn::Error::new_spanned(
             &item.sig,
             "`#[retryable]` does not support `unsafe fn`",
