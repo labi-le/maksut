@@ -509,6 +509,7 @@ async fn rejected_comment_does_not_spend_the_per_reply_budget() {
         message_id: 1,
         reply_user_id: None,
         bot: None,
+        progress: None,
         read_url_targets: &[],
     };
     let mut state = ToolState::new(false, false);

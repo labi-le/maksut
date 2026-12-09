@@ -35,6 +35,8 @@ pub(crate) struct ToolContext<'ctx> {
     pub reply_user_id: Option<UserId>,
     /// Bot handle, absent in contexts without Telegram access.
     pub bot: Option<&'ctx Bot>,
+    /// Live «думаю» stub writer, when this turn sent one.
+    pub progress: Option<&'ctx chat_stub::ThinkingProgress>,
     /// URLs discovered earlier in the same turn that `read_url` may open.
     pub read_url_targets: &'ctx [Url],
 }
@@ -641,14 +643,15 @@ async fn research_tool(ctx: &ToolContext<'_>, state: &mut ToolState, args: &Valu
     ack_lookup(ctx, state);
     match ctx
         .chat
-        .research(
-            ctx.owner,
-            ctx.user_id,
-            ctx.chat_id,
+        .research(ResearchRequest {
+            owner: ctx.owner,
+            user_id: ctx.user_id,
+            chat_id: ctx.chat_id,
             question,
-            &queries,
+            raw_queries: &queries,
             budget,
-        )
+            progress: ctx.progress,
+        })
         .await
     {
         Ok(outcome) => {

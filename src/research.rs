@@ -2,9 +2,13 @@ use crate::elapsed_ms;
 use crate::prelude::*;
 
 use crate::chat_client::ChatConfig;
+use crate::chat_stub::ThinkingProgress;
 use crate::chat_text::{is_bidi_or_control, strip_url_schemes, truncate_text};
 use crate::research_attachments::{ResearchAttachment, select};
 use crate::research_dossier::{Interrupted, fit_dossier};
+use crate::research_progress::{
+    answer_progress_text, progress_count_text, progress_start_text, tracker_progress_text,
+};
 use crate::research_registry::{ResearchJob, ResearchStatus};
 use crate::search::{SearchClient, SearchFailure, SearchHit, clean_text};
 use crate::torrent::{TorrentHit, search as search_torrents, wants_torrents};
@@ -72,6 +76,38 @@ pub(crate) struct ResearchState {
     pub announced: bool,
 }
 
+/// Input of one research pass: the caller, the chat, the question, the
+/// candidate queries and the live «думаю» stub when the turn sent one.
+pub(crate) struct ResearchRequest<'request> {
+    /// Whether the caller is the bot owner.
+    pub owner: bool,
+    /// Author of the request.
+    pub user_id: UserId,
+    /// Chat the request belongs to.
+    pub chat_id: ChatId,
+    /// Raw question from the model.
+    pub question: &'request str,
+    /// Queries the model proposed.
+    pub raw_queries: &'request [String],
+    /// Maximum searches this reply may spend.
+    pub budget: usize,
+    /// Stub writer of the turn, when the chat enabled the stub.
+    pub progress: Option<&'request ThinkingProgress>,
+}
+
+/// Validated research input: the normalized question, the queries kept by the
+/// caps and the count of queries the caps dropped.
+struct ResearchPlan {
+    /// Normalized question.
+    question: String,
+    /// Queries that survived validation and the cap.
+    queries: Vec<String>,
+    /// Number of queries this pass will run.
+    execute: usize,
+    /// Number of queries dropped by the caps.
+    truncated_queries: usize,
+}
+
 #[expect(
     clippy::multiple_inherent_impl,
     reason = "the research impl is split at this module boundary: its helpers live here"
@@ -85,59 +121,51 @@ impl ChatConfig {
     /// cooldown is active, or the research job cannot start.
     pub(crate) async fn research(
         &self,
-        owner: bool,
-        user_id: UserId,
-        chat_id: ChatId,
-        question: &str,
-        raw_queries: &[String],
-        budget: usize,
+        request: ResearchRequest<'_>,
     ) -> Result<ResearchOutcome, String> {
-        let (normalized_question, queries, execute, truncated_queries) =
-            validate_research_request(question, raw_queries, budget)?;
-        tracing::info!(queries = execute, "research plan");
+        let ResearchRequest {
+            owner,
+            user_id,
+            chat_id,
+            question,
+            raw_queries,
+            budget,
+            progress,
+        } = request;
+        let plan = validate_research_request(question, raw_queries, budget)?;
+        tracing::info!(queries = plan.execute, "research plan");
         if !owner {
             self.begin_research(user_id).await?;
         }
         let job = self
             .research_registry
-            .start(chat_id, user_id, &normalized_question, execute)
+            .start(chat_id, user_id, &plan.question, plan.execute)
             .await?;
-        Ok(self
-            .run_research_plan(
-                job,
-                chat_id,
-                &normalized_question,
-                &queries,
-                execute,
-                truncated_queries,
-            )
-            .await)
+        tracing::debug!(
+            research_id = job.id(),
+            chat_id = chat_id.0,
+            queries = plan.execute,
+            "research started"
+        );
+        Ok(self.run_research_plan(plan, job, progress).await)
     }
 
     /// Runs the validated research plan and assembles its outcome.
     async fn run_research_plan(
         &self,
+        plan: ResearchPlan,
         job: ResearchJob<'_>,
-        chat_id: ChatId,
-        question: &str,
-        queries: &[String],
-        execute: usize,
-        truncated_queries: usize,
+        progress: Option<&ThinkingProgress>,
     ) -> ResearchOutcome {
-        tracing::debug!(
-            research_id = job.id(),
-            chat_id = chat_id.0,
-            queries = execute,
-            "research started"
-        );
         let research_started = time::Instant::now();
         let (result, sources, attachments) = collect_research(
             Arc::clone(&self.search),
-            question,
-            queries.get(..execute).unwrap_or_default(),
-            truncated_queries,
+            &plan.question,
+            plan.queries.get(..plan.execute).unwrap_or_default(),
+            plan.truncated_queries,
             Duration::from_secs(config().research.timeout_secs),
             Some(job),
+            progress,
         )
         .await;
         tracing::info!(
@@ -149,7 +177,7 @@ impl ChatConfig {
         ResearchOutcome {
             result,
             sources,
-            queries_used: execute,
+            queries_used: plan.execute,
             attachments,
         }
     }
@@ -186,7 +214,7 @@ fn validate_research_request(
     question: &str,
     raw_queries: &[String],
     budget: usize,
-) -> Result<(String, Vec<String>, usize, usize), String> {
+) -> Result<ResearchPlan, String> {
     let normalized_question = question.split_whitespace().collect::<Vec<_>>().join(" ");
     let question_max_chars = config().research.question_max_chars;
     if normalized_question.is_empty() || normalized_question.chars().count() > question_max_chars {
@@ -198,7 +226,12 @@ fn validate_research_request(
     }
     let execute = queries.len().min(budget);
     let truncated_queries = dropped_queries.saturating_add(queries.len().saturating_sub(execute));
-    Ok((normalized_question, queries, execute, truncated_queries))
+    Ok(ResearchPlan {
+        question: normalized_question,
+        queries,
+        execute,
+        truncated_queries,
+    })
 }
 
 /// Runs the search queries and renders the dossier with attachments.
@@ -209,15 +242,27 @@ pub(crate) async fn collect_research(
     truncated_queries: usize,
     timeout: Duration,
     job: Option<ResearchJob<'_>>,
+    progress: Option<&ThinkingProgress>,
 ) -> (String, Vec<ResearchSource>, Vec<ResearchAttachment>) {
     let started = time::Instant::now();
-    let (results, status) = run_search_pass(&client, queries, timeout, job.as_ref()).await;
+    if let Some(writer) = progress {
+        writer.show(&progress_start_text(queries)).await;
+    }
+    let (results, status) =
+        run_search_pass(&client, queries, timeout, job.as_ref(), progress).await;
     let (completed_queries, sources_collected) = research_progress(&results);
     let interrupted = (status != ResearchStatus::Completed)
         .then(|| Interrupted::new(completed_queries, queries.len(), sources_collected));
     let (by_key, failures) = merge_search_results(results);
-    let (torrent_hits, tracker_failed) =
-        tracker_pass(question, queries, timeout, started, interrupted.as_ref()).await;
+    let (torrent_hits, tracker_failed) = tracker_pass(
+        question,
+        queries,
+        timeout,
+        started,
+        interrupted.as_ref(),
+        progress,
+    )
+    .await;
     if by_key.is_empty() && torrent_hits.is_empty() {
         let result = empty_dossier(
             interrupted.as_ref(),
@@ -226,6 +271,9 @@ pub(crate) async fn collect_research(
             tracker_failed,
         );
         finish_job(job, status, completed_queries, 0).await;
+        if let Some(writer) = progress {
+            writer.show_final(&answer_progress_text()).await;
+        }
         return (result, Vec::new(), Vec::new());
     }
     let (sources, hidden_sources) = ranked_sources(by_key, &torrent_hits);
@@ -249,6 +297,9 @@ pub(crate) async fn collect_research(
     let attachments = select(&displayed, &shown_hits, config().research.max_attachments);
     let sources_total = sources.len();
     finish_job(job, status, completed_queries, sources_total).await;
+    if let Some(writer) = progress {
+        writer.show_final(&answer_progress_text()).await;
+    }
     (dossier, sources, attachments)
 }
 
@@ -258,6 +309,7 @@ async fn run_search_pass(
     queries: &[String],
     timeout: Duration,
     job: Option<&ResearchJob<'_>>,
+    progress: Option<&ThinkingProgress>,
 ) -> (
     Vec<(usize, Result<Vec<SearchHit>, SearchFailure>)>,
     ResearchStatus,
@@ -297,9 +349,16 @@ async fn run_search_pass(
                 return Ok(());
             };
             record_research_task(task_result, &task_indices, &mut completed, &mut results);
-            if let Some(active_job) = job {
+            if job.is_some() || progress.is_some() {
                 let (done, sources) = research_progress(&results);
-                active_job.progress(done, sources).await;
+                if let Some(active_job) = job {
+                    active_job.progress(done, sources).await;
+                }
+                if let Some(writer) = progress {
+                    writer
+                        .show(&progress_count_text(done, queries.len(), sources))
+                        .await;
+                }
             }
         }
     })
@@ -379,9 +438,13 @@ async fn tracker_pass(
     timeout: Duration,
     started: time::Instant,
     interrupted: Option<&Interrupted>,
+    progress: Option<&ThinkingProgress>,
 ) -> (Vec<TorrentHit>, bool) {
     if interrupted.is_some() || !wants_torrents(question, queries) {
         return (Vec::new(), false);
+    }
+    if let Some(writer) = progress {
+        writer.show(&tracker_progress_text()).await;
     }
     let tracker_query = queries.first().map_or(question, String::as_str);
     let bounded_query = truncate_text(tracker_query.trim(), config().research.query_max_chars);

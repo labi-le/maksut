@@ -1,3 +1,5 @@
+use crate::feature_support::FeatureApi;
+use crate::research_progress::{progress_count_text, progress_start_text};
 use crate::test_support::chat_reply;
 use crate::test_support::*;
 use crate::*;
@@ -820,6 +822,7 @@ async fn research_timeout_returns_a_partial_dossier_with_a_header() {
         0,
         Duration::from_millis(500),
         None,
+        None,
     )
     .await;
 
@@ -858,7 +861,15 @@ async fn research_cancel_returns_a_partial_dossier_and_records_the_status() {
         "teloxide production".to_owned(),
     ];
 
-    let research = config.research(false, UserId(2), ChatId(1), "вопрос", &queries, 6);
+    let research = config.research(ResearchRequest {
+        owner: false,
+        user_id: UserId(2),
+        chat_id: ChatId(1),
+        question: "вопрос",
+        raw_queries: &queries,
+        budget: 6,
+        progress: None,
+    });
     let cancel = async move {
         time::sleep(Duration::from_millis(100)).await;
         registry
@@ -1027,6 +1038,89 @@ async fn research_cancel_payload_reports_the_canceled_pass_then_refuses_a_repeat
     );
 
     job.finish(ResearchStatus::Canceled, 0, 0).await;
+    llm.task.abort();
+    search.task.abort();
+}
+
+/// Checks the phase texts rendered into the «думаю» stub.
+///
+/// # Panics
+///
+/// Panics when an assertion fails.
+#[test]
+fn research_progress_text_names_queries_and_counts() {
+    let queries = vec!["rust".to_owned(), "teloxide".to_owned(), "bots".to_owned()];
+    assert_eq!(
+        progress_start_text(&queries),
+        "думаю… ищу: «rust», «teloxide» и ещё 1"
+    );
+
+    let long = "я".repeat(100);
+    let text = progress_start_text(&[long]);
+    assert!(text.contains("…»"), "{text}");
+    assert_eq!(
+        progress_count_text(2, 3, 7),
+        "думаю… 2/3 запросов, источников: 7"
+    );
+}
+
+/// Checks that a live pass publishes its phases into the stub.
+///
+/// # Panics
+///
+/// Panics when an assertion fails.
+#[tokio::test]
+async fn research_progress_writes_phases_to_the_stub() {
+    let api = FeatureApi::new().await;
+    let llm = mock_server(vec![]).await;
+    let page = json!({"success": true, "data": [
+        {"title": "First", "url": "https://example.com/one", "description": "one"},
+    ]})
+    .to_string();
+    let search = mock_server(vec![page.clone(), page]).await;
+    let config = ChatConfig::new(
+        llm.url.clone(),
+        "key".into(),
+        "deepseek-v4.1-flash".into(),
+        search.url.clone(),
+        SearchProvider::Firecrawl,
+        None,
+    );
+    let queries = vec![
+        "rust telegram bot".to_owned(),
+        "teloxide production".to_owned(),
+    ];
+    let progress =
+        chat_stub::ThinkingProgress::new(api.bot.clone(), ChatId(-920_005), MessageId(72));
+
+    let (_dossier, sources, _attachments) = collect_research(
+        Arc::clone(&config.search),
+        "вопрос",
+        &queries,
+        0,
+        Duration::from_secs(5),
+        None,
+        Some(&progress),
+    )
+    .await;
+
+    assert!(!sources.is_empty(), "the pass must collect sources");
+    let edits = api
+        .snapshot()
+        .await
+        .into_iter()
+        .filter(|request| request.method == "editmessagetext")
+        .collect::<Vec<_>>();
+    assert!(
+        edits.iter().any(|edit| edit.fields["text"]
+            .as_str()
+            .is_some_and(|text| text.contains("ищу: «rust telegram bot»"))),
+        "{edits:?}"
+    );
+    let last = edits.last().expect("terminal progress edit").fields["text"]
+        .as_str()
+        .unwrap_or_default();
+    assert_eq!(last, "думаю… пишу ответ");
     llm.task.abort();
     search.task.abort();
 }
