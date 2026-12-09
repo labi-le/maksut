@@ -116,11 +116,15 @@ pub(crate) async fn edit_inline_text(bot: &Bot, inline_message_id: &str, text: &
 
 /// Telegram rejects an edit above 4096 characters; the marker tells the reader
 /// the answer was cut instead of ending mid-sentence in silence.
+///
+/// The clamp must not sit below `chat.reply_max_chars` (validated up to 4096),
+/// or a chunk that already fits in one edit would silently lose its tail.
 pub(crate) fn edit_text(text: &str) -> String {
     const EDIT_MAX_CHARS: usize = 4096;
-    let mut clamped = truncate_text(text, EDIT_MAX_CHARS - 100);
-    if clamped.chars().count() < text.chars().count() {
-        clamped.push('…');
+    if text.chars().count() <= EDIT_MAX_CHARS {
+        return text.to_owned();
     }
+    let mut clamped = truncate_text(text, EDIT_MAX_CHARS - 1);
+    clamped.push('…');
     clamped
 }

@@ -59,5 +59,11 @@ fn an_overlong_edit_is_clamped_and_marked() {
     let clamped = message_edit::edit_text(&long);
     assert!(clamped.chars().count() <= 4096);
     assert!(clamped.ends_with('…'), "a cut edit must say it was cut");
+    let at_limit = "б".repeat(4096);
+    assert_eq!(
+        message_edit::edit_text(&at_limit),
+        at_limit,
+        "a chunk that fits the edit limit must not lose its tail"
+    );
     assert_eq!(message_edit::edit_text("короткий ответ"), "короткий ответ");
 }
