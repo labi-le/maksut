@@ -3,6 +3,7 @@
 import { appendInlineText } from "./message-text.js";
 
 const SWIPE_MIN_PX = 48;
+const DRAG_MIN_PX = 4;
 const CLOSE_SWIPE_PX = 72;
 const SCALE_MIN = 1;
 const SCALE_MAX = 4;
@@ -250,7 +251,8 @@ function onPointerDown(event) {
     y: event.clientY,
     baseX: view.x,
     baseY: view.y,
-    dragging
+    dragging,
+    moved: false
   };
   if (dragging) {
     view.stage.setPointerCapture(event.pointerId);
@@ -262,6 +264,12 @@ function onPointerMove(event) {
   const pointer = view && view.pointer;
   if (!pointer || pointer.id !== event.pointerId || !pointer.dragging) {
     return;
+  }
+  if (
+    Math.abs(event.clientX - pointer.x) >= DRAG_MIN_PX ||
+    Math.abs(event.clientY - pointer.y) >= DRAG_MIN_PX
+  ) {
+    pointer.moved = true;
   }
   view.x = pointer.baseX + (event.clientX - pointer.x);
   view.y = pointer.baseY + (event.clientY - pointer.y);
@@ -277,6 +285,9 @@ function onPointerUp(event) {
   view.pointer = null;
   view.media.removeAttribute("data-dragging");
   if (pointer.dragging) {
+    // The browser emits a click after the drag; without this it would hit the
+    // letterbox or the captured stage and close the overlay mid-pan.
+    view.suppressClick = pointer.moved;
     return;
   }
   const dx = event.clientX - pointer.x;
