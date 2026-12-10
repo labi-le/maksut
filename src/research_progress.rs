@@ -1,6 +1,5 @@
-//! Phase texts for the «думаю» stub while a research pass runs.
+//! Action texts for the thought-cloud stub while a research pass runs.
 
-use crate::chat_stub::STUB_TEXT;
 use crate::research::sanitize_research_text;
 
 /// Character cap for one query echoed in the progress line.
@@ -12,7 +11,7 @@ const PROGRESS_QUERIES_SHOWN: usize = 2;
 /// Opening line naming the queries about to run.
 pub(crate) fn progress_start_text(queries: &[String]) -> String {
     if queries.is_empty() {
-        return format!("{STUB_TEXT} ищу");
+        return "🔎 Ищу".to_owned();
     }
     let shown = queries
         .iter()
@@ -22,25 +21,25 @@ pub(crate) fn progress_start_text(queries: &[String]) -> String {
         .join(", ");
     let rest = queries.len().saturating_sub(PROGRESS_QUERIES_SHOWN);
     if rest == 0 {
-        format!("{STUB_TEXT} ищу: {shown}")
+        format!("🔎 Ищу: {shown}")
     } else {
-        format!("{STUB_TEXT} ищу: {shown} и ещё {rest}")
+        format!("🔎 Ищу: {shown} и ещё {rest}")
     }
 }
 
 /// Completed-query counter with the running total of distinct sources.
 pub(crate) fn progress_count_text(done: usize, total: usize, sources: usize) -> String {
-    format!("{STUB_TEXT} {done}/{total} запросов, источников: {sources}")
+    format!("📚 {done}/{total} запроса · источников: {sources}")
 }
 
 /// Tracker pass phase.
 pub(crate) fn tracker_progress_text() -> String {
-    format!("{STUB_TEXT} ищу на трекерах")
+    "🛠 Ищу на трекерах".to_owned()
 }
 
 /// Terminal phase shown right before the answer replaces the stub.
 pub(crate) fn answer_progress_text() -> String {
-    format!("{STUB_TEXT} пишу ответ")
+    "Формирую ответ".to_owned()
 }
 
 /// One query for the status line, sanitized and capped.

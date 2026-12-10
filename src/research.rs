@@ -77,7 +77,7 @@ pub(crate) struct ResearchState {
 }
 
 /// Input of one research pass: the caller, the chat, the question, the
-/// candidate queries and the live «думаю» stub when the turn sent one.
+/// candidate queries and the live thought-cloud stub when the turn sent one.
 pub(crate) struct ResearchRequest<'request> {
     /// Whether the caller is the bot owner.
     pub owner: bool,

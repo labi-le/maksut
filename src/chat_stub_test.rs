@@ -26,7 +26,7 @@ async fn the_stub_is_sent_and_deleted() {
         .iter()
         .find(|request| request.method == "sendmessage")
         .expect("sendMessage request");
-    assert_eq!(sent.fields["text"], json!("думаю…"));
+    assert_eq!(sent.fields["text"], json!("💭"));
     assert_eq!(sent.fields["chat_id"], json!(-920_002_i64));
     assert_eq!(sent.fields["reply_parameters"]["message_id"], json!(12_i64));
 
@@ -68,19 +68,19 @@ async fn thinking_progress_edits_only_when_due() {
     let progress =
         chat_stub::ThinkingProgress::new(api.bot.clone(), ChatId(-920_004), MessageId(71));
 
-    progress.show("думаю… ищу: «a»").await;
-    progress.show("думаю… ищу: «a»").await;
-    progress.show("думаю… 1/2 запросов, источников: 3").await;
+    progress.show("🔎 Ищу: «a»").await;
+    progress.show("🔎 Ищу: «a»").await;
+    progress.show("📚 1/2 запроса · источников: 3").await;
 
     let edits = edit_requests(&api).await;
     assert_eq!(edits.len(), 1);
     assert_eq!(edits[0].fields["chat_id"], json!(-920_004_i64));
     assert_eq!(edits[0].fields["message_id"], json!(71_i32));
-    assert_eq!(edits[0].fields["text"], json!("думаю… ищу: «a»"));
+    assert_eq!(edits[0].fields["text"], json!("🔎 Ищу: «a»"));
 
     time::sleep(Duration::from_millis(1_300)).await;
-    progress.show("думаю… 2/2 запросов, источников: 5").await;
-    progress.show_final("думаю… пишу ответ").await;
+    progress.show("📚 2/2 запроса · источников: 5").await;
+    progress.show_final("Формирую ответ").await;
 
     let all_edits = edit_requests(&api).await;
     let texts: Vec<&str> = all_edits
@@ -90,9 +90,9 @@ async fn thinking_progress_edits_only_when_due() {
     assert_eq!(
         texts,
         [
-            "думаю… ищу: «a»",
-            "думаю… 2/2 запросов, источников: 5",
-            "думаю… пишу ответ",
+            "🔎 Ищу: «a»",
+            "📚 2/2 запроса · источников: 5",
+            "Формирую ответ",
         ]
     );
 }
@@ -122,13 +122,13 @@ async fn a_stalled_edit_is_bounded_and_disables_progress() {
     let progress = chat_stub::ThinkingProgress::new(bot, ChatId(-920_005), MessageId(72));
 
     let started = time::Instant::now();
-    progress.show("думаю… ищу: «a»").await;
+    progress.show("🔎 Ищу: «a»").await;
     let elapsed = started.elapsed();
     assert!(elapsed >= Duration::from_secs(2), "{elapsed:?}");
     assert!(elapsed < Duration::from_secs(5), "{elapsed:?}");
 
-    progress.show("думаю… 1/2 запросов, источников: 3").await;
-    progress.show_final("думаю… пишу ответ").await;
+    progress.show("📚 1/2 запроса · источников: 3").await;
+    progress.show_final("Формирую ответ").await;
     time::sleep(Duration::from_millis(50)).await;
     assert_eq!(connections.load(Ordering::SeqCst), 1);
     server.abort();

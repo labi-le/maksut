@@ -54,7 +54,7 @@ pub(crate) async fn reply_with_chat(
     };
     drop(image_permit);
     // A stop phrase ends the turn without an answer, so neither the typing
-    // action nor the «думаю» stub may announce work that never starts.
+    // action nor the thought-cloud stub may announce work that never starts.
     let generating =
         !input.prompt.trim().is_empty() && !is_stop_turn(&input.prompt, input.followup);
     let typing = (!input.followup && generating)
@@ -202,7 +202,7 @@ async fn is_answered_burst(
         .await
 }
 
-/// Sends the per-chat «думаю» stub when this turn will actually generate an
+/// Sends the per-chat thought-cloud stub when this turn will actually generate an
 /// answer: the router already chose a reply, the prompt is not blank, and the
 /// chat has the flag on.
 async fn maybe_thinking_stub(
@@ -226,7 +226,7 @@ async fn maybe_thinking_stub(
 }
 
 /// Delivery state produced before the model call: when the turn started and
-/// the «думаю» stub it may replace.
+/// the thought-cloud stub it may replace.
 struct TurnFinish {
     /// Moment the model/tool round started.
     started: time::Instant,

@@ -176,7 +176,7 @@ max_sources = 8
 title_chars = 160
 snippet_chars = 300
 dossier_chars = 5000
-# Query-wait budget for one pass; «думаю» progress edits are outside it.
+# Query-wait budget for one pass; thought-cloud progress edits are outside it.
 timeout_secs = 15
 query_min_chars = 3
 query_max_chars = 200

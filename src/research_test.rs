@@ -1,5 +1,7 @@
 use crate::feature_support::{FeatureApi, feature_read_request};
-use crate::research_progress::{progress_count_text, progress_start_text};
+use crate::research_progress::{
+    answer_progress_text, progress_count_text, progress_start_text, tracker_progress_text,
+};
 use crate::test_support::chat_reply;
 use crate::test_support::*;
 use crate::*;
@@ -1042,7 +1044,7 @@ async fn research_cancel_payload_reports_the_canceled_pass_then_refuses_a_repeat
     search.task.abort();
 }
 
-/// Checks the phase texts rendered into the «думаю» stub.
+/// Checks the action texts rendered into the thought-cloud stub.
 ///
 /// # Panics
 ///
@@ -1052,7 +1054,7 @@ fn research_progress_text_names_queries_and_counts() {
     let queries = vec!["rust".to_owned(), "teloxide".to_owned(), "bots".to_owned()];
     assert_eq!(
         progress_start_text(&queries),
-        "думаю… ищу: «rust», «teloxide» и ещё 1"
+        "🔎 Ищу: «rust», «teloxide» и ещё 1"
     );
 
     let long = "я".repeat(100);
@@ -1064,8 +1066,10 @@ fn research_progress_text_names_queries_and_counts() {
     assert!(words_text.contains("…»"), "{words_text}");
     assert_eq!(
         progress_count_text(2, 3, 7),
-        "думаю… 2/3 запросов, источников: 7"
+        "📚 2/3 запроса · источников: 7"
     );
+    assert_eq!(tracker_progress_text(), "🛠 Ищу на трекерах");
+    assert_eq!(answer_progress_text(), "Формирую ответ");
 }
 
 /// Checks that a live pass publishes its phases into the stub.
@@ -1118,13 +1122,13 @@ async fn research_progress_writes_phases_to_the_stub() {
     assert!(
         edits.iter().any(|edit| edit.fields["text"]
             .as_str()
-            .is_some_and(|text| text.contains("ищу: «rust telegram bot»"))),
+            .is_some_and(|text| text.contains("Ищу: «rust telegram bot»"))),
         "{edits:?}"
     );
     let last = edits.last().expect("terminal progress edit").fields["text"]
         .as_str()
         .unwrap_or_default();
-    assert_eq!(last, "думаю… пишу ответ");
+    assert_eq!(last, "Формирую ответ");
     llm.task.abort();
     search.task.abort();
 }
@@ -1264,7 +1268,7 @@ async fn a_slow_progress_edit_does_not_spend_the_tracker_budget() {
         "rust telegram bot".to_owned(),
         "teloxide production".to_owned(),
     ];
-    progress.show("думаю… ищу: «a»").await;
+    progress.show("🔎 Ищу: «a»").await;
 
     let (_results, status, remaining) = run_search_pass(
         &config.search,

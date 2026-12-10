@@ -3,7 +3,7 @@ use tokio::sync::Mutex;
 
 /// The placeholder shown while the model works; a chat turn replaces this same
 /// message with the answer instead of sending a second one.
-pub(crate) const STUB_TEXT: &str = "думаю…";
+pub(crate) const STUB_TEXT: &str = "💭";
 
 /// Minimum gap between two progress edits of one stub. Research can finish
 /// several queries in a burst and Telegram throttles repeated edits.
@@ -18,7 +18,7 @@ const PROGRESS_EDIT_INTERVAL: Duration = Duration::from_millis(1_200);
 /// into `timed_out`.
 const PROGRESS_EDIT_TIMEOUT: Duration = Duration::from_secs(2);
 
-/// Edits the «думаю» stub in place while a long tool pass runs.
+/// Edits the thought-cloud stub in place while a long tool pass runs.
 pub(crate) struct ThinkingProgress {
     /// Bot that owns the stub message.
     bot: Bot,
@@ -100,7 +100,7 @@ impl ThinkingProgress {
     }
 }
 
-/// Sends the «думаю» reply stub. A failure is not fatal: the turn then delivers
+/// Sends the thought-cloud reply stub. A failure is not fatal: the turn then delivers
 /// its reply the ordinary way.
 pub(crate) async fn send(bot: &Bot, message: &Message) -> Option<MessageId> {
     rich_message::send_chat_chunk(bot, message.chat.id, message.id, STUB_TEXT, true, None)

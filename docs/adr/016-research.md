@@ -1,7 +1,8 @@
 # 2026-10-29 — Multi-query research tool
 
 > Superseded in part by [ADR 020](020-reply-casing.md): `style_research_reply` no longer lowercases the body or the source titles. Paragraph handling, citation sanitizing, the source block and the 4800/6000 character bounds below are unchanged.
-> Amended 2026-12-09 ([#180](https://github.com/labi-le/maksut/issues/180)): `research.timeout_secs` bounds waiting on query tasks; «думаю» progress edits are capped separately and are not charged to it.
+> Amended 2026-12-09 ([#180](https://github.com/labi-le/maksut/issues/180)): `research.timeout_secs` bounds waiting on query tasks; progress edits are capped separately and are not charged to it.
+> Amended 2026-12-10: the stub starts as 💭 and research phases show actions without the «думаю» prefix; the terminal phase is «Формирую ответ».
 
 ## Context
 
@@ -33,7 +34,7 @@ boundary: no arbitrary URL fetching, redirects, or SSRF.
   `'static`. Each query asks for four results with the existing 10-second HTTP
   timeout. Waiting on query tasks is bounded by `research.timeout_secs`
   (default 15 s); when it expires, remaining tasks are aborted and recorded as
-  failures instead of silently disappearing. Publishing «думаю» progress is
+  failures instead of silently disappearing. Publishing thought-cloud progress is
   best effort and sits outside that budget: one edit is capped at 2 s, and the
   first failed or timed-out edit disables further progress edits, so the budget
   bounds query waiting rather than the total wall clock. A query that completes

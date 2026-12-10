@@ -93,7 +93,7 @@ pub(crate) struct ChatSettings {
     pub reply_max_chars: usize,
     /// Whether entity-based rich formatting is enabled.
     pub rich_messages: bool,
-    /// Show a «думаю» reply stub and edit it into the answer instead of
+    /// Show a thought-cloud reply stub and edit it into the answer instead of
     /// sending a second message; per-chat rows override this default.
     pub thinking_stub: bool,
     /// Character cap for a rich-formatted message.
@@ -363,7 +363,7 @@ pub(crate) struct ResearchSettings {
     pub snippet_chars: usize,
     /// Character cap for the assembled dossier.
     pub dossier_chars: usize,
-    /// Deadline for waiting on the query tasks of one pass; «думаю» progress
+    /// Deadline for waiting on the query tasks of one pass; thought-cloud progress
     /// edits are not charged to it.
     pub timeout_secs: u64,
     /// Shortest accepted query.

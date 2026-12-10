@@ -163,12 +163,12 @@ mod chat_settings;
 pub(crate) use chat_settings::{
     ChatRouterSettings, RouterSettingsUpdate, SettingsError, router_settings, run_tool,
 };
-/// Per-chat display preferences (the «думаю» stub).
+/// Per-chat display preferences (the thought-cloud stub).
 mod chat_prefs;
 /// Sanitization of chat input and output.
 ///
 mod chat_sanitize;
-/// The «думаю» reply stub.
+/// The thought-cloud reply stub.
 mod chat_stub;
 /// URL handling in chat messages.
 mod chat_urls;
@@ -210,7 +210,7 @@ pub(crate) use research::{
 mod research_attachments;
 /// Research dossier rendering.
 mod research_dossier;
-/// Phase texts for the «думаю» stub during research.
+/// Phase texts for the thought-cloud stub during research.
 mod research_progress;
 /// Registry of running research jobs.
 mod research_registry;
