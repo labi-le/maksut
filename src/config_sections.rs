@@ -93,8 +93,8 @@ pub(crate) struct ChatSettings {
     pub reply_max_chars: usize,
     /// Whether entity-based rich formatting is enabled.
     pub rich_messages: bool,
-    /// Show a thought-cloud reply stub and edit it into the answer instead of
-    /// sending a second message; per-chat rows override this default.
+    /// Show a thought-cloud stub during research and edit it into the answer
+    /// instead of sending a second message; per-chat rows override this default.
     pub thinking_stub: bool,
     /// Character cap for a rich-formatted message.
     pub rich_max_chars: usize,

@@ -10,17 +10,14 @@ use tokio::net::TcpListener;
 /// Panics when the stub server does not receive the expected requests.
 async fn the_stub_is_sent_and_deleted() {
     let api = FeatureApi::new().await;
-    let message: Message = serde_json::from_value(json!({
-        "message_id": 12_i64,
-        "date": 1_700_000_000_i64,
-        "chat": {"id": -920_002_i64, "type": "supergroup"},
-        "from": {"id": 1_i64, "is_bot": false, "first_name": "Денис"},
-        "text": "вопрос"
-    }))
-    .unwrap();
-    let stub = chat_stub::send(&api.bot, &message)
-        .await
-        .expect("stub message id");
+    let progress =
+        chat_stub::ThinkingProgress::new(api.bot.clone(), ChatId(-920_002), MessageId(12));
+    assert_eq!(progress.message_id().await, None);
+    assert!(api.snapshot().await.is_empty());
+
+    progress.show("🔎 Ищу: «rust»").await;
+
+    let stub = progress.message_id().await.expect("stub message id");
     let requests = api.snapshot().await;
     let sent = requests
         .iter()
@@ -29,9 +26,11 @@ async fn the_stub_is_sent_and_deleted() {
     assert_eq!(sent.fields["text"], json!("💭"));
     assert_eq!(sent.fields["chat_id"], json!(-920_002_i64));
     assert_eq!(sent.fields["reply_parameters"]["message_id"], json!(12_i64));
+    assert_eq!(requests.len(), 2, "{requests:?}");
+    assert_eq!(requests[1].fields["message_id"], json!(stub.0));
 
     api.clear().await;
-    chat_stub::discard(&api.bot, message.chat.id, Some(stub)).await;
+    chat_stub::discard(&api.bot, ChatId(-920_002), Some(stub)).await;
     let after = api.snapshot().await;
     let deleted = after
         .iter()
@@ -75,7 +74,10 @@ async fn thinking_progress_edits_only_when_due() {
     let edits = edit_requests(&api).await;
     assert_eq!(edits.len(), 1);
     assert_eq!(edits[0].fields["chat_id"], json!(-920_004_i64));
-    assert_eq!(edits[0].fields["message_id"], json!(71_i32));
+    assert_eq!(
+        edits[0].fields["message_id"],
+        json!(progress.message_id().await.expect("created stub").0)
+    );
     assert_eq!(edits[0].fields["text"], json!("🔎 Ищу: «a»"));
 
     time::sleep(Duration::from_millis(1_300)).await;

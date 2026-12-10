@@ -21,7 +21,7 @@
 - The web settings page's chat tab now lists every known chat with its title and memory counters, and the selected chat shows its summary and newest messages with a replace-summary action, soft-delete «забыть» (a separate forgotten flag keeps the row out of `load_memory` and `chat_search`; a message already folded into the summary asks to edit the summary instead), the group toggle and `router_mode`/`router_min_confidence` ([#153](https://github.com/labi-le/maksut/issues/153))
 - The owner can ask the bot to show what it remembers: the owner-only `list_self_memory` tool dumps every stored `bot_self_memory` row exactly as saved (topic, fact, `source_url`) instead of the model paraphrasing the prompt block ([#147](https://github.com/labi-le/maksut/issues/147))
 - The owner can run `/audit` (and `/audit force`) to turn stored chat incidents, undescribed media, and download failures into GitHub issues: the bot writes a bounded digest, asks the model once for reproducible problems, skips fingerprints already on GitHub, appends only new artifacts to an existing issue, and queues an auto-issue with the `self-audit` label ([#149](https://github.com/labi-le/maksut/issues/149))
-- The 💭 stub now shows live research actions without a «думаю» prefix: the queries being searched, the completed-query and source counters, the tracker pass and the final «Формирую ответ» phase, throttled to one edit per 1.2 s and bounded by a 2 s timeout ([#180](https://github.com/labi-le/maksut/issues/180))
+- The 💭 stub appears only when `research` actually starts, instead of preceding every ordinary chat answer; its live phases still edit the same message into the final response ([#180](https://github.com/labi-le/maksut/issues/180))
 
 ### Changed
 

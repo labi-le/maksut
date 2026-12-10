@@ -2,7 +2,7 @@
 
 > Superseded in part by [ADR 020](020-reply-casing.md): `style_research_reply` no longer lowercases the body or the source titles. Paragraph handling, citation sanitizing, the source block and the 4800/6000 character bounds below are unchanged.
 > Amended 2026-12-09 ([#180](https://github.com/labi-le/maksut/issues/180)): `research.timeout_secs` bounds waiting on query tasks; progress edits are capped separately and are not charged to it.
-> Amended 2026-12-10: the stub starts as 💭 and research phases show actions without the «думаю» prefix; the terminal phase is «Формирую ответ».
+> Amended 2026-12-10: research lazily creates the 💭 stub on its first phase; ordinary chat sends no stub. Phases show actions without the «думаю» prefix, and the terminal phase is «Формирую ответ».
 
 ## Context
 

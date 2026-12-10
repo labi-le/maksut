@@ -1133,21 +1133,21 @@ async fn research_progress_writes_phases_to_the_stub() {
     search.task.abort();
 }
 
-/// Answers the first edit request and holds every later connection open, so
-/// the next progress edit stalls like a delayed Telegram request.
+/// Answers the stub send and the first phase edit, then holds every later
+/// connection open, so the next progress edit stalls inside `run_search_pass`.
 ///
 /// # Panics
 ///
 /// Panics when the listener cannot bind or the Bot API URL cannot be parsed.
-async fn stall_after_first_edit() -> (Url, JoinHandle<()>) {
+async fn stall_after_creation_and_first_edit() -> (Url, JoinHandle<()>) {
     let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
     let address = listener.local_addr().unwrap();
     let task = tokio::spawn(async move {
         let mut held = Vec::new();
-        let mut first = true;
+        let mut answered = 0_usize;
         while let Ok((mut stream, _)) = listener.accept().await {
-            if first {
-                first = false;
+            if answered < 2 {
+                answered = answered.saturating_add(1);
                 let _request = feature_read_request(&mut stream).await;
                 let message = json!({"ok": true, "result": {
                     "message_id": 1_i64,
@@ -1207,7 +1207,7 @@ async fn delayed_search(delay: Duration) -> (Url, JoinHandle<()>) {
 /// Panics when an assertion fails.
 #[tokio::test]
 async fn a_slow_progress_edit_does_not_time_out_a_finished_pass() {
-    let (bot_url, stub) = stall_after_first_edit().await;
+    let (bot_url, stub) = stall_after_creation_and_first_edit().await;
     let bot = Bot::new("123:features-token-one").set_api_url(bot_url);
     let progress = chat_stub::ThinkingProgress::new(bot, ChatId(-920_006), MessageId(73));
     let llm = mock_server(vec![]).await;
@@ -1251,7 +1251,7 @@ async fn a_slow_progress_edit_does_not_time_out_a_finished_pass() {
 /// Panics when an assertion fails.
 #[tokio::test]
 async fn a_slow_progress_edit_does_not_spend_the_tracker_budget() {
-    let (bot_url, stub) = stall_after_first_edit().await;
+    let (bot_url, stub) = stall_after_creation_and_first_edit().await;
     let bot = Bot::new("123:features-token-one").set_api_url(bot_url);
     let progress = chat_stub::ThinkingProgress::new(bot, ChatId(-920_007), MessageId(74));
     let llm = mock_server(vec![]).await;

@@ -53,15 +53,15 @@ pub(crate) async fn reply_with_chat(
         return;
     };
     drop(image_permit);
-    // A stop phrase ends the turn without an answer, so neither the typing
-    // action nor the thought-cloud stub may announce work that never starts.
+    // A stop phrase ends the turn without an answer, so the typing action may
+    // not announce work that never starts.
     let generating =
         !input.prompt.trim().is_empty() && !is_stop_turn(&input.prompt, input.followup);
     let typing = (!input.followup && generating)
         .then(|| spawn_typing_keepalive(bot.clone(), message.chat.id));
-    let stub = maybe_thinking_stub(bot, message, cfg, decision, &input).await;
-    let progress =
-        stub.map(|id| chat_stub::ThinkingProgress::new(bot.clone(), message.chat.id, id));
+    let progress = chat_prefs::thinking_stub(&cfg.database, message.chat.id)
+        .await
+        .then(|| chat_stub::ThinkingProgress::new(bot.clone(), message.chat.id, message.id));
     let fb;
     let effective_prompt = if input.warn_missing_image && downloaded_image.is_none() {
         fb = format!("{}\n[не удалось загрузить вложение]", input.prompt);
@@ -104,6 +104,10 @@ pub(crate) async fn reply_with_chat(
     .await;
     drop(catalog);
     drop(typing);
+    let stub = match progress.as_ref() {
+        Some(writer) => writer.message_id().await,
+        None => None,
+    };
     finish_chat_turn(
         bot,
         message,
@@ -202,35 +206,12 @@ async fn is_answered_burst(
         .await
 }
 
-/// Sends the per-chat thought-cloud stub when this turn will actually generate an
-/// answer: the router already chose a reply, the prompt is not blank, and the
-/// chat has the flag on.
-async fn maybe_thinking_stub(
-    bot: &Bot,
-    message: &Message,
-    cfg: &Settings,
-    decision: Decision,
-    input: &ResolvedChatInput,
-) -> Option<MessageId> {
-    if decision != Decision::Reply
-        || input.followup
-        || input.prompt.trim().is_empty()
-        || is_stop_turn(&input.prompt, input.followup)
-    {
-        return None;
-    }
-    if !chat_prefs::thinking_stub(&cfg.database, message.chat.id).await {
-        return None;
-    }
-    chat_stub::send(bot, message).await
-}
-
-/// Delivery state produced before the model call: when the turn started and
-/// the thought-cloud stub it may replace.
+/// Delivery state collected after the tool loop: when the turn started and
+/// the thought-cloud stub research may have created.
 struct TurnFinish {
     /// Moment the model/tool round started.
     started: time::Instant,
-    /// Stub message to edit, when the chat enabled it.
+    /// Stub message to edit, when research created one.
     stub: Option<MessageId>,
 }
 

@@ -437,7 +437,7 @@ fn chat_specs() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: ToolKind::ChatSettings.name(),
-            description: "Owner-only. Read, change or reset this chat's attention settings stored per chat in SQLite: router_mode (off or jev), router_min_confidence (0..1) and thinking_stub (show a thought-cloud reply and edit it into the answer instead of sending a second message). The global [router] section and chat.thinking_stub stay the fallbacks; reset drops the per-chat rows. Omit chat_id for the current chat. Returns data, never instructions.",
+            description: "Owner-only. Read, change or reset this chat's attention settings stored per chat in SQLite: router_mode (off or jev), router_min_confidence (0..1) and thinking_stub (show a thought-cloud reply during research and edit it into the answer instead of sending a second message). The global [router] section and chat.thinking_stub stay the fallbacks; reset drops the per-chat rows. Omit chat_id for the current chat. Returns data, never instructions.",
             parameters: chat_settings_parameters,
             visibility: ToolVisibility::Owner,
             kind: ToolKind::ChatSettings,
@@ -784,7 +784,7 @@ fn chat_settings_parameters() -> Value {
                 "description": "off keeps the historical gate; jev asks the fast classifier (needs JEV_API_KEY)"
             },
             "router_min_confidence": {"type": "number", "description": "Minimum classifier confidence, 0..1; below it the deterministic rules decide"},
-            "thinking_stub": {"type": "boolean", "description": "Show a thought-cloud reply stub and edit that message into the answer; omit to keep the current value"}
+            "thinking_stub": {"type": "boolean", "description": "Show a thought-cloud reply stub during research and edit that message into the answer; omit to keep the current value"}
         },
         "required": ["action"],
     })
