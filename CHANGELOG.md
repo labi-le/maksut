@@ -37,6 +37,7 @@
 
 ### Fixed
 
+- Chat-audit log excerpts now mask `path`, `url_path`, `chat_id`, and `user_id` inside every nested tracing span without double-wrapping already-redacted values ([#199](https://github.com/labi-le/maksut/issues/199))
 - Daily chat audit no longer skips download-only days or log-only failures: download failure causes (for example `Format unavailable` versus `Timeout`) and empty-reply/undescribed-photo facts count toward the gate, sanitized WARN/ERROR lines including JEV `action`/`effort` failures open the audit and reach the model alongside the digest, and the same redacted log excerpt still backs each issue ([#192](https://github.com/labi-le/maksut/issues/192))
 - The web panel renders inline code and `[text](https://…)` links in message text and media descriptions instead of showing raw backticks and markdown links ([#165](https://github.com/labi-le/maksut/issues/165))
 - The web settings panel now works with assistive technology: control boundaries are visible at 3:1, every input, select and textarea has an accessible name, the tabs are wired to their panels, and failures are announced assertively in a dedicated `role="alert"` region while progress stays polite ([#163](https://github.com/labi-le/maksut/issues/163))
