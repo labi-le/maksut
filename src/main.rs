@@ -369,6 +369,8 @@ mod media_transcribe;
 mod media_vision;
 /// URL reading pipeline.
 mod read_url;
+/// Progress timing and phase texts for the URL reader and attachments.
+mod read_url_progress;
 /// URL attachment handling.
 mod read_url_attachment;
 /// URL cache.

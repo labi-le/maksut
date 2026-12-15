@@ -4,7 +4,7 @@ use crate::chat_incidents;
 use crate::chat_tools::{ToolContext, ToolState, ack_lookup};
 use crate::media::MediaKind;
 use crate::prelude::*;
-use crate::read_url::ProgressDelay;
+use crate::read_url_progress::ProgressDelay;
 use crate::research_attachments::{ResearchAttachment, push_bounded};
 use crate::tool_progress;
 

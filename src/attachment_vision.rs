@@ -3,7 +3,7 @@ use crate::chat_stub::TurnProgress;
 use crate::chat_tools::ToolContext;
 use crate::media::MediaKind;
 use crate::prelude::*;
-use crate::read_url::ProgressDelay;
+use crate::read_url_progress::ProgressDelay;
 use crate::usage::{KIND_MEDIA_DESCRIBE, UsageSite};
 use crate::{image_downscale, media_describe, media_vision, memory, memory_guard};
 use tokio::fs as tokio_fs;

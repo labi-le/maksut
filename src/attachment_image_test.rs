@@ -8,7 +8,7 @@ use crate::feature_support::FeatureApi;
 use crate::fetch_error::{FetchCategory, FetchError};
 use crate::media::MediaKind;
 use crate::prelude::*;
-use crate::read_url::ProgressDelay;
+use crate::read_url_progress::ProgressDelay;
 use crate::test_support::MockAttachmentFetcher;
 use serde_json::json;
 use std::process;

@@ -6,6 +6,9 @@ pub(crate) use crate::read_url_cache::{cache_get, cache_put};
 pub(crate) use crate::read_url_html::{
     extract_html_with_links, html_is_too_complex, sanitize_title,
 };
+use crate::read_url_progress::{
+    ProgressDelay, content_type_label, open_phase, parse_label, redirect_phase, timed_progress,
+};
 pub(crate) use crate::read_url_sites::{
     UrlSelector, apply_url_selector, format_special_json, render_feed_xml, rewrite_special_target,
     split_url_selector,
@@ -15,50 +18,9 @@ pub(crate) use crate::read_url_text::{
 };
 use crate::retry::{AttemptCtx, AttemptFailure, Category};
 use crate::retryable;
-use crate::tool_progress;
 use crate::{read_url_extracted, read_url_response_type};
-use core::sync::atomic::{AtomicU64, Ordering};
 use reqwest::header::{CONTENT_TYPE, HeaderValue, LOCATION};
 use tracing::field::Empty;
-
-/// Time spent on best-effort progress edits, excluded from the read deadline.
-#[derive(Default)]
-pub(crate) struct ProgressDelay {
-    /// Accumulated progress time in nanoseconds.
-    nanos: AtomicU64,
-}
-
-impl ProgressDelay {
-    /// Adds one progress edit's elapsed time.
-    pub(crate) fn add(&self, elapsed: Duration) {
-        let nanos = u64::try_from(elapsed.as_nanos()).unwrap_or(u64::MAX);
-        let _: u64 = self.nanos.fetch_add(nanos, Ordering::Relaxed);
-    }
-
-    /// Total progress time to re-add to the configured network deadline.
-    pub(crate) fn spent(&self) -> Duration {
-        Duration::from_nanos(self.nanos.load(Ordering::Relaxed))
-    }
-
-    /// Extends `base` by recorded progress time.
-    pub(crate) fn extend(&self, base: time::Instant) -> time::Instant {
-        base.checked_add(self.spent()).unwrap_or(base)
-    }
-}
-
-/// Runs one progress phase and returns how long it took.
-async fn timed_progress(progress: Option<&TurnProgress>, phase: &str, begin: bool) -> Duration {
-    let Some(writer) = progress else {
-        return Duration::ZERO;
-    };
-    let started = time::Instant::now();
-    if begin {
-        writer.begin(phase).await;
-    } else {
-        writer.show(phase).await;
-    }
-    started.elapsed()
-}
 
 // `read_url` negotiates Markdown ahead of HTML: some sites serve a Markdown
 // rendering on request, and every `text/*` body is returned as text.
@@ -440,52 +402,6 @@ pub(crate) async fn read_once(
         }
     };
     Ok(Hop::Page(content_type, body))
-}
-
-/// First phase shown before opening the sanitized target host.
-pub(crate) fn open_phase(url: &Url) -> String {
-    format!("🌐 Открываю {}", tool_progress::host_label(url))
-}
-
-/// Phase shown after each accepted redirect hop.
-pub(crate) fn redirect_phase(redirects: usize, max: usize, url: &Url) -> String {
-    format!(
-        "🔁 Перенаправление {redirects}/{max} на {}",
-        tool_progress::host_label(url)
-    )
-}
-
-/// Sanitized base content type shown while the response body downloads.
-pub(crate) fn content_type_label(content_type: &str) -> String {
-    let kind = content_type
-        .split(';')
-        .next()
-        .unwrap_or("")
-        .trim()
-        .to_ascii_lowercase();
-    let sanitized = tool_progress::phase_text(&kind);
-    if sanitized.is_empty() {
-        "ответ".to_owned()
-    } else {
-        sanitized
-    }
-}
-
-/// Renderer kind named before parsing the downloaded body.
-pub(crate) fn parse_label(content_type: &str, body: &[u8]) -> &'static str {
-    let kind = content_type
-        .split(';')
-        .next()
-        .unwrap_or("")
-        .trim()
-        .to_ascii_lowercase();
-    if kind.contains("html") || (kind.is_empty() && body.starts_with(b"<")) {
-        "HTML"
-    } else if kind == "application/json" || kind.ends_with("+json") {
-        "JSON"
-    } else {
-        "текст"
-    }
 }
 
 /// Turn a transport error into a retry or stop decision.

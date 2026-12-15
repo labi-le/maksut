@@ -2,7 +2,7 @@ use crate::attachment_image::{AttachmentOrigin, PreparedAttachment};
 use crate::attachment_vision::describe;
 use crate::chat_stub::TurnProgress;
 use crate::feature_support::FeatureApi;
-use crate::read_url::ProgressDelay;
+use crate::read_url_progress::ProgressDelay;
 use crate::test_support::{ONE_PIXEL_PNG, mock_server, test_pool};
 use crate::*;
 use serde_json::json;
