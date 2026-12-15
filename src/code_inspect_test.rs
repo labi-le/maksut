@@ -14,6 +14,7 @@ use crate::feature_support::FeatureApi;
 use crate::research::ResearchSource;
 use crate::self_memory::{filter_self_memory, filter_self_memory_for_prompt, load_self_memory};
 use crate::test_support::offline_chat;
+use crate::time;
 use std::fs;
 #[cfg(unix)]
 use std::os::unix::fs::symlink;
@@ -24,7 +25,7 @@ use teloxide::types::Message;
 use teloxide::types::{ChatId, MessageId};
 
 fn inspect(snapshot_base: &Path, raw_query: &str, path: Option<&str>) -> String {
-    inspect_outcome(snapshot_base, raw_query, path).text
+    inspect_outcome(snapshot_base, raw_query, path, time::Instant::now()).text
 }
 
 /// # Panics
@@ -64,7 +65,7 @@ fn inspect_outcome_collects_real_files_and_matches() {
     .unwrap();
     fs::write(dir.path().join("src/b.rs"), "nothing\n").unwrap();
 
-    let file = inspect_outcome(dir.path(), "needle", Some("src/a.rs"));
+    let file = inspect_outcome(dir.path(), "needle", Some("src/a.rs"), time::Instant::now());
     assert_eq!(file.files, Some(1));
     assert_eq!(file.matches, Some(2));
     assert_eq!(
@@ -72,7 +73,7 @@ fn inspect_outcome_collects_real_files_and_matches() {
         Some("📄 Найдено совпадений: 2")
     );
 
-    let tree = inspect_outcome(dir.path(), "needle", None);
+    let tree = inspect_outcome(dir.path(), "needle", None, time::Instant::now());
     assert_eq!(tree.files, Some(2));
     assert_eq!(tree.matches, Some(2));
     assert_eq!(
@@ -80,7 +81,7 @@ fn inspect_outcome_collects_real_files_and_matches() {
         Some("📄 Проверено файлов: 2 · совпадений: 2")
     );
 
-    let listing = inspect_outcome(dir.path(), "", Some("src"));
+    let listing = inspect_outcome(dir.path(), "", Some("src"), time::Instant::now());
     assert_eq!(listing.files, Some(2));
     assert_eq!(listing.matches, None);
     assert_eq!(
@@ -88,7 +89,7 @@ fn inspect_outcome_collects_real_files_and_matches() {
         Some("📄 Проверено файлов: 2")
     );
 
-    let browse = inspect_outcome(dir.path(), "", Some("src/a.rs"));
+    let browse = inspect_outcome(dir.path(), "", Some("src/a.rs"), time::Instant::now());
     assert_eq!(browse.matches, None);
     assert_eq!(browse.count_phase(true, false), None);
     assert_eq!(
@@ -109,7 +110,7 @@ fn tree_search_counts_only_files_actually_checked() {
     fs::write(dir.path().join("src/a.rs"), many).unwrap();
     fs::write(dir.path().join("src/b.rs"), "needle\n").unwrap();
 
-    let outcome = inspect_outcome(dir.path(), "needle", None);
+    let outcome = inspect_outcome(dir.path(), "needle", None, time::Instant::now());
 
     assert_eq!(outcome.matches, Some(config().code.max_matches));
     assert_eq!(

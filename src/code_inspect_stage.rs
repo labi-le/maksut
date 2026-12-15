@@ -172,12 +172,12 @@ pub(crate) fn inspect_outcome(
     snapshot_base: &Path,
     raw_query: &str,
     target_path: Option<&str>,
+    started: time::Instant,
 ) -> InspectOutcome {
     let query = raw_query.trim();
     let path = target_path
         .map(str::trim)
         .filter(|candidate| !candidate.is_empty());
-    let started = time::Instant::now();
     match resolve_target(snapshot_base, query, path) {
         Resolved::Error(text) => InspectOutcome::failure(text),
         Resolved::Target(target) => {
@@ -195,6 +195,7 @@ pub(crate) async fn inspect_with_progress(
     target_path: Option<&str>,
     progress: Option<&TurnProgress>,
 ) -> String {
+    let started = time::Instant::now();
     let query = raw_query.trim().to_owned();
     let path = target_path
         .map(str::trim)
@@ -203,7 +204,7 @@ pub(crate) async fn inspect_with_progress(
     if progress.is_none() {
         let base = snapshot_base.to_path_buf();
         let raw = raw_query.to_owned();
-        return spawn_blocking(move || inspect_outcome(&base, &raw, path.as_deref()).text)
+        return spawn_blocking(move || inspect_outcome(&base, &raw, path.as_deref(), started).text)
             .await
             .unwrap_or_else(|_| "Снимок кода недоступен.".to_owned());
     }
@@ -270,7 +271,6 @@ pub(crate) async fn inspect_with_progress(
             writer.show(&middle).await;
         }
     }
-    let started = time::Instant::now();
     let outcome = spawn_blocking(move || render_prepared(prepared, started))
         .await
         .unwrap_or_else(|_| InspectOutcome::failure("Снимок кода недоступен.".to_owned()));
