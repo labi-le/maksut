@@ -37,11 +37,6 @@ pub(crate) fn tracker_progress_text() -> String {
     "🛠 Ищу на трекерах".to_owned()
 }
 
-/// Terminal phase shown right before the answer replaces the stub.
-pub(crate) fn answer_progress_text() -> String {
-    "Формирую ответ".to_owned()
-}
-
 /// One query for the status line, sanitized and capped.
 ///
 /// The cap cuts on a word boundary, so the truncated text can be shorter than

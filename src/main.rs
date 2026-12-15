@@ -170,6 +170,8 @@ mod chat_prefs;
 mod chat_sanitize;
 /// The thought-cloud reply stub.
 mod chat_stub;
+/// Shared phase texts for the thought-cloud progress writer.
+mod tool_progress;
 /// URL handling in chat messages.
 mod chat_urls;
 /// Inline-mode queries and chosen results.
@@ -697,6 +699,9 @@ mod chat_settings_test;
 
 #[cfg(test)]
 mod chat_stub_test;
+
+#[cfg(test)]
+mod tool_progress_test;
 
 #[cfg(test)]
 mod message_edit_test;

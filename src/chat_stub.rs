@@ -1,12 +1,12 @@
 use crate::*;
 use tokio::sync::Mutex;
 
-/// Placeholder sent on the first research phase; the turn replaces this same
+/// Placeholder sent on the first progress phase; the turn replaces this same
 /// message with the answer instead of sending a second one.
 pub(crate) const STUB_TEXT: &str = "💭";
 
-/// Minimum gap between two progress edits of one stub. Research can finish
-/// several queries in a burst and Telegram throttles repeated edits.
+/// Minimum gap between two progress edits of one stub. A tool can finish
+/// several phases in a burst and Telegram throttles repeated edits.
 const PROGRESS_EDIT_INTERVAL: Duration = Duration::from_millis(1_200);
 
 /// Deadline for the lazy stub send or one progress edit.
@@ -18,8 +18,8 @@ const PROGRESS_EDIT_INTERVAL: Duration = Duration::from_millis(1_200);
 /// into `timed_out`.
 const PROGRESS_EDIT_TIMEOUT: Duration = Duration::from_secs(2);
 
-/// Publishes research phases into one lazily created reply message.
-pub(crate) struct ThinkingProgress {
+/// Publishes tool-turn phases into one lazily created reply message.
+pub(crate) struct TurnProgress {
     /// Bot that owns the stub message.
     bot: Bot,
     /// Chat that holds the stub.
@@ -34,7 +34,7 @@ pub(crate) struct ThinkingProgress {
 /// stops progress after a failed or stalled edit.
 #[derive(Default)]
 struct ProgressState {
-    /// Set only after the first research phase successfully sends the stub.
+    /// Set only after the first phase successfully sends the stub.
     message_id: Option<MessageId>,
     /// Text of the last requested edit.
     text: Option<String>,
@@ -44,7 +44,18 @@ struct ProgressState {
     broken: bool,
 }
 
-impl ThinkingProgress {
+/// How one phase interacts with the throttle and with an absent stub.
+#[derive(Clone, Copy)]
+enum EditMode {
+    /// Drop edits that arrive faster than `PROGRESS_EDIT_INTERVAL`.
+    Throttled,
+    /// Bypass the interval; a tool's first phase uses this on tool boundaries.
+    Forced,
+    /// Bypass the interval but never create a stub that does not exist.
+    Existing,
+}
+
+impl TurnProgress {
     /// Creates a writer that does not touch Telegram until the first phase.
     pub(crate) fn new(bot: Bot, chat_id: ChatId, reply_to: MessageId) -> Self {
         Self {
@@ -55,41 +66,55 @@ impl ThinkingProgress {
         }
     }
 
-    /// Returns the stub created by research, if any phase was published.
+    /// Returns the stub created by any phase, if one was published.
     pub(crate) async fn message_id(&self) -> Option<MessageId> {
         self.inner.lock().await.message_id
     }
 
-    /// Publishes a mid-pass phase, dropping repeats and edits that arrive
+    /// Publishes a mid-tool phase, dropping repeats and edits that arrive
     /// faster than `PROGRESS_EDIT_INTERVAL`.
     pub(crate) async fn show(&self, text: &str) {
-        self.edit(text, false).await;
+        self.edit(text, EditMode::Throttled).await;
     }
 
-    /// Publishes the terminal phase, bypassing the interval so the stub stops
-    /// showing a mid-pass counter right before the answer replaces it.
-    pub(crate) async fn show_final(&self, text: &str) {
-        self.edit(text, true).await;
+    /// Publishes the first phase of a tool, bypassing the interval so a new
+    /// action replaces a stale «Обрабатываю результаты» line immediately.
+    pub(crate) async fn begin(&self, text: &str) {
+        self.edit(text, EditMode::Forced).await;
     }
 
-    /// Shared path of `show` and `show_final`; `force` bypasses the interval.
-    async fn edit(&self, text: &str, force: bool) {
-        let trimmed = text.trim();
-        if trimmed.is_empty() {
+    /// Publishes a phase between tool rounds or the terminal phase, bypassing
+    /// the interval and doing nothing when no stub exists yet.
+    pub(crate) async fn transition(&self, text: &str) {
+        self.edit(text, EditMode::Existing).await;
+    }
+
+    /// Publishes the terminal phase; unlike `begin`, never creates a stub.
+    pub(crate) async fn finish(&self, text: &str) {
+        self.edit(text, EditMode::Existing).await;
+    }
+
+    /// Shared path of every phase publication.
+    async fn edit(&self, text: &str, mode: EditMode) {
+        let phase = tool_progress::phase_text(text);
+        if phase.is_empty() {
             return;
         }
         let mut state = self.inner.lock().await;
-        if state.broken || state.text.as_deref() == Some(trimmed) {
+        if state.broken || state.text.as_deref() == Some(phase.as_str()) {
             return;
         }
-        if !force
+        if matches!(mode, EditMode::Existing) && state.message_id.is_none() {
+            return;
+        }
+        if matches!(mode, EditMode::Throttled)
             && state
                 .edited_at
                 .is_some_and(|edited_at| edited_at.elapsed() < PROGRESS_EDIT_INTERVAL)
         {
             return;
         }
-        state.text = Some(trimmed.to_owned());
+        state.text = Some(phase.clone());
         state.edited_at = Some(time::Instant::now());
         let stub_message = if let Some(message_id) = state.message_id {
             message_id
@@ -116,7 +141,7 @@ impl ThinkingProgress {
         };
         let edited = time::timeout(
             PROGRESS_EDIT_TIMEOUT,
-            message_edit::edit_chat_chunk(&self.bot, self.chat_id, stub_message, trimmed),
+            message_edit::edit_chat_chunk(&self.bot, self.chat_id, stub_message, &phase),
         )
         .await;
         if !matches!(edited, Ok(true)) {

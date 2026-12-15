@@ -35,8 +35,8 @@ pub(crate) struct ToolContext<'ctx> {
     pub reply_user_id: Option<UserId>,
     /// Bot handle, absent in contexts without Telegram access.
     pub bot: Option<&'ctx Bot>,
-    /// Live research-phase writer; it creates its stub only when a phase runs.
-    pub progress: Option<&'ctx chat_stub::ThinkingProgress>,
+    /// Live turn-phase writer; it creates its stub only when a phase runs.
+    pub progress: Option<&'ctx chat_stub::TurnProgress>,
     /// URLs discovered earlier in the same turn that `read_url` may open.
     pub read_url_targets: &'ctx [Url],
 }
