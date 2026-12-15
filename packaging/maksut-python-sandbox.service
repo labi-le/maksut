@@ -8,6 +8,7 @@ Type=simple
 ExecStart=/run/current-system/sw/bin/python3 /home/labile/projects/maksut/tools/python_sandbox_supervisor.py --socket /run/maksut-python-sandbox/sandbox.sock --image maksut-python-sandbox:v1 --docker-bin /run/current-system/sw/bin/docker --socket-mode 0666
 RuntimeDirectory=maksut-python-sandbox
 RuntimeDirectoryMode=0755
+RuntimeDirectoryPreserve=yes
 Restart=on-failure
 RestartSec=5
 NoNewPrivileges=true

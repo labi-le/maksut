@@ -83,8 +83,11 @@
 - `packaging/python-sandbox.nix` объявляет `pkgs.gvisor`, регистрирует
   `runsc` в `virtualisation.docker.daemon.settings.runtimes` и systemd-юнит
   `maksut-python-sandbox`; `packaging/maksut-python-sandbox.service` — тот же
-  юнит вне NixOS. Сокет имеет режим `0666` внутри каталога `0755`: API строгий,
-  ограниченный и не содержит секретов, а контейнер бота работает под uid 1000.
+  юнит вне NixOS. Оба юнита задают `RuntimeDirectoryPreserve=yes`, чтобы
+  перезапуск супервизора не пересоздавал каталог с новым inode и bind-mount в
+  `compose.yaml` продолжал видеть новый `sandbox.sock`. Сокет имеет режим
+  `0666` внутри каталога `0755`: API строгий, ограниченный и не содержит
+  секретов, а контейнер бота работает под uid 1000.
 - `packaging/python-sandbox.Dockerfile` собирает pinned Python-образ:
   базовый `python:3.12-slim-bookworm` закреплён digest
   `sha256:44cf1793efa7c7a476bb0f2cff81443f4a072c90c1cb127e2924933daa3e8c64`,

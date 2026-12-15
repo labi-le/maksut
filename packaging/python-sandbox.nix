@@ -32,6 +32,7 @@
       ];
       RuntimeDirectory = "maksut-python-sandbox";
       RuntimeDirectoryMode = "0755";
+      RuntimeDirectoryPreserve = "yes";
       Restart = "on-failure";
       RestartSec = 5;
       NoNewPrivileges = true;
