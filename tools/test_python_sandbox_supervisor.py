@@ -370,6 +370,7 @@ class ProtocolAndSchemaTests(SupervisorHarness):
         self.assertNotIn("--rm", call)
         self.assertIn("--label=maksut.python_sandbox=1", call)
         for flag in (
+            "--log-driver=none",
             "--network=none",
             "--read-only",
             "--cap-drop=ALL",

@@ -13,8 +13,8 @@
 
 - **Один вызов — один новый контейнер.** Host-супервизор
   (`tools/python_sandbox_supervisor.py`) на каждый запрос запускает
-  `docker run --runtime=runsc --label=maksut.python_sandbox=1 --network=none
-  --read-only --cap-drop=ALL
+  `docker run --runtime=runsc --label=maksut.python_sandbox=1 --log-driver=none
+  --network=none --read-only --cap-drop=ALL
   --security-opt=no-new-privileges --user=65534:65534 --cpus=1 --memory=512m
   --memory-swap=512m --pids-limit=64 --tmpfs=/tmp:rw,noexec,nosuid,nodev,size=64m,mode=1777`
   (без `--rm`, чтобы контейнер дожил до проверки своего `State`)

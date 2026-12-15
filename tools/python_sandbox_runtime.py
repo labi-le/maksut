@@ -32,6 +32,7 @@ DOCKER_VERIFY_CAP = 4096
 CONTAINER_FLAGS = (
     "--runtime=runsc",
     "--label=maksut.python_sandbox=1",
+    "--log-driver=none",
     "--network=none",
     "--read-only",
     "--cap-drop=ALL",
