@@ -8,6 +8,9 @@ use crate::scheduled_tasks::{
 };
 use crate::*;
 
+/// High user-id namespace reserved for synthetic scheduled-task actors.
+const SCHEDULED_USER_ID_BASE: u64 = 0x1000_0000_0000_0000;
+
 /// Timing and cost of a finished model turn.
 struct RunFinish {
     /// Run row being finished.
@@ -143,6 +146,12 @@ async fn skip_spend_cap(
     .await;
 }
 
+/// Synthetic per-task actor id: distinct from real Telegram users and other tasks.
+fn scheduled_user_id(task: &ScheduledTask) -> UserId {
+    let offset = u64::try_from(task.id).unwrap_or(0);
+    UserId(SCHEDULED_USER_ID_BASE.saturating_add(offset))
+}
+
 /// Runs the isolated model turn against one task.
 ///
 /// # Errors
@@ -155,7 +164,7 @@ async fn run_turn(
     task: &ScheduledTask,
     prompt: &str,
 ) -> Result<ChatReply, String> {
-    let user_id = UserId(u64::try_from(task.author_id).unwrap_or(0));
+    let user_id = scheduled_user_id(task);
     let catalog = cfg.sticker_catalog.read().await;
     let turn = ChatTurn {
         chat_id: ChatId(task.chat_id),

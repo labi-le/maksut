@@ -5,6 +5,7 @@ use crate::scheduled_tasks::{
 };
 use crate::test_support::*;
 use crate::*;
+use serde_json::json;
 use sqlx::sqlite::SqliteQueryResult;
 
 /// Builds a valid task input with the default test cap.
@@ -345,6 +346,82 @@ async fn inserted_manual_run_is_rechecked_against_spend_cap_before_execution() {
         .count();
     assert_eq!(notified, 1);
     server.abort();
+}
+
+/// # Panics
+///
+/// Panics when a scheduled turn cancels another user's research pass.
+#[tokio::test]
+async fn scheduled_turn_cannot_cancel_owner_research() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut cfg = fake_settings(dir.path(), "#!/bin/sh\n").await;
+    let llm = mock_server(vec![
+        tool_response("research_cancel", json!({})),
+        reply_response("готово"),
+    ])
+    .await;
+    let mut chat = ChatConfig::new(
+        llm.url.clone(),
+        "key".into(),
+        "test".into(),
+        llm.url.clone(),
+        SearchProvider::DuckDuckGo,
+        None,
+    );
+    chat.code_dir = dir.path().to_path_buf();
+    cfg.chat = Some(chat);
+    let owner_job = cfg
+        .chat
+        .as_ref()
+        .unwrap()
+        .research_registry
+        .start(ChatId(42), UserId(1), "владельческий ресерч", 1)
+        .await
+        .unwrap();
+    let task = create(&cfg.database, input(42, "сводка", "0 10 * * *", true))
+        .await
+        .unwrap();
+    let now = unix_now();
+    let run_id = scheduled_runs::insert_run(&cfg.database, task.id, "manual", "running", now, None)
+        .await
+        .unwrap();
+    let (bot, calls, server) = recording_bot(true, true).await;
+    scheduled_exec::execute_run(&cfg, &bot, &task, run_id).await;
+    let requests = llm.requests.lock().unwrap().clone();
+    assert!(
+        tool_contents(&requests[1])
+            .iter()
+            .any(|content| content.contains("нет активного ресерча")),
+        "{requests:?}"
+    );
+    let owner_cancel = cfg
+        .chat
+        .as_ref()
+        .unwrap()
+        .research_registry
+        .cancel(CancelRequest {
+            chat_id: ChatId(42),
+            user_id: UserId(1),
+            owner: true,
+            research_id: None,
+        })
+        .await;
+    assert!(
+        owner_cancel.is_ok(),
+        "owner research was canceled: {owner_cancel:?}"
+    );
+    drop(owner_job);
+    let runs = runs_for_task(&cfg.database, task.id, 10).await.unwrap();
+    assert_eq!(runs[0].status, "success");
+    assert!(
+        calls
+            .lock()
+            .await
+            .iter()
+            .any(|(path, _)| api_method_is(path, "sendMessage"))
+    );
+    server.abort();
+    llm.task.abort();
 }
 
 /// # Panics
