@@ -242,21 +242,21 @@ def read_bounded_pipe(
         done.set()
 
 
-def _drain_raw(stream: Any, sink: bytearray, cap: int, limit: threading.Event | None) -> None:
+def _drain_raw(stream: Any, sink: bytearray, cap: int) -> None:
+    """Drains a pipe to EOF while keeping at most `cap` bytes.
+
+    Continuing to read after the cap prevents a chatty child from blocking on
+    a full pipe and timing out the bounded docker command.
+    """
     try:
         fd = stream.fileno()
         while True:
-            if limit is not None and limit.is_set():
-                return
             chunk = os.read(fd, 4096)
             if not chunk:
                 return
-            if len(sink) + len(chunk) > cap:
-                sink.extend(chunk[: max(0, cap - len(sink))])
-                if limit is not None:
-                    limit.set()
-                return
-            sink.extend(chunk)
+            room = cap - len(sink)
+            if room > 0:
+                sink.extend(chunk[:room])
     except OSError:
         return
 
@@ -283,13 +283,12 @@ def run_command(
         return None
     out = bytearray()
     err = bytearray()
-    cap_hit = threading.Event()
     readers: list[threading.Thread] = []
     for stream, sink in ((proc.stdout, out), (proc.stderr, err)):
         if stream is None:
             continue
         thread = threading.Thread(
-            target=_drain_raw, args=(stream, sink, cap, cap_hit), daemon=True
+            target=_drain_raw, args=(stream, sink, cap), daemon=True
         )
         thread.start()
         readers.append(thread)

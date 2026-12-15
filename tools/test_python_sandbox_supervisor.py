@@ -13,6 +13,7 @@ spec = importlib.util.spec_from_file_location("python_sandbox_supervisor", MODUL
 supervisor_module = importlib.util.module_from_spec(spec)
 sys.modules["python_sandbox_supervisor"] = supervisor_module
 spec.loader.exec_module(supervisor_module)
+runtime_module = sys.modules["python_sandbox_runtime"]
 
 FAKE_DOCKER = r'''#!/usr/bin/env python3
 import json
@@ -285,6 +286,26 @@ class SupervisorHarness(unittest.IsolatedAsyncioTestCase):
                 return
             await asyncio.sleep(0.05)
         self.fail("condition not reached before timeout")
+
+
+class BoundedCommandTests(unittest.TestCase):
+    def test_run_command_drains_pipes_past_cap_both_streams(self):
+        result = runtime_module.run_command(
+            sys.executable,
+            [
+                "-c",
+                "import sys; sys.stdout.write('x' * 200000); sys.stderr.write('y' * 200000)",
+            ],
+            timeout=3.0,
+            cap=512,
+        )
+        self.assertIsNotNone(result)
+        code, stdout, stderr = result
+        self.assertEqual(code, 0)
+        self.assertEqual(len(stdout), 512)
+        self.assertEqual(len(stderr), 512)
+        self.assertEqual(stdout, b"x" * 512)
+        self.assertEqual(stderr, b"y" * 512)
 
 
 class ProtocolAndSchemaTests(SupervisorHarness):
