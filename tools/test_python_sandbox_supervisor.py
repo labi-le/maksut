@@ -1,0 +1,442 @@
+import asyncio
+import importlib.util
+import json
+import os
+import pathlib
+import sys
+import tempfile
+import time
+import unittest
+
+MODULE_PATH = pathlib.Path(__file__).with_name("python_sandbox_supervisor.py")
+spec = importlib.util.spec_from_file_location("python_sandbox_supervisor", MODULE_PATH)
+supervisor_module = importlib.util.module_from_spec(spec)
+sys.modules["python_sandbox_supervisor"] = supervisor_module
+spec.loader.exec_module(supervisor_module)
+
+FAKE_DOCKER = r'''#!/usr/bin/env python3
+import json
+import os
+import pathlib
+import signal
+import subprocess
+import sys
+import time
+
+STATE = pathlib.Path(__STATE__)
+LOG = STATE / "calls.jsonl"
+
+
+def record():
+    with open(LOG, "a") as handle:
+        handle.write(json.dumps(sys.argv[1:]) + "\n")
+
+
+def container_path(name):
+    return STATE / "containers" / name
+
+
+def pid_path(name):
+    return STATE / "pids" / name
+
+
+def main():
+    args = sys.argv[1:]
+    record()
+    if not args:
+        return 1
+    cmd = args[0]
+    if cmd == "info":
+        if (STATE / "docker_down").exists():
+            return 1
+        if (STATE / "no_runsc").exists():
+            print('{"runc": {}}')
+        else:
+            print('{"runc": {}, "runsc": {"path": "/runsc"}}')
+        return 0
+    if cmd == "image":
+        return 0 if not (STATE / "no_image").exists() else 1
+    if cmd == "inspect":
+        name = args[-1]
+        if container_path(name).exists():
+            print("[]")
+            return 0
+        print(f"Error: No such object: {name}", file=sys.stderr)
+        return 1
+    if cmd == "rm":
+        name = args[-1]
+        if (STATE / "fail_rm").exists():
+            print("Error: daemon failed to remove", file=sys.stderr)
+            return 1
+        path = container_path(name)
+        if not path.exists():
+            print(f"Error: No such container: {name}", file=sys.stderr)
+            return 1
+        pid_file = pid_path(name)
+        if pid_file.exists():
+            try:
+                os.kill(int(pid_file.read_text()), signal.SIGKILL)
+            except (ProcessLookupError, ValueError):
+                pass
+            pid_file.unlink(missing_ok=True)
+        path.unlink(missing_ok=True)
+        return 0
+    if cmd != "run":
+        return 1
+    name = args[args.index("--name") + 1] if "--name" in args else "unknown"
+    marker = container_path(name)
+    marker.write_text("x")
+    pid_path(name).write_text(str(os.getpid()))
+    code = sys.stdin.buffer.read().decode("utf-8", errors="replace")
+    rc = 0
+    try:
+        if "startup_fail" in code:
+            marker.unlink(missing_ok=True)
+            print("docker: Error response from daemon: OCI runtime error", file=sys.stderr)
+            return 125
+        if "sleep_long" in code:
+            time.sleep(60)
+            return 0
+        if "sleep_short" in code:
+            time.sleep(0.4)
+            print("done", flush=True)
+            return 0
+        if "flood" in code:
+            try:
+                sys.stdout.buffer.write(b"x" * (1024 * 1024))
+                sys.stdout.buffer.flush()
+            except BrokenPipeError:
+                pass
+            return 0
+        if "oom" in code:
+            return 137
+        if "exit3" in code:
+            print("boom", file=sys.stderr)
+            return 3
+        if "emit:" in code:
+            mode, count, ch = code.split("emit:", 1)[1].split(":", 2)
+            payload = ch[:1] * int(count) if mode == "ascii" else (ch[:1] * int(count))
+            data = payload.encode("utf-8")
+            stream = sys.stdout.buffer if mode != "stderr" else sys.stderr.buffer
+            try:
+                stream.write(data)
+                stream.flush()
+            except BrokenPipeError:
+                pass
+            return 0
+        if "linger" in code:
+            subprocess.Popen(
+                [sys.executable, "-c", "import time; time.sleep(5); print('late', flush=True)"]
+            )
+            print("parent-done", flush=True)
+            return 0
+        if "echo" in code:
+            print("out:" + code.strip(), flush=True)
+            print("err:" + code.strip(), file=sys.stderr, flush=True)
+            return 0
+        print("ok", flush=True)
+        return rc
+    finally:
+        if (STATE / "keep_marker").exists():
+            marker.write_text("x")
+        else:
+            marker.unlink(missing_ok=True)
+        pid_path(name).unlink(missing_ok=True)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
+'''
+
+
+class SupervisorHarness(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = pathlib.Path(self.tmp.name)
+        self.state = self.root / "state"
+        (self.state / "containers").mkdir(parents=True)
+        (self.state / "pids").mkdir(parents=True)
+        self.fake = self.root / "docker"
+        self.fake.write_text(FAKE_DOCKER.replace("__STATE__", json.dumps(str(self.state))))
+        self.fake.chmod(0o755)
+        self.log = self.state / "calls.jsonl"
+        self.supervisor = None
+        self.config = None
+
+    async def asyncTearDown(self):
+        if self.supervisor is not None:
+            await self.supervisor.close()
+        self.tmp.cleanup()
+
+    async def start(self, **overrides):
+        config = supervisor_module.Config(
+            socket_path=self.root / "sandbox.sock",
+            docker_bin=str(self.fake),
+            image="maksut-python-sandbox:pinned",
+            wall_deadline_secs=overrides.pop("wall_deadline_secs", 2.0),
+            recovery_interval_secs=overrides.pop("recovery_interval_secs", 1.0),
+            **overrides,
+        )
+        config.validate()
+        self.config = config
+        self.supervisor = supervisor_module.Supervisor(config)
+        await self.supervisor.start()
+        return self.supervisor
+
+    def calls(self):
+        if not self.log.exists():
+            return []
+        return [json.loads(line) for line in self.log.read_text().splitlines() if line]
+
+    def run_calls(self):
+        return [call for call in self.calls() if call and call[0] == "run"]
+
+    async def send_raw(self, payload: bytes, timeout: float = 3.0):
+        reader, writer = await asyncio.open_unix_connection(str(self.config.socket_path))
+        writer.write(payload)
+        await writer.drain()
+        try:
+            line = await asyncio.wait_for(reader.readline(), timeout=timeout)
+        finally:
+            writer.close()
+            await writer.wait_closed()
+        return line
+
+    async def send(self, request: dict, timeout: float = 3.0):
+        line = await self.send_raw((json.dumps(request) + "\n").encode("utf-8"), timeout)
+        self.assertTrue(line.endswith(b"\n"), line)
+        return json.loads(line.decode("utf-8"))
+
+    def request(self, code: str, request_id: str = "req-1", **extra):
+        value = {
+            "version": 1,
+            "request_id": request_id,
+            "chat_id": -100,
+            "user_id": 7,
+            "code": code,
+        }
+        value.update(extra)
+        return value
+
+    def run_flags(self, call):
+        return call[: call.index("--name")]
+
+
+class ProtocolAndSchemaTests(SupervisorHarness):
+    async def test_valid_request_runs_fixed_flags_and_echoes_id(self):
+        await self.start()
+        response = await self.send(self.request("echo hi", request_id="abc-1"))
+        self.assertEqual(response["request_id"], "abc-1")
+        self.assertEqual(response["category"], "ok")
+        self.assertEqual(response["exit_code"], 0)
+        self.assertIn("out:echo hi", response["stdout"])
+        self.assertIn("err:echo hi", response["stderr"])
+        calls = self.run_calls()
+        self.assertEqual(len(calls), 1)
+        call = calls[0]
+        self.assertIn("--runtime=runsc", call)
+        for flag in (
+            "--rm",
+            "--network=none",
+            "--read-only",
+            "--cap-drop=ALL",
+            "--security-opt=no-new-privileges",
+            "--user=65534:65534",
+            "--cpus=1",
+            "--memory=512m",
+            "--pids-limit=64",
+        ):
+            self.assertIn(flag, call, flag)
+        self.assertTrue(any(str(arg).startswith("--tmpfs=/tmp:") for arg in call))
+        self.assertIn("python3", call)
+        self.assertIn("-I", call)
+        self.assertIn("-B", call)
+        self.assertNotIn("--network=bridge", call)
+        self.assertNotIn("--privileged", call)
+        self.assertFalse(any(str(arg).startswith("--volume") or str(arg).startswith("-v") for arg in call))
+        self.assertFalse(any(str(arg).startswith("--env") or str(arg).startswith("-e") for arg in call))
+
+    async def test_schema_violations_never_execute(self):
+        await self.start()
+        bad_requests = [
+            self.request("x", extra="not allowed"),
+            self.request("x", image="evil"),
+            self.request("x", runtime="runc"),
+            self.request("x", mounts=["/:/host"]),
+            self.request("x", env={"KEY": "x"}),
+            self.request("x", timeout=999),
+            self.request("x", container_name="fixed"),
+            self.request("x", command=["sh"]),
+            {"version": 1, "request_id": "r", "code": "x"},
+            self.request("x", version=2),
+            self.request("x", request_id="bad id with spaces"),
+            self.request("x", chat_id=True),
+            self.request("x", user_id="7"),
+            {"version": 1, "request_id": "r", "chat_id": 1, "user_id": 2, "code": 42},
+            self.request("x" * (32 * 1024 + 1)),
+        ]
+        for request in bad_requests:
+            line = await self.send_raw((json.dumps(request) + "\n").encode("utf-8"))
+            self.assertEqual(line, b"", request)
+        not_json = await self.send_raw(b"{not json}\n")
+        self.assertEqual(not_json, b"")
+        self.assertEqual(self.run_calls(), [])
+
+    async def test_code_boundary_is_exact_in_bytes(self):
+        await self.start(max_code_bytes=1024)
+        exact = "a" * 1024
+        response = await self.send(self.request(exact, request_id="exact"))
+        self.assertEqual(response["category"], "ok")
+        over = "a" * 1025
+        closed = await self.send_raw((json.dumps(self.request(over)) + "\n").encode("utf-8"))
+        self.assertEqual(closed, b"")
+        self.assertEqual(len(self.run_calls()), 1)
+
+
+class LifecycleTests(SupervisorHarness):
+    async def test_nonzero_exit_returns_bounded_output(self):
+        await self.start()
+        response = await self.send(self.request("exit3"))
+        self.assertEqual(response["category"], "nonzero_exit")
+        self.assertEqual(response["exit_code"], 3)
+        self.assertEqual(response["stderr"].strip(), "boom")
+        self.assertEqual(list((self.state / "containers").iterdir()), [])
+
+    async def test_timeout_destroys_container_and_frees_slot(self):
+        await self.start(wall_deadline_secs=1.0)
+        started = time.monotonic()
+        response = await self.send(self.request("sleep_long"), timeout=4.0)
+        elapsed = time.monotonic() - started
+        self.assertEqual(response["category"], "timeout")
+        self.assertLess(elapsed, 1.8)
+        self.assertTrue(self.supervisor.healthy)
+        self.assertEqual(self.supervisor.busy, 0)
+        self.assertEqual(list((self.state / "containers").iterdir()), [])
+        second = await self.send(self.request("echo after", request_id="after"))
+        self.assertEqual(second["category"], "ok")
+
+    async def test_output_limit_destroys_container_and_bounds_combined(self):
+        await self.start(max_output_bytes=1024)
+        response = await self.send(self.request("flood"), timeout=4.0)
+        self.assertEqual(response["category"], "output_limit")
+        self.assertTrue(response["truncated"])
+        combined = len(response["stdout"].encode("utf-8")) + len(response["stderr"].encode("utf-8"))
+        self.assertLessEqual(combined, 1024)
+        self.assertEqual(list((self.state / "containers").iterdir()), [])
+
+    async def test_output_exact_boundary_is_not_truncated(self):
+        await self.start(max_output_bytes=1024)
+        response = await self.send(self.request("emit:ascii:1024:x"))
+        self.assertEqual(response["category"], "ok")
+        self.assertFalse(response["truncated"])
+        self.assertEqual(len(response["stdout"]), 1024)
+        over = await self.send(self.request("emit:ascii:1025:x"))
+        self.assertEqual(over["category"], "output_limit")
+        self.assertTrue(over["truncated"])
+
+    async def test_utf8_output_truncates_on_char_boundary(self):
+        await self.start(max_output_bytes=1024)
+        response = await self.send(self.request("emit:utf:600:ж"))
+        self.assertEqual(response["category"], "output_limit")
+        combined = len(response["stdout"].encode("utf-8")) + len(response["stderr"].encode("utf-8"))
+        self.assertLessEqual(combined, 1024)
+        self.assertNotIn("\ufffd", response["stdout"])
+
+    async def test_descendant_holding_stdout_does_not_hang_response(self):
+        await self.start(wall_deadline_secs=2.0)
+        started = time.monotonic()
+        response = await self.send(self.request("linger"), timeout=3.0)
+        elapsed = time.monotonic() - started
+        self.assertEqual(response["category"], "ok")
+        self.assertIn("parent-done", response["stdout"])
+        self.assertLess(elapsed, 1.5)
+        self.assertEqual(list((self.state / "containers").iterdir()), [])
+        self.assertEqual(self.supervisor.busy, 0)
+
+    async def test_memory_limit_category(self):
+        await self.start()
+        response = await self.send(self.request("oom"))
+        self.assertEqual(response["category"], "memory_limit")
+
+    async def test_startup_failure_marks_unhealthy_without_leaking_runtime_text(self):
+        await self.start()
+        response = await self.send(self.request("startup_fail"))
+        self.assertEqual(response["category"], "startup_failed")
+        self.assertEqual(response["stdout"], "")
+        self.assertEqual(response["stderr"], "")
+        self.assertNotIn("docker", json.dumps(response).lower())
+        self.assertFalse(self.supervisor.healthy)
+        runs_before = len(self.run_calls())
+        second = await self.send(self.request("echo blocked"))
+        self.assertEqual(second["category"], "unhealthy")
+        self.assertEqual(len(self.run_calls()), runs_before)
+        self.assertNotIn("pinned", json.dumps(second))
+
+    async def test_cleanup_failure_holds_slot_until_recovery_confirms(self):
+        await self.start(recovery_interval_secs=1.0)
+        (self.state / "keep_marker").write_text("1")
+        (self.state / "fail_rm").write_text("1")
+        response = await self.send(self.request("echo first"))
+        self.assertEqual(response["category"], "unhealthy")
+        self.assertEqual(self.supervisor.busy, 1)
+        self.assertEqual(len(self.supervisor.orphans), 1)
+        runs_before = len(self.run_calls())
+        blocked = await self.send(self.request("echo blocked"))
+        self.assertEqual(blocked["category"], "unhealthy")
+        self.assertEqual(len(self.run_calls()), runs_before)
+        (self.state / "fail_rm").unlink()
+        (self.state / "keep_marker").unlink()
+        self.assertTrue(await self.supervisor.recover())
+        self.assertEqual(self.supervisor.busy, 0)
+        ok = await self.send(self.request("echo recovered"))
+        self.assertEqual(ok["category"], "ok")
+
+    async def test_probe_failure_disables_execution_and_recovers(self):
+        (self.state / "no_runsc").write_text("1")
+        await self.start(recovery_interval_secs=1.0)
+        self.assertFalse(self.supervisor.healthy)
+        response = await self.send(self.request("echo blocked"))
+        self.assertEqual(response["category"], "unhealthy")
+        self.assertEqual(self.run_calls(), [])
+        (self.state / "no_runsc").unlink()
+        self.assertTrue(await self.supervisor.probe())
+        await self.supervisor.recover()
+        ok = await self.send(self.request("echo enabled"))
+        self.assertEqual(ok["category"], "ok")
+
+    async def test_global_slots_reject_third_concurrent_call(self):
+        await self.start(max_slots=2, wall_deadline_secs=3.0)
+        first = asyncio.create_task(self.send(self.request("sleep_short", request_id="one"), timeout=4.0))
+        second = asyncio.create_task(self.send(self.request("sleep_short", request_id="two"), timeout=4.0))
+        await asyncio.sleep(0.15)
+        third = await self.send(self.request("echo third", request_id="three"))
+        self.assertEqual(third["category"], "rate_limited")
+        results = await asyncio.gather(first, second)
+        self.assertEqual([r["category"] for r in results], ["ok", "ok"])
+        self.assertEqual(self.supervisor.busy, 0)
+        after = await self.send(self.request("echo after", request_id="after"))
+        self.assertEqual(after["category"], "ok")
+
+    async def test_each_call_uses_a_new_container_name(self):
+        await self.start()
+        await self.send(self.request("echo one", request_id="one"))
+        await self.send(self.request("echo two", request_id="two"))
+        names = [call[call.index("--name") + 1] for call in self.run_calls()]
+        self.assertEqual(len(names), 2)
+        self.assertNotEqual(names[0], names[1])
+        self.assertTrue(all(name.startswith("maksut-python-") for name in names))
+
+    async def test_code_and_output_do_not_appear_in_supervisor_logs(self):
+        await self.start()
+        import contextlib
+        import io
+
+        captured = io.StringIO()
+        with contextlib.redirect_stderr(captured):
+            response = await self.send(self.request("echo SECRET_MARKER_123"))
+        self.assertEqual(response["category"], "ok")
+        self.assertNotIn("SECRET_MARKER_123", captured.getvalue())
+
+
+if __name__ == "__main__":
+    unittest.main()

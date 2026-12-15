@@ -1,8 +1,9 @@
 use crate::config_validate::{count, non_empty, signed, usize_count};
 use crate::{
     ChatAuditSettings, CleanupSettings, CodeSettings, CookieSettings, GithubSettings,
-    ImageFetchSettings, ImproveSettings, RetryPolicy, RetrySettings, RouterMode, RouterSettings,
-    SocketAddr, UsageSettings, VoiceSettings, WebSettings, parse_http_endpoint,
+    ImageFetchSettings, ImproveSettings, PythonSandboxSettings, RetryPolicy, RetrySettings,
+    RouterMode, RouterSettings, SocketAddr, UsageSettings, VoiceSettings, WebSettings,
+    parse_http_endpoint,
 };
 
 impl VoiceSettings {
@@ -357,6 +358,55 @@ impl ChatAuditSettings {
             self.max_digest_chars,
             1000,
             200_000,
+        )
+    }
+}
+
+impl PythonSandboxSettings {
+    /// Checks the socket path and the hard upper bounds of the sandbox client.
+    ///
+    /// # Errors
+    ///
+    /// Returns the first malformed or out-of-range setting.
+    pub(crate) fn validate(&self) -> Result<(), String> {
+        non_empty("python_sandbox.socket_path", &self.socket_path)?;
+        count(
+            "python_sandbox.request_timeout_secs",
+            self.request_timeout_secs,
+            2,
+            60,
+        )?;
+        // The supervisor hard caps are 32 KiB code and 32 KiB combined output;
+        // configuration may lower them but not widen the contract.
+        usize_count(
+            "python_sandbox.max_code_bytes",
+            self.max_code_bytes,
+            1024,
+            32 * 1024,
+        )?;
+        usize_count(
+            "python_sandbox.max_output_bytes",
+            self.max_output_bytes,
+            1024,
+            32 * 1024,
+        )?;
+        count(
+            "python_sandbox.user_cooldown_secs",
+            self.user_cooldown_secs,
+            0,
+            3600,
+        )?;
+        count(
+            "python_sandbox.chat_cooldown_secs",
+            self.chat_cooldown_secs,
+            0,
+            3600,
+        )?;
+        usize_count(
+            "python_sandbox.max_rate_entries",
+            self.max_rate_entries,
+            1,
+            1_000_000,
         )
     }
 }

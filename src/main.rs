@@ -45,10 +45,12 @@ pub(crate) use config::{Config, config_path, explicit_config_path, install, pars
 pub(crate) use config_sections::{
     ChatAuditSettings, ChatSettings, CleanupSettings, CodeSettings, CookieSettings, GarageSettings,
     GithubSettings, ImageFetchSettings, ImproveSettings, LlmSettings, LogSettings,
-    MediaCacheSettings, MediaSettings, MemorySettings, PathSettings, ReadUrlSettings,
-    ReasoningSettings, ResearchSettings, RetrySettings, RouterMode, RouterSettings, SearchSettings,
-    TelegramSettings, UsageSettings, VoiceSettings, WebSettings,
+    MediaCacheSettings, MediaSettings, MemorySettings, PathSettings, PythonSandboxSettings,
+    ReadUrlSettings, ReasoningSettings, ResearchSettings, RetrySettings, RouterMode,
+    RouterSettings, SearchSettings, TelegramSettings, UsageSettings, VoiceSettings, WebSettings,
 };
+/// Disposable Python sandbox client and quotas.
+mod python_sandbox;
 pub(crate) use log_fields::{
     chat_context, chat_reply_delivered, code_inspect_finished, content_kind, delivery_batch,
     download_failed, elapsed_ms, llm_request_built, llm_response, llm_round, media_finished,
@@ -58,6 +60,7 @@ pub(crate) use log_fields::{
     tool_call_args, tool_finished, tool_outcome,
 };
 pub(crate) use maksut_macros::retryable;
+pub(crate) use python_sandbox::{PythonQuota, QuotaDenied};
 use reqwest::Error;
 #[cfg(test)]
 pub(crate) use retry::Plan;
@@ -780,6 +783,8 @@ mod office_xml_test;
 mod office_zip_test;
 #[cfg(test)]
 mod process_test;
+#[cfg(test)]
+mod python_sandbox_test;
 #[cfg(test)]
 mod qdrant_test;
 #[cfg(test)]

@@ -1,0 +1,89 @@
+# 2026-12-15 — одноразовая песочница Python через gVisor `runsc`
+
+## Context
+
+Нужен инструмент `python` для расчётов, парсинга и коротких проверок кода
+участников чата. Модель и содержимое чата недоверенные, а `ToolVisibility::All`
+делает инструмент доступным каждому участнику каждой включённой группы.
+Прежняя схема с постоянной Firecracker VM, bwrap внутри гостя и возвратом VM в
+пул отменена: зачистка между чатами сложна, а общее гостевое ядро допускает
+переход между сессиями. В v1 нет Firecracker, Kata, libkrun и WASI.
+
+## Decision
+
+- **Один вызов — один новый контейнер.** Host-супервизор
+  (`tools/python_sandbox_supervisor.py`) на каждый запрос запускает
+  `docker run --runtime=runsc --rm --network=none --read-only --cap-drop=ALL
+  --security-opt=no-new-privileges --user=65534:65534 --cpus=1 --memory=512m
+  --memory-swap=512m --pids-limit=64 --tmpfs=/tmp:rw,noexec,nosuid,nodev,size=64m,mode=1777`
+  из одного pinned Python-образа (`packaging/python-sandbox.Dockerfile`,
+  CPython 3.12 + numpy/pandas/sympy). Код передаётся на stdin в
+  `python3 -I -B -`; host-файл для кода не создаётся. Ни host mounts, ни env
+  бота, ни сеть, ни persistent workspace, ни `/dev/kvm` контейнер не получает.
+- **Bot не видит Docker.** Контейнер `maksut` монтирует только каталог
+  `/run/maksut-python-sandbox` с сокетом супервизора (`compose.yaml`), без
+  Docker socket и `/dev/kvm`. Один NDJSON-запрос на соединение:
+  `{version, request_id, chat_id, user_id, code}`; `chat_id`/`user_id` берутся
+  из `ToolContext`, а не из аргументов модели. Ответ содержит только
+  `{version, request_id, category, exit_code, stdout, stderr, truncated}`.
+  Сырые ошибки runtime, argv и хостовые пути не возвращаются.
+- **Жёсткие границы.** Код ≤ 32 KiB, wall deadline 10 с (включая запуск,
+  исполнение, сток вывода и cleanup), общий вывод stdout+stderr ≤ 32 KiB,
+  глобальных слотов 2, 1 вызов на ответ, cooldown на пользователя и чат.
+  Источник и вывод не попадают в логи (аргументы `python` не пишутся даже на
+  trace).
+- **Cleanup и здоровье.** После выхода основного процесса или дедлайна
+  супервизор выполняет `docker rm -f <name>` и подтверждает удаление
+  `docker inspect` (только «no such object» считается подтверждением). Слот
+  освобождается только после подтверждения; при неподтверждённой зачистке
+  контейнер остаётся в `orphans`, backend помечается `unhealthy`, новые вызовы
+  отвечают `unhealthy`, пока recovery-проба не удалит orphan и не проверит
+  `docker info` (наличие runtime `runsc`) и `docker image inspect`. При
+  failed probe или `startup_failed` инструмент закрыт. Fallback на runc, bwrap
+  или host Python отсутствует.
+- **Tool contract.** `ToolKind::Python` (`python`, `ToolVisibility::All`),
+  схема только `{code}` (`additionalProperties: false`), без image, runtime,
+  timeout, env, mount или command. Гейт `python_sandbox.enabled` по умолчанию
+  `false`; при нём инструмент не попадает в payload модели и системные
+  списки. `allowed_in_research` возвращает `false`, а после успешного `research` или
+  `read_url` выставляется `ToolState.untrusted_sources`: инструмент не попадает
+  в payload и отклоняется диспетчером до нового пользовательского запроса.
+  stdout/stderr возвращаются как bounded untrusted data. Текст «You have no
+  direct shell access» остаётся верным: shell не предоставляется.
+- **Quotas.** `chat.python_calls_per_reply` (default 1),
+  `python_sandbox.user_cooldown_secs` (30), `chat_cooldown_secs` (10),
+  `max_rate_entries` (2048) с вытеснением самой старой записи. Глобальные слоты
+  и wall deadline принадлежат супервизору, не модели.
+- **Ошибки.** Статические категории: `ok`, `nonzero_exit`, `timeout`,
+  `memory_limit` (exit 137 без таймаута/лимита вывода), `output_limit`,
+  `startup_failed`, `unhealthy`, `rate_limited`. Таймаут и отказ cleanup не
+  маскируются пустым результатом; ненулевой exit возвращает bounded вывод.
+
+## Packaging
+
+- `packaging/python-sandbox.nix` объявляет `pkgs.gvisor`, регистрирует
+  `runsc` в `virtualisation.docker.daemon.settings.runtimes` и systemd-юнит
+  `maksut-python-sandbox`; `packaging/maksut-python-sandbox.service` — тот же
+  юнит вне NixOS. Сокет имеет режим `0666` внутри каталога `0755`: API строгий,
+  ограниченный и не содержит секретов, а контейнер бота работает под uid 1000.
+- `packaging/python-sandbox.Dockerfile` собирает pinned Python-образ; на
+  production нужно закрепить digest базового образа и передать тот же ref в
+  `--image`.
+- В `docs/guides/security.md` граница описана отдельным пунктом; в
+  `docs/guides/chat.md` — строка инструмента; в `docs/guides/layout.md` —
+  модули и сервис.
+
+## Consequences
+
+- Пул прогретых контейнеров и snapshot restore в v1 не используются: каждый
+  вызов платит холодный старт runsc-контейнера, зато не существует dirty
+  instance. Оптимизация допустима только без возврата выполненного контейнера в
+  пул; latency измеряется тестом `tools/test_python_sandbox_hostile.py`
+  (benchmark) на хосте с `MAKSUT_SANDBOX_RUNSC=1`.
+- Host обязан иметь работающий Docker с runtime `runsc` и собранный образ.
+  Пока их нет, `probe` возвращает `false` и инструмент отвечает `unhealthy`;
+  config по умолчанию выключен.
+- Тесты на реальном `runsc` (network/fs/secrets/fork bomb/timeout/output flood/
+  tmpfs fill/isolation) лежат в `tools/test_python_sandbox_hostile.py` и
+  запускаются только с `MAKSUT_SANDBOX_RUNSC=1`; lifecycle и протокол покрыты
+  `tools/test_python_sandbox_supervisor.py` на fake docker.

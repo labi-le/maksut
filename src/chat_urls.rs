@@ -421,8 +421,12 @@ pub(crate) fn strip_url_schemes(text: &str) -> String {
 
 /// System notice that bounds what a non-owner may do, listing only the tools
 /// that caller is actually allowed to reach.
-pub(crate) fn non_owner_system_notice(tools: &crate::ToolRegistry, has_proposal: bool) -> String {
-    let names = tools.names(false).join(", ");
+pub(crate) fn non_owner_system_notice(
+    tools: &crate::ToolRegistry,
+    has_proposal: bool,
+    python_enabled: bool,
+) -> String {
+    let names = tools.names_gated(false, python_enabled).join(", ");
     let available = if names.is_empty() { "нет" } else { &names };
     let scope = if has_proposal && tools.find("feature_status", false).is_some() {
         " feature_status показывает только ваши заявки; очередь владельца недоступна, не выдумывай её статусы."

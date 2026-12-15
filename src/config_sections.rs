@@ -158,6 +158,8 @@ pub(crate) struct ChatSettings {
     pub send_chat_media_calls_per_reply: usize,
     /// `transcribe_image` calls allowed per reply.
     pub transcribe_image_calls_per_reply: usize,
+    /// `python` sandbox calls allowed per reply.
+    pub python_calls_per_reply: usize,
 }
 
 /// The GitHub tools talk to exactly one repository.
@@ -726,6 +728,33 @@ pub(crate) struct RetrySettings {
     pub telegram_file: RetryPolicy,
 }
 
+/// Disposable Python sandbox client and quota bounds.
+///
+/// The wall deadline, image, runtime and container limits live in the host
+/// supervisor; the bot only chooses the socket, its own reply/timeout bounds,
+/// and the per-user/per-chat cooldowns. `enabled` stays false until the
+/// supervisor, pinned image and hostile tests are in place.
+#[derive(Clone, Debug, serde::Deserialize, serde::Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub(crate) struct PythonSandboxSettings {
+    /// Whether the `python` tool is offered to the model and executable.
+    pub enabled: bool,
+    /// Host Unix socket of the sandbox supervisor mounted into the container.
+    pub socket_path: String,
+    /// Client-side deadline for one request, including supervisor cleanup.
+    pub request_timeout_secs: u64,
+    /// Largest accepted `code` argument in UTF-8 bytes.
+    pub max_code_bytes: usize,
+    /// Largest combined stdout/stderr returned to the model.
+    pub max_output_bytes: usize,
+    /// Minimum seconds between two executions by the same user.
+    pub user_cooldown_secs: u64,
+    /// Minimum seconds between two executions in the same chat.
+    pub chat_cooldown_secs: u64,
+    /// Cap for each cooldown map; older entries are evicted first.
+    pub max_rate_entries: usize,
+}
+
 /// Implements `Default` for a settings type from a field-literal list.
 macro_rules! defaults {
     ($ty:ty { $($field:ident: $value:expr),* $(,)? }) => {
@@ -813,6 +842,7 @@ defaults!(ChatSettings {
     github_comment_calls_per_reply: 1,
     send_chat_media_calls_per_reply: 3,
     transcribe_image_calls_per_reply: 2,
+    python_calls_per_reply: 1,
 });
 
 defaults!(GithubSettings {
@@ -1047,6 +1077,17 @@ defaults!(WebSettings {
     public_url: None,
     auth_max_age_secs: 24 * 60 * 60,
     max_body_bytes: 16 * 1024,
+});
+
+defaults!(PythonSandboxSettings {
+    enabled: false,
+    socket_path: "/run/maksut-python-sandbox/sandbox.sock".into(),
+    request_timeout_secs: 15,
+    max_code_bytes: 32 * 1024,
+    max_output_bytes: 32 * 1024,
+    user_cooldown_secs: 30,
+    chat_cooldown_secs: 10,
+    max_rate_entries: 2048,
 });
 
 defaults!(RetrySettings {

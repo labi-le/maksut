@@ -1,0 +1,372 @@
+"""Bounded Docker/runsc runtime helpers for the Python sandbox supervisor.
+
+Container flags, request validation, output capping and the docker CLI
+wrappers live here so the supervisor only owns lifecycle, slots and health.
+Every command and pipe read is bounded; nothing from a request reaches argv.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import subprocess
+import threading
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+PROTOCOL_VERSION = 1
+MAX_REQUEST_LINE_BYTES = 512 * 1024
+MAX_CONNECTIONS = 8
+REQUEST_READ_TIMEOUT_SECS = 2.0
+RESPONSE_WRITE_TIMEOUT_SECS = 2.0
+DIAGNOSTIC_OUTPUT_CAP = 64 * 1024
+DOCKER_VERIFY_CAP = 4096
+# Static container flags. Nothing from a request can alter this list.
+CONTAINER_FLAGS = (
+    "--runtime=runsc",
+    "--rm",
+    "--network=none",
+    "--read-only",
+    "--cap-drop=ALL",
+    "--security-opt=no-new-privileges",
+    "--user=65534:65534",
+    "--cpus=1",
+    "--memory=512m",
+    "--memory-swap=512m",
+    "--pids-limit=64",
+    "--tmpfs=/tmp:rw,noexec,nosuid,nodev,size=64m,mode=1777",
+)
+PYTHON_COMMAND = ("python3", "-I", "-B", "-")
+REQUEST_KEYS = frozenset({"version", "request_id", "chat_id", "user_id", "code"})
+REQUEST_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
+DOCKER_ERROR_MARKERS = (
+    "error response from daemon",
+    "unknown or invalid runtime",
+    "unable to find image",
+    "cannot connect to the docker daemon",
+)
+STATIC_CATEGORIES = (
+    "ok",
+    "nonzero_exit",
+    "timeout",
+    "memory_limit",
+    "output_limit",
+    "startup_failed",
+    "unhealthy",
+    "rate_limited",
+)
+
+
+@dataclass(frozen=True)
+class Config:
+    socket_path: Path
+    docker_bin: str
+    image: str
+    max_slots: int = 2
+    wall_deadline_secs: float = 10.0
+    max_code_bytes: int = 32 * 1024
+    max_output_bytes: int = 32 * 1024
+    probe_timeout_secs: float = 3.0
+    recovery_interval_secs: float = 30.0
+    socket_mode: int = 0o660
+
+    def validate(self) -> None:
+        if not self.image.strip():
+            raise ValueError("image must not be blank")
+        if not self.docker_bin.strip():
+            raise ValueError("docker binary must not be blank")
+        if not 1 <= self.max_slots <= 8:
+            raise ValueError("max_slots must be between 1 and 8")
+        if not 1 <= self.wall_deadline_secs <= 30:
+            raise ValueError("wall_deadline_secs must be between 1 and 30")
+        if not 1024 <= self.max_code_bytes <= 32 * 1024:
+            raise ValueError("max_code_bytes must be between 1024 and 32768")
+        if not 1024 <= self.max_output_bytes <= 32 * 1024:
+            raise ValueError("max_output_bytes must be between 1024 and 32768")
+        if not 0.2 <= self.probe_timeout_secs <= 10:
+            raise ValueError("probe_timeout_secs must be between 0.2 and 10")
+        if not 1 <= self.recovery_interval_secs <= 600:
+            raise ValueError("recovery_interval_secs must be between 1 and 600")
+
+    @classmethod
+    def from_args(cls, argv: list[str] | None = None) -> "Config":
+        parser = argparse.ArgumentParser(description="Maksut Python sandbox supervisor")
+        parser.add_argument("--socket", required=True)
+        parser.add_argument("--image", required=True)
+        parser.add_argument("--docker-bin", default="/usr/bin/docker")
+        parser.add_argument("--max-slots", type=int, default=2)
+        parser.add_argument("--wall-deadline-secs", type=float, default=10.0)
+        parser.add_argument("--max-code-bytes", type=int, default=32 * 1024)
+        parser.add_argument("--max-output-bytes", type=int, default=32 * 1024)
+        parser.add_argument("--probe-timeout-secs", type=float, default=3.0)
+        parser.add_argument("--recovery-interval-secs", type=float, default=30.0)
+        parser.add_argument("--socket-mode", type=lambda raw: int(raw, 8), default=0o660)
+        args = parser.parse_args(argv)
+        config = cls(
+            socket_path=Path(args.socket),
+            docker_bin=args.docker_bin,
+            image=args.image,
+            max_slots=args.max_slots,
+            wall_deadline_secs=args.wall_deadline_secs,
+            max_code_bytes=args.max_code_bytes,
+            max_output_bytes=args.max_output_bytes,
+            probe_timeout_secs=args.probe_timeout_secs,
+            recovery_interval_secs=args.recovery_interval_secs,
+            socket_mode=args.socket_mode,
+        )
+        config.validate()
+        return config
+
+
+@dataclass
+class Capture:
+    """Shared bounded output accumulator for the stdout/stderr readers."""
+
+    cap: int
+    buffer_out: bytearray = field(default_factory=bytearray)
+    buffer_err: bytearray = field(default_factory=bytearray)
+    total: int = 0
+    limit_hit: bool = False
+    lock: threading.Lock = field(default_factory=threading.Lock)
+    limit_event: threading.Event = field(default_factory=threading.Event)
+
+    def add(self, sink: bytearray, chunk: bytes) -> None:
+        with self.lock:
+            if self.limit_hit:
+                return
+            remaining = self.cap - self.total
+            if len(chunk) > remaining:
+                if remaining > 0:
+                    sink.extend(chunk[:remaining])
+                self.total = self.cap
+                self.limit_hit = True
+                self.limit_event.set()
+                return
+            sink.extend(chunk)
+            self.total += len(chunk)
+
+    def snapshot(self) -> tuple[bytes, bytes, bool]:
+        with self.lock:
+            return bytes(self.buffer_out), bytes(self.buffer_err), self.limit_hit
+
+
+def validate_request(value: Any, max_code_bytes: int) -> dict[str, Any] | None:
+    """Returns the request or None for any schema violation."""
+    if not isinstance(value, dict):
+        return None
+    if set(value.keys()) != REQUEST_KEYS:
+        return None
+    version = value.get("version")
+    if isinstance(version, bool) or not isinstance(version, int) or version != PROTOCOL_VERSION:
+        return None
+    request_id = value.get("request_id")
+    if not isinstance(request_id, str) or not REQUEST_ID_RE.match(request_id):
+        return None
+    for key in ("chat_id", "user_id"):
+        number = value.get(key)
+        if isinstance(number, bool) or not isinstance(number, int):
+            return None
+        if not -(2**63) <= number <= 2**63 - 1:
+            return None
+    code = value.get("code")
+    if not isinstance(code, str):
+        return None
+    if len(code.encode("utf-8")) > max_code_bytes:
+        return None
+    return value
+
+
+def response_frame(
+    request_id: str,
+    category: str,
+    exit_code: int | None = None,
+    stdout: str = "",
+    stderr: str = "",
+    truncated: bool = False,
+) -> dict[str, Any]:
+    if category not in STATIC_CATEGORIES:
+        category = "unhealthy"
+    return {
+        "version": PROTOCOL_VERSION,
+        "request_id": request_id,
+        "category": category,
+        "exit_code": exit_code,
+        "stdout": stdout,
+        "stderr": stderr,
+        "truncated": truncated,
+    }
+
+
+def decode_bounded(data: bytes, cap: int) -> tuple[str, bool]:
+    text = data.decode("utf-8", errors="replace")
+    encoded = text.encode("utf-8")
+    if len(encoded) <= cap:
+        return text, False
+    out: list[str] = []
+    used = 0
+    for ch in text:
+        size = len(ch.encode("utf-8"))
+        if used + size > cap:
+            break
+        out.append(ch)
+        used += size
+    return "".join(out), True
+
+
+def read_bounded_pipe(
+    stream: Any,
+    capture: Capture,
+    sink: bytearray,
+    done: threading.Event,
+) -> None:
+    """Drains one child pipe into the shared cap; stops at the cap."""
+    try:
+        fd = stream.fileno()
+        while not capture.limit_hit:
+            try:
+                chunk = os.read(fd, 4096)
+            except OSError:
+                break
+            if not chunk:
+                break
+            capture.add(sink, chunk)
+    finally:
+        done.set()
+
+
+def _drain_raw(stream: Any, sink: bytearray, cap: int, limit: threading.Event | None) -> None:
+    try:
+        fd = stream.fileno()
+        while True:
+            if limit is not None and limit.is_set():
+                return
+            chunk = os.read(fd, 4096)
+            if not chunk:
+                return
+            if len(sink) + len(chunk) > cap:
+                sink.extend(chunk[: max(0, cap - len(sink))])
+                if limit is not None:
+                    limit.set()
+                return
+            sink.extend(chunk)
+    except OSError:
+        return
+
+
+def run_command(
+    docker_bin: str,
+    args: list[str],
+    timeout: float,
+    stdin_bytes: bytes | None = None,
+    cap: int = DIAGNOSTIC_OUTPUT_CAP,
+) -> tuple[int, bytes, bytes] | None:
+    """Runs one docker CLI command with a hard timeout and bounded capture."""
+    if timeout <= 0:
+        return None
+    try:
+        proc = subprocess.Popen(
+            [docker_bin, *args],
+            stdin=subprocess.PIPE if stdin_bytes is not None else subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            bufsize=0,
+        )
+    except (OSError, ValueError):
+        return None
+    out = bytearray()
+    err = bytearray()
+    cap_hit = threading.Event()
+    readers: list[threading.Thread] = []
+    for stream, sink in ((proc.stdout, out), (proc.stderr, err)):
+        if stream is None:
+            continue
+        thread = threading.Thread(
+            target=_drain_raw, args=(stream, sink, cap, cap_hit), daemon=True
+        )
+        thread.start()
+        readers.append(thread)
+    if stdin_bytes is not None and proc.stdin is not None:
+        def feed() -> None:
+            try:
+                proc.stdin.write(stdin_bytes)
+                proc.stdin.close()
+            except (BrokenPipeError, OSError, ValueError):
+                pass
+
+        threading.Thread(target=feed, daemon=True).start()
+    timed_out = False
+    try:
+        proc.wait(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        timed_out = True
+        proc.kill()
+        try:
+            proc.wait(timeout=0.5)
+        except subprocess.TimeoutExpired:
+            pass
+    for thread in readers:
+        thread.join(timeout=0.2)
+    for stream in (proc.stdin, proc.stdout, proc.stderr):
+        if stream is not None:
+            try:
+                stream.close()
+            except OSError:
+                pass
+    if timed_out:
+        return None
+    return proc.returncode if proc.returncode is not None else -1, bytes(out), bytes(err)
+
+
+def probe_runtime(docker_bin: str, image: str, timeout: float) -> bool:
+    """Checks docker, the runsc runtime registration and the pinned image."""
+    start = time.monotonic()
+    info = run_command(
+        docker_bin,
+        ["info", "--format", "{{json .Runtimes}}"],
+        timeout=timeout,
+        cap=DOCKER_VERIFY_CAP,
+    )
+    if info is None or info[0] != 0:
+        return False
+    try:
+        runtimes = json.loads(info[1].decode("utf-8", errors="replace") or "{}")
+    except ValueError:
+        return False
+    if not isinstance(runtimes, dict) or "runsc" not in runtimes:
+        return False
+    remaining = timeout - (time.monotonic() - start)
+    if remaining <= 0:
+        return False
+    inspected = run_command(
+        docker_bin,
+        ["image", "inspect", image],
+        timeout=remaining,
+        cap=DOCKER_VERIFY_CAP,
+    )
+    return inspected is not None and inspected[0] == 0
+
+
+def destroy_container(docker_bin: str, name: str, timeout: float) -> bool:
+    """Destroys the container and confirms it is gone via docker inspect."""
+    deadline = time.monotonic() + timeout
+    remove_budget = max(0.05, (deadline - time.monotonic()) * 0.6)
+    run_command(docker_bin, ["rm", "-f", name], timeout=remove_budget, cap=DOCKER_VERIFY_CAP)
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        return False
+    inspect = run_command(
+        docker_bin,
+        ["inspect", "--type", "container", name],
+        timeout=remaining,
+        cap=DOCKER_VERIFY_CAP,
+    )
+    if inspect is None:
+        return False
+    code, _, stderr = inspect
+    if code == 0:
+        return False
+    text = stderr.decode("utf-8", errors="replace").lower()
+    return "no such" in text or "not found" in text

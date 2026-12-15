@@ -51,6 +51,7 @@ impl<'messages> CompletionRequest<'messages> {
                 research_mode: false,
                 allow_sticker: false,
                 allow_feature: false,
+                python: false,
             },
         }
     }
@@ -93,6 +94,12 @@ impl<'messages> CompletionRequest<'messages> {
     /// Allows the feature-request path for this turn.
     pub(crate) const fn allow_feature(mut self, enabled: bool) -> Self {
         self.tools.allow_feature = enabled;
+        self
+    }
+
+    /// Exposes the python sandbox tool when the operator enabled it.
+    pub(crate) const fn python_enabled(mut self, enabled: bool) -> Self {
+        self.tools.python = enabled;
         self
     }
 }
