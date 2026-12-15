@@ -46,6 +46,8 @@ const ERROR_LABELS = {
   provider: "провайдер",
   bad_cron: "кривой cron",
   disabled: "чат выключен",
+  paused: "задача выключена",
+  deleted: "задача удалена",
   spend_cap: "лимит расходов",
   overlap: "уже выполняется",
   chat_unavailable: "чат недоступен",

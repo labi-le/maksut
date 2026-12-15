@@ -1,10 +1,10 @@
 //! Isolated execution and delivery of one scheduled task run.
 
 use crate::scheduled_queue::{disable, spend_cap_skipped_today};
-use crate::scheduled_runner::{SLOTS, notify_owner, spend_cap_exceeded};
+use crate::scheduled_runner::{SLOTS, chat_is_disabled, notify_owner, spend_cap_exceeded};
 use crate::scheduled_runs::{finish_run, recent_previews, usage_cost_since};
 use crate::scheduled_tasks::{
-    RUN_ERROR, RUN_SKIPPED, RUN_SUCCESS, ScheduledTask, TaskError, today_bounds,
+    RUN_ERROR, RUN_SKIPPED, RUN_SUCCESS, ScheduledTask, TRIGGER_SCHEDULED, TaskError, today_bounds,
 };
 use crate::*;
 
@@ -22,7 +22,13 @@ struct RunFinish {
 }
 
 /// Executes one claimed run and writes its final status and cost.
-pub(crate) async fn execute_run(cfg: &Settings, bot: &Bot, task: &ScheduledTask, run_id: i64) {
+pub(crate) async fn execute_run(
+    cfg: &Settings,
+    bot: &Bot,
+    task: &ScheduledTask,
+    run_id: i64,
+    trigger: &'static str,
+) {
     let Some(chat) = cfg.chat.as_ref() else {
         let _finished: Result<(), TaskError> = finish_run(
             &cfg.database,
@@ -49,41 +55,29 @@ pub(crate) async fn execute_run(cfg: &Settings, bot: &Bot, task: &ScheduledTask,
         .await;
         return;
     };
-    // Serialize the whole run per chat so the spend check, usage delta, and
-    // final cost write are one critical section even with max_concurrency > 1.
+    // Serialize the whole run per chat so the state checks, spend checks, usage
+    // delta, and final cost write are one critical section.
     let chat_lock = cfg.scheduled_chat_lock(task.chat_id).await;
     let _chat_guard = chat_lock.lock().await;
     let started_at = unix_now();
-    match spend_cap_exceeded(cfg, task, started_at).await {
-        Ok(Some(scope)) => {
-            skip_spend_cap(cfg, bot, task, run_id, scope, started_at).await;
-            return;
-        }
-        Ok(None) => {}
+    let current = match prepare_run(cfg, bot, task, run_id, trigger, started_at).await {
+        Ok(Some(current)) => current,
+        Ok(None) => return,
         Err(error) => {
-            tracing::warn!(reason = %error.message(), "scheduled spend check failed");
-            let _finished: Result<(), TaskError> = finish_run(
-                &cfg.database,
-                run_id,
-                RUN_ERROR,
-                "failed",
-                "",
-                0,
-                started_at,
-            )
-            .await;
+            tracing::warn!(reason = %error.message(), "scheduled task preparation failed");
+            finish_failed(cfg, run_id, started_at).await;
             return;
         }
-    }
-    let previews = recent_previews(&cfg.database, task.id)
+    };
+    let previews = recent_previews(&cfg.database, current.id)
         .await
         .unwrap_or_default();
-    let prompt = build_run_prompt(task, &previews);
-    let baseline = usage_cost_since(&cfg.database, task.chat_id, started_at)
+    let prompt = build_run_prompt(&current, &previews);
+    let baseline = usage_cost_since(&cfg.database, current.chat_id, started_at)
         .await
         .unwrap_or(0);
-    let result = run_turn(cfg, bot, chat, task, &prompt).await;
-    let after = usage_cost_since(&cfg.database, task.chat_id, started_at)
+    let result = run_turn(cfg, bot, chat, &current, &prompt).await;
+    let after = usage_cost_since(&cfg.database, current.chat_id, started_at)
         .await
         .unwrap_or(baseline);
     let cost = after.saturating_sub(baseline).max(0);
@@ -94,7 +88,7 @@ pub(crate) async fn execute_run(cfg: &Settings, bot: &Bot, task: &ScheduledTask,
     };
     match result {
         Ok(reply) => {
-            finish_success(cfg, bot, chat, task, reply, &prompt, finish).await;
+            finish_success(cfg, bot, chat, &current, reply, &prompt, finish).await;
         }
         Err(reason) => {
             let code = error_code(&reason);
@@ -110,6 +104,47 @@ pub(crate) async fn execute_run(cfg: &Settings, bot: &Bot, task: &ScheduledTask,
             .await;
         }
     }
+}
+
+/// Re-checks current chat and task state and the daily spend caps under lock.
+///
+/// # Errors
+///
+/// Returns a storage error when a state or spend query fails.
+async fn prepare_run(
+    cfg: &Settings,
+    bot: &Bot,
+    task: &ScheduledTask,
+    run_id: i64,
+    trigger: &'static str,
+    now: i64,
+) -> Result<Option<ScheduledTask>, TaskError> {
+    let Some(current) = scheduled_tasks::get(&cfg.database, task.id).await? else {
+        let _finished: Result<(), TaskError> =
+            finish_run(&cfg.database, run_id, RUN_ERROR, "deleted", "", 0, now).await;
+        return Ok(None);
+    };
+    if chat_is_disabled(&cfg.database, current.chat_id).await? {
+        let _finished: Result<(), TaskError> =
+            finish_run(&cfg.database, run_id, RUN_SKIPPED, "disabled", "", 0, now).await;
+        return Ok(None);
+    }
+    if trigger == TRIGGER_SCHEDULED && !current.enabled {
+        let _finished: Result<(), TaskError> =
+            finish_run(&cfg.database, run_id, RUN_SKIPPED, "paused", "", 0, now).await;
+        return Ok(None);
+    }
+    if let Some(scope) = spend_cap_exceeded(cfg, &current, now).await? {
+        skip_spend_cap(cfg, bot, &current, run_id, scope, now).await;
+        return Ok(None);
+    }
+    Ok(Some(current))
+}
+
+/// Marks one run as failed after a pre-execution storage error.
+async fn finish_failed(cfg: &Settings, run_id: i64, now: i64) {
+    let _finished: Result<(), TaskError> =
+        finish_run(&cfg.database, run_id, RUN_ERROR, "failed", "", 0, now).await;
 }
 
 /// Records a capped run as skipped and notifies the owner once per day.

@@ -1,7 +1,7 @@
 use crate::scheduled_runs::{ScheduledRun, ScheduledTaskView, list, runs_for_task};
 use crate::scheduled_tasks::{
-    NewScheduledTask, ScheduledTask, ScheduledTaskEdit, TaskError, create, day_bounds, delete,
-    microdollars_to_usd, usd_to_microdollars, validate_cron,
+    NewScheduledTask, ScheduledTask, ScheduledTaskEdit, TRIGGER_MANUAL, TaskError, create,
+    day_bounds, delete, microdollars_to_usd, usd_to_microdollars, validate_cron,
 };
 use crate::test_support::*;
 use crate::*;
@@ -429,7 +429,7 @@ async fn inserted_manual_run_is_rechecked_against_spend_cap_before_execution() {
         .await
         .unwrap();
     let (bot, calls, server) = recording_bot(true, true).await;
-    scheduled_exec::execute_run(&cfg, &bot, &task, manual).await;
+    scheduled_exec::execute_run(&cfg, &bot, &task, manual, TRIGGER_MANUAL).await;
     let runs = runs_for_task(&cfg.database, task.id, 10).await.unwrap();
     assert_eq!(runs[0].id, manual);
     assert_eq!(runs[0].status, "skipped");
@@ -465,7 +465,7 @@ async fn scheduled_turn_requires_chat_request_permit() {
         .await
         .unwrap();
     let (bot, calls, server) = recording_bot(true, true).await;
-    scheduled_exec::execute_run(&cfg, &bot, &task, run_id).await;
+    scheduled_exec::execute_run(&cfg, &bot, &task, run_id, TRIGGER_MANUAL).await;
     let runs = runs_for_task(&cfg.database, task.id, 10).await.unwrap();
     assert_eq!(runs[0].status, "error");
     assert_eq!(runs[0].error_code, "cancelled");
@@ -511,7 +511,7 @@ async fn scheduled_turn_cannot_cancel_owner_research() {
         .await
         .unwrap();
     let (bot, calls, server) = recording_bot(true, true).await;
-    scheduled_exec::execute_run(&cfg, &bot, &task, run_id).await;
+    scheduled_exec::execute_run(&cfg, &bot, &task, run_id, TRIGGER_MANUAL).await;
     let requests = llm.requests.lock().unwrap().clone();
     assert!(
         tool_contents(&requests[1])
@@ -547,6 +547,69 @@ async fn scheduled_turn_cannot_cancel_owner_research() {
     );
     server.abort();
     llm.task.abort();
+}
+
+/// # Panics
+///
+/// Panics when queued runs ignore chat or task state changed before execution.
+#[tokio::test]
+async fn execute_run_rechecks_chat_and_task_state_after_queue() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut cfg = fake_settings(dir.path(), "#!/bin/sh\n").await;
+    cfg.chat = Some(offline_chat());
+    let chat_task = create(&cfg.database, input(-100_777, "сводка", "0 10 * * *", true))
+        .await
+        .unwrap();
+    let now = unix_now();
+    let chat_run = scheduled_runs::insert_run(
+        &cfg.database,
+        chat_task.id,
+        "scheduled",
+        "running",
+        now,
+        None,
+    )
+    .await
+    .unwrap();
+    let task = create(&cfg.database, input(42, "сводка", "0 10 * * *", true))
+        .await
+        .unwrap();
+    let task_run =
+        scheduled_runs::insert_run(&cfg.database, task.id, "scheduled", "running", now, None)
+            .await
+            .unwrap();
+    let _: SqliteQueryResult = sqlx::query("UPDATE scheduled_tasks SET enabled = 0 WHERE id = ?")
+        .bind(task.id)
+        .execute(&cfg.database)
+        .await
+        .unwrap();
+    let (bot, calls, server) = recording_bot(true, true).await;
+    scheduled_exec::execute_run(
+        &cfg,
+        &bot,
+        &chat_task,
+        chat_run,
+        scheduled_tasks::TRIGGER_SCHEDULED,
+    )
+    .await;
+    scheduled_exec::execute_run(
+        &cfg,
+        &bot,
+        &task,
+        task_run,
+        scheduled_tasks::TRIGGER_SCHEDULED,
+    )
+    .await;
+    let chat_runs = runs_for_task(&cfg.database, chat_task.id, 10)
+        .await
+        .unwrap();
+    assert_eq!(chat_runs[0].status, "skipped");
+    assert_eq!(chat_runs[0].error_code, "disabled");
+    let task_runs = runs_for_task(&cfg.database, task.id, 10).await.unwrap();
+    assert_eq!(task_runs[0].status, "skipped");
+    assert_eq!(task_runs[0].error_code, "paused");
+    assert!(calls.lock().await.is_empty());
+    server.abort();
 }
 
 /// # Panics

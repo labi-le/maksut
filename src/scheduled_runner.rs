@@ -99,7 +99,7 @@ pub(crate) async fn spawn_manual(
     let run_task_id = task.id;
     let task_for_run = task;
     drop(tokio::spawn(async move {
-        execute_run(&cfg, &bot, &task_for_run, run_id).await;
+        execute_run(&cfg, &bot, &task_for_run, run_id, TRIGGER_MANUAL).await;
         end_in_flight(&cfg, run_task_id).await;
     }));
     Ok(run_id)
@@ -258,7 +258,7 @@ async fn run_claimed(
             return Ok(());
         }
     };
-    execute_run(cfg, bot, task, run_id).await;
+    execute_run(cfg, bot, task, run_id, TRIGGER_SCHEDULED).await;
     Ok(())
 }
 
