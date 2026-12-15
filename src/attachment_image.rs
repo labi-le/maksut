@@ -436,6 +436,20 @@ impl AttachmentFetcher for HttpAttachmentFetcher {
     }
 }
 
+/// Validates an attachment URL before any progress phase or fetch starts.
+///
+/// # Errors
+///
+/// Returns the mapped fetch error for an unsupported scheme, credentials,
+/// forbidden port, or local host.
+pub(crate) fn validate_attachment_url(url: &Url) -> Result<(), AttachmentError> {
+    validate_url(url).map_err(|error| {
+        AttachmentError::from_fetch(
+            FetchError::new(FetchCategory::InvalidUrl, error.message()).at(url),
+        )
+    })
+}
+
 /// Fetches an image, following one HTML preview when the URL itself is a page.
 ///
 /// # Errors

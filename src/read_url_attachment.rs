@@ -1,4 +1,6 @@
-use crate::attachment_image::{AttachmentError, AttachmentOrigin, prepare};
+use crate::attachment_image::{
+    AttachmentError, AttachmentOrigin, prepare, validate_attachment_url,
+};
 use crate::attachment_vision::describe;
 use crate::chat_incidents;
 use crate::chat_tools::{ToolContext, ToolState, ack_lookup};
@@ -62,14 +64,8 @@ pub(crate) async fn queue(
     let allowed = *state
         .attachment_budget
         .get_or_insert_with(|| Duration::from_secs(settings.read_url.total_timeout_secs));
-    if allowed.is_zero() {
-        tracing::warn!(
-            host = url.host_str(),
-            path = url.path(),
-            "attachment budget exhausted"
-        );
-        return "не отправлено: лимит времени на вложения; попробуй другую ссылку из поиска"
-            .to_owned();
+    if let Some(rejection) = attachment_rejection(ctx, state, &url, allowed).await {
+        return rejection;
     }
     if let Some(writer) = ctx.progress {
         writer
@@ -127,6 +123,29 @@ pub(crate) async fn queue(
             failed_attachment(ctx, state, &error, allowed, started, &progress_delay).await
         }
     }
+}
+
+/// Checks the turn budget and URL guards before any progress or download starts.
+async fn attachment_rejection(
+    ctx: &ToolContext<'_>,
+    state: &mut ToolState,
+    url: &Url,
+    allowed: Duration,
+) -> Option<String> {
+    if allowed.is_zero() {
+        tracing::warn!(
+            host = url.host_str(),
+            path = url.path(),
+            "attachment budget exhausted"
+        );
+        return Some(
+            "не отправлено: лимит времени на вложения; попробуй другую ссылку из поиска".to_owned(),
+        );
+    }
+    let error = validate_attachment_url(url).err()?;
+    let started = time::Instant::now();
+    let progress_delay = ProgressDelay::default();
+    Some(failed_attachment(ctx, state, &error, allowed, started, &progress_delay).await)
 }
 
 /// Accounts one failed attachment download and returns the model-facing reason.
