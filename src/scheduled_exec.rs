@@ -243,6 +243,7 @@ async fn finish_success(
         .await
     };
     if delivery.permanent_failure {
+        attachment_send::cleanup(&reply.attachments).await;
         let _disabled: Result<(), TaskError> = disable(&cfg.database, task.id).await;
         notify_owner(
             bot,
