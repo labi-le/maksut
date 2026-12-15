@@ -92,7 +92,7 @@ impl JevClient {
         let started = time::Instant::now();
         let body = ask_body(&self.model, state, &question);
         let response = self.post(&body, question.name, started).await?;
-        let bytes = self.read_body(response).await?;
+        let bytes = self.read_body(response, question.name).await?;
         parse_answer(&bytes, question.name, min_confidence, started)
     }
 
@@ -138,23 +138,37 @@ impl JevClient {
                 .ok()
                 .is_none_or(|bytes| bytes > self.max_response_bytes)
         }) {
-            tracing::warn!(max = self.max_response_bytes, "jev response too large");
+            tracing::warn!(
+                question = name,
+                max = self.max_response_bytes,
+                "jev response too large"
+            );
             return None;
         }
         Some(response)
     }
 
     /// Reads the body while enforcing the cap on decoded chunks too.
-    async fn read_body(&self, response: reqwest::Response) -> Option<Vec<u8>> {
+    async fn read_body(&self, response: reqwest::Response, name: &str) -> Option<Vec<u8>> {
         let mut stream = response;
         let mut bytes = Vec::new();
         loop {
-            let next = stream.chunk().await.ok()?;
+            let next = match stream.chunk().await {
+                Ok(next) => next,
+                Err(error) => {
+                    tracing::warn!(question = name, %error, "jev response read failed");
+                    return None;
+                }
+            };
             let Some(chunk) = next else {
                 break;
             };
             if bytes.len().saturating_add(chunk.len()) > self.max_response_bytes {
-                tracing::warn!(max = self.max_response_bytes, "jev response too large");
+                tracing::warn!(
+                    question = name,
+                    max = self.max_response_bytes,
+                    "jev response too large"
+                );
                 return None;
             }
             bytes.extend_from_slice(&chunk);
@@ -171,7 +185,10 @@ impl JevClient {
             "wait" => Decision::Wait,
             "silent" => Decision::Silent,
             _ => {
-                tracing::warn!("jev returned an unknown action choice");
+                tracing::warn!(
+                    question = ACTION.name,
+                    "jev returned an unknown action choice"
+                );
                 tracing::trace!(choice = %sanitize_text(&choice), "jev raw choice");
                 return None;
             }
@@ -208,18 +225,11 @@ fn parse_answer(
     min_confidence: f64,
     started: time::Instant,
 ) -> Option<String> {
-    let Ok(value) = serde_json::from_slice::<Value>(bytes) else {
-        tracing::warn!(bytes = bytes.len(), "jev response is not JSON");
-        return None;
-    };
+    let value = parse_answer_json(bytes, name)?;
     let pointer = format!("/answers/{name}");
-    let answer = value.pointer(&pointer)?;
-    let choice = answer.get("choice")?.as_str()?;
-    let confidence = answer
-        .get("probabilities")
-        .and_then(|probabilities| probabilities.get(choice))
-        .and_then(Value::as_f64)
-        .or_else(|| answer.get("confidence").and_then(Value::as_f64))?;
+    let answer = answer_value(&value, &pointer, name)?;
+    let choice = answer_choice(answer, name)?;
+    let confidence = answer_confidence(answer, choice, name)?;
     if !confidence.is_finite() || confidence < min_confidence {
         tracing::debug!(
             question = name,
@@ -238,4 +248,49 @@ fn parse_answer(
         "jev answer"
     );
     Some(choice.to_owned())
+}
+
+/// Parses the response body as JSON, logging the failure with its question.
+fn parse_answer_json(bytes: &[u8], name: &str) -> Option<Value> {
+    let Ok(value) = serde_json::from_slice::<Value>(bytes) else {
+        tracing::warn!(
+            question = name,
+            bytes = bytes.len(),
+            "jev response is not JSON"
+        );
+        return None;
+    };
+    Some(value)
+}
+
+/// Reads one question answer from the parsed body.
+fn answer_value<'value>(value: &'value Value, pointer: &str, name: &str) -> Option<&'value Value> {
+    let Some(answer) = value.pointer(pointer) else {
+        tracing::warn!(question = name, "jev response missing answer");
+        return None;
+    };
+    Some(answer)
+}
+
+/// Reads the chosen label from one answer.
+fn answer_choice<'answer>(answer: &'answer Value, name: &str) -> Option<&'answer str> {
+    let Some(choice) = answer.get("choice").and_then(Value::as_str) else {
+        tracing::warn!(question = name, "jev response missing choice");
+        return None;
+    };
+    Some(choice)
+}
+
+/// Reads the answer confidence, falling back to the single-choice form.
+fn answer_confidence(answer: &Value, choice: &str, name: &str) -> Option<f64> {
+    let Some(confidence) = answer
+        .get("probabilities")
+        .and_then(|probabilities| probabilities.get(choice))
+        .and_then(Value::as_f64)
+        .or_else(|| answer.get("confidence").and_then(Value::as_f64))
+    else {
+        tracing::warn!(question = name, "jev response missing confidence");
+        return None;
+    };
+    Some(confidence)
 }

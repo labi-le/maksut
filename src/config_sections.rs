@@ -631,7 +631,9 @@ pub(crate) struct ChatAuditSettings {
     pub hour: u8,
     /// Window read by one run.
     pub lookback_hours: u64,
-    /// Fewest incidents that still spend one model call.
+    /// Fewest actionable structured signals (incidents, download failures, and
+    /// deduplicated empty/undescribed facts) that still spend one model call; a
+    /// non-empty WARN/ERROR log block or unanswered burst bypasses the threshold.
     pub min_incidents: usize,
     /// Character cap for the digest sent to the model.
     pub max_digest_chars: usize,

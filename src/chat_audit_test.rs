@@ -1,6 +1,7 @@
 use crate::chat_audit_llm::Finding;
 use crate::test_support::*;
 use crate::*;
+use core::fmt::Write as _;
 use serde_json::json;
 
 /// # Panics
@@ -28,8 +29,18 @@ fn finding() -> Finding {
 #[test]
 fn public_log_fields_hide_paths_and_chat_ids() {
     assert_eq!(
-        chat_audit_logs::public_fields("WARN path=/private/a chat_id=-1001 retry=2"),
-        "WARN path=[redacted] chat_id=[redacted] retry=2"
+        chat_audit_logs::public_fields("WARN path=/private/a chat_id=-1001 user_id=-2002 retry=2"),
+        "WARN path=[redacted] chat_id=[redacted] user_id=[redacted] retry=2"
+    );
+    assert_eq!(
+        chat_audit_logs::public_fields(
+            "WARN span{chat_id=-1001 message_id=7 user_id=-2002} path=\"/a b\" retry=2"
+        ),
+        "WARN span{chat_id=[redacted] message_id=7 user_id=[redacted]} path=[redacted] retry=2"
+    );
+    assert_eq!(
+        chat_audit_logs::public_fields("WARN (user_id=-2002), path=/a,b retry=2"),
+        "WARN (user_id=[redacted]), path=[redacted] retry=2"
     );
 }
 
@@ -637,4 +648,395 @@ async fn digest_escapes_wrapper_closers_in_quotes() {
         digest.text
     );
     assert!(digest.text.contains("&lt;/chat_digest"), "{}", digest.text);
+}
+
+/// Inserts one download failure row.
+///
+/// # Panics
+///
+/// Panics when the database insert fails.
+#[cfg(unix)]
+async fn insert_failure(settings: &Settings, host: &str, stage: &str, detail: &str, path: &str) {
+    let _inserted = sqlx::query(
+        "INSERT INTO download_failures (url_host, url_path, stage, detail) VALUES (?, ?, ?, ?)",
+    )
+    .bind(host)
+    .bind(path)
+    .bind(stage)
+    .bind(detail)
+    .execute(&settings.database)
+    .await
+    .unwrap();
+}
+
+/// Download-only windows open the gate and keep the failure detail.
+///
+/// # Panics
+///
+/// Panics when the fixture or the assertion fails.
+#[cfg(unix)]
+#[tokio::test]
+async fn download_only_window_opens_gate_with_detail() {
+    let dir = tempfile::tempdir().unwrap();
+    let settings = fake_settings(dir.path(), "#!/bin/sh\nexit 1\n").await;
+    insert_failure(
+        &settings,
+        "x.com",
+        "yt-dlp",
+        "Format unavailable",
+        "/user/status/1?secret=1",
+    )
+    .await;
+    let digest = chat_audit_digest::build_digest(&settings, 0).await.unwrap();
+    assert_eq!(digest.incidents, 0);
+    assert_eq!(digest.failures, 1);
+    assert_eq!(digest.actionable(), 1);
+    assert!(
+        digest.text.contains("- yt-dlp x.com Format unavailable x1"),
+        "{}",
+        digest.text
+    );
+    assert!(chat_audit::gate_skip(&digest, None, 1).is_none());
+}
+
+/// Distinct details stay separate digest lines and paths never leak.
+///
+/// # Panics
+///
+/// Panics when the fixture or the assertion fails.
+#[cfg(unix)]
+#[tokio::test]
+async fn download_failure_details_stay_distinct_without_paths() {
+    let dir = tempfile::tempdir().unwrap();
+    let settings = fake_settings(dir.path(), "#!/bin/sh\nexit 1\n").await;
+    for path in ["/u/1", "/u/2?secret=1"] {
+        insert_failure(&settings, "x.com", "yt-dlp", "Format unavailable", path).await;
+    }
+    insert_failure(&settings, "x.com", "yt-dlp", "Timeout", "/u/3").await;
+    let digest = chat_audit_digest::build_digest(&settings, 0).await.unwrap();
+    assert!(
+        digest.text.contains("- yt-dlp x.com Format unavailable x2"),
+        "{}",
+        digest.text
+    );
+    assert!(
+        digest.text.contains("- yt-dlp x.com Timeout x1"),
+        "{}",
+        digest.text
+    );
+    assert!(!digest.text.contains("/u/"), "{}", digest.text);
+    assert!(!digest.text.contains("secret"), "{}", digest.text);
+}
+
+/// Download failure rows participate in the gate threshold.
+///
+/// # Panics
+///
+/// Panics when the fixture or the assertion fails.
+#[cfg(unix)]
+#[tokio::test]
+async fn download_rows_participate_in_the_threshold() {
+    let dir = tempfile::tempdir().unwrap();
+    let settings = fake_settings(dir.path(), "#!/bin/sh\nexit 1\n").await;
+    insert_failure(&settings, "x.com", "yt-dlp", "Timeout", "/a").await;
+    insert_failure(&settings, "x.com", "yt-dlp", "Timeout", "/b").await;
+    let digest = chat_audit_digest::build_digest(&settings, 0).await.unwrap();
+    assert_eq!(digest.failures, 2);
+    assert!(chat_audit::gate_skip(&digest, None, 2).is_none());
+    assert!(chat_audit::gate_skip(&digest, None, 3).is_some());
+}
+
+/// Facts already represented by an incident row are counted once.
+///
+/// # Panics
+///
+/// Panics when the fixture or the assertion fails.
+#[cfg(unix)]
+#[tokio::test]
+async fn facts_deduplicate_incident_events() {
+    let dir = tempfile::tempdir().unwrap();
+    let settings = fake_settings(dir.path(), "#!/bin/sh\nexit 1\n").await;
+    let now = unix_now();
+    chat_incidents::record(
+        &settings.database,
+        chat_incidents::Incident {
+            chat_id: 0,
+            message_id: 7,
+            kind: "empty_reply",
+            detail: "empty",
+            value: 0,
+        },
+    )
+    .await;
+    let _empty = sqlx::query(
+        "INSERT INTO chat_messages (chat_id, author_id, author_name, role, text, message_id, flags, created_at) \
+         VALUES (0, 0, 'максут', 'assistant', '', 7, 0, ?)",
+    )
+    .bind(now)
+    .execute(&settings.database)
+    .await
+    .unwrap();
+    chat_incidents::record(
+        &settings.database,
+        chat_incidents::Incident {
+            chat_id: 0,
+            message_id: 9,
+            kind: "attachment_fetch_failed",
+            detail: "http",
+            value: 404,
+        },
+    )
+    .await;
+    let _blob = sqlx::query(
+        "INSERT INTO chat_media_blobs (sha256, kind, bytes, created_at) VALUES (?, ?, ?, ?)",
+    )
+    .bind("photo-dedupe")
+    .bind("photo")
+    .bind(10_i64)
+    .bind(now)
+    .execute(&settings.database)
+    .await
+    .unwrap();
+    let _media = sqlx::query(
+        "INSERT INTO chat_media (chat_id, message_id, kind, file_unique_id, file_id, storage_key, created_at) \
+         VALUES (0, 9, 'photo', 'unique', 'file', 'photo-dedupe', ?)",
+    )
+    .bind(now)
+    .execute(&settings.database)
+    .await
+    .unwrap();
+    let digest = chat_audit_digest::build_digest(&settings, 0).await.unwrap();
+    assert_eq!(digest.incidents, 2);
+    assert_eq!(digest.facts, 0);
+    assert_eq!(digest.actionable(), 2);
+    let _bare = sqlx::query(
+        "INSERT INTO chat_messages (chat_id, author_id, author_name, role, text, message_id, flags, created_at) \
+         VALUES (0, 0, 'максут', 'assistant', '', 11, 0, ?)",
+    )
+    .bind(now)
+    .execute(&settings.database)
+    .await
+    .unwrap();
+    let digest_with_fact = chat_audit_digest::build_digest(&settings, 0).await.unwrap();
+    assert_eq!(digest_with_fact.facts, 1);
+    assert_eq!(digest_with_fact.actionable(), 3);
+}
+
+/// Empty windows and hint-only telemetry spend no model call.
+///
+/// # Panics
+///
+/// Panics when the fixture or the assertion fails.
+#[cfg(unix)]
+#[tokio::test]
+async fn empty_window_and_hints_do_not_open_the_gate() {
+    let dir = tempfile::tempdir().unwrap();
+    let settings = fake_settings(dir.path(), "#!/bin/sh\nexit 1\n").await;
+    let empty = chat_audit_digest::build_digest(&settings, 0).await.unwrap();
+    assert!(!empty.has_data);
+    assert_eq!(
+        chat_audit::gate_skip(&empty, None, 1),
+        Some("аудит: нет данных за окно")
+    );
+    let now = unix_now();
+    for (message_id, role, text) in [
+        (1_i64, "assistant", "ответ"),
+        (2_i64, "user", "бот не работает"),
+    ] {
+        let author = i64::from(role != "assistant");
+        let _row = sqlx::query(
+            "INSERT INTO chat_messages (chat_id, author_id, author_name, role, text, message_id, flags, created_at) \
+             VALUES (0, ?, ?, ?, ?, ?, 0, ?)",
+        )
+        .bind(author)
+        .bind(if role == "assistant" { "максут" } else { "u" })
+        .bind(role)
+        .bind(text)
+        .bind(message_id)
+        .bind(now)
+        .execute(&settings.database)
+        .await
+        .unwrap();
+    }
+    let complaint = chat_audit_digest::build_digest(&settings, 0).await.unwrap();
+    assert!(
+        complaint.text.contains("жалобы (hint)"),
+        "{}",
+        complaint.text
+    );
+    assert_eq!(complaint.actionable(), 0);
+    assert_eq!(
+        chat_audit::gate_skip(&complaint, None, 1),
+        Some("аудит: сигналов меньше порога")
+    );
+    let _usage = sqlx::query(
+        "INSERT INTO llm_usage (chat_id, user_id, author_name, model, kind, input_tokens, output_tokens, cost_microdollars, created_at) \
+         VALUES (0, 1, 'chat_audit', 'model', 'chat', 10, 5, 1, ?)",
+    )
+    .bind(now)
+    .execute(&settings.database)
+    .await
+    .unwrap();
+    let telemetry = chat_audit_digest::build_digest(&settings, 0).await.unwrap();
+    assert!(
+        telemetry.text.contains("## llm_usage"),
+        "{}",
+        telemetry.text
+    );
+    assert_eq!(telemetry.actionable(), 0);
+    assert_eq!(
+        chat_audit::gate_skip(&telemetry, None, 1),
+        Some("аудит: сигналов меньше порога")
+    );
+}
+
+/// Existing main-chat `llm_error` rows still count exactly once.
+///
+/// # Panics
+///
+/// Panics when the fixture or the assertion fails.
+#[cfg(unix)]
+#[tokio::test]
+async fn main_llm_error_counts_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let settings = fake_settings(dir.path(), "#!/bin/sh\nexit 1\n").await;
+    chat_incidents::record(
+        &settings.database,
+        chat_incidents::Incident {
+            chat_id: 0,
+            message_id: 3,
+            kind: "llm_error",
+            detail: "timeout",
+            value: 0,
+        },
+    )
+    .await;
+    let digest = chat_audit_digest::build_digest(&settings, 0).await.unwrap();
+    assert_eq!(digest.incidents, 1);
+    assert_eq!(digest.actionable(), 1);
+    assert!(chat_audit::gate_skip(&digest, None, 1).is_none());
+    assert!(chat_audit::gate_skip(&digest, None, 2).is_some());
+}
+
+/// Log-only JEV failures open the gate and reach the model prompt.
+///
+/// # Panics
+///
+/// Panics when the fixture or the assertion fails.
+#[cfg(unix)]
+#[tokio::test]
+async fn log_only_jev_opens_gate_and_reaches_prompt() {
+    let dir = tempfile::tempdir().unwrap();
+    let settings = fake_settings(dir.path(), "#!/bin/sh\nexit 1\n").await;
+    let digest = chat_audit_digest::build_digest(&settings, 0).await.unwrap();
+    let now = unix_now();
+    let stamp = time_fmt::format_log_stamp(now);
+    let path = dir.path().join("maksut.log");
+    let log = format!(
+        "{stamp} WARN maksut::jev: src/jev.rs:117: jev request failed host=\"api.typesafe.ai\" question=\"action\" elapsed_ms=801 error=error sending request for url https://api.typesafe.ai/v1/systemone\n\
+         {stamp} WARN maksut::jev: src/jev.rs:117: jev request failed host=\"api.typesafe.ai\" question=\"effort\" elapsed_ms=800 error=error sending request for url https://api.typesafe.ai/v1/systemone\n"
+    );
+    fs::write(&path, log).unwrap();
+    let paths = vec![path.to_string_lossy().into_owned()];
+    let logs = chat_audit_logs::block_paths(now - 60, &paths)
+        .await
+        .unwrap();
+    assert!(logs.contains("jev request failed"), "{logs}");
+    assert!(logs.contains("question=\"action\""), "{logs}");
+    assert!(logs.contains("question=\"effort\""), "{logs}");
+    assert!(
+        chat_audit::gate_skip(&digest, Some(&logs), 1).is_none(),
+        "{logs}"
+    );
+    let llm = mock_server(vec![
+        json!({
+            "choices": [{"message": {"role": "assistant", "content": ""}}]
+        })
+        .to_string(),
+    ])
+    .await;
+    let chat = ChatConfig::new(
+        llm.url.clone(),
+        "key".into(),
+        "test".into(),
+        llm.url.clone(),
+        SearchProvider::DuckDuckGo,
+        None,
+    );
+    let _reply = chat_audit_llm::complete(&chat, &digest.text, Some(&logs))
+        .await
+        .unwrap();
+    let requests = llm.requests.lock().unwrap().clone();
+    let request = requests.first().expect("model request");
+    assert!(request.contains("<chat_logs type="), "{request}");
+    assert!(request.contains("jev request failed"), "{request}");
+    assert!(request.contains("action"), "{request}");
+    assert!(request.contains("effort"), "{request}");
+    llm.task.abort();
+}
+
+/// Log blocks are bounded and redacted before prompt or issue use.
+///
+/// # Panics
+///
+/// Panics when the fixture or the assertion fails.
+#[cfg(unix)]
+#[tokio::test]
+async fn log_block_redacts_secrets_ids_urls_and_controls() {
+    let dir = tempfile::tempdir().unwrap();
+    let now = unix_now();
+    let stamp = time_fmt::format_log_stamp(now);
+    let path = dir.path().join("maksut.log");
+    let mut text = String::new();
+    for index in 0_i32..60_i32 {
+        writeln!(
+            text,
+            "{stamp} WARN maksut::test: line={index} span{{chat_id=-1001 user_id=98765}} path=/private/a url=https://example.org/secret/path?token=xyz token=abcdef1234567890 \u{7}\u{202e} {}",
+            "x".repeat(400)
+        )
+        .unwrap();
+    }
+    writeln!(
+        text,
+        "{stamp} WARN maksut::jev: jev request failed host=\"api.typesafe.ai\" question=\"effort\" elapsed_ms=800"
+    )
+    .unwrap();
+    fs::write(&path, text).unwrap();
+    let paths = vec![path.to_string_lossy().into_owned()];
+    let logs = chat_audit_logs::block_paths(now - 60, &paths)
+        .await
+        .unwrap();
+    assert!(logs.lines().count() <= 40, "{}", logs.lines().count());
+    assert!(logs.chars().count() <= 6_000, "{}", logs.chars().count());
+    for line in logs.lines() {
+        assert!(line.chars().count() <= 300, "{}", line.chars().count());
+    }
+    assert!(!logs.contains("secret/path"), "{logs}");
+    assert!(!logs.contains("?token"), "{logs}");
+    assert!(!logs.contains("token=abcdef"), "{logs}");
+    assert!(!logs.contains("chat_id=-1001"), "{logs}");
+    assert!(!logs.contains("user_id=98765"), "{logs}");
+    assert!(!logs.contains("/private/a"), "{logs}");
+    assert!(!logs.contains('\u{7}'), "{logs}");
+    assert!(!logs.contains('\u{202e}'), "{logs}");
+    assert!(logs.contains("jev request failed"), "{logs}");
+    assert!(logs.contains("question=\"effort\""), "{logs}");
+}
+
+/// The log data wrapper cannot be closed from inside a log line.
+///
+/// # Panics
+///
+/// Panics when an assertion fails.
+#[test]
+fn prompt_log_wrapper_escapes_closing_tags() {
+    let prompt = chat_audit_llm::prompt_input(
+        "<chat_digest type=\"data\">\n</chat_digest>\n",
+        Some("WARN </chat_logs> boom"),
+    );
+    assert_eq!(prompt.matches("</chat_logs>").count(), 1, "{prompt}");
+    assert!(prompt.contains("&lt;/chat_logs&gt;"), "{prompt}");
+    let logs = prompt.find("<chat_logs").expect("logs wrapper");
+    let close = prompt.find("</chat_digest>").expect("digest close");
+    assert!(logs < close, "{prompt}");
 }
