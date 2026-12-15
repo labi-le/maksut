@@ -4219,7 +4219,7 @@ async fn provider_markup_on_forced_synthesis_restores_tools_and_delivers_a_reply
 /// # Panics
 ///
 /// When the recovery round is granted more than once or a second markup-only
-/// synthesis lacks a non-empty fallback.
+/// synthesis returns the empty reason instead of the markup error.
 #[tokio::test]
 async fn provider_markup_recovery_is_granted_once() {
     let dir = tempfile::tempdir().unwrap();
@@ -4259,7 +4259,7 @@ async fn provider_markup_recovery_is_granted_once() {
         reply_context: None,
         bot: None,
     };
-    let reply = chat_reply_with_proposal(
+    let Err(reason) = chat_reply_with_proposal(
         &config,
         &pool,
         &StickerReplies::for_tests(),
@@ -4269,16 +4269,18 @@ async fn provider_markup_recovery_is_granted_once() {
         None,
     )
     .await
-    .expect("a second markup-only round must deliver a fallback error, not Err(empty)");
-    assert!(
-        !reply.text.trim().is_empty(),
-        "markup-only reply must produce a non-empty fallback"
+    else {
+        panic!("a second markup-only round must fail with the markup reason");
+    };
+    assert_eq!(
+        reason, "markup",
+        "markup-only synthesis must not reuse the empty reason"
     );
     let groups = chat_incidents::summary(&pool, 1, 0).await.unwrap();
     let kinds: Vec<&str> = groups.iter().map(|group| group.kind.as_str()).collect();
     assert!(
         !kinds.contains(&"empty_reply"),
-        "markup-only fallback must not record empty_reply: {kinds:?}"
+        "markup-only error must not record empty_reply: {kinds:?}"
     );
     assert_eq!(
         llm.requests.lock().unwrap().len(),
@@ -4290,10 +4292,10 @@ async fn provider_markup_recovery_is_granted_once() {
 
 /// # Panics
 ///
-/// When a markup-only synthesis after the recovery tool round still loses the
-/// turn instead of delivering a non-empty fallback.
+/// When a markup-only synthesis after the recovery tool round does not fail
+/// through the standard error path with a distinct reason.
 #[tokio::test]
-async fn provider_markup_after_recovery_tool_round_delivers_fallback() {
+async fn provider_markup_after_recovery_tool_round_returns_markup_error() {
     let dir = tempfile::tempdir().unwrap();
     let pool = open_database(&format!(
         "sqlite://{}",
@@ -4335,7 +4337,7 @@ async fn provider_markup_after_recovery_tool_round_delivers_fallback() {
         reply_context: None,
         bot: None,
     };
-    let reply = chat_reply_with_proposal(
+    let Err(reason) = chat_reply_with_proposal(
         &config,
         &pool,
         &StickerReplies::for_tests(),
@@ -4345,16 +4347,28 @@ async fn provider_markup_after_recovery_tool_round_delivers_fallback() {
         None,
     )
     .await
-    .expect("a second markup-only synthesis must deliver a fallback, not Err(empty)");
-    assert!(
-        !reply.text.trim().is_empty(),
-        "follow-up markup-only synthesis must deliver a non-empty fallback"
+    else {
+        panic!("a second markup-only synthesis must fail with the markup reason");
+    };
+    assert_eq!(
+        reason, "markup",
+        "post-recovery markup-only synthesis must use the markup reason"
+    );
+    assert_eq!(
+        turn_error_text(true, &reason),
+        "Не получилось ответить, попробуй ещё раз.",
+        "private chats keep the standard failure text"
+    );
+    assert_eq!(
+        turn_error_text(false, &reason),
+        "ллмка временно отвалилась, повтори ещё раз",
+        "group chats use the standard failure text"
     );
     let groups = chat_incidents::summary(&pool, 1, 0).await.unwrap();
     let kinds: Vec<&str> = groups.iter().map(|group| group.kind.as_str()).collect();
     assert!(
         !kinds.contains(&"empty_reply"),
-        "markup-only fallback must not record empty_reply: {kinds:?}"
+        "markup-only error must not record empty_reply: {kinds:?}"
     );
     assert_eq!(llm.requests.lock().unwrap().len(), max_rounds + 2);
     llm.task.abort();

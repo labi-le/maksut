@@ -7,11 +7,6 @@ use serde_json::json;
 use teloxide::types::User;
 use tokio::task::spawn_blocking;
 
-/// Delivered when a reply contained only provider tool markup and no recovery
-/// round produced usable text.
-const MARKUP_ONLY_FALLBACK: &str =
-    "не получилось ответить: модель вернула только служебную разметку, повтори ещё раз";
-
 /// Answers one inbound message through the chat pipeline: resolves the input,
 /// applies the router gate, runs the turn, and delivers the reply.
 #[tracing::instrument(skip_all, fields(chat_id = message.chat.id.0, user_id = sender.id.0, owner = sender.id == cfg.owner_id))]
@@ -882,7 +877,9 @@ async fn retry_without_reasoning(
 ///
 /// # Errors
 ///
-/// Returns `"empty"` for an empty non-follow-up reply, or the styling failure.
+/// Returns `"empty"` for an empty non-follow-up reply, `"markup"` when provider
+/// tool markup was stripped with nothing left to deliver, or the styling
+/// failure.
 async fn finalize_round(
     ctx: &ToolContext<'_>,
     turn: &ChatTurn<'_>,
@@ -954,13 +951,9 @@ async fn finalize_round(
         state.cleanup_prepared().await;
         tracing::warn!(
             raw_len = raw_content.chars().count(),
-            "provider tool markup-only reply produced no usable text; delivering fallback"
+            "provider tool markup-only reply produced no usable text"
         );
-        return Ok(ChatReply {
-            text: MARKUP_ONLY_FALLBACK.to_owned(),
-            proposed_feature: state.proposed_feature,
-            ..Default::default()
-        });
+        return Err("markup".into());
     }
     if !state.research.used && empty && !turn.followup && !bare_prompt && !turn.sticker_mode {
         state.cleanup_prepared().await;
