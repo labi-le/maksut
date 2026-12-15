@@ -227,6 +227,30 @@ async fn enabling_revalidates_stored_cron_against_current_limits() {
 
 /// # Panics
 ///
+/// Panics when zero caps are treated as unlimited.
+#[test]
+fn zero_spend_caps_block_spending() {
+    assert_eq!(
+        scheduled_runner::spend_cap_scope(0, 0, 500, 0),
+        Some("task")
+    );
+    assert_eq!(
+        scheduled_runner::spend_cap_scope(200, 0, 0, 0),
+        Some("chat")
+    );
+    assert_eq!(scheduled_runner::spend_cap_scope(200, 0, 500, 0), None);
+    assert_eq!(
+        scheduled_runner::spend_cap_scope(200, 200, 500, 0),
+        Some("task")
+    );
+    assert_eq!(
+        scheduled_runner::spend_cap_scope(200, 0, 500, 500),
+        Some("chat")
+    );
+}
+
+/// # Panics
+///
 /// Panics when discipline helpers drift.
 #[test]
 fn day_bounds_caps_and_prompt_wrapper_are_stable() {

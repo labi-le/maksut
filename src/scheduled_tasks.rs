@@ -48,7 +48,7 @@ pub(crate) struct ScheduledTask {
     pub enabled: bool,
     /// `pending`, `approved`, `rejected`, or `expired`.
     pub approval_status: String,
-    /// Per-task daily cap in micro-dollars; zero disables the per-task cap.
+    /// Per-task daily cap in micro-dollars; zero blocks all spending.
     pub spend_cap_microdollars: i64,
     /// Creation timestamp.
     pub created_at: i64,

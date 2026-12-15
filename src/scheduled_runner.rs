@@ -312,14 +312,28 @@ pub(crate) async fn spend_cap_exceeded(
     let (day_start, day_end) = today_bounds(now);
     let (task_spent, chat_spent) =
         spend_today(&cfg.database, task.id, task.chat_id, day_start, day_end).await?;
-    if task.spend_cap_microdollars > 0 && task_spent >= task.spend_cap_microdollars {
-        return Ok(Some("task"));
+    Ok(spend_cap_scope(
+        task.spend_cap_microdollars,
+        task_spent,
+        chat_spend_cap_microdollars(),
+        chat_spent,
+    ))
+}
+
+/// Returns which daily cap is exhausted; a zero cap allows no spending.
+pub(crate) const fn spend_cap_scope(
+    task_cap: i64,
+    task_spent: i64,
+    chat_cap: i64,
+    chat_spent: i64,
+) -> Option<&'static str> {
+    if task_spent >= task_cap {
+        Some("task")
+    } else if chat_spent >= chat_cap {
+        Some("chat")
+    } else {
+        None
     }
-    let chat_cap = chat_spend_cap_microdollars();
-    if chat_cap > 0 && chat_spent >= chat_cap {
-        return Ok(Some("chat"));
-    }
-    Ok(None)
 }
 
 /// Sends one private notification to the owner, ignoring Telegram failures.

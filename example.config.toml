@@ -319,7 +319,7 @@ max_digest_chars = 40000
 # Scheduled chat tasks. The worker claims due tasks once a minute; cron fields
 # are minute hour day month weekday in the display zone (`time.utc_offset_hours`
 # or the container zone). Limits are enforced when the owner creates or enables
-# a task in the web panel.
+# a task in the web panel. A daily spend cap of 0 blocks spending at that scope.
 [scheduled]
 enabled = true
 max_tasks_per_chat = 5

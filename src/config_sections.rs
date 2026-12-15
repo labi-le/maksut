@@ -651,9 +651,9 @@ pub(crate) struct ScheduledSettings {
     pub min_interval_minutes: u32,
     /// Maximum prompt length in characters.
     pub max_prompt_chars: usize,
-    /// Default per-task daily spend cap in USD.
+    /// Default per-task daily spend cap in USD; zero blocks task spending.
     pub task_spend_cap_usd: f64,
-    /// Daily spend cap across all tasks of one chat in USD.
+    /// Daily spend cap across all tasks of one chat in USD; zero blocks chat spending.
     pub chat_spend_cap_usd: f64,
     /// Tool/model rounds allowed in one scheduled turn.
     pub max_tool_rounds: usize,
