@@ -883,7 +883,9 @@ async fn retry_without_reasoning(
 ///
 /// # Errors
 ///
-/// Returns `"empty"` for an empty non-follow-up reply, or the styling failure.
+/// Returns `"empty"` for an empty non-follow-up reply, `"markup"` when provider
+/// tool markup was stripped with nothing left to deliver, or the styling
+/// failure.
 async fn finalize_round(
     ctx: &ToolContext<'_>,
     turn: &ChatTurn<'_>,
@@ -893,7 +895,9 @@ async fn finalize_round(
     messages: &mut Vec<Value>,
 ) -> Result<ChatReply, String> {
     let content = chat_urls::apply_inline_sticker_and_clean(raw_content, ctx, state);
-    if !raw_content.trim().is_empty() && content.is_empty() && !is_pass_reply(raw_content) {
+    let stripped_all =
+        !raw_content.trim().is_empty() && content.is_empty() && !is_pass_reply(raw_content);
+    if stripped_all {
         chat_incidents::record(
             ctx.pool,
             chat_incidents::Incident {
@@ -929,7 +933,7 @@ async fn finalize_round(
         && state.status_fallback.is_none()
         && state.research.attachments.is_empty()
         && state.send_chat_media_calls == 0;
-    if can_pass && content.is_empty() && (no_extra || pass_without_output) {
+    if can_pass && content.is_empty() && !stripped_all && (no_extra || pass_without_output) {
         tracing::debug!("model chose PASS");
         return Ok(ChatReply {
             sticker: state.sticker.take(),
@@ -949,6 +953,14 @@ async fn finalize_round(
         || !state.research.attachments.is_empty()
         || state.send_chat_media_calls > 0;
     let empty = sticker_text.is_empty() && sticker.is_none() && !has_out;
+    if stripped_all && empty {
+        state.cleanup_prepared().await;
+        tracing::warn!(
+            raw_len = raw_content.chars().count(),
+            "provider tool markup-only reply produced no usable text"
+        );
+        return Err("markup".into());
+    }
     if !state.research.used && empty && !turn.followup && !bare_prompt && !turn.sticker_mode {
         state.cleanup_prepared().await;
         return Err("empty".into());

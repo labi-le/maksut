@@ -4218,7 +4218,8 @@ async fn provider_markup_on_forced_synthesis_restores_tools_and_delivers_a_reply
 
 /// # Panics
 ///
-/// When the recovery round is granted more than once.
+/// When the recovery round is granted more than once or a second markup-only
+/// synthesis returns the empty reason instead of the markup error.
 #[tokio::test]
 async fn provider_markup_recovery_is_granted_once() {
     let dir = tempfile::tempdir().unwrap();
@@ -4258,7 +4259,7 @@ async fn provider_markup_recovery_is_granted_once() {
         reply_context: None,
         bot: None,
     };
-    let result = chat_reply_with_proposal(
+    let Err(reason) = chat_reply_with_proposal(
         &config,
         &pool,
         &StickerReplies::for_tests(),
@@ -4267,16 +4268,109 @@ async fn provider_markup_recovery_is_granted_once() {
         None,
         None,
     )
-    .await;
-    match result {
-        Err(reason) => assert_eq!(reason, "empty"),
-        Ok(_) => panic!("a second markup-only round must not produce a reply"),
-    }
+    .await
+    else {
+        panic!("a second markup-only round must fail with the markup reason");
+    };
+    assert_eq!(
+        reason, "markup",
+        "markup-only synthesis must not reuse the empty reason"
+    );
+    let groups = chat_incidents::summary(&pool, 1, 0).await.unwrap();
+    let kinds: Vec<&str> = groups.iter().map(|group| group.kind.as_str()).collect();
+    assert!(
+        !kinds.contains(&"empty_reply"),
+        "markup-only error must not record empty_reply: {kinds:?}"
+    );
     assert_eq!(
         llm.requests.lock().unwrap().len(),
         max_rounds + 1,
         "the extra tool round is granted once, not per markup-only reply"
     );
+    llm.task.abort();
+}
+
+/// # Panics
+///
+/// When a markup-only synthesis after the recovery tool round does not fail
+/// through the standard error path with a distinct reason.
+#[tokio::test]
+async fn provider_markup_after_recovery_tool_round_returns_markup_error() {
+    let dir = tempfile::tempdir().unwrap();
+    let pool = open_database(&format!(
+        "sqlite://{}",
+        dir.path().join("state.db").display()
+    ))
+    .await
+    .unwrap();
+    let max_rounds = config().chat.tool_rounds;
+    let mut responses = exhausted_tool_rounds(max_rounds);
+    responses.push(reply_response(PROVIDER_TOOL_MARKUP));
+    responses.push(tool_response(
+        "inspect_code",
+        serde_json::json!({"query": "nonexistent_xyz"}),
+    ));
+    responses.push(reply_response(PROVIDER_TOOL_MARKUP));
+    let llm = mock_server(responses).await;
+    let config = ChatConfig::new(
+        llm.url.clone(),
+        "key".into(),
+        "deepseek-v4.1-flash".into(),
+        llm.url.clone(),
+        SearchProvider::DuckDuckGo,
+        None,
+    );
+    let turn = ChatTurn {
+        chat_id: ChatId(1),
+        user_id: UserId(1),
+        sender_name: "Денис",
+        username: None,
+        message_id: 1,
+        reply_user_id: None,
+        owner: true,
+        prompt: "покажи персонажа",
+        image: None,
+        effort: None,
+        followup: true,
+        sticker_mode: false,
+        router_mode: RouterMode::Off,
+        reply_context: None,
+        bot: None,
+    };
+    let Err(reason) = chat_reply_with_proposal(
+        &config,
+        &pool,
+        &StickerReplies::for_tests(),
+        &StickerCatalog::default(),
+        &turn,
+        None,
+        None,
+    )
+    .await
+    else {
+        panic!("a second markup-only synthesis must fail with the markup reason");
+    };
+    assert_eq!(
+        reason, "markup",
+        "post-recovery markup-only synthesis must use the markup reason"
+    );
+    assert_eq!(
+        turn_error_text(true, &reason),
+        "Не получилось ответить, попробуй ещё раз.",
+        "private chats keep the standard failure text"
+    );
+    assert_eq!(
+        turn_error_text(false, &reason),
+        "ллмка временно отвалилась, повтори ещё раз",
+        "group chats use the standard failure text"
+    );
+    let groups = chat_incidents::summary(&pool, 1, 0).await.unwrap();
+    let kinds: Vec<&str> = groups.iter().map(|group| group.kind.as_str()).collect();
+    assert!(
+        !kinds.contains(&"empty_reply"),
+        "markup-only error must not record empty_reply: {kinds:?}"
+    );
+    assert_eq!(llm.requests.lock().unwrap().len(), max_rounds + 2);
     llm.task.abort();
 }
 
