@@ -17,8 +17,48 @@ use crate::retry::{AttemptCtx, AttemptFailure, Category};
 use crate::retryable;
 use crate::tool_progress;
 use crate::{read_url_extracted, read_url_response_type};
+use core::sync::atomic::{AtomicU64, Ordering};
 use reqwest::header::{CONTENT_TYPE, HeaderValue, LOCATION};
 use tracing::field::Empty;
+
+/// Time spent on best-effort progress edits, excluded from the read deadline.
+#[derive(Default)]
+pub(crate) struct ProgressDelay {
+    /// Accumulated progress time in nanoseconds.
+    nanos: AtomicU64,
+}
+
+impl ProgressDelay {
+    /// Adds one progress edit's elapsed time.
+    fn add(&self, elapsed: Duration) {
+        let nanos = u64::try_from(elapsed.as_nanos()).unwrap_or(u64::MAX);
+        let _: u64 = self.nanos.fetch_add(nanos, Ordering::Relaxed);
+    }
+
+    /// Total progress time to re-add to the configured network deadline.
+    pub(crate) fn spent(&self) -> Duration {
+        Duration::from_nanos(self.nanos.load(Ordering::Relaxed))
+    }
+}
+
+/// Extends `base` by progress time so Telegram latency never spends network budget.
+fn extended_deadline(base: time::Instant, delay: &ProgressDelay) -> time::Instant {
+    base.checked_add(delay.spent()).unwrap_or(base)
+}
+
+/// Runs one progress phase and returns how long it took.
+async fn timed_progress(progress: Option<&TurnProgress>, phase: &str, begin: bool) -> Duration {
+    let Some(writer) = progress else {
+        return Duration::ZERO;
+    };
+    let started = time::Instant::now();
+    if begin {
+        writer.begin(phase).await;
+    } else {
+        writer.show(phase).await;
+    }
+    started.elapsed()
+}
 
 // `read_url` negotiates Markdown ahead of HTML: some sites serve a Markdown
 // rendering on request, and every `text/*` body is returned as text.
@@ -129,11 +169,12 @@ pub(crate) async fn read(
         None => (parsed_requested, None),
     };
     let settings = &config().read_url;
-    let Some(deadline) =
+    let Some(base_deadline) =
         time::Instant::now().checked_add(Duration::from_secs(settings.total_timeout_secs))
     else {
         return Err(ReadUrlError::Timeout);
     };
+    let progress_delay = ProgressDelay::default();
     let mut redirects = 0_usize;
     let mut http_fallback_tried = false;
     let mut pinned: Option<(String, reqwest::Client)> = None;
@@ -143,31 +184,26 @@ pub(crate) async fn read(
  |error| tracing::warn!(host = url.host_str(), error = ?error, "read_url target rejected"),
  )?;
         if !started {
-            if let Some(writer) = progress {
-                writer.begin(&open_phase(&url)).await;
-            }
+            let elapsed = timed_progress(progress, &open_phase(&url), true).await;
+            progress_delay.add(elapsed);
             started = true;
         }
+        let deadline = extended_deadline(base_deadline, &progress_delay);
         let remaining = deadline.saturating_duration_since(time::Instant::now());
         if remaining.is_zero() {
             return Err(ReadUrlError::Timeout);
         }
-        // One pinned client per URL, reused by every retry, so DNS is resolved
-        // and validated once for the attempt sequence.
-        let client = match pinned.as_ref() {
-            Some((cached, client)) if cached == url.as_str() => client.clone(),
-            _ => {
-                let client = time::timeout(remaining, pinned_public_client(&url))
-                    .await
-                    .map_err(|error| {
-                        tracing::debug!(error = ?error, "read_url client build timed out");
-                        ReadUrlError::Timeout
-                    })??;
-                pinned = Some((url.as_str().to_owned(), client.clone()));
-                client
-            }
-        };
-        let hop = match read_once(deadline, &url, &client, &READ_URL_ACCEPT, progress).await {
+        let client = pinned_client_for(&mut pinned, &url, remaining).await?;
+        let hop = match read_once(
+            deadline,
+            &url,
+            &client,
+            &READ_URL_ACCEPT,
+            progress,
+            Some(&progress_delay),
+        )
+        .await
+        {
             Ok(hop) => hop,
             Err(failure) => {
                 let error = failure.error;
@@ -193,11 +229,13 @@ pub(crate) async fn read(
                 }
                 redirects = redirects.saturating_add(1);
                 url = next;
-                if let Some(writer) = progress {
-                    writer
-                        .show(&redirect_phase(redirects, settings.max_redirects, &url))
-                        .await;
-                }
+                let elapsed = timed_progress(
+                    progress,
+                    &redirect_phase(redirects, settings.max_redirects, &url),
+                    false,
+                )
+                .await;
+                progress_delay.add(elapsed);
             }
             Hop::Page(content_type, body) => {
                 return finish_page(
@@ -213,6 +251,32 @@ pub(crate) async fn read(
             }
         }
     }
+}
+
+/// Returns the pinned client for `url`, reused across retries of one attempt sequence.
+///
+/// # Errors
+///
+/// Returns [`ReadUrlError::Timeout`] when the client build exceeds `remaining`,
+/// or the DNS/client error from [`pinned_public_client`].
+async fn pinned_client_for(
+    pinned: &mut Option<(String, reqwest::Client)>,
+    url: &Url,
+    remaining: Duration,
+) -> Result<reqwest::Client, ReadUrlError> {
+    if let Some((cached, client)) = pinned.as_ref()
+        && cached == url.as_str()
+    {
+        return Ok(client.clone());
+    }
+    let client = time::timeout(remaining, pinned_public_client(url))
+        .await
+        .map_err(|error| {
+            tracing::debug!(error = ?error, "read_url client build timed out");
+            ReadUrlError::Timeout
+        })??;
+    *pinned = Some((url.as_str().to_owned(), client.clone()));
+    Ok(client)
 }
 
 /// Parses, caches and slices one downloaded page after its body arrived.
@@ -270,6 +334,7 @@ pub(crate) async fn read_once(
     client: &reqwest::Client,
     accept: &'static HeaderValue,
     progress: Option<&TurnProgress>,
+    progress_delay: Option<&ProgressDelay>,
 ) -> Result<Hop, AttemptFailure<ReadUrlError>> {
     let _: time::Instant = deadline;
     let remaining = ctx.deadline.saturating_duration_since(time::Instant::now());
@@ -339,15 +404,17 @@ pub(crate) async fn read_once(
         .and_then(|value| value.to_str().ok())
         .unwrap_or("")
         .to_owned();
-    if let Some(writer) = progress {
-        writer
-            .show(&format!(
-                "📄 Загружаю {}",
-                content_type_label(&content_type)
-            ))
-            .await;
+    let elapsed = timed_progress(
+        progress,
+        &format!("📄 Загружаю {}", content_type_label(&content_type)),
+        false,
+    )
+    .await;
+    if let Some(delay) = progress_delay {
+        delay.add(elapsed);
     }
-    let body_remaining = ctx.deadline.saturating_duration_since(time::Instant::now());
+    let body_deadline = ctx.deadline.checked_add(elapsed).unwrap_or(ctx.deadline);
+    let body_remaining = body_deadline.saturating_duration_since(time::Instant::now());
     if body_remaining.is_zero() {
         return Err(AttemptFailure::stop(ReadUrlError::Timeout, "timeout"));
     }

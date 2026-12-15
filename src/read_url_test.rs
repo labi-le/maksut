@@ -597,6 +597,7 @@ async fn read_once_publishes_the_download_phase() {
         &client,
         &READ_URL_ACCEPT,
         Some(&progress),
+        None,
     )
     .await
     .expect("page hop");
@@ -619,6 +620,52 @@ async fn read_once_publishes_the_download_phase() {
     );
     assert_eq!(edits[0].fields["message_id"], json!(stub.0));
     server.task.abort();
+}
+
+/// # Panics
+///
+/// Panics when a slow progress edit consumes the body-read deadline.
+#[tokio::test]
+async fn slow_progress_edit_does_not_consume_the_read_deadline() {
+    use tokio::net::TcpListener;
+    let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let api_url = Url::parse(&format!("http://{address}/")).unwrap();
+    let bot = Bot::new("123:features-token-one").set_api_url(api_url);
+    let stalled = tokio::spawn(async move {
+        let mut held = Vec::new();
+        loop {
+            let Ok((stream, _)) = listener.accept().await else {
+                break;
+            };
+            held.push(stream);
+        }
+        drop(held);
+    });
+    let progress = TurnProgress::new(bot, ChatId(-920_015), MessageId(85));
+    let delay = ProgressDelay::default();
+    let server = mock_server(vec![r#"{"ok":true}"#.to_owned()]).await;
+    let client = direct_client(&server.url);
+
+    let page = read_once(
+        time::Instant::now() + Duration::from_secs(1),
+        &server.url,
+        &client,
+        &READ_URL_ACCEPT,
+        Some(&progress),
+        Some(&delay),
+    )
+    .await
+    .expect("page hop");
+    stalled.abort();
+    server.task.abort();
+
+    assert!(matches!(page, Hop::Page(_, _)), "expected a page hop");
+    assert!(
+        delay.spent() >= Duration::from_secs(2),
+        "{:?}",
+        delay.spent()
+    );
 }
 
 /// # Panics
@@ -659,6 +706,7 @@ async fn read_once_retries_a_429_then_succeeds() {
         &client,
         &READ_URL_ACCEPT,
         None,
+        None,
     )
     .await;
     assert!(page.is_ok(), "{:?}", page.err());
@@ -683,6 +731,7 @@ async fn read_once_returns_the_last_error_when_the_budget_is_exhausted() {
         &server.url,
         &client,
         &READ_URL_ACCEPT,
+        None,
         None,
     )
     .await;
@@ -721,6 +770,7 @@ async fn read_once_follows_a_redirect_to_a_fresh_budget() {
         &url,
         &client,
         &READ_URL_ACCEPT,
+        None,
         None,
     )
     .await;
