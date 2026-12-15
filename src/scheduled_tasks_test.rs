@@ -150,6 +150,42 @@ async fn scheduled_tasks_crud_validation_and_active_cap() {
 
 /// # Panics
 ///
+/// Panics when editing an enabled task is treated as a new active task.
+#[tokio::test]
+async fn editing_enabled_task_above_lowered_cap_is_allowed() {
+    let (_dir, pool) = test_pool().await;
+    for index in 0..5_usize {
+        let _created = create(
+            &pool,
+            input(7, &format!("задача {index}"), "0 10 * * *", true),
+        )
+        .await
+        .unwrap();
+    }
+    let extra = create(&pool, input(7, "шестая", "0 10 * * *", false))
+        .await
+        .unwrap();
+    let _: SqliteQueryResult = sqlx::query("UPDATE scheduled_tasks SET enabled = 1 WHERE id = ?")
+        .bind(extra.id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let edited = scheduled_tasks::update(
+        &pool,
+        extra.id,
+        ScheduledTaskEdit {
+            prompt: Some("правка".into()),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(edited.prompt, "правка");
+    assert!(edited.enabled);
+}
+
+/// # Panics
+///
 /// Panics when run history is not joined or ordered newest first.
 #[tokio::test]
 async fn list_includes_latest_run_and_today_spend() {

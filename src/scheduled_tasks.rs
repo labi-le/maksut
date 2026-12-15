@@ -428,7 +428,13 @@ pub(crate) async fn update(
         tracing::warn!(%error, "scheduled task update begin failed");
         TaskError::Storage("не удалось сохранить задачу")
     })?;
-    check_active_limit(&mut tx, current.chat_id, Some(id), enabled).await?;
+    check_active_limit(
+        &mut tx,
+        current.chat_id,
+        Some(id),
+        enabled && !current.enabled,
+    )
+    .await?;
     let result: SqliteQueryResult = sqlx::query(
         "UPDATE scheduled_tasks SET prompt = ?, cron_expr = ?, enabled = ?, \
                 spend_cap_microdollars = ?, next_run_at = ? WHERE id = ?",
