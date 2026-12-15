@@ -61,7 +61,7 @@ pub(crate) async fn reply_with_chat(
         .then(|| spawn_typing_keepalive(bot.clone(), message.chat.id));
     let progress = chat_prefs::thinking_stub(&cfg.database, message.chat.id)
         .await
-        .then(|| chat_stub::ThinkingProgress::new(bot.clone(), message.chat.id, message.id));
+        .then(|| chat_stub::TurnProgress::new(bot.clone(), message.chat.id, message.id));
     let fb;
     let effective_prompt = if input.warn_missing_image && downloaded_image.is_none() {
         fb = format!("{}\n[не удалось загрузить вложение]", input.prompt);
@@ -326,7 +326,7 @@ pub(crate) async fn chat_reply_with_proposal(
     catalog: &StickerCatalog,
     turn: &ChatTurn<'_>,
     proposal: Option<&FeatureProposal>,
-    progress: Option<&chat_stub::ThinkingProgress>,
+    progress: Option<&chat_stub::TurnProgress>,
 ) -> Result<ChatReply, String> {
     let Some((prompt, memory)) = prepare_turn(chat, pool, turn).await? else {
         return Ok(ChatReply::default());
@@ -635,6 +635,9 @@ async fn run_chat_rounds(
                 round = round.saturating_add(1);
                 continue;
             }
+            if let Some(writer) = ctx.progress {
+                writer.finish(&tool_progress::answer_text()).await;
+            }
             return finalize_round(ctx, turn, prompt, raw_content, &mut state, &mut messages).await;
         }
         let raw = push_tool_round(
@@ -651,6 +654,9 @@ async fn run_chat_rounds(
             chat.remember_urls(turn.chat_id, &state.discovered_urls)
                 .await;
             return Ok(sticker_reply);
+        }
+        if let Some(writer) = ctx.progress {
+            writer.transition(&tool_progress::processing_text()).await;
         }
         if state.inspect_calls > 0 && !state.inspect_announced {
             state.inspect_announced = true;

@@ -10,8 +10,7 @@ use tokio::net::TcpListener;
 /// Panics when the stub server does not receive the expected requests.
 async fn the_stub_is_sent_and_deleted() {
     let api = FeatureApi::new().await;
-    let progress =
-        chat_stub::ThinkingProgress::new(api.bot.clone(), ChatId(-920_002), MessageId(12));
+    let progress = chat_stub::TurnProgress::new(api.bot.clone(), ChatId(-920_002), MessageId(12));
     assert_eq!(progress.message_id().await, None);
     assert!(api.snapshot().await.is_empty());
 
@@ -49,6 +48,61 @@ async fn discarding_no_stub_touches_nothing() {
     assert!(api.snapshot().await.is_empty());
 }
 
+#[tokio::test]
+/// # Panics
+///
+/// Panics when terminal phases create a stub without a prior tool phase.
+async fn finish_without_a_stub_touches_nothing() {
+    let api = FeatureApi::new().await;
+    let progress = chat_stub::TurnProgress::new(api.bot.clone(), ChatId(-920_008), MessageId(75));
+
+    progress.transition("Обрабатываю результаты").await;
+    progress.finish("Формирую ответ").await;
+
+    assert_eq!(progress.message_id().await, None);
+    assert!(api.snapshot().await.is_empty());
+}
+
+#[tokio::test]
+/// # Panics
+///
+/// Panics when forced phases are dropped by the interval or send a second stub.
+async fn forced_phases_replace_the_stub_without_waiting() {
+    let api = FeatureApi::new().await;
+    let progress = chat_stub::TurnProgress::new(api.bot.clone(), ChatId(-920_009), MessageId(76));
+
+    progress.begin("🔎 Ищу: «a»").await;
+    progress.begin("📚 1/2 запроса · источников: 1").await;
+    progress.transition("Обрабатываю результаты").await;
+    progress.transition("Обрабатываю результаты").await;
+    progress.finish("Формирую ответ").await;
+
+    let requests = api.snapshot().await;
+    let sends = requests
+        .iter()
+        .filter(|request| request.method == "sendmessage")
+        .count();
+    assert_eq!(sends, 1, "{requests:?}");
+    let edits = edit_requests(&api).await;
+    let texts: Vec<&str> = edits
+        .iter()
+        .map(|edit| edit.fields["text"].as_str().unwrap_or_default())
+        .collect();
+    assert_eq!(
+        texts,
+        [
+            "🔎 Ищу: «a»",
+            "📚 1/2 запроса · источников: 1",
+            "Обрабатываю результаты",
+            "Формирую ответ",
+        ]
+    );
+    let stub = progress.message_id().await.expect("one stub");
+    for edit in &edits {
+        assert_eq!(edit.fields["message_id"], json!(stub.0));
+    }
+}
+
 /// Bot API `editMessageText` requests the stub server received, in order.
 async fn edit_requests(api: &FeatureApi) -> Vec<FeatureRequest> {
     api.snapshot()
@@ -64,8 +118,7 @@ async fn edit_requests(api: &FeatureApi) -> Vec<FeatureRequest> {
 /// Panics when an assertion on the edit requests fails.
 async fn thinking_progress_edits_only_when_due() {
     let api = FeatureApi::new().await;
-    let progress =
-        chat_stub::ThinkingProgress::new(api.bot.clone(), ChatId(-920_004), MessageId(71));
+    let progress = chat_stub::TurnProgress::new(api.bot.clone(), ChatId(-920_004), MessageId(71));
 
     progress.show("🔎 Ищу: «a»").await;
     progress.show("🔎 Ищу: «a»").await;
@@ -82,7 +135,7 @@ async fn thinking_progress_edits_only_when_due() {
 
     time::sleep(Duration::from_millis(1_300)).await;
     progress.show("📚 2/2 запроса · источников: 5").await;
-    progress.show_final("Формирую ответ").await;
+    progress.finish("Формирую ответ").await;
 
     let all_edits = edit_requests(&api).await;
     let texts: Vec<&str> = all_edits
@@ -121,7 +174,7 @@ async fn a_stalled_edit_is_bounded_and_disables_progress() {
         }
         drop(held);
     });
-    let progress = chat_stub::ThinkingProgress::new(bot, ChatId(-920_005), MessageId(72));
+    let progress = chat_stub::TurnProgress::new(bot, ChatId(-920_005), MessageId(72));
 
     let started = time::Instant::now();
     progress.show("🔎 Ищу: «a»").await;
@@ -130,7 +183,7 @@ async fn a_stalled_edit_is_bounded_and_disables_progress() {
     assert!(elapsed < Duration::from_secs(5), "{elapsed:?}");
 
     progress.show("📚 1/2 запроса · источников: 3").await;
-    progress.show_final("Формирую ответ").await;
+    progress.finish("Формирую ответ").await;
     time::sleep(Duration::from_millis(50)).await;
     assert_eq!(connections.load(Ordering::SeqCst), 1);
     server.abort();

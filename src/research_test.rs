@@ -1,7 +1,5 @@
 use crate::feature_support::{FeatureApi, feature_read_request};
-use crate::research_progress::{
-    answer_progress_text, progress_count_text, progress_start_text, tracker_progress_text,
-};
+use crate::research_progress::{progress_count_text, progress_start_text, tracker_progress_text};
 use crate::test_support::chat_reply;
 use crate::test_support::*;
 use crate::*;
@@ -1069,7 +1067,6 @@ fn research_progress_text_names_queries_and_counts() {
         "📚 2/3 запроса · источников: 7"
     );
     assert_eq!(tracker_progress_text(), "🛠 Ищу на трекерах");
-    assert_eq!(answer_progress_text(), "Формирую ответ");
 }
 
 /// Checks that a live pass publishes its phases into the stub.
@@ -1098,8 +1095,7 @@ async fn research_progress_writes_phases_to_the_stub() {
         "rust telegram bot".to_owned(),
         "teloxide production".to_owned(),
     ];
-    let progress =
-        chat_stub::ThinkingProgress::new(api.bot.clone(), ChatId(-920_005), MessageId(72));
+    let progress = chat_stub::TurnProgress::new(api.bot.clone(), ChatId(-920_005), MessageId(72));
 
     let (_dossier, sources, _attachments) = collect_research(
         Arc::clone(&config.search),
@@ -1125,10 +1121,12 @@ async fn research_progress_writes_phases_to_the_stub() {
             .is_some_and(|text| text.contains("Ищу: «rust telegram bot»"))),
         "{edits:?}"
     );
-    let last = edits.last().expect("terminal progress edit").fields["text"]
-        .as_str()
-        .unwrap_or_default();
-    assert_eq!(last, "Формирую ответ");
+    assert!(
+        edits
+            .iter()
+            .all(|edit| edit.fields["text"].as_str() != Some("Формирую ответ")),
+        "research must leave the terminal phase to the chat turn: {edits:?}"
+    );
     llm.task.abort();
     search.task.abort();
 }
@@ -1209,7 +1207,7 @@ async fn delayed_search(delay: Duration) -> (Url, JoinHandle<()>) {
 async fn a_slow_progress_edit_does_not_time_out_a_finished_pass() {
     let (bot_url, stub) = stall_after_creation_and_first_edit().await;
     let bot = Bot::new("123:features-token-one").set_api_url(bot_url);
-    let progress = chat_stub::ThinkingProgress::new(bot, ChatId(-920_006), MessageId(73));
+    let progress = chat_stub::TurnProgress::new(bot, ChatId(-920_006), MessageId(73));
     let llm = mock_server(vec![]).await;
     let (search_url, search_server) = delayed_search(Duration::from_millis(1_300)).await;
     let config = ChatConfig::new(
@@ -1253,7 +1251,7 @@ async fn a_slow_progress_edit_does_not_time_out_a_finished_pass() {
 async fn a_slow_progress_edit_does_not_spend_the_tracker_budget() {
     let (bot_url, stub) = stall_after_creation_and_first_edit().await;
     let bot = Bot::new("123:features-token-one").set_api_url(bot_url);
-    let progress = chat_stub::ThinkingProgress::new(bot, ChatId(-920_007), MessageId(74));
+    let progress = chat_stub::TurnProgress::new(bot, ChatId(-920_007), MessageId(74));
     let llm = mock_server(vec![]).await;
     let (search_url, search_server) = delayed_search(Duration::from_millis(1_300)).await;
     let config = ChatConfig::new(

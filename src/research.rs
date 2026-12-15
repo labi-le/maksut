@@ -2,13 +2,11 @@ use crate::elapsed_ms;
 use crate::prelude::*;
 
 use crate::chat_client::ChatConfig;
-use crate::chat_stub::ThinkingProgress;
+use crate::chat_stub::TurnProgress;
 use crate::chat_text::{is_bidi_or_control, strip_url_schemes, truncate_text};
 use crate::research_attachments::{ResearchAttachment, select};
 use crate::research_dossier::{Interrupted, fit_dossier};
-use crate::research_progress::{
-    answer_progress_text, progress_count_text, progress_start_text, tracker_progress_text,
-};
+use crate::research_progress::{progress_count_text, progress_start_text, tracker_progress_text};
 use crate::research_registry::{ResearchJob, ResearchStatus};
 use crate::search::{SearchClient, SearchFailure, SearchHit, clean_text};
 use crate::torrent::{TorrentHit, search as search_torrents, wants_torrents};
@@ -92,7 +90,7 @@ pub(crate) struct ResearchRequest<'request> {
     /// Maximum searches this reply may spend.
     pub budget: usize,
     /// Stub writer of the turn, when the chat enabled the stub.
-    pub progress: Option<&'request ThinkingProgress>,
+    pub progress: Option<&'request TurnProgress>,
 }
 
 /// Validated research input: the normalized question, the queries kept by the
@@ -155,7 +153,7 @@ impl ChatConfig {
         &self,
         plan: ResearchPlan,
         job: ResearchJob<'_>,
-        progress: Option<&ThinkingProgress>,
+        progress: Option<&TurnProgress>,
     ) -> ResearchOutcome {
         let research_started = time::Instant::now();
         let (result, sources, attachments) = collect_research(
@@ -242,10 +240,10 @@ pub(crate) async fn collect_research(
     truncated_queries: usize,
     timeout: Duration,
     job: Option<ResearchJob<'_>>,
-    progress: Option<&ThinkingProgress>,
+    progress: Option<&TurnProgress>,
 ) -> (String, Vec<ResearchSource>, Vec<ResearchAttachment>) {
     if let Some(writer) = progress {
-        writer.show(&progress_start_text(queries)).await;
+        writer.begin(&progress_start_text(queries)).await;
     }
     let (results, status, remaining) =
         run_search_pass(&client, queries, timeout, job.as_ref(), progress).await;
@@ -263,9 +261,6 @@ pub(crate) async fn collect_research(
             tracker_failed,
         );
         finish_job(job, status, completed_queries, 0).await;
-        if let Some(writer) = progress {
-            writer.show_final(&answer_progress_text()).await;
-        }
         return (result, Vec::new(), Vec::new());
     }
     let (sources, hidden_sources) = ranked_sources(by_key, &torrent_hits);
@@ -289,9 +284,6 @@ pub(crate) async fn collect_research(
     let attachments = select(&displayed, &shown_hits, config().research.max_attachments);
     let sources_total = sources.len();
     finish_job(job, status, completed_queries, sources_total).await;
-    if let Some(writer) = progress {
-        writer.show_final(&answer_progress_text()).await;
-    }
     (dossier, sources, attachments)
 }
 
@@ -304,7 +296,7 @@ pub(crate) async fn run_search_pass(
     queries: &[String],
     timeout: Duration,
     job: Option<&ResearchJob<'_>>,
-    progress: Option<&ThinkingProgress>,
+    progress: Option<&TurnProgress>,
 ) -> (
     Vec<(usize, Result<Vec<SearchHit>, SearchFailure>)>,
     ResearchStatus,
@@ -446,7 +438,7 @@ async fn tracker_pass(
     queries: &[String],
     remaining: Duration,
     interrupted: Option<&Interrupted>,
-    progress: Option<&ThinkingProgress>,
+    progress: Option<&TurnProgress>,
 ) -> (Vec<TorrentHit>, bool) {
     if interrupted.is_some() || !wants_torrents(question, queries) {
         return (Vec::new(), false);

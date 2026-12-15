@@ -4581,3 +4581,150 @@ async fn read_url_honours_a_second_image_url_in_the_same_turn() {
     );
     llm.task.abort();
 }
+
+/// # Panics
+///
+/// When an ordinary reply without tools creates a progress bubble.
+#[tokio::test]
+async fn ordinary_chat_does_not_create_a_terminal_progress_stub() {
+    let (_dir, pool) = test_pool().await;
+    let (bot, calls, server) = recording_bot(true, true).await;
+    let llm = mock_server(vec![reply_response("просто ответ")]).await;
+    let config = ChatConfig::new(
+        llm.url.clone(),
+        "key".into(),
+        "deepseek-v4.1-flash".into(),
+        llm.url.clone(),
+        SearchProvider::DuckDuckGo,
+        None,
+    );
+    let progress = chat_stub::TurnProgress::new(bot.clone(), ChatId(1), MessageId(7));
+    let turn = ChatTurn {
+        chat_id: ChatId(1),
+        user_id: UserId(2),
+        sender_name: "tester",
+        username: None,
+        message_id: 7,
+        reply_user_id: None,
+        owner: true,
+        prompt: "привет",
+        image: None,
+        effort: None,
+        followup: false,
+        sticker_mode: false,
+        router_mode: RouterMode::Off,
+        reply_context: None,
+        bot: Some(&bot),
+    };
+    let reply = chat_reply_with_proposal(
+        &config,
+        &pool,
+        &StickerReplies::for_tests(),
+        &StickerCatalog::default(),
+        &turn,
+        None,
+        Some(&progress),
+    )
+    .await
+    .unwrap();
+    assert_eq!(reply.text, "просто ответ");
+    assert_eq!(progress.message_id().await, None);
+    assert!(
+        calls.lock().await.is_empty(),
+        "ordinary reply touched Telegram: {:?}",
+        *calls.lock().await
+    );
+    llm.task.abort();
+    server.abort();
+}
+
+/// # Panics
+///
+/// When a research tool round does not end with the shared processing and
+/// answer phases on the same stub message.
+#[tokio::test]
+async fn research_turn_ends_with_processing_and_answer_phases() {
+    let (_dir, pool) = test_pool().await;
+    let (bot, calls, server) = recording_bot(true, true).await;
+    let llm = mock_server(vec![
+        tool_response(
+            "research",
+            serde_json::json!({"question": "вопрос", "queries": ["a query", "b query"]}),
+        ),
+        reply_response("готово"),
+    ])
+    .await;
+    let page = serde_json::json!({"success": true, "data": [
+        {"title": "First", "url": "https://example.com/one", "description": "one"},
+    ]})
+    .to_string();
+    let search = mock_server(vec![page.clone(), page]).await;
+    let config = ChatConfig::new(
+        llm.url.clone(),
+        "key".into(),
+        "deepseek-v4.1-flash".into(),
+        search.url.clone(),
+        SearchProvider::Firecrawl,
+        None,
+    );
+    let progress = chat_stub::TurnProgress::new(bot.clone(), ChatId(1), MessageId(7));
+    let turn = ChatTurn {
+        chat_id: ChatId(1),
+        user_id: UserId(2),
+        sender_name: "tester",
+        username: None,
+        message_id: 7,
+        reply_user_id: None,
+        owner: true,
+        prompt: "сделай ресерч по rust",
+        image: None,
+        effort: None,
+        followup: false,
+        sticker_mode: false,
+        router_mode: RouterMode::Off,
+        reply_context: None,
+        bot: Some(&bot),
+    };
+    let reply = chat_reply_with_proposal(
+        &config,
+        &pool,
+        &StickerReplies::for_tests(),
+        &StickerCatalog::default(),
+        &turn,
+        None,
+        Some(&progress),
+    )
+    .await
+    .unwrap();
+    assert!(reply.text.starts_with("готово"), "{}", reply.text);
+    let locked = calls.lock().await;
+    let sends = locked
+        .iter()
+        .filter(|(path, _)| api_method_is(path, "sendMessage"))
+        .count();
+    assert_eq!(sends, 1, "{locked:?}");
+    let mut edits = Vec::new();
+    for (path, body) in locked.iter() {
+        if api_method_is(path, "editMessageText") {
+            let parsed: Value = serde_json::from_str(body).unwrap();
+            edits.push((
+                parsed["text"].as_str().unwrap_or_default().to_owned(),
+                parsed["message_id"].as_i64(),
+            ));
+        }
+    }
+    let texts: Vec<&str> = edits.iter().map(|(text, _)| text.as_str()).collect();
+    assert_eq!(
+        texts,
+        [
+            "🔎 Ищу: «a query», «b query»",
+            "Обрабатываю результаты",
+            "Формирую ответ",
+        ]
+    );
+    assert!(edits.iter().all(|(_, id)| *id == Some(99)), "{edits:?}");
+    drop(locked);
+    llm.task.abort();
+    search.task.abort();
+    server.abort();
+}
