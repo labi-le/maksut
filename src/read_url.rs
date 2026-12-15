@@ -30,7 +30,7 @@ pub(crate) struct ProgressDelay {
 
 impl ProgressDelay {
     /// Adds one progress edit's elapsed time.
-    fn add(&self, elapsed: Duration) {
+    pub(crate) fn add(&self, elapsed: Duration) {
         let nanos = u64::try_from(elapsed.as_nanos()).unwrap_or(u64::MAX);
         let _: u64 = self.nanos.fetch_add(nanos, Ordering::Relaxed);
     }
@@ -39,11 +39,11 @@ impl ProgressDelay {
     pub(crate) fn spent(&self) -> Duration {
         Duration::from_nanos(self.nanos.load(Ordering::Relaxed))
     }
-}
 
-/// Extends `base` by progress time so Telegram latency never spends network budget.
-fn extended_deadline(base: time::Instant, delay: &ProgressDelay) -> time::Instant {
-    base.checked_add(delay.spent()).unwrap_or(base)
+    /// Extends `base` by recorded progress time.
+    pub(crate) fn extend(&self, base: time::Instant) -> time::Instant {
+        base.checked_add(self.spent()).unwrap_or(base)
+    }
 }
 
 /// Runs one progress phase and returns how long it took.
@@ -188,7 +188,7 @@ pub(crate) async fn read(
             progress_delay.add(elapsed);
             started = true;
         }
-        let deadline = extended_deadline(base_deadline, &progress_delay);
+        let deadline = progress_delay.extend(base_deadline);
         let remaining = deadline.saturating_duration_since(time::Instant::now());
         if remaining.is_zero() {
             return Err(ReadUrlError::Timeout);

@@ -4,6 +4,7 @@ use crate::fetch_error::{FetchCategory, FetchError};
 use crate::log_fields::content_kind;
 use crate::media::MediaKind;
 use crate::prelude::*;
+use crate::read_url::ProgressDelay;
 use crate::read_url::validate_url;
 use crate::read_url_html::html_is_too_complex;
 use core::pin::Pin;
@@ -448,14 +449,16 @@ pub(crate) async fn prepare(
     dir: &Path,
     deadline: time::Instant,
     progress: Option<&TurnProgress>,
+    progress_delay: Option<&ProgressDelay>,
 ) -> Result<PreparedAttachment, AttachmentError> {
     let page = fetcher
         .fetch(url.clone(), ACCEPT_ANY, cap, deadline)
         .await
         .map_err(AttachmentError::from_fetch)?;
-    if let Some(writer) = progress {
-        writer.show("🔎 Проверяю формат").await;
-    }
+    let mut progress_spent = Duration::ZERO;
+    let initial_elapsed = format_check_phase(progress, progress_delay).await;
+    progress_spent = progress_spent.saturating_add(initial_elapsed);
+    let mut effective_deadline = deadline.checked_add(progress_spent).unwrap_or(deadline);
     if let Some(format) = sniff_image(&page.body) {
         return save(&page, format, cap, dir, AttachmentOrigin::Direct).await;
     }
@@ -500,15 +503,18 @@ pub(crate) async fn prepare(
     }
     let mut last = None;
     for candidate in candidates {
-        if time::Instant::now() >= deadline {
+        if time::Instant::now() >= effective_deadline {
             last = Some(AttachmentError::timeout());
             break;
         }
-        match fetcher.fetch(candidate, ACCEPT_ANY, cap, deadline).await {
+        match fetcher
+            .fetch(candidate, ACCEPT_ANY, cap, effective_deadline)
+            .await
+        {
             Ok(preview) => {
-                if let Some(writer) = progress {
-                    writer.show("🔎 Проверяю формат").await;
-                }
+                let preview_elapsed = format_check_phase(progress, progress_delay).await;
+                progress_spent = progress_spent.saturating_add(preview_elapsed);
+                effective_deadline = deadline.checked_add(progress_spent).unwrap_or(deadline);
                 match sniff_image(&preview.body) {
                     Some(format) => {
                         return save(&preview, format, cap, dir, AttachmentOrigin::Page).await;
@@ -535,6 +541,23 @@ pub(crate) async fn prepare(
         retry_after: None,
         message: String::new(),
     }))
+}
+
+/// Publishes the format-check phase and returns its elapsed time.
+async fn format_check_phase(
+    progress: Option<&TurnProgress>,
+    progress_delay: Option<&ProgressDelay>,
+) -> Duration {
+    let Some(writer) = progress else {
+        return Duration::ZERO;
+    };
+    let started = time::Instant::now();
+    writer.show("🔎 Проверяю формат").await;
+    let elapsed = started.elapsed();
+    if let Some(delay) = progress_delay {
+        delay.add(elapsed);
+    }
+    elapsed
 }
 
 /// Stores an accepted image under a generated name.

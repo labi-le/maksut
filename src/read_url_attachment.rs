@@ -4,6 +4,7 @@ use crate::chat_incidents;
 use crate::chat_tools::{ToolContext, ToolState, ack_lookup};
 use crate::media::MediaKind;
 use crate::prelude::*;
+use crate::read_url::ProgressDelay;
 use crate::research_attachments::{ResearchAttachment, push_bounded};
 use crate::tool_progress;
 
@@ -79,25 +80,36 @@ pub(crate) async fn queue(
             ))
             .await;
     }
+    let progress_delay = ProgressDelay::default();
     let started = time::Instant::now();
-    let deadline = started.checked_add(allowed).unwrap_or(started);
+    let base_deadline = started.checked_add(allowed).unwrap_or(started);
     let result = prepare(
         ctx.chat.attachment_fetcher.as_ref(),
         url,
         cap,
         &dir,
-        deadline,
+        base_deadline,
         ctx.progress,
+        Some(&progress_delay),
     )
     .await;
     match result {
         Ok(prepared) => {
             let origin = prepared.origin;
             let filename = prepared.display_name(&attachment.filename);
-            let description = describe(ctx, &prepared, deadline, ctx.progress).await;
+            let description = describe(
+                ctx,
+                &prepared,
+                progress_delay.extend(base_deadline),
+                ctx.progress,
+                Some(&progress_delay),
+            )
+            .await;
             // Description time counts too: the turn budget bounds every
             // attachment step that holds the chat turn, not only the download.
-            state.attachment_budget = Some(allowed.saturating_sub(started.elapsed()));
+            state.attachment_budget = Some(
+                allowed.saturating_sub(started.elapsed().saturating_sub(progress_delay.spent())),
+            );
             attachment.prepared = Some(prepared);
             state.research.attachments.push(attachment);
             let mut message = match origin {
@@ -112,7 +124,9 @@ pub(crate) async fn queue(
             }
             message
         }
-        Err(error) => failed_attachment(ctx, state, &error, allowed, started).await,
+        Err(error) => {
+            failed_attachment(ctx, state, &error, allowed, started, &progress_delay).await
+        }
     }
 }
 
@@ -123,8 +137,10 @@ async fn failed_attachment(
     error: &AttachmentError,
     allowed: Duration,
     started: time::Instant,
+    progress_delay: &ProgressDelay,
 ) -> String {
-    state.attachment_budget = Some(allowed.saturating_sub(started.elapsed()));
+    state.attachment_budget =
+        Some(allowed.saturating_sub(started.elapsed().saturating_sub(progress_delay.spent())));
     record_attachment_failure(ctx, error).await;
     tracing::warn!(
         category = error.category(),

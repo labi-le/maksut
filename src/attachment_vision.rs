@@ -3,6 +3,7 @@ use crate::chat_stub::TurnProgress;
 use crate::chat_tools::ToolContext;
 use crate::media::MediaKind;
 use crate::prelude::*;
+use crate::read_url::ProgressDelay;
 use crate::usage::{KIND_MEDIA_DESCRIBE, UsageSite};
 use crate::{image_downscale, media_describe, media_vision, memory, memory_guard};
 use tokio::fs as tokio_fs;
@@ -26,6 +27,7 @@ pub(crate) async fn describe(
     prepared: &PreparedAttachment,
     deadline: time::Instant,
     progress: Option<&TurnProgress>,
+    progress_delay: Option<&ProgressDelay>,
 ) -> Option<String> {
     if prepared.kind != MediaKind::Photo || !media_vision::enabled() {
         return None;
@@ -75,9 +77,11 @@ pub(crate) async fn describe(
     let vlm_deadline = if let Some(writer) = progress {
         let progress_started = time::Instant::now();
         writer.show("👁 Описываю изображение").await;
-        deadline
-            .checked_add(progress_started.elapsed())
-            .unwrap_or(deadline)
+        let elapsed = progress_started.elapsed();
+        if let Some(delay) = progress_delay {
+            delay.add(elapsed);
+        }
+        deadline.checked_add(elapsed).unwrap_or(deadline)
     } else {
         deadline
     };

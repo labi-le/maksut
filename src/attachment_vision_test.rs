@@ -2,6 +2,7 @@ use crate::attachment_image::{AttachmentOrigin, PreparedAttachment};
 use crate::attachment_vision::describe;
 use crate::chat_stub::TurnProgress;
 use crate::feature_support::FeatureApi;
+use crate::read_url::ProgressDelay;
 use crate::test_support::{ONE_PIXEL_PNG, mock_server, test_pool};
 use crate::*;
 use serde_json::json;
@@ -111,7 +112,7 @@ async fn a_small_image_is_described() {
         u64::try_from(ONE_PIXEL_PNG.len()).unwrap_or(u64::MAX),
     );
 
-    let description = describe(&ctx, &prepared, budget(), None).await;
+    let description = describe(&ctx, &prepared, budget(), None, None).await;
 
     assert_eq!(
         description.as_deref(),
@@ -135,7 +136,7 @@ async fn describe_publishes_the_vision_phase() {
     let api = FeatureApi::new().await;
     let progress = TurnProgress::new(api.bot.clone(), ChatId(-920_042), MessageId(112));
 
-    let description = describe(&ctx, &prepared, budget(), Some(&progress)).await;
+    let description = describe(&ctx, &prepared, budget(), Some(&progress), None).await;
     assert_eq!(description.as_deref(), Some("красная туманность"));
     let stub = progress.message_id().await.expect("stub message id");
     let requests = api.snapshot().await;
@@ -179,9 +180,17 @@ async fn slow_progress_edit_does_not_cancel_the_vision_call() {
         drop(held);
     });
     let progress = TurnProgress::new(bot, ChatId(-920_045), MessageId(115));
+    let progress_delay = ProgressDelay::default();
     let deadline = time::Instant::now() + Duration::from_secs(1);
 
-    let description = describe(&ctx, &prepared, deadline, Some(&progress)).await;
+    let description = describe(
+        &ctx,
+        &prepared,
+        deadline,
+        Some(&progress),
+        Some(&progress_delay),
+    )
+    .await;
     stalled.abort();
 
     assert_eq!(
@@ -189,6 +198,7 @@ async fn slow_progress_edit_does_not_cancel_the_vision_call() {
         Some("описание после медленного прогресса")
     );
     assert_eq!(server.requests.lock().unwrap().len(), 1);
+    assert!(progress_delay.spent() >= Duration::from_secs(2));
 }
 
 /// Checks that an oversized image is downscaled only for the vision call.
@@ -213,7 +223,7 @@ async fn an_oversized_image_is_downscaled_for_the_vlm_only() {
     let cap = config().chat.image_max_bytes;
     let prepared = prepared(fixture.root.path(), cap.saturating_add(1));
 
-    let description = describe(&ctx, &prepared, budget(), None).await;
+    let description = describe(&ctx, &prepared, budget(), None, None).await;
 
     assert_eq!(description.as_deref(), Some("тёмные облака"));
     assert_eq!(server.requests.lock().unwrap().len(), 1);
@@ -252,7 +262,7 @@ async fn an_exhausted_deadline_skips_describing() {
     );
 
     assert!(
-        describe(&ctx, &prepared, time::Instant::now(), None)
+        describe(&ctx, &prepared, time::Instant::now(), None, None)
             .await
             .is_none()
     );
@@ -282,7 +292,11 @@ async fn a_flagged_description_is_withheld_but_billed() {
         u64::try_from(ONE_PIXEL_PNG.len()).unwrap_or(u64::MAX),
     );
 
-    assert!(describe(&ctx, &prepared, budget(), None).await.is_none());
+    assert!(
+        describe(&ctx, &prepared, budget(), None, None)
+            .await
+            .is_none()
+    );
     assert_eq!(
         server.requests.lock().unwrap().len(),
         1,
