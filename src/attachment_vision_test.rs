@@ -6,6 +6,7 @@ use crate::test_support::{ONE_PIXEL_PNG, mock_server, test_pool};
 use crate::*;
 use serde_json::json;
 use std::process::Command as StdCommand;
+use tokio::net::TcpListener;
 
 /// Writes a one-pixel PNG into `root` and describes it as a prepared attachment.
 ///
@@ -149,6 +150,45 @@ async fn describe_publishes_the_vision_phase() {
         .expect("vision phase edit");
     assert_eq!(edit.fields["text"], json!("👁 Описываю изображение"));
     assert_eq!(edit.fields["message_id"], json!(stub.0));
+}
+
+/// # Panics
+///
+/// Panics when a slow progress edit consumes the VLM call's remaining budget.
+#[tokio::test]
+async fn slow_progress_edit_does_not_cancel_the_vision_call() {
+    let server = mock_server(vec![response("описание после медленного прогресса")]).await;
+    let fixture = fixture(server.url.clone()).await;
+    let ctx = context(&fixture);
+    let prepared = prepared(
+        fixture.root.path(),
+        u64::try_from(ONE_PIXEL_PNG.len()).unwrap_or(u64::MAX),
+    );
+    let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let url = Url::parse(&format!("http://{address}/")).unwrap();
+    let bot = Bot::new("123:features-token-one").set_api_url(url);
+    let stalled = tokio::spawn(async move {
+        let mut held = Vec::new();
+        loop {
+            let Ok((stream, _)) = listener.accept().await else {
+                break;
+            };
+            held.push(stream);
+        }
+        drop(held);
+    });
+    let progress = TurnProgress::new(bot, ChatId(-920_045), MessageId(115));
+    let deadline = time::Instant::now() + Duration::from_secs(1);
+
+    let description = describe(&ctx, &prepared, deadline, Some(&progress)).await;
+    stalled.abort();
+
+    assert_eq!(
+        description.as_deref(),
+        Some("описание после медленного прогресса")
+    );
+    assert_eq!(server.requests.lock().unwrap().len(), 1);
 }
 
 /// Checks that an oversized image is downscaled only for the vision call.

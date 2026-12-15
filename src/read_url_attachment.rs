@@ -71,8 +71,6 @@ pub(crate) async fn queue(
         return "не отправлено: лимит времени на вложения; попробуй другую ссылку из поиска"
             .to_owned();
     }
-    let started = time::Instant::now();
-    let deadline = started.checked_add(allowed).unwrap_or(started);
     if let Some(writer) = ctx.progress {
         writer
             .begin(&format!(
@@ -81,6 +79,8 @@ pub(crate) async fn queue(
             ))
             .await;
     }
+    let started = time::Instant::now();
+    let deadline = started.checked_add(allowed).unwrap_or(started);
     let result = prepare(
         ctx.chat.attachment_fetcher.as_ref(),
         url,

@@ -72,11 +72,17 @@ pub(crate) async fn describe(
         unavailable(prepared, "deadline");
         return None;
     }
-    if let Some(writer) = progress {
+    let vlm_deadline = if let Some(writer) = progress {
+        let progress_started = time::Instant::now();
         writer.show("👁 Описываю изображение").await;
-    }
+        deadline
+            .checked_add(progress_started.elapsed())
+            .unwrap_or(deadline)
+    } else {
+        deadline
+    };
     let described = time::timeout_at(
-        deadline,
+        vlm_deadline,
         media_describe::describe_bytes(&bytes, mime, &ctx.chat.api_key, &ctx.chat.base_url),
     )
     .await
