@@ -347,6 +347,18 @@ async fn python_tool_accepts_only_code_within_byte_bound() {
     let accepted = python_tool_with(&settings, 5, &ctx, &mut state, &exact).await;
     assert!(accepted.contains("вывод Python"), "{accepted}");
     assert_eq!(state.python_calls, 1);
+    let mut small = settings_for(&socket);
+    small.max_code_bytes = 1024;
+    let rejected = python_tool_with(
+        &small,
+        5,
+        &ctx,
+        &mut state,
+        &json!({"code": "a".repeat(1025)}),
+    )
+    .await;
+    assert!(rejected.contains("1024 байт"), "{rejected}");
+    assert!(!rejected.contains("32 KiB"), "{rejected}");
     let requests = server.await.unwrap();
     let request = &requests[0];
     let keys: Vec<&str> = request

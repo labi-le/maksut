@@ -480,3 +480,20 @@ fn python_payload_is_gated_by_mode_and_hidden_in_research() {
     assert!(!registry.names_gated(false, false).contains(&"python"));
     assert!(registry.names_gated(false, true).contains(&"python"));
 }
+
+/// # Panics
+///
+/// Panics when the advertised source limit ignores the configured cap.
+#[test]
+fn python_schema_advertises_configured_code_limit() {
+    let schema = tool_registry::python_parameters_for(4096);
+    assert_eq!(
+        schema["properties"]["code"]["maxLength"].as_u64(),
+        Some(4096_u64)
+    );
+    let description = schema["properties"]["code"]["description"]
+        .as_str()
+        .unwrap_or_default();
+    assert!(description.contains("4096 bytes"), "{description}");
+    assert!(!description.contains("32 KiB"), "{description}");
+}

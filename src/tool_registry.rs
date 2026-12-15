@@ -419,14 +419,21 @@ fn python_specs() -> Vec<ToolSpec> {
 
 /// JSON schema for `python` arguments: only source code, never runtime knobs.
 fn python_parameters() -> Value {
+    python_parameters_for(config().python_sandbox.max_code_bytes)
+}
+
+/// Builds the `python` schema with the configured source limit.
+pub(crate) fn python_parameters_for(max_code_bytes: usize) -> Value {
     json!({
         "type": "object",
         "additionalProperties": false,
         "properties": {
             "code": {
                 "type": "string",
-                "maxLength": 0x8000,
-                "description": "Python source fed to python3 -I -B - on stdin; 32 KiB max"
+                "maxLength": max_code_bytes,
+                "description": format!(
+                    "Python source fed to python3 -I -B - on stdin; {max_code_bytes} bytes max"
+                )
             }
         },
         "required": ["code"],

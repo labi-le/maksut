@@ -803,7 +803,10 @@ pub(crate) async fn python_tool_with(
         return "укажи code".to_owned();
     };
     if code.len() > settings.max_code_bytes {
-        return "лимит размера кода Python (32 KiB)".to_owned();
+        return format!(
+            "лимит размера кода Python ({} байт)",
+            settings.max_code_bytes
+        );
     }
     let quota = {
         let mut quota = ctx.chat.python_quota.lock().await;
