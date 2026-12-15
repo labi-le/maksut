@@ -991,7 +991,7 @@ async fn log_block_redacts_secrets_ids_urls_and_controls() {
     for index in 0_i32..60_i32 {
         writeln!(
             text,
-            "{stamp} WARN maksut::test: line={index} span{{chat_id=-1001 user_id=98765}} path=/private/a url=https://example.org/secret/path?token=xyz token=abcdef1234567890 {}\u{7}\u{202e}",
+            "{stamp} WARN maksut::test: line={index} span{{chat_id=-1001 user_id=98765}} path=/private/a url=https://example.org/secret/path?token=xyz token=abcdef1234567890 \u{7}\u{202e} {}",
             "x".repeat(400)
         )
         .unwrap();
