@@ -183,6 +183,50 @@ async fn list_includes_latest_run_and_today_spend() {
 
 /// # Panics
 ///
+/// Panics when enabling skips validation of the stored cron expression.
+#[tokio::test]
+async fn enabling_revalidates_stored_cron_against_current_limits() {
+    let (_dir, pool) = test_pool().await;
+    let task = create(&pool, input(42, "сводка", "*/30 * * * *", false))
+        .await
+        .unwrap();
+    let enabled = scheduled_tasks::update(
+        &pool,
+        task.id,
+        ScheduledTaskEdit {
+            enabled: Some(true),
+            ..ScheduledTaskEdit::default()
+        },
+    )
+    .await
+    .unwrap();
+    assert!(enabled.enabled);
+    assert!(enabled.next_run_at.is_some());
+
+    let _: SqliteQueryResult = sqlx::query(
+        "UPDATE scheduled_tasks SET enabled = 0, cron_expr = '*/15 * * * *' WHERE id = ?",
+    )
+    .bind(task.id)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let error = scheduled_tasks::update(
+        &pool,
+        task.id,
+        ScheduledTaskEdit {
+            enabled: Some(true),
+            ..ScheduledTaskEdit::default()
+        },
+    )
+    .await
+    .unwrap_err();
+    assert!(matches!(error, TaskError::Rejected(_)));
+    let stored = scheduled_tasks::get(&pool, task.id).await.unwrap().unwrap();
+    assert!(!stored.enabled);
+}
+
+/// # Panics
+///
 /// Panics when discipline helpers drift.
 #[test]
 fn day_bounds_caps_and_prompt_wrapper_are_stable() {
