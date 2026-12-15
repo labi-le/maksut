@@ -8,6 +8,7 @@ use crate::code_inspect::{
     InspectOutcome, record_self_fact, speaker_owner_directives, valid_self_source_url,
 };
 use crate::code_inspect_stage::{inspect_outcome, inspect_with_progress};
+use crate::config;
 use crate::database::open_database;
 use crate::feature_support::FeatureApi;
 use crate::research::ResearchSource;
@@ -94,6 +95,35 @@ fn inspect_outcome_collects_real_files_and_matches() {
         InspectOutcome::default().count_phase(false, true),
         None,
         "a failed scan must not print fake zero counters"
+    );
+}
+
+/// # Panics
+///
+/// Panics when the checked-file count includes files skipped by an early stop.
+#[test]
+fn tree_search_counts_only_files_actually_checked() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::create_dir_all(dir.path().join("src")).unwrap();
+    let many = "needle\n".repeat(config().code.max_matches.saturating_add(10));
+    fs::write(dir.path().join("src/a.rs"), many).unwrap();
+    fs::write(dir.path().join("src/b.rs"), "needle\n").unwrap();
+
+    let outcome = inspect_outcome(dir.path(), "needle", None);
+
+    assert_eq!(outcome.matches, Some(config().code.max_matches));
+    assert_eq!(
+        outcome.files,
+        Some(1),
+        "the loop stops after the first file hits max_matches"
+    );
+    let expected = format!(
+        "📄 Проверено файлов: 1 · совпадений: {}",
+        config().code.max_matches
+    );
+    assert_eq!(
+        outcome.count_phase(false, true).as_deref(),
+        Some(expected.as_str())
     );
 }
 
