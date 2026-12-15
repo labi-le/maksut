@@ -77,7 +77,7 @@ def main():
     if cmd == "image":
         return 0 if not (STATE / "no_image").exists() else 1
     if cmd == "ps":
-        if (STATE / "docker_down").exists():
+        if (STATE / "docker_down").exists() or (STATE / "fail_ps").exists():
             return 1
         for path in sorted((STATE / "containers").iterdir()):
             if path.name.startswith("maksut-python-"):
@@ -562,6 +562,23 @@ class LifecycleTests(SupervisorHarness):
         self.assertEqual(self.supervisor.busy, 0)
         ok = await self.send(self.request("echo recovered"))
         self.assertEqual(ok["category"], "ok")
+
+    async def test_recover_fails_closed_when_stale_list_fails(self):
+        supervisor = await self.start()
+        stale = self.stale_name("d" * 24)
+        (self.state / "containers" / stale).write_text("x")
+        (self.state / "fail_ps").write_text("1")
+        self.assertFalse(await supervisor.recover())
+        self.assertFalse(supervisor.healthy)
+        self.assertTrue((self.state / "containers" / stale).exists())
+
+    async def test_recover_sweeps_untracked_stale_container_before_healthy(self):
+        supervisor = await self.start()
+        stale = self.stale_name("e" * 24)
+        (self.state / "containers" / stale).write_text("x")
+        self.assertTrue(await supervisor.recover())
+        self.assertFalse((self.state / "containers" / stale).exists())
+        self.assertTrue(supervisor.healthy)
 
     async def test_daemon_disconnect_during_cleanup_holds_slot_and_orphan(self):
         supervisor = await self.start(reaper_interval_secs=5.0)

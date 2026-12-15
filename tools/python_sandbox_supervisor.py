@@ -144,9 +144,11 @@ class Supervisor:
                             self.busy = max(0, self.busy - 1)
                         self.active.discard(name)
         remaining = deadline - time.monotonic()
+        sweep_ok = remaining > 0 and await self.sweep_orphans(timeout=remaining)
+        remaining = deadline - time.monotonic()
         ok = remaining > 0 and await self.probe(remaining)
         with self.state_lock:
-            self.healthy = ok and not self.orphans
+            self.healthy = ok and sweep_ok and not self.orphans
             self.last_probe = time.monotonic()
             return self.healthy
 
