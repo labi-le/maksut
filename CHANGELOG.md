@@ -4,6 +4,7 @@
 
 ### Added
 
+- The bot's sticker catalog now includes the `myttcore` pack ([#186](https://github.com/labi-le/maksut/issues/186))
 - Daily chat-audit issues now attach the newest redacted WARN/ERROR log lines from a durable `/data/logs/maksut.log`, so a finding reaches the issue with reproduction context.
 - The owner web panel opens chat media in a full-screen lightbox: tap a photo or sticker, or press «Раскрыть» under a video, to swipe or arrow through the chat's media, zoom an image up to 4×, and close with Esc, a background tap or a downward swipe ([#165](https://github.com/labi-le/maksut/issues/165))
 - The bot answers inline: `@maksut <question>` typed in any chat offers one result whose sent message is edited into the answer within Telegram's 48-hour edit window, and the owner manages who may use it through the new `inline_access` tool (the owner is always allowed, an empty list refuses everyone else, and a refused caller spends no model call); the deployment must enable inline mode and inline feedback in @BotFather ([#168](https://github.com/labi-le/maksut/issues/168))
