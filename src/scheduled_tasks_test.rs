@@ -1,4 +1,4 @@
-use crate::scheduled_runs::{ScheduledTaskView, list, runs_for_task};
+use crate::scheduled_runs::{ScheduledRun, ScheduledTaskView, list, runs_for_task};
 use crate::scheduled_tasks::{
     NewScheduledTask, ScheduledTask, ScheduledTaskEdit, TaskError, create, day_bounds, delete,
     microdollars_to_usd, usd_to_microdollars, validate_cron,
@@ -18,6 +18,27 @@ fn input(chat_id: i64, prompt: &str, cron_expr: &str, enabled: bool) -> NewSched
         enabled,
         spend_cap_microdollars: 200_000,
     }
+}
+
+/// Waits for a background run row with the expected static error/skip code.
+///
+/// # Panics
+///
+/// Panics when the run query fails.
+async fn wait_for_skip(
+    pool: &SqlitePool,
+    task_id: i64,
+    expected: usize,
+    code: &str,
+) -> Vec<ScheduledRun> {
+    for _ in 0..500_usize {
+        let runs = runs_for_task(pool, task_id, 10).await.unwrap();
+        if runs.len() >= expected && runs.iter().any(|run| run.error_code == code) {
+            return runs;
+        }
+        time::sleep(Duration::from_millis(10)).await;
+    }
+    runs_for_task(pool, task_id, 10).await.unwrap()
 }
 
 /// # Panics
@@ -218,12 +239,13 @@ async fn disabled_group_skips_slot_without_model_call() {
             .await
             .unwrap();
     let (bot, calls, server) = recording_bot(true, true).await;
-    scheduled_runner::run_due(&cfg, &bot, now).await.unwrap();
-    let runs = runs_for_task(&cfg.database, task.id, 10).await.unwrap();
+    let state = Arc::new(cfg);
+    scheduled_runner::run_due(&state, &bot, now).await.unwrap();
+    let runs = wait_for_skip(&state.database, task.id, 1, "disabled").await;
     assert_eq!(runs.len(), 1);
     assert_eq!(runs[0].status, "skipped");
     assert_eq!(runs[0].error_code, "disabled");
-    let updated = scheduled_tasks::get(&cfg.database, task.id)
+    let updated = scheduled_tasks::get(&state.database, task.id)
         .await
         .unwrap()
         .unwrap();
@@ -265,30 +287,39 @@ async fn spend_cap_skips_slot_and_notifies_owner_once_per_day() {
             .await
             .unwrap();
     let (bot, calls, server) = recording_bot(true, true).await;
-    scheduled_runner::run_due(&cfg, &bot, now).await.unwrap();
-    let runs = runs_for_task(&cfg.database, task.id, 10).await.unwrap();
+    let state = Arc::new(cfg);
+    scheduled_runner::run_due(&state, &bot, now).await.unwrap();
+    let runs = wait_for_skip(&state.database, task.id, 1, "spend_cap").await;
     assert_eq!(runs[0].status, "skipped");
     assert_eq!(runs[0].error_code, "spend_cap");
-    let notified = calls
-        .lock()
-        .await
-        .iter()
-        .filter(|(path, body)| {
-            api_method_is(path, "sendMessage") && body.contains("дневной лимит расходов")
-        })
-        .count();
+    let mut notified = 0_usize;
+    for _ in 0..500_usize {
+        notified = calls
+            .lock()
+            .await
+            .iter()
+            .filter(|(path, body)| {
+                api_method_is(path, "sendMessage") && body.contains("дневной лимит расходов")
+            })
+            .count();
+        if notified > 0 {
+            break;
+        }
+        time::sleep(Duration::from_millis(10)).await;
+    }
     assert_eq!(notified, 1);
 
     let _: SqliteQueryResult =
         sqlx::query("UPDATE scheduled_tasks SET next_run_at = ? WHERE id = ?")
             .bind(now)
             .bind(task.id)
-            .execute(&cfg.database)
+            .execute(&state.database)
             .await
             .unwrap();
-    scheduled_runner::run_due(&cfg, &bot, now + 1)
+    scheduled_runner::run_due(&state, &bot, now + 1)
         .await
         .unwrap();
+    let _second = wait_for_skip(&state.database, task.id, 2, "spend_cap").await;
     let notified_again = calls
         .lock()
         .await

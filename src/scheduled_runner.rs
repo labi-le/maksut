@@ -117,7 +117,7 @@ pub(crate) async fn worker(cfg: Arc<Settings>) {
         let now = unix_now();
         prune_day = prune_daily(&cfg, now, prune_day).await;
         tick(&cfg, now).await;
-        time::sleep(Duration::from_secs(next_tick_secs(now))).await;
+        time::sleep(Duration::from_secs(next_tick_secs(unix_now()))).await;
     }
 }
 
@@ -145,7 +145,7 @@ async fn prune_daily(cfg: &Settings, now: i64, last_day: String) -> String {
 }
 
 /// Runs one due-task pass when scheduling is enabled and a bot is attached.
-async fn tick(cfg: &Settings, now: i64) {
+async fn tick(cfg: &Arc<Settings>, now: i64) {
     if config().scheduled.enabled
         && let Some(bot) = cfg.bot.clone()
         && let Err(error) = run_due(cfg, &bot, now).await
@@ -165,18 +165,24 @@ pub(crate) fn next_tick_secs(now: i64) -> u64 {
     u64::try_from(wait).unwrap_or(60).max(1)
 }
 
-/// Claims and executes every due task for one worker tick.
+/// Dispatches every due task for one worker tick as background work.
 ///
 /// # Errors
 ///
-/// Returns a storage error when the due query or a claim fails.
-pub(crate) async fn run_due(cfg: &Settings, bot: &Bot, now: i64) -> Result<(), TaskError> {
+/// Returns a storage error when the due query fails.
+pub(crate) async fn run_due(cfg: &Arc<Settings>, bot: &Bot, now: i64) -> Result<(), TaskError> {
     if !config().scheduled.enabled || cfg.chat.is_none() {
         return Ok(());
     }
     let due = due_tasks(&cfg.database, now).await?;
     for task in due {
-        run_task(cfg, bot, task, now).await?;
+        let task_cfg = Arc::clone(cfg);
+        let task_bot = bot.clone();
+        drop(tokio::spawn(async move {
+            if let Err(error) = run_task(&task_cfg, &task_bot, task, now).await {
+                tracing::warn!(reason = %error.message(), "scheduled task run failed");
+            }
+        }));
     }
     Ok(())
 }
