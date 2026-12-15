@@ -414,15 +414,21 @@ async fn assemble_prompt(
     let user_text = build_user_text(turn, prompt, self_memory.as_deref(), &remembered_urls);
     let user_msg_idx = messages.len();
     messages.push(json!({"role": "user", "content": turn.image.map_or_else(|| json!(user_text), |image| json!([{"type": "text", "text": user_text}, {"type": "image_url", "image_url": {"url": format!("data:{};base64,{}", image.mime, base64_encode(&image.bytes))}}]))}));
-    if !turn.mode.is_scheduled() {
-        chat.remember_urls(turn.chat_id, &fresh_urls).await;
-    }
+    remember_turn_urls(chat, turn, &fresh_urls).await;
     let rendered = RenderedPrompt {
         messages,
         user_msg_idx,
         user_text,
     };
     (rendered, read_url_targets)
+}
+
+/// Stores URLs discovered by a turn unless it is an isolated scheduled run.
+async fn remember_turn_urls(chat: &ChatConfig, turn: &ChatTurn<'_>, urls: &[Url]) {
+    if turn.mode.is_scheduled() {
+        return;
+    }
+    chat.remember_urls(turn.chat_id, urls).await;
 }
 
 /// System prompt for the turn: base persona, tool list, and mode reminders.
@@ -669,8 +675,7 @@ async fn run_chat_rounds(
         )
         .await;
         if let Some(sticker_reply) = sticker_only_reply(turn, &calls, &raw, &mut state) {
-            chat.remember_urls(turn.chat_id, &state.discovered_urls)
-                .await;
+            remember_turn_urls(chat, turn, &state.discovered_urls).await;
             return Ok(sticker_reply);
         }
         if let Some(writer) = ctx.progress {
@@ -966,9 +971,7 @@ async fn finalize_round(
         )
         .await;
     }
-    ctx.chat
-        .remember_urls(turn.chat_id, &state.discovered_urls)
-        .await;
+    remember_turn_urls(ctx.chat, turn, &state.discovered_urls).await;
     let bare_prompt = turn.prompt.trim().is_empty();
     let explicit_pass = is_pass_reply(raw_content);
     let can_pass = turn.followup || bare_prompt || state.sticker.is_some() || explicit_pass;
