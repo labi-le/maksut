@@ -473,6 +473,7 @@ pub(crate) fn apply_inline_sticker_and_clean(
                 crate::ToolKind::SendSticker.name(),
                 crate::ToolMode {
                     owner: ctx.owner,
+                    scheduled_run: ctx.scheduled_run,
                     ..crate::ToolMode::default()
                 },
             )
@@ -496,7 +497,7 @@ pub(crate) fn apply_inline_sticker_and_clean(
                 .or_else(|| ctx.catalog.pick(hint));
         }
     }
-    if is_sticker_placeholder(&cleaned) && state.sticker.is_none() {
+    if !ctx.scheduled_run && is_sticker_placeholder(&cleaned) && state.sticker.is_none() {
         state.allow_sticker = true;
     }
     if is_pass_reply(&cleaned) {
