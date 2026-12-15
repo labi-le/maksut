@@ -6,7 +6,7 @@
 //! same executor and per-task in-flight lock but never move `next_run_at`.
 
 use crate::scheduled_exec::execute_run;
-use crate::scheduled_queue::{claim_due, disable, due_tasks, reanchor, spend_cap_skipped_today};
+use crate::scheduled_queue::{claim_due, disable, due_tasks, reanchor};
 use crate::scheduled_runs::{
     finish_run, insert_run, prune_runs, record_skip, recover_interrupted, spend_today,
 };
@@ -236,37 +236,6 @@ async fn run_claimed(
         record_skip_quietly(&cfg.database, task.id, "disabled", now).await;
         return Ok(());
     }
-    match spend_cap_exceeded(cfg, task, now).await {
-        Ok(Some(scope)) => {
-            let (day_start, day_end) = today_bounds(now);
-            let already = spend_cap_skipped_today(&cfg.database, task.id, day_start, day_end)
-                .await
-                .unwrap_or(true);
-            record_skip_quietly(&cfg.database, task.id, "spend_cap", now).await;
-            if !already {
-                let suffix = if scope == "task" {
-                    "задачи"
-                } else {
-                    "чата"
-                };
-                notify_owner(
-                    bot,
-                    cfg,
-                    format!(
-                        "Задача #{} в чате {} пропущена: дневной лимит расходов {suffix} исчерпан",
-                        task.id, task.chat_id
-                    ),
-                )
-                .await;
-            }
-            return Ok(());
-        }
-        Ok(None) => {}
-        Err(error) => {
-            tracing::warn!(reason = %error.message(), "scheduled spend check failed");
-            return Ok(());
-        }
-    }
     let run_id = match insert_run(
         &cfg.database,
         task.id,
@@ -329,7 +298,7 @@ pub(crate) async fn chat_is_disabled(pool: &SqlitePool, chat_id: i64) -> Result<
 /// # Errors
 ///
 /// Returns a storage error when today's spend cannot be read.
-async fn spend_cap_exceeded(
+pub(crate) async fn spend_cap_exceeded(
     cfg: &Settings,
     task: &ScheduledTask,
     now: i64,

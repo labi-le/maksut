@@ -1,9 +1,11 @@
 //! Isolated execution and delivery of one scheduled task run.
 
-use crate::scheduled_queue::disable;
-use crate::scheduled_runner::{SLOTS, notify_owner};
+use crate::scheduled_queue::{disable, spend_cap_skipped_today};
+use crate::scheduled_runner::{SLOTS, notify_owner, spend_cap_exceeded};
 use crate::scheduled_runs::{finish_run, recent_previews, usage_cost_since};
-use crate::scheduled_tasks::{RUN_ERROR, RUN_SUCCESS, ScheduledTask, TaskError};
+use crate::scheduled_tasks::{
+    RUN_ERROR, RUN_SKIPPED, RUN_SUCCESS, ScheduledTask, TaskError, today_bounds,
+};
 use crate::*;
 
 /// Timing and cost of a finished model turn.
@@ -44,23 +46,43 @@ pub(crate) async fn execute_run(cfg: &Settings, bot: &Bot, task: &ScheduledTask,
         .await;
         return;
     };
-    let since = unix_now();
+    // Serialize the whole run per chat so the spend check, usage delta, and
+    // final cost write are one critical section even with max_concurrency > 1.
+    let chat_lock = cfg.scheduled_chat_lock(task.chat_id).await;
+    let _chat_guard = chat_lock.lock().await;
+    let started_at = unix_now();
+    match spend_cap_exceeded(cfg, task, started_at).await {
+        Ok(Some(scope)) => {
+            skip_spend_cap(cfg, bot, task, run_id, scope, started_at).await;
+            return;
+        }
+        Ok(None) => {}
+        Err(error) => {
+            tracing::warn!(reason = %error.message(), "scheduled spend check failed");
+            let _finished: Result<(), TaskError> = finish_run(
+                &cfg.database,
+                run_id,
+                RUN_ERROR,
+                "failed",
+                "",
+                0,
+                started_at,
+            )
+            .await;
+            return;
+        }
+    }
     let previews = recent_previews(&cfg.database, task.id)
         .await
         .unwrap_or_default();
     let prompt = build_run_prompt(task, &previews);
-    // Serialize scheduled runs per chat so the usage delta below belongs to
-    // exactly this run even when `scheduled.max_concurrency` exceeds one.
-    let chat_lock = cfg.scheduled_chat_lock(task.chat_id).await;
-    let chat_guard = chat_lock.lock().await;
-    let baseline = usage_cost_since(&cfg.database, task.chat_id, since)
+    let baseline = usage_cost_since(&cfg.database, task.chat_id, started_at)
         .await
         .unwrap_or(0);
     let result = run_turn(cfg, bot, chat, task, &prompt).await;
-    let after = usage_cost_since(&cfg.database, task.chat_id, since)
+    let after = usage_cost_since(&cfg.database, task.chat_id, started_at)
         .await
         .unwrap_or(baseline);
-    drop(chat_guard);
     let cost = after.saturating_sub(baseline).max(0);
     let finish = RunFinish {
         run_id,
@@ -85,6 +107,40 @@ pub(crate) async fn execute_run(cfg: &Settings, bot: &Bot, task: &ScheduledTask,
             .await;
         }
     }
+}
+
+/// Records a capped run as skipped and notifies the owner once per day.
+async fn skip_spend_cap(
+    cfg: &Settings,
+    bot: &Bot,
+    task: &ScheduledTask,
+    run_id: i64,
+    scope: &'static str,
+    now: i64,
+) {
+    let (day_start, day_end) = today_bounds(now);
+    let already = spend_cap_skipped_today(&cfg.database, task.id, day_start, day_end)
+        .await
+        .unwrap_or(true);
+    let _finished: Result<(), TaskError> =
+        finish_run(&cfg.database, run_id, RUN_SKIPPED, "spend_cap", "", 0, now).await;
+    if already {
+        return;
+    }
+    let suffix = if scope == "task" {
+        "задачи"
+    } else {
+        "чата"
+    };
+    notify_owner(
+        bot,
+        cfg,
+        format!(
+            "Задача #{} в чате {} пропущена: дневной лимит расходов {suffix} исчерпан",
+            task.id, task.chat_id
+        ),
+    )
+    .await;
 }
 
 /// Runs the isolated model turn against one task.

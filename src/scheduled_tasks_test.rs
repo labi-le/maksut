@@ -302,6 +302,53 @@ async fn spend_cap_skips_slot_and_notifies_owner_once_per_day() {
 
 /// # Panics
 ///
+/// Panics when an already-inserted run bypasses the rechecked spend cap.
+#[tokio::test]
+async fn inserted_manual_run_is_rechecked_against_spend_cap_before_execution() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut cfg = fake_settings(dir.path(), "#!/bin/sh\n").await;
+    cfg.chat = Some(offline_chat());
+    let mut new_task = input(42, "сводка", "0 10 * * *", true);
+    new_task.spend_cap_microdollars = 100;
+    let task = create(&cfg.database, new_task).await.unwrap();
+    let now = unix_now();
+    let prior = scheduled_runs::insert_run(
+        &cfg.database,
+        task.id,
+        "scheduled",
+        "success",
+        now,
+        Some(now),
+    )
+    .await
+    .unwrap();
+    scheduled_runs::finish_run(&cfg.database, prior, "success", "", "ok", 100, now)
+        .await
+        .unwrap();
+    let manual = scheduled_runs::insert_run(&cfg.database, task.id, "manual", "running", now, None)
+        .await
+        .unwrap();
+    let (bot, calls, server) = recording_bot(true, true).await;
+    scheduled_exec::execute_run(&cfg, &bot, &task, manual).await;
+    let runs = runs_for_task(&cfg.database, task.id, 10).await.unwrap();
+    assert_eq!(runs[0].id, manual);
+    assert_eq!(runs[0].status, "skipped");
+    assert_eq!(runs[0].error_code, "spend_cap");
+    assert_eq!(runs[0].cost_microdollars, 0);
+    let notified = calls
+        .lock()
+        .await
+        .iter()
+        .filter(|(path, body)| {
+            api_method_is(path, "sendMessage") && body.contains("дневной лимит расходов")
+        })
+        .count();
+    assert_eq!(notified, 1);
+    server.abort();
+}
+
+/// # Panics
+///
 /// Panics when recovery, pruning, or reanchoring leave stale state.
 #[tokio::test]
 async fn recovery_pruning_and_reanchor() {
