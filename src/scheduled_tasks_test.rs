@@ -381,6 +381,32 @@ async fn inserted_manual_run_is_rechecked_against_spend_cap_before_execution() {
 
 /// # Panics
 ///
+/// Panics when a closed chat request semaphore still reaches the provider.
+#[tokio::test]
+async fn scheduled_turn_requires_chat_request_permit() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut cfg = fake_settings(dir.path(), "#!/bin/sh\n").await;
+    let chat = offline_chat();
+    chat.requests.close();
+    cfg.chat = Some(chat);
+    let task = create(&cfg.database, input(42, "сводка", "0 10 * * *", true))
+        .await
+        .unwrap();
+    let now = unix_now();
+    let run_id = scheduled_runs::insert_run(&cfg.database, task.id, "manual", "running", now, None)
+        .await
+        .unwrap();
+    let (bot, calls, server) = recording_bot(true, true).await;
+    scheduled_exec::execute_run(&cfg, &bot, &task, run_id).await;
+    let runs = runs_for_task(&cfg.database, task.id, 10).await.unwrap();
+    assert_eq!(runs[0].status, "error");
+    assert_eq!(runs[0].error_code, "cancelled");
+    assert!(calls.lock().await.is_empty());
+    server.abort();
+}
+
+/// # Panics
+///
 /// Panics when a scheduled turn cancels another user's research pass.
 #[tokio::test]
 async fn scheduled_turn_cannot_cancel_owner_research() {

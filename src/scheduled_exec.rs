@@ -164,6 +164,9 @@ async fn run_turn(
     task: &ScheduledTask,
     prompt: &str,
 ) -> Result<ChatReply, String> {
+    let Some(_permit) = chat.acquire().await else {
+        return Err("cancelled".to_owned());
+    };
     let user_id = scheduled_user_id(task);
     let catalog = cfg.sticker_catalog.read().await;
     let turn = ChatTurn {
@@ -354,6 +357,8 @@ pub(crate) fn error_code(reason: &str) -> &'static str {
         "tools"
     } else if lowered.starts_with("context:") {
         "context"
+    } else if lowered == "cancelled" {
+        "cancelled"
     } else if lowered.contains("timeout") {
         "timeout"
     } else if lowered.starts_with("http_") || lowered == "rejected" || lowered == "model" {
