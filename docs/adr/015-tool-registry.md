@@ -14,7 +14,7 @@ the lists could drift.
   description, JSON schema, visibility, and `ToolKind`.
 - `ToolVisibility::All` means the tool is safe for every chat participant.
   `ToolVisibility::Owner` means owner-only. `ToolVisibility::allows` is the only
-  predicate; `visible`, `find`, `names`, and `payload` all use it.
+  predicate; `visible`, `find`, `names_gated`, and `payload_for_mode` all use it.
 - `ToolRegistry::find(name, owner)` is the single authorization point. An
   unknown name and a hidden tool both return `None`, and the dispatcher replies
   `"Инструмент недоступен."`. Dispatch matches on the exhaustive `ToolKind`, so
@@ -23,7 +23,8 @@ the lists could drift.
   least one visible tool. A provider rejection still falls back to a request
   without tools; tool calls returned anyway pass through `find` like any other.
 - Non-owners receive `All` tools only. The non-owner system line is generated
-  from `ToolRegistry::names(false)`. Instructions for owner-only tools
+  from `ToolRegistry::names_gated(false, python_enabled)` (`ChatConfig.python_enabled`,
+  so a disabled python sandbox stays unadvertised). Instructions for owner-only tools
   (`feature_confirmation`, `remember_self`) stay in owner-only prompt blocks so
   the base prompt never tells non-owners to call hidden tools.
 - The role remains binary (`owner: bool`, derived from `OWNER_ID`). A third role
