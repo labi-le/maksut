@@ -64,7 +64,7 @@ let searchQuery = "";
 let activeHistoryTaskId = null;
 let pollTimer = 0;
 
-function stopTaskPolling() {
+export function stopTaskPolling() {
   if (pollTimer) {
     window.clearTimeout(pollTimer);
     pollTimer = 0;
