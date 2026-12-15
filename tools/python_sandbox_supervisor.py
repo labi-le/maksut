@@ -30,7 +30,6 @@ if _TOOLS_DIR not in sys.path:
 
 from python_sandbox_runtime import (  # noqa: E402
     CONTAINER_FLAGS,
-    DOCKER_ERROR_MARKERS,
     MAX_CONNECTIONS,
     MAX_REQUEST_LINE_BYTES,
     PYTHON_COMMAND,
@@ -40,6 +39,7 @@ from python_sandbox_runtime import (  # noqa: E402
     Config,
     decode_bounded,
     destroy_container,
+    inspect_container_state,
     probe_runtime,
     read_bounded_pipe,
     response_frame,
@@ -184,6 +184,8 @@ class Supervisor:
                     timed_out = True
                     break
             cleanup_confirmed: bool | None = None
+            state_status: str | None = None
+            state: dict[str, Any] | None = None
             if timed_out or capture.limit_hit:
                 cleanup_confirmed = self._destroy_sync(
                     name, max(0.1, deadline - time.monotonic())
@@ -199,10 +201,15 @@ class Supervisor:
                 drain_deadline = min(exec_deadline, time.monotonic() + 0.5)
                 for event in reader_done:
                     event.wait(max(0.0, drain_deadline - time.monotonic()))
+                inspect_budget = min(
+                    0.5, max(0.1, (deadline - time.monotonic()) - 0.2)
+                )
+                state_status, state = inspect_container_state(
+                    self.config.docker_bin, name, inspect_budget
+                )
                 cleanup_confirmed = self._destroy_sync(
                     name, max(deadline - time.monotonic(), 0.1)
                 )
-            exit_code = proc.poll()
             out_bytes, err_bytes, limit_hit = capture.snapshot()
             stdout_text, cut_out = decode_bounded(out_bytes, self.config.max_output_bytes)
             remaining_out = max(
@@ -214,20 +221,36 @@ class Supervisor:
                 with self.state_lock:
                     self.healthy = False
                 return response_frame(request_id, "unhealthy"), False, started
+            exit_code: int | None = None
             if timed_out:
                 category = "timeout"
             elif limit_hit:
                 category = "output_limit"
             else:
-                raw_err = err_bytes.decode("utf-8", errors="replace").lower()
-                docker_failure = exit_code in (125, 126, 127) and any(
-                    marker in raw_err for marker in DOCKER_ERROR_MARKERS
-                )
-                if docker_failure:
+                if state_status != "ok" or state is None:
                     with self.state_lock:
                         self.healthy = False
                     return response_frame(request_id, "startup_failed"), True, started
-                if exit_code == 137:
+                runtime_error = state.get("Error")
+                status = state.get("Status")
+                started_at = state.get("StartedAt")
+                oom_killed = state.get("OOMKilled") is True
+                state_exit = state.get("ExitCode")
+                not_started = (
+                    (isinstance(runtime_error, str) and bool(runtime_error.strip()))
+                    or status != "exited"
+                    or not isinstance(started_at, str)
+                    or not started_at.strip()
+                    or started_at.startswith("0001-01-01")
+                    or isinstance(state_exit, bool)
+                    or not isinstance(state_exit, int)
+                )
+                if not_started:
+                    with self.state_lock:
+                        self.healthy = False
+                    return response_frame(request_id, "startup_failed"), True, started
+                exit_code = state_exit
+                if oom_killed:
                     category = "memory_limit"
                 elif exit_code == 0:
                     category = "ok"

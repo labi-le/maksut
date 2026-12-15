@@ -40,6 +40,25 @@ def pid_path(name):
     return STATE / "pids" / name
 
 
+def state_path(name):
+    return STATE / "states" / f"{name}.json"
+
+
+def finish(name, exit_code, oom=False, status="exited", error=""):
+    (STATE / "states").mkdir(exist_ok=True)
+    state_path(name).write_text(
+        json.dumps(
+            {
+                "Status": status,
+                "ExitCode": exit_code,
+                "OOMKilled": oom,
+                "Error": error,
+                "StartedAt": "" if status == "created" else "2026-12-15T00:00:00Z",
+            }
+        )
+    )
+
+
 def main():
     args = sys.argv[1:]
     record()
@@ -58,6 +77,16 @@ def main():
         return 0 if not (STATE / "no_image").exists() else 1
     if cmd == "inspect":
         name = args[-1]
+        if "--format" in args:
+            if container_path(name).exists():
+                path = state_path(name)
+                if path.exists():
+                    sys.stdout.write(path.read_text())
+                else:
+                    print("{}")
+                return 0
+            print(f"Error: No such object: {name}", file=sys.stderr)
+            return 1
         if container_path(name).exists():
             print("[]")
             return 0
@@ -80,6 +109,7 @@ def main():
                 pass
             pid_file.unlink(missing_ok=True)
         path.unlink(missing_ok=True)
+        state_path(name).unlink(missing_ok=True)
         return 0
     if cmd != "run":
         return 1
@@ -88,66 +118,82 @@ def main():
     marker.write_text("x")
     pid_path(name).write_text(str(os.getpid()))
     code = sys.stdin.buffer.read().decode("utf-8", errors="replace")
-    rc = 0
-    try:
-        if "startup_fail" in code:
-            marker.unlink(missing_ok=True)
-            print("docker: Error response from daemon: OCI runtime error", file=sys.stderr)
-            return 125
-        if "sleep_long" in code:
-            time.sleep(60)
-            return 0
-        if "sleep_short" in code:
-            time.sleep(0.4)
-            print("done", flush=True)
-            return 0
-        if "flood" in code:
-            try:
-                sys.stdout.buffer.write(b"x" * (1024 * 1024))
-                sys.stdout.buffer.flush()
-            except BrokenPipeError:
-                pass
-            return 0
-        if "oom" in code:
-            return 137
-        if "exit3" in code:
-            print("boom", file=sys.stderr)
-            return 3
-        if "emit:" in code:
-            mode, count, ch = code.split("emit:", 1)[1].split(":", 2)
-            payload = ch[:1] * int(count) if mode == "ascii" else (ch[:1] * int(count))
-            data = payload.encode("utf-8")
-            stream = sys.stdout.buffer if mode != "stderr" else sys.stderr.buffer
-            try:
-                stream.write(data)
-                stream.flush()
-            except BrokenPipeError:
-                pass
-            return 0
-        if "linger" in code:
-            subprocess.Popen(
-                [sys.executable, "-c", "import time; time.sleep(5); print('late', flush=True)"]
-            )
-            print("parent-done", flush=True)
-            return 0
-        if "echo" in code:
-            print("out:" + code.strip(), flush=True)
-            print("err:" + code.strip(), file=sys.stderr, flush=True)
-            return 0
-        print("ok", flush=True)
-        return rc
-    finally:
-        if (STATE / "keep_marker").exists():
-            marker.write_text("x")
-        else:
-            marker.unlink(missing_ok=True)
-        pid_path(name).unlink(missing_ok=True)
+    if "startup_fail" in code:
+        marker.unlink(missing_ok=True)
+        state_path(name).unlink(missing_ok=True)
+        print("docker: Error response from daemon: OCI runtime error", file=sys.stderr)
+        return 125
+    if "cli_fail" in code:
+        marker.unlink(missing_ok=True)
+        state_path(name).unlink(missing_ok=True)
+        print("docker: Error: host path /var/lib/docker/overlay2 failed", file=sys.stderr)
+        return 1
+    if "sleep_long" in code:
+        time.sleep(60)
+        finish(name, 0)
+        return 0
+    if "sleep_short" in code:
+        time.sleep(0.4)
+        finish(name, 0)
+        print("done", flush=True)
+        return 0
+    if "flood" in code:
+        finish(name, 0)
+        try:
+            sys.stdout.buffer.write(b"x" * (1024 * 1024))
+            sys.stdout.buffer.flush()
+        except BrokenPipeError:
+            pass
+        return 0
+    if "spoof" in code:
+        finish(name, 125)
+        print("docker: Error response from daemon: Cannot connect to the Docker daemon", file=sys.stderr)
+        return 125
+    if "state_error" in code:
+        finish(name, 0, status="created", error="OCI runtime error: /host/path")
+        return 125
+    if "exit137" in code:
+        finish(name, 137)
+        return 137
+    if "oom" in code:
+        finish(name, 137, oom=True)
+        return 137
+    if "exit3" in code:
+        finish(name, 3)
+        print("boom", file=sys.stderr)
+        return 3
+    if "emit:" in code:
+        finish(name, 0)
+        mode, count, ch = code.split("emit:", 1)[1].split(":", 2)
+        payload = ch[:1] * int(count)
+        data = payload.encode("utf-8")
+        stream = sys.stdout.buffer if mode != "stderr" else sys.stderr.buffer
+        try:
+            stream.write(data)
+            stream.flush()
+        except BrokenPipeError:
+            pass
+        return 0
+    if "linger" in code:
+        finish(name, 0)
+        subprocess.Popen(
+            [sys.executable, "-c", "import time; time.sleep(5); print('late', flush=True)"]
+        )
+        print("parent-done", flush=True)
+        return 0
+    if "echo" in code:
+        finish(name, 0)
+        print("out:" + code.strip(), flush=True)
+        print("err:" + code.strip(), file=sys.stderr, flush=True)
+        return 0
+    finish(name, 0)
+    print("ok", flush=True)
+    return 0
 
 
 if __name__ == "__main__":
     raise SystemExit(main())
 '''
-
 
 class SupervisorHarness(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
@@ -156,6 +202,7 @@ class SupervisorHarness(unittest.IsolatedAsyncioTestCase):
         self.state = self.root / "state"
         (self.state / "containers").mkdir(parents=True)
         (self.state / "pids").mkdir(parents=True)
+        (self.state / "states").mkdir(parents=True)
         self.fake = self.root / "docker"
         self.fake.write_text(FAKE_DOCKER.replace("__STATE__", json.dumps(str(self.state))))
         self.fake.chmod(0o755)
@@ -235,8 +282,8 @@ class ProtocolAndSchemaTests(SupervisorHarness):
         self.assertEqual(len(calls), 1)
         call = calls[0]
         self.assertIn("--runtime=runsc", call)
+        self.assertNotIn("--rm", call)
         for flag in (
-            "--rm",
             "--network=none",
             "--read-only",
             "--cap-drop=ALL",
@@ -352,6 +399,45 @@ class LifecycleTests(SupervisorHarness):
         self.assertLess(elapsed, 1.5)
         self.assertEqual(list((self.state / "containers").iterdir()), [])
         self.assertEqual(self.supervisor.busy, 0)
+
+    async def test_user_stderr_and_exit_125_cannot_mark_backend_unhealthy(self):
+        await self.start()
+        response = await self.send(self.request("spoof"))
+        self.assertEqual(response["category"], "nonzero_exit")
+        self.assertEqual(response["exit_code"], 125)
+        self.assertIn("Error response from daemon", response["stderr"])
+        self.assertTrue(self.supervisor.healthy)
+        after = await self.send(self.request("echo after"))
+        self.assertEqual(after["category"], "ok")
+
+    async def test_exit_137_without_oom_flag_is_nonzero_exit(self):
+        await self.start()
+        response = await self.send(self.request("exit137"))
+        self.assertEqual(response["category"], "nonzero_exit")
+        self.assertEqual(response["exit_code"], 137)
+        self.assertTrue(self.supervisor.healthy)
+
+    async def test_missing_container_is_startup_failed_without_raw_docker_stderr(self):
+        await self.start()
+        response = await self.send(self.request("cli_fail"))
+        self.assertEqual(response["category"], "startup_failed")
+        self.assertEqual(response["stdout"], "")
+        self.assertEqual(response["stderr"], "")
+        self.assertNotIn("/var/lib/docker", json.dumps(response))
+        self.assertFalse(self.supervisor.healthy)
+        runs_before = len(self.run_calls())
+        blocked = await self.send(self.request("echo blocked"))
+        self.assertEqual(blocked["category"], "unhealthy")
+        self.assertEqual(len(self.run_calls()), runs_before)
+
+    async def test_state_error_is_startup_failed_and_preserves_health_scope(self):
+        await self.start()
+        response = await self.send(self.request("state_error"))
+        self.assertEqual(response["category"], "startup_failed")
+        self.assertEqual(response["stdout"], "")
+        self.assertEqual(response["stderr"], "")
+        self.assertNotIn("/host/path", json.dumps(response))
+        self.assertFalse(self.supervisor.healthy)
 
     async def test_memory_limit_category(self):
         await self.start()

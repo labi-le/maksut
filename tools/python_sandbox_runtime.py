@@ -25,9 +25,12 @@ RESPONSE_WRITE_TIMEOUT_SECS = 2.0
 DIAGNOSTIC_OUTPUT_CAP = 64 * 1024
 DOCKER_VERIFY_CAP = 4096
 # Static container flags. Nothing from a request can alter this list.
+# No `--rm`: the container must survive its own exit so the supervisor can
+# inspect State (ExitCode/OOMKilled/Error) before the explicit rm -f and
+# absence confirmation. User stderr and the docker CLI exit code are never
+# trusted to classify a runtime failure.
 CONTAINER_FLAGS = (
     "--runtime=runsc",
-    "--rm",
     "--network=none",
     "--read-only",
     "--cap-drop=ALL",
@@ -42,12 +45,6 @@ CONTAINER_FLAGS = (
 PYTHON_COMMAND = ("python3", "-I", "-B", "-")
 REQUEST_KEYS = frozenset({"version", "request_id", "chat_id", "user_id", "code"})
 REQUEST_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
-DOCKER_ERROR_MARKERS = (
-    "error response from daemon",
-    "unknown or invalid runtime",
-    "unable to find image",
-    "cannot connect to the docker daemon",
-)
 STATIC_CATEGORIES = (
     "ok",
     "nonzero_exit",
@@ -347,6 +344,38 @@ def probe_runtime(docker_bin: str, image: str, timeout: float) -> bool:
         cap=DOCKER_VERIFY_CAP,
     )
     return inspected is not None and inspected[0] == 0
+
+
+def inspect_container_state(
+    docker_bin: str, name: str, timeout: float
+) -> tuple[str, dict[str, Any] | None]:
+    """Reads Docker's authoritative container State before destruction.
+
+    Returns ("ok", state), ("missing", None) when no container exists, or
+    ("error", None) when the daemon could not be queried or the JSON is
+    invalid. Raw docker stderr is never exposed to callers.
+    """
+    inspect = run_command(
+        docker_bin,
+        ["inspect", "--type", "container", "--format", "{{json .State}}", name],
+        timeout=timeout,
+        cap=DOCKER_VERIFY_CAP,
+    )
+    if inspect is None:
+        return "error", None
+    code, stdout, stderr = inspect
+    if code != 0:
+        text = stderr.decode("utf-8", errors="replace").lower()
+        if "no such" in text or "not found" in text:
+            return "missing", None
+        return "error", None
+    try:
+        state = json.loads(stdout.decode("utf-8", errors="replace") or "{}")
+    except ValueError:
+        return "error", None
+    if not isinstance(state, dict):
+        return "error", None
+    return "ok", state
 
 
 def destroy_container(docker_bin: str, name: str, timeout: float) -> bool:

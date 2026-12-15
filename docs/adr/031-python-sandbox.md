@@ -13,9 +13,10 @@
 
 - **Один вызов — один новый контейнер.** Host-супервизор
   (`tools/python_sandbox_supervisor.py`) на каждый запрос запускает
-  `docker run --runtime=runsc --rm --network=none --read-only --cap-drop=ALL
+  `docker run --runtime=runsc --network=none --read-only --cap-drop=ALL
   --security-opt=no-new-privileges --user=65534:65534 --cpus=1 --memory=512m
   --memory-swap=512m --pids-limit=64 --tmpfs=/tmp:rw,noexec,nosuid,nodev,size=64m,mode=1777`
+  (без `--rm`, чтобы контейнер дожил до проверки своего `State`)
   из одного pinned Python-образа (`packaging/python-sandbox.Dockerfile`,
   CPython 3.12 + numpy/pandas/sympy). Код передаётся на stdin в
   `python3 -I -B -`; host-файл для кода не создаётся. Ни host mounts, ни env
@@ -32,9 +33,18 @@
   глобальных слотов 2, 1 вызов на ответ, cooldown на пользователя и чат.
   Источник и вывод не попадают в логи (аргументы `python` не пишутся даже на
   trace).
-- **Cleanup и здоровье.** После выхода основного процесса или дедлайна
-  супервизор выполняет `docker rm -f <name>` и подтверждает удаление
-  `docker inspect` (только «no such object» считается подтверждением). Слот
+- **Cleanup и здоровье.** После выхода основного процесса (до удаления)
+  супервизор читает `docker inspect --format '{{json .State}}' <name>` и
+  классифицирует результат только по состоянию контейнера: отсутствие
+  контейнера, непустой `State.Error`, `State.Status != "exited"` или пустой
+  `StartedAt` означают `startup_failed` с закрытием backend; `OOMKilled`
+  даёт `memory_limit`; иначе `ExitCode` и bounded stdout/stderr дают `ok` или
+  `nonzero_exit`. Stderr контейнера и exit code процесса `docker run` не
+  участвуют в классификации, поэтому код участника не может напечатать
+  маркер Docker и выйти с 125, чтобы закрыть инструмент, а сырые ошибки
+  Docker CLI не попадают в ответ. После выхода или дедлайна супервизор
+  выполняет `docker rm -f <name>` и подтверждает удаление `docker inspect`
+  (только «no such object» считается подтверждением). Слот
   освобождается только после подтверждения; при неподтверждённой зачистке
   контейнер остаётся в `orphans`, backend помечается `unhealthy`, новые вызовы
   отвечают `unhealthy`, пока recovery-проба не удалит orphan и не проверит
@@ -55,7 +65,7 @@
   `max_rate_entries` (2048) с вытеснением самой старой записи. Глобальные слоты
   и wall deadline принадлежат супервизору, не модели.
 - **Ошибки.** Статические категории: `ok`, `nonzero_exit`, `timeout`,
-  `memory_limit` (exit 137 без таймаута/лимита вывода), `output_limit`,
+  `memory_limit` (`State.OOMKilled`), `output_limit`,
   `startup_failed`, `unhealthy`, `rate_limited`. Таймаут и отказ cleanup не
   маскируются пустым результатом; ненулевой exit возвращает bounded вывод.
 
