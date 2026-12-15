@@ -1621,6 +1621,60 @@ async fn scheduled_tasks_crud_validates_and_lists_next_runs() {
 
 /// # Panics
 ///
+/// When PUT drops the latest run or today's spend from the task response.
+#[tokio::test]
+async fn scheduled_task_update_returns_latest_run_and_spend() {
+    let (_dir, state) = fixture().await;
+    let auth = auth_cookie(&state).await;
+    let created = call(
+        state.clone(),
+        request("POST", "/api/scheduled-tasks", Some(&auth), Some(TASK_BODY)),
+    )
+    .await;
+    assert_eq!(created.status(), StatusCode::CREATED);
+    let id = json(created).await["id"].as_i64().unwrap();
+    let now = unix_now();
+    let run_id = scheduled_runs::insert_run(
+        &state.settings.database,
+        id,
+        "manual",
+        "success",
+        now,
+        Some(now),
+    )
+    .await
+    .unwrap();
+    scheduled_runs::finish_run(
+        &state.settings.database,
+        run_id,
+        "success",
+        "",
+        "сводка",
+        150_000,
+        now,
+    )
+    .await
+    .unwrap();
+    let updated_response = call(
+        state,
+        request(
+            "PUT",
+            &format!("/api/scheduled-tasks/{id}"),
+            Some(&auth),
+            Some(r#"{"prompt":"новый промпт"}"#),
+        ),
+    )
+    .await;
+    assert_eq!(updated_response.status(), StatusCode::OK);
+    let updated = json(updated_response).await;
+    assert_eq!(updated["spent_today_microdollars"], 150_000_i64);
+    assert_eq!(updated["spent_today_usd"], serde_json::json!(0.15_f64));
+    assert_eq!(updated["last_run"]["id"], run_id);
+    assert_eq!(updated["last_run"]["preview"], "сводка");
+}
+
+/// # Panics
+///
 /// When a manual run does not execute a paused task, deliver without a reply
 /// target, or leaves its schedule untouched.
 #[tokio::test]

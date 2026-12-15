@@ -54,6 +54,34 @@ pub(crate) async fn list(
     pool: &SqlitePool,
     chat_filter: Option<i64>,
 ) -> Result<Vec<ScheduledTaskView>, TaskError> {
+    query_views(pool, chat_filter, None).await
+}
+
+/// Fetches one task with its latest run and today's spend.
+///
+/// # Errors
+///
+/// Returns a storage error when the query fails.
+pub(crate) async fn view(
+    pool: &SqlitePool,
+    task_id: i64,
+) -> Result<Option<ScheduledTaskView>, TaskError> {
+    Ok(query_views(pool, None, Some(task_id))
+        .await?
+        .into_iter()
+        .next())
+}
+
+/// Runs the joined task-view query with optional chat and task filters.
+///
+/// # Errors
+///
+/// Returns a storage error when the query fails.
+async fn query_views(
+    pool: &SqlitePool,
+    chat_filter: Option<i64>,
+    task_filter: Option<i64>,
+) -> Result<Vec<ScheduledTaskView>, TaskError> {
     let (day_start, day_end) = today_bounds(unix_now());
     let rows = sqlx::query(
         "SELECT t.id, t.chat_id, t.author_id, t.prompt, t.cron_expr, t.enabled, \
@@ -73,17 +101,20 @@ pub(crate) async fn list(
              WHERE started_at >= ? AND started_at < ? GROUP BY task_id \
          ) sp ON sp.task_id = t.id \
          WHERE (? IS NULL OR t.chat_id = ?) \
+           AND (? IS NULL OR t.id = ?) \
          ORDER BY t.id DESC LIMIT ?",
     )
     .bind(day_start)
     .bind(day_end)
     .bind(chat_filter)
     .bind(chat_filter)
+    .bind(task_filter)
+    .bind(task_filter)
     .bind(LIST_LIMIT)
     .fetch_all(pool)
     .await
     .map_err(|error| {
-        tracing::warn!(%error, "scheduled task list failed");
+        tracing::warn!(%error, "scheduled task view query failed");
         TaskError::Storage("не удалось прочитать список задач")
     })?;
     rows.iter().map(task_view_from_row).collect()

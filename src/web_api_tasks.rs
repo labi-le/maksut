@@ -4,7 +4,7 @@
 //! written in the web layer.
 
 use crate::scheduled_runner::{ManualError, spawn_manual};
-use crate::scheduled_runs::{ScheduledRun, ScheduledTaskView, list, runs_for_task};
+use crate::scheduled_runs::{ScheduledRun, ScheduledTaskView, list, runs_for_task, view};
 use crate::scheduled_tasks::{
     self, NewScheduledTask, ScheduledTask, ScheduledTaskEdit, TaskError, microdollars_to_usd,
     usd_to_microdollars,
@@ -238,8 +238,8 @@ fn task_wire(view: ScheduledTaskView, now: i64) -> TaskWire {
     }
 }
 
-/// Projects a freshly created or updated task without a run row.
-fn task_wire_single(task: ScheduledTask, now: i64) -> TaskWire {
+/// Projects a freshly created task without a run row.
+fn task_wire_new(task: ScheduledTask, now: i64) -> TaskWire {
     task_wire(
         ScheduledTaskView {
             task,
@@ -292,7 +292,7 @@ pub(crate) async fn create_task(
     match scheduled_tasks::create(&state.settings.database, input).await {
         Ok(task) => {
             let now = unix_now();
-            (StatusCode::CREATED, Json(task_wire_single(task, now))).into_response()
+            (StatusCode::CREATED, Json(task_wire_new(task, now))).into_response()
         }
         Err(failure) => task_error_response(failure),
     }
@@ -318,9 +318,16 @@ pub(crate) async fn update_task(
         spend_cap_microdollars,
     };
     match scheduled_tasks::update(&state.settings.database, id, edit).await {
-        Ok(task) => {
+        Ok(_) => {
             let now = unix_now();
-            Json(task_wire_single(task, now)).into_response()
+            match view(&state.settings.database, id).await {
+                Ok(Some(updated)) => Json(task_wire(updated, now)).into_response(),
+                Ok(None) => error_response(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "не удалось прочитать задачу",
+                ),
+                Err(failure) => task_error_response(failure),
+            }
         }
         Err(failure) => task_error_response(failure),
     }
