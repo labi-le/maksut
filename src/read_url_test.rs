@@ -3,11 +3,10 @@ use crate::feature_support::FeatureApi;
 use crate::prelude::*;
 use crate::read_url::*;
 use crate::read_url_html::{fallback_text, strip_chrome};
-use crate::read_url_progress::{
-    ProgressDelay, content_type_label, open_phase, parse_label, redirect_phase,
-};
+use crate::read_url_progress::{content_type_label, open_phase, parse_label, redirect_phase};
 use crate::retry::RetryDecision;
 use crate::test_support::{mock_server, mock_server_with_statuses};
+use crate::tool_progress::ProgressDelay;
 use core::fmt::Write as _;
 use serde_json::json;
 

@@ -1,7 +1,10 @@
-//! Shared phase texts and sanitizing for the thought-cloud progress writer.
+//! Shared phase texts, timing and sanitizing for the thought-cloud progress writer.
 
+use crate::chat_stub::TurnProgress;
 use crate::chat_text::{is_bidi_or_control, strip_url_schemes, truncate_text};
+use crate::prelude::{Duration, time};
 use crate::search::clean_text;
+use core::sync::atomic::{AtomicU64, Ordering};
 use url::Url;
 
 /// Hard cap for one progress phase after sanitizing.
@@ -77,6 +80,70 @@ pub(crate) fn processing_text() -> String {
 /// Terminal phase shown right before the final answer replaces the bubble.
 pub(crate) fn answer_text() -> String {
     "Формирую ответ".to_owned()
+}
+
+/// Time spent on best-effort progress edits, excluded from the operation deadline.
+#[derive(Default)]
+pub(crate) struct ProgressDelay {
+    /// Accumulated progress time in nanoseconds.
+    nanos: AtomicU64,
+}
+
+impl ProgressDelay {
+    /// Adds one progress edit's elapsed time.
+    pub(crate) fn add(&self, elapsed: Duration) {
+        let nanos = u64::try_from(elapsed.as_nanos()).unwrap_or(u64::MAX);
+        let _: u64 = self.nanos.fetch_add(nanos, Ordering::Relaxed);
+    }
+
+    /// Total progress time to re-add to the configured network deadline.
+    pub(crate) fn spent(&self) -> Duration {
+        Duration::from_nanos(self.nanos.load(Ordering::Relaxed))
+    }
+
+    /// Extends `base` by recorded progress time.
+    pub(crate) fn extend(&self, base: time::Instant) -> time::Instant {
+        base.checked_add(self.spent()).unwrap_or(base)
+    }
+}
+
+/// Runs one progress phase and returns how long it took.
+pub(crate) async fn timed_progress(
+    progress: Option<&TurnProgress>,
+    phase: &str,
+    begin: bool,
+) -> Duration {
+    let Some(writer) = progress else {
+        return Duration::ZERO;
+    };
+    let started = time::Instant::now();
+    if begin {
+        writer.begin(phase).await;
+    } else {
+        writer.show(phase).await;
+    }
+    started.elapsed()
+}
+
+/// Runs one step under `deadline` after a best-effort progress phase,
+/// excluding the progress edit's elapsed time from the timeout.
+///
+/// # Errors
+///
+/// Returns [`time::error::Elapsed`] when the extended deadline expires.
+pub(crate) async fn run_before_deadline<T, F>(
+    deadline: time::Instant,
+    progress_delay: &ProgressDelay,
+    phase: Option<(Option<&TurnProgress>, &str)>,
+    operation: F,
+) -> Result<T, time::error::Elapsed>
+where
+    F: Future<Output = T>,
+{
+    if let Some((progress, text)) = phase {
+        progress_delay.add(timed_progress(progress, text, false).await);
+    }
+    time::timeout_at(progress_delay.extend(deadline), operation).await
 }
 
 /// Makes a phase one bounded line of plain text: strips markup, decodes

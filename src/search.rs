@@ -6,7 +6,7 @@ pub(crate) use crate::search_parse::{
     extract_search_results, extract_startpage_results, parse_exa_mcp_hits,
     parse_mcp_jsonrpc_result, parse_parallel_mcp_hits,
 };
-use crate::tool_progress;
+use crate::tool_progress::{self, ProgressDelay, run_before_deadline, timed_progress};
 use crate::{search_failed, search_finished};
 use core::fmt::Write as _;
 use serde::de::Error as DeError;
@@ -228,6 +228,9 @@ impl SearchClient {
         let started = time::Instant::now();
         let result = match self.provider {
             SearchProvider::Auto => self.auto_search(query, limit, recency, progress).await,
+            SearchProvider::Tavily if self.tavily_key.is_none() => {
+                self.auto_search(query, limit, recency, progress).await
+            }
             SearchProvider::Public => self.public_web_search(query, limit, recency).await,
             SearchProvider::Parallel
             | SearchProvider::Exa
@@ -240,12 +243,9 @@ impl SearchClient {
                 // A single configured engine has no chain deadline of its own,
                 // so the retry loop is bounded by the same budget as auto mode.
                 let budget = Duration::from_secs(config().search.auto_deadline_secs);
-                time::timeout(
-                    budget,
-                    self.dispatch_single(query, limit, recency, progress),
-                )
-                .await
-                .unwrap_or(Err(SearchFailure::Timeout))
+                time::timeout(budget, self.dispatch_single(query, limit, recency))
+                    .await
+                    .unwrap_or(Err(SearchFailure::Timeout))
             }
         };
         let elapsed = crate::elapsed_ms(started);
@@ -266,7 +266,6 @@ impl SearchClient {
         query: &str,
         limit: usize,
         recency: Option<&str>,
-        progress: Option<&TurnProgress>,
     ) -> Result<Vec<SearchHit>, SearchFailure> {
         match self.provider {
             SearchProvider::Auto | SearchProvider::Public => Err(SearchFailure::Unavailable),
@@ -284,7 +283,7 @@ impl SearchClient {
                     self.tavily_search(&self.url, key, query, limit, recency)
                         .await
                 }
-                None => self.auto_search(query, limit, recency, progress).await,
+                None => Err(SearchFailure::Unavailable),
             },
             SearchProvider::DuckDuckGo => self.ddg_search(&self.url, query, limit, recency).await,
             SearchProvider::Startpage => {
@@ -316,6 +315,7 @@ impl SearchClient {
         else {
             return Err(SearchFailure::Timeout);
         };
+        let progress_delay = ProgressDelay::default();
         let mut last_error = SearchFailure::Unavailable;
         let mut saw_empty = false;
         let mut attempted = false;
@@ -327,9 +327,10 @@ impl SearchClient {
             && let Ok(url) = Url::parse("https://api.tavily.com/search")
         {
             attempted = true;
-            let remaining = deadline.saturating_duration_since(time::Instant::now());
-            match time::timeout(
-                remaining,
+            match run_before_deadline(
+                deadline,
+                &progress_delay,
+                None,
                 self.tavily_search(&url, key, query, limit, recency),
             )
             .await
@@ -352,26 +353,35 @@ impl SearchClient {
             if self.is_engine_cooled_down(engine) {
                 continue;
             }
-            let remaining = deadline.saturating_duration_since(time::Instant::now());
-            if remaining.is_zero() {
+            if progress_delay
+                .extend(deadline)
+                .saturating_duration_since(time::Instant::now())
+                .is_zero()
+            {
                 return if saw_empty {
                     Ok(Vec::new())
                 } else {
                     Err(SearchFailure::Timeout)
                 };
             }
-            if attempted && let Some(writer) = progress {
-                writer
-                    .show(&format!("🔎 Пробую {}", provider_label(engine)))
-                    .await;
-            }
+            let phase = attempted.then(|| format!("🔎 Пробую {}", provider_label(engine)));
             attempted = true;
-            match time::timeout(
-                remaining,
-                self.run_single_engine(engine, query, limit, recency, progress),
-            )
-            .await
-            {
+            let outcome = if engine == SearchProvider::Firecrawl {
+                if let Some(text) = phase.as_deref() {
+                    progress_delay.add(timed_progress(progress, text, false).await);
+                }
+                self.run_auto_firecrawl(query, limit, recency, deadline, progress, &progress_delay)
+                    .await
+            } else {
+                run_before_deadline(
+                    deadline,
+                    &progress_delay,
+                    phase.as_deref().map(|text| (progress, text)),
+                    self.run_single_engine(engine, query, limit, recency),
+                )
+                .await
+            };
+            match outcome {
                 Ok(Ok(hits)) if !hits.is_empty() => return Ok(hits),
                 Ok(Ok(_)) => {
                     saw_empty = true;
@@ -391,6 +401,58 @@ impl SearchClient {
             Err(last_error)
         }
     }
+
+    /// Runs `Firecrawl` v2 then its v1 fallback under the auto-search deadline,
+    /// excluding the v1 progress edit from that deadline.
+    ///
+    /// # Errors
+    ///
+    /// Returns `Err(Elapsed)` when the chain deadline expires, or the inner
+    /// engine failure when both endpoints fail.
+    async fn run_auto_firecrawl(
+        &self,
+        query: &str,
+        limit: usize,
+        recency: Option<&str>,
+        deadline: time::Instant,
+        progress: Option<&TurnProgress>,
+        progress_delay: &ProgressDelay,
+    ) -> Result<Result<Vec<SearchHit>, SearchFailure>, time::error::Elapsed> {
+        let v2_url = match Self::endpoint(DEFAULT_FIRECRAWL_URL) {
+            Ok(url) => url,
+            Err(error) => return Ok(Err(error)),
+        };
+        let v2 = match run_before_deadline(
+            deadline,
+            progress_delay,
+            None,
+            self.firecrawl_search(&v2_url, query, limit, recency),
+        )
+        .await
+        {
+            Ok(result) => result,
+            Err(elapsed) => return Err(elapsed),
+        };
+        match v2 {
+            Ok(hits) if !hits.is_empty() => return Ok(Ok(hits)),
+            _ if self.is_engine_cooled_down(SearchProvider::Firecrawl) => {
+                return Ok(Err(SearchFailure::Unavailable));
+            }
+            _ => {}
+        }
+        let v1_url = match Self::endpoint(DEFAULT_FIRECRAWL_V1_URL) {
+            Ok(url) => url,
+            Err(error) => return Ok(Err(error)),
+        };
+        run_before_deadline(
+            deadline,
+            progress_delay,
+            Some((progress, "🔎 Пробую Firecrawl")),
+            self.firecrawl_search(&v1_url, query, limit, recency),
+        )
+        .await
+    }
+
     /// omp `web/public`-style fanout across multiple keyless engines for one
     /// query, deduplicating and ranking by cross-engine consensus, then best
     /// per-engine rank, keeping the longest snippet.
@@ -427,13 +489,7 @@ impl SearchClient {
             let owned_recency = recency.map(str::to_owned);
             drop(tasks.spawn(async move {
                 let res = client
-                    .run_single_engine(
-                        engine,
-                        &owned_query,
-                        limit.max(8),
-                        owned_recency.as_deref(),
-                        None,
-                    )
+                    .run_single_engine(engine, &owned_query, limit.max(8), owned_recency.as_deref())
                     .await;
                 (engine_idx, res)
             }));
@@ -549,7 +605,6 @@ impl SearchClient {
         query: &str,
         limit: usize,
         recency: Option<&str>,
-        progress: Option<&TurnProgress>,
     ) -> Result<Vec<SearchHit>, SearchFailure> {
         match engine {
             SearchProvider::Firecrawl => {
@@ -560,9 +615,6 @@ impl SearchClient {
                         Err(SearchFailure::Unavailable)
                     }
                     _ => {
-                        if let Some(writer) = progress {
-                            writer.show("🔎 Пробую Firecrawl").await;
-                        }
                         let v1 = Self::endpoint(DEFAULT_FIRECRAWL_V1_URL)?;
                         self.firecrawl_search(&v1, query, limit, recency).await
                     }

@@ -6,9 +6,7 @@ pub(crate) use crate::read_url_cache::{cache_get, cache_put};
 pub(crate) use crate::read_url_html::{
     extract_html_with_links, html_is_too_complex, sanitize_title,
 };
-use crate::read_url_progress::{
-    ProgressDelay, content_type_label, open_phase, parse_label, redirect_phase, timed_progress,
-};
+use crate::read_url_progress::{content_type_label, open_phase, parse_label, redirect_phase};
 pub(crate) use crate::read_url_sites::{
     UrlSelector, apply_url_selector, format_special_json, render_feed_xml, rewrite_special_target,
     split_url_selector,
@@ -18,6 +16,7 @@ pub(crate) use crate::read_url_text::{
 };
 use crate::retry::{AttemptCtx, AttemptFailure, Category};
 use crate::retryable;
+use crate::tool_progress::{ProgressDelay, timed_progress};
 use crate::{read_url_extracted, read_url_response_type};
 use reqwest::header::{CONTENT_TYPE, HeaderValue, LOCATION};
 use tracing::field::Empty;

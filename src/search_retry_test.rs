@@ -1,7 +1,9 @@
+use crate::chat_stub::TurnProgress;
 use crate::prelude::*;
 use crate::retry::{AttemptFailure, Category, RetryPolicy, run_with_extension};
 use crate::search::{SearchClient, SearchFailure, SearchHit, SearchProvider};
 use crate::test_support::*;
+use crate::tool_progress::{ProgressDelay, run_before_deadline};
 use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::Mutex;
 use tokio::net::TcpListener;
@@ -14,6 +16,46 @@ fn client(url: &Url) -> SearchClient {
         http: reqwest::Client::new(),
         engine_cooldowns: Arc::new(Mutex::new(HashMap::new())),
     }
+}
+
+/// # Panics
+///
+/// Panics when the stalled progress edit consumes the auto-search deadline.
+#[tokio::test]
+async fn slow_progress_edit_does_not_consume_the_auto_search_deadline() {
+    let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let api_url = Url::parse(&format!("http://{address}/")).unwrap();
+    let bot = Bot::new("123:features-token-one").set_api_url(api_url);
+    let stalled = tokio::spawn(async move {
+        let mut held = Vec::new();
+        loop {
+            let Ok((stream, _)) = listener.accept().await else {
+                break;
+            };
+            held.push(stream);
+        }
+        drop(held);
+    });
+    let progress = TurnProgress::new(bot, ChatId(-920_020), MessageId(90));
+    let delay = ProgressDelay::default();
+    let deadline = time::Instant::now()
+        .checked_add(Duration::from_millis(100))
+        .unwrap();
+    let completed = run_before_deadline(
+        deadline,
+        &delay,
+        Some((Some(&progress), "🔎 Пробую Firecrawl")),
+        async { 7_u8 },
+    )
+    .await;
+    stalled.abort();
+    assert_eq!(completed.ok(), Some(7));
+    assert!(
+        delay.spent() >= Duration::from_secs(2),
+        "{:?}",
+        delay.spent()
+    );
 }
 
 /// Runs the Tavily search path against a mock server.

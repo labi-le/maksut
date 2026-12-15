@@ -4,9 +4,8 @@ use crate::chat_incidents;
 use crate::chat_tools::{ToolContext, ToolState, ack_lookup};
 use crate::media::MediaKind;
 use crate::prelude::*;
-use crate::read_url_progress::ProgressDelay;
 use crate::research_attachments::{ResearchAttachment, push_bounded};
-use crate::tool_progress;
+use crate::tool_progress::{self, ProgressDelay};
 
 /// Resolves one `read_url` attachment for the reply.
 ///

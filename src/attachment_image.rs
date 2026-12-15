@@ -6,7 +6,7 @@ use crate::media::MediaKind;
 use crate::prelude::*;
 use crate::read_url::validate_url;
 use crate::read_url_html::html_is_too_complex;
-use crate::read_url_progress::ProgressDelay;
+use crate::tool_progress::ProgressDelay;
 use core::pin::Pin;
 use core::sync::atomic::{AtomicU64, Ordering};
 use std::io::Error;
