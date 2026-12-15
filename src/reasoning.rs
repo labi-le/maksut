@@ -305,7 +305,10 @@ pub(crate) async fn classify(
         .await
         .and_then(|choice| {
             Effort::parse(&choice).or_else(|| {
-                tracing::warn!("effort classifier returned an unknown tier");
+                tracing::warn!(
+                    question = EFFORT_QUESTION,
+                    "effort classifier returned an unknown tier"
+                );
                 None
             })
         })
