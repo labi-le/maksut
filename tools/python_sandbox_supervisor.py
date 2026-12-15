@@ -40,6 +40,7 @@ from python_sandbox_runtime import (  # noqa: E402
     decode_bounded,
     destroy_container,
     inspect_container_state,
+    list_containers,
     probe_runtime,
     read_bounded_pipe,
     response_frame,
@@ -59,11 +60,13 @@ class Supervisor:
         self.busy = 0
         self.connections = 0
         self.orphans: set[str] = set()
+        self.slot_orphans: set[str] = set()
         self.active: set[str] = set()
         self.last_probe = float("-inf")
         self.state_lock = threading.Lock()
         self.server: asyncio.AbstractServer | None = None
         self.slot_lock = asyncio.Lock()
+        self._reaper_task: asyncio.Task[Any] | None = None
 
     # ---- health ---------------------------------------------------------
 
@@ -77,6 +80,50 @@ class Supervisor:
         return await asyncio.to_thread(
             destroy_container, self.config.docker_bin, name, timeout
         )
+
+    async def sweep_orphans(self, timeout: float | None = None) -> bool:
+        """Destroys labeled containers from a previous supervisor or failed cleanup.
+
+        Running jobs are skipped because their own watchdog owns them. Returns
+        False when a container could not be destroyed or the list failed.
+        """
+        budget = timeout if timeout is not None else self.config.probe_timeout_secs
+        deadline = time.monotonic() + budget
+        listed = await asyncio.to_thread(
+            list_containers, self.config.docker_bin, min(budget, 2.0)
+        )
+        if listed is None:
+            with self.state_lock:
+                self.healthy = False
+            return False
+        with self.state_lock:
+            active = set(self.active)
+        swept = 0
+        for name in listed:
+            if name in active:
+                continue
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                with self.state_lock:
+                    self.orphans.add(name)
+                    self.healthy = False
+                return False
+            confirmed = await self._destroy(name, remaining)
+            with self.state_lock:
+                if confirmed:
+                    if name in self.slot_orphans:
+                        self.slot_orphans.discard(name)
+                        self.busy = max(0, self.busy - 1)
+                    self.orphans.discard(name)
+                    self.active.discard(name)
+                else:
+                    self.orphans.add(name)
+                    self.healthy = False
+                    return False
+            swept += 1
+        if swept:
+            log(f"swept {swept} stale container(s)")
+        return True
 
     async def recover(self, timeout: float | None = None) -> bool:
         """Removes tracked orphans, then probes; slots stay held until confirmed."""
@@ -92,7 +139,9 @@ class Supervisor:
                 with self.state_lock:
                     if name in self.orphans:
                         self.orphans.discard(name)
-                        self.busy = max(0, self.busy - 1)
+                        if name in self.slot_orphans:
+                            self.slot_orphans.discard(name)
+                            self.busy = max(0, self.busy - 1)
                         self.active.discard(name)
         remaining = deadline - time.monotonic()
         ok = remaining > 0 and await self.probe(remaining)
@@ -100,6 +149,23 @@ class Supervisor:
             self.healthy = ok and not self.orphans
             self.last_probe = time.monotonic()
             return self.healthy
+
+    async def _reaper_loop(self) -> None:
+        try:
+            while True:
+                await asyncio.sleep(self.config.reaper_interval_secs)
+                try:
+                    swept = await self.sweep_orphans(
+                        timeout=self.config.probe_timeout_secs
+                    )
+                    with self.state_lock:
+                        needs_recovery = bool(self.orphans) or not self.healthy
+                    if needs_recovery or not swept:
+                        await self.recover(timeout=self.config.probe_timeout_secs)
+                except Exception as error:
+                    log(f"reaper error: {type(error).__name__}")
+        except asyncio.CancelledError:
+            return
 
     # ---- execution ------------------------------------------------------
 
@@ -323,6 +389,7 @@ class Supervisor:
                     self.busy = max(0, self.busy - 1)
                 else:
                     self.orphans.add(name)
+                    self.slot_orphans.add(name)
                     self.healthy = False
         return response
 
@@ -376,18 +443,28 @@ class Supervisor:
             path.unlink()
         except FileNotFoundError:
             pass
+        swept = await self.sweep_orphans(timeout=self.config.probe_timeout_secs)
+        probed = await self.probe()
+        with self.state_lock:
+            self.healthy = swept and probed and not self.orphans
+            self.last_probe = time.monotonic()
         self.server = await asyncio.start_unix_server(
             self.handle_connection,
             path=str(path),
             limit=MAX_REQUEST_LINE_BYTES + 2,
         )
         os.chmod(path, self.config.socket_mode)
-        self.healthy = await self.probe()
-        with self.state_lock:
-            self.last_probe = time.monotonic()
+        self._reaper_task = asyncio.create_task(self._reaper_loop())
         log(f"listening on {path} healthy={self.healthy} image={self.config.image}")
 
     async def close(self) -> None:
+        if self._reaper_task is not None:
+            self._reaper_task.cancel()
+            try:
+                await self._reaper_task
+            except asyncio.CancelledError:
+                pass
+            self._reaper_task = None
         if self.server is not None:
             self.server.close()
             await self.server.wait_closed()

@@ -75,6 +75,13 @@ def main():
         return 0
     if cmd == "image":
         return 0 if not (STATE / "no_image").exists() else 1
+    if cmd == "ps":
+        if (STATE / "docker_down").exists():
+            return 1
+        for path in sorted((STATE / "containers").iterdir()):
+            if path.name.startswith("maksut-python-"):
+                print(path.name)
+        return 0
     if cmd == "inspect":
         name = args[-1]
         if "--format" in args:
@@ -268,6 +275,17 @@ class SupervisorHarness(unittest.IsolatedAsyncioTestCase):
     def run_flags(self, call):
         return call[: call.index("--name")]
 
+    def stale_name(self, suffix="0" * 24):
+        return f"maksut-python-{suffix}"
+
+    async def wait_until(self, predicate, timeout=3.0):
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            if predicate():
+                return
+            await asyncio.sleep(0.05)
+        self.fail("condition not reached before timeout")
+
 
 class ProtocolAndSchemaTests(SupervisorHarness):
     async def test_valid_request_runs_fixed_flags_and_echoes_id(self):
@@ -283,6 +301,7 @@ class ProtocolAndSchemaTests(SupervisorHarness):
         call = calls[0]
         self.assertIn("--runtime=runsc", call)
         self.assertNotIn("--rm", call)
+        self.assertIn("--label=maksut.python_sandbox=1", call)
         for flag in (
             "--network=none",
             "--read-only",
@@ -476,6 +495,54 @@ class LifecycleTests(SupervisorHarness):
         self.assertEqual(self.supervisor.busy, 0)
         ok = await self.send(self.request("echo recovered"))
         self.assertEqual(ok["category"], "ok")
+
+    async def test_start_sweeps_stale_containers_from_previous_process(self):
+        stale = self.stale_name("a" * 24)
+        (self.state / "containers" / stale).write_text("x")
+        supervisor = await self.start()
+        self.assertFalse((self.state / "containers" / stale).exists())
+        self.assertTrue(supervisor.healthy)
+        self.assertTrue(any(call and call[0] == "ps" for call in self.calls()))
+
+    async def test_background_reaper_removes_stale_container_without_requests(self):
+        supervisor = await self.start(reaper_interval_secs=0.1)
+        stale = self.stale_name("b" * 24)
+        (self.state / "containers" / stale).write_text("x")
+        await self.wait_until(lambda: not (self.state / "containers" / stale).exists())
+        self.assertTrue(supervisor.healthy)
+
+    async def test_background_reaper_recovers_failed_cleanup_without_requests(self):
+        supervisor = await self.start(reaper_interval_secs=0.1)
+        (self.state / "fail_rm").write_text("1")
+        response = await self.send(self.request("echo first"))
+        self.assertEqual(response["category"], "unhealthy")
+        self.assertEqual(supervisor.busy, 1)
+        self.assertFalse(supervisor.healthy)
+        (self.state / "fail_rm").unlink()
+        await self.wait_until(
+            lambda: supervisor.busy == 0
+            and supervisor.healthy
+            and not list((self.state / "containers").iterdir())
+        )
+        after = await self.send(self.request("echo after"))
+        self.assertEqual(after["category"], "ok")
+
+    async def test_start_sweep_failure_stays_unhealthy_until_reaper_cleans(self):
+        stale = self.stale_name("c" * 24)
+        (self.state / "containers" / stale).write_text("x")
+        (self.state / "fail_rm").write_text("1")
+        supervisor = await self.start(reaper_interval_secs=0.1)
+        self.assertTrue((self.state / "containers" / stale).exists())
+        self.assertFalse(supervisor.healthy)
+        self.assertIn(stale, supervisor.orphans)
+        self.assertEqual(supervisor.busy, 0)
+        (self.state / "fail_rm").unlink()
+        await self.wait_until(
+            lambda: supervisor.healthy
+            and not supervisor.orphans
+            and not (self.state / "containers" / stale).exists()
+        )
+        self.assertEqual(supervisor.busy, 0)
 
     async def test_probe_failure_disables_execution_and_recovers(self):
         (self.state / "no_runsc").write_text("1")

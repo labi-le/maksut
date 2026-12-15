@@ -13,7 +13,8 @@
 
 - **Один вызов — один новый контейнер.** Host-супервизор
   (`tools/python_sandbox_supervisor.py`) на каждый запрос запускает
-  `docker run --runtime=runsc --network=none --read-only --cap-drop=ALL
+  `docker run --runtime=runsc --label=maksut.python_sandbox=1 --network=none
+  --read-only --cap-drop=ALL
   --security-opt=no-new-privileges --user=65534:65534 --cpus=1 --memory=512m
   --memory-swap=512m --pids-limit=64 --tmpfs=/tmp:rw,noexec,nosuid,nodev,size=64m,mode=1777`
   (без `--rm`, чтобы контейнер дожил до проверки своего `State`)
@@ -49,8 +50,14 @@
   контейнер остаётся в `orphans`, backend помечается `unhealthy`, новые вызовы
   отвечают `unhealthy`, пока recovery-проба не удалит orphan и не проверит
   `docker info` (наличие runtime `runsc`) и `docker image inspect`. При
-  failed probe или `startup_failed` инструмент закрыт. Fallback на runc, bwrap
-  или host Python отсутствует.
+  failed probe или `startup_failed` инструмент закрыт. `start()` и фоновый
+  reaper (каждые `reaper_interval_secs`, default 5 с) находят по имени
+  `maksut-python-*` (новые контейнеры также несут метку `maksut.python_sandbox=1`)
+  все контейнеры, не входящие в
+  `active`, удаляют их с тем же подтверждением `docker inspect` и повторяют
+  recovery без нового запроса; так контейнер с бесконечным циклом не переживает
+  падение/перезапуск супервизора. Fallback на runc, bwrap или host Python
+  отсутствует.
 - **Tool contract.** `ToolKind::Python` (`python`, `ToolVisibility::All`),
   схема только `{code}` (`additionalProperties: false`), без image, runtime,
   timeout, env, mount или command. Гейт `python_sandbox.enabled` по умолчанию

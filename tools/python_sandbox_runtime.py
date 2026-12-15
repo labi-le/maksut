@@ -31,6 +31,7 @@ DOCKER_VERIFY_CAP = 4096
 # trusted to classify a runtime failure.
 CONTAINER_FLAGS = (
     "--runtime=runsc",
+    "--label=maksut.python_sandbox=1",
     "--network=none",
     "--read-only",
     "--cap-drop=ALL",
@@ -45,6 +46,8 @@ CONTAINER_FLAGS = (
 PYTHON_COMMAND = ("python3", "-I", "-B", "-")
 REQUEST_KEYS = frozenset({"version", "request_id", "chat_id", "user_id", "code"})
 REQUEST_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
+CONTAINER_NAME_RE = re.compile(r"^maksut-python-[0-9a-f]{24}$")
+MAX_SWEEP_CONTAINERS = 32
 STATIC_CATEGORIES = (
     "ok",
     "nonzero_exit",
@@ -68,6 +71,7 @@ class Config:
     max_output_bytes: int = 32 * 1024
     probe_timeout_secs: float = 3.0
     recovery_interval_secs: float = 30.0
+    reaper_interval_secs: float = 5.0
     socket_mode: int = 0o660
 
     def validate(self) -> None:
@@ -87,6 +91,8 @@ class Config:
             raise ValueError("probe_timeout_secs must be between 0.2 and 10")
         if not 1 <= self.recovery_interval_secs <= 600:
             raise ValueError("recovery_interval_secs must be between 1 and 600")
+        if not 0.1 <= self.reaper_interval_secs <= 300:
+            raise ValueError("reaper_interval_secs must be between 0.1 and 300")
 
     @classmethod
     def from_args(cls, argv: list[str] | None = None) -> "Config":
@@ -100,6 +106,7 @@ class Config:
         parser.add_argument("--max-output-bytes", type=int, default=32 * 1024)
         parser.add_argument("--probe-timeout-secs", type=float, default=3.0)
         parser.add_argument("--recovery-interval-secs", type=float, default=30.0)
+        parser.add_argument("--reaper-interval-secs", type=float, default=5.0)
         parser.add_argument("--socket-mode", type=lambda raw: int(raw, 8), default=0o660)
         args = parser.parse_args(argv)
         config = cls(
@@ -112,6 +119,7 @@ class Config:
             max_output_bytes=args.max_output_bytes,
             probe_timeout_secs=args.probe_timeout_secs,
             recovery_interval_secs=args.recovery_interval_secs,
+            reaper_interval_secs=args.reaper_interval_secs,
             socket_mode=args.socket_mode,
         )
         config.validate()
@@ -344,6 +352,37 @@ def probe_runtime(docker_bin: str, image: str, timeout: float) -> bool:
         cap=DOCKER_VERIFY_CAP,
     )
     return inspected is not None and inspected[0] == 0
+
+
+def list_containers(docker_bin: str, timeout: float) -> list[str] | None:
+    """Lists `maksut-python-*` containers, bounded by name validation and count.
+
+    The name filter also finds containers left by an earlier supervisor build
+    that did not yet carry the label.
+    """
+    result = run_command(
+        docker_bin,
+        [
+            "ps",
+            "-a",
+            "--filter",
+            "name=maksut-python-",
+            "--format",
+            "{{.Names}}",
+        ],
+        timeout=timeout,
+        cap=DIAGNOSTIC_OUTPUT_CAP,
+    )
+    if result is None or result[0] != 0:
+        return None
+    names: list[str] = []
+    for line in result[1].decode("utf-8", errors="replace").splitlines():
+        name = line.strip()
+        if CONTAINER_NAME_RE.match(name) and name not in names:
+            names.append(name)
+        if len(names) >= MAX_SWEEP_CONTAINERS:
+            break
+    return names
 
 
 def inspect_container_state(
