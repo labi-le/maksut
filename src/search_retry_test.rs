@@ -1,8 +1,8 @@
 use crate::prelude::*;
-use crate::retry::{AttemptFailure, Category, RetryPolicy, run};
+use crate::retry::{AttemptFailure, Category, RetryPolicy, run_with_extension};
 use crate::search::{SearchClient, SearchFailure, SearchHit, SearchProvider};
 use crate::test_support::*;
-use core::sync::atomic::{AtomicU32, Ordering};
+use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::Mutex;
 use tokio::net::TcpListener;
 
@@ -107,8 +107,13 @@ async fn count_transport_attempts(retry_transport: bool) -> u32 {
     };
     let now = time::Instant::now();
     let deadline = now.checked_add(Duration::from_secs(5)).unwrap_or(now);
-    let result: Result<(), AttemptFailure<SearchFailure>> =
-        run(&policy, Category::AtLeastOnce, deadline, |_ctx| {
+    let extension = AtomicU64::new(0);
+    let result: Result<(), AttemptFailure<SearchFailure>> = run_with_extension(
+        &policy,
+        Category::AtLeastOnce,
+        deadline,
+        &extension,
+        |_ctx| {
             let request = http.get(url.clone());
             async move {
                 match request.send().await {
@@ -127,8 +132,9 @@ async fn count_transport_attempts(retry_transport: bool) -> u32 {
                     }
                 }
             }
-        })
-        .await;
+        },
+    )
+    .await;
     assert!(result.is_err());
     let attempts = accepted.load(Ordering::SeqCst);
     task.abort();

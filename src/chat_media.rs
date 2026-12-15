@@ -260,7 +260,7 @@ async fn download_file_bytes(bot: &Bot, file_id: &FileId, max_bytes: u64) -> Opt
 
 #[retryable(plan = TelegramFile, at_least_once)]
 async fn file_once(
-    ctx: AttemptCtx,
+    ctx: AttemptCtx<'_>,
     deadline: time::Instant,
     bot: &Bot,
     file_id: &FileId,

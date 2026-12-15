@@ -429,7 +429,7 @@ fn completion_body(
 
 #[retryable(plan = Llm, at_least_once)]
 async fn completion_once(
-    ctx: AttemptCtx,
+    ctx: AttemptCtx<'_>,
     deadline: time::Instant,
     chat: &ChatConfig,
     body: &str,

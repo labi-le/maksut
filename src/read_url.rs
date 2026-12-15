@@ -328,7 +328,7 @@ pub(crate) enum Hop {
 
 #[retryable(plan = ReadUrl, at_least_once)]
 pub(crate) async fn read_once(
-    ctx: AttemptCtx,
+    ctx: AttemptCtx<'_>,
     deadline: time::Instant,
     url: &Url,
     client: &reqwest::Client,
@@ -413,6 +413,7 @@ pub(crate) async fn read_once(
     if let Some(delay) = progress_delay {
         delay.add(elapsed);
     }
+    ctx.extend_deadline(elapsed);
     let body_deadline = ctx.deadline.checked_add(elapsed).unwrap_or(ctx.deadline);
     let body_remaining = body_deadline.saturating_duration_since(time::Instant::now());
     if body_remaining.is_zero() {

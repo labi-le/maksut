@@ -468,14 +468,14 @@ pub(crate) async fn improvement_notifier(bot: Bot, cfg: Arc<Settings>) {
 
 #[retryable(plan = Delivery, at_most_once)]
 async fn update_once(
-    ctx: AttemptCtx,
+    ctx: AttemptCtx<'_>,
     deadline: time::Instant,
     bot: &Bot,
     chat_id: i64,
     chunk: &str,
     markup: &Option<InlineKeyboardMarkup>,
 ) -> Result<(), AttemptFailure<teloxide::RequestError>> {
-    let _: AttemptCtx = ctx;
+    let _: AttemptCtx<'_> = ctx;
     let _: time::Instant = deadline;
     let mut request = bot
         .send_message(ChatId(chat_id), chunk.to_owned())
