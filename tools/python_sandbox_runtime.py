@@ -47,6 +47,9 @@ PYTHON_COMMAND = ("python3", "-I", "-B", "-")
 REQUEST_KEYS = frozenset({"version", "request_id", "chat_id", "user_id", "code"})
 REQUEST_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
 CONTAINER_NAME_RE = re.compile(r"^maksut-python-[0-9a-f]{24}$")
+NO_SUCH_OBJECT_RE = re.compile(
+    r"(?im)^\s*(?:error(?: response from daemon)?:\s*)?no such object:\s*\S"
+)
 MAX_SWEEP_CONTAINERS = 32
 STATIC_CATEGORIES = (
     "ok",
@@ -384,6 +387,13 @@ def list_containers(docker_bin: str, timeout: float) -> list[str] | None:
     return names
 
 
+def is_no_such_object(stderr: bytes) -> bool:
+    """True only for Docker's `No such object` answer, never for socket errors."""
+    return bool(
+        NO_SUCH_OBJECT_RE.search(stderr.decode("utf-8", errors="replace"))
+    )
+
+
 def inspect_container_state(
     docker_bin: str, name: str, timeout: float
 ) -> tuple[str, dict[str, Any] | None]:
@@ -403,8 +413,7 @@ def inspect_container_state(
         return "error", None
     code, stdout, stderr = inspect
     if code != 0:
-        text = stderr.decode("utf-8", errors="replace").lower()
-        if "no such" in text or "not found" in text:
+        if is_no_such_object(stderr):
             return "missing", None
         return "error", None
     try:
@@ -435,5 +444,4 @@ def destroy_container(docker_bin: str, name: str, timeout: float) -> bool:
     code, _, stderr = inspect
     if code == 0:
         return False
-    text = stderr.decode("utf-8", errors="replace").lower()
-    return "no such" in text or "not found" in text
+    return is_no_such_object(stderr)

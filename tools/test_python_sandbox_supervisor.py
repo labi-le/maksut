@@ -85,6 +85,12 @@ def main():
         return 0
     if cmd == "inspect":
         name = args[-1]
+        if (STATE / "no_such_socket").exists():
+            print(
+                "error during connect: connect: no such file or directory",
+                file=sys.stderr,
+            )
+            return 1
         if "--format" in args:
             if container_path(name).exists():
                 path = state_path(name)
@@ -102,6 +108,12 @@ def main():
         return 1
     if cmd == "rm":
         name = args[-1]
+        if (STATE / "no_such_socket").exists():
+            print(
+                "error during connect: connect: no such file or directory",
+                file=sys.stderr,
+            )
+            return 1
         if (STATE / "fail_rm").exists():
             print("Error: daemon failed to remove", file=sys.stderr)
             return 1
@@ -131,6 +143,11 @@ def main():
         state_path(name).unlink(missing_ok=True)
         print("docker: Error response from daemon: OCI runtime error", file=sys.stderr)
         return 125
+    if "break_daemon" in code:
+        finish(name, 0)
+        (STATE / "no_such_socket").write_text("1")
+        print("ok", flush=True)
+        return 0
     if "cli_fail" in code:
         marker.unlink(missing_ok=True)
         state_path(name).unlink(missing_ok=True)
@@ -306,6 +323,35 @@ class BoundedCommandTests(unittest.TestCase):
         self.assertEqual(len(stderr), 512)
         self.assertEqual(stdout, b"x" * 512)
         self.assertEqual(stderr, b"y" * 512)
+
+
+class DestroyConfirmationTests(unittest.TestCase):
+    def _fake(self, tmp: str, message: str) -> str:
+        path = pathlib.Path(tmp) / "docker"
+        path.write_text(
+            "#!/usr/bin/env python3\nimport sys\n"
+            f"print({message!r}, file=sys.stderr)\nsys.exit(1)\n"
+        )
+        path.chmod(0o755)
+        return str(path)
+
+    def test_only_no_such_object_confirms_destroy(self):
+        name = "maksut-python-" + "0" * 24
+        with tempfile.TemporaryDirectory() as tmp:
+            socket_fake = self._fake(
+                tmp, "error during connect: connect: no such file or directory"
+            )
+            self.assertFalse(
+                runtime_module.destroy_container(socket_fake, name, 1.0)
+            )
+            not_found_fake = self._fake(tmp, "Error: container not found")
+            self.assertFalse(
+                runtime_module.destroy_container(not_found_fake, name, 1.0)
+            )
+            missing_fake = self._fake(tmp, f"Error: No such object: {name}")
+            self.assertTrue(
+                runtime_module.destroy_container(missing_fake, name, 1.0)
+            )
 
 
 class ProtocolAndSchemaTests(SupervisorHarness):
@@ -516,6 +562,15 @@ class LifecycleTests(SupervisorHarness):
         self.assertEqual(self.supervisor.busy, 0)
         ok = await self.send(self.request("echo recovered"))
         self.assertEqual(ok["category"], "ok")
+
+    async def test_daemon_disconnect_during_cleanup_holds_slot_and_orphan(self):
+        supervisor = await self.start(reaper_interval_secs=5.0)
+        response = await self.send(self.request("break_daemon"))
+        self.assertEqual(response["category"], "unhealthy")
+        self.assertEqual(supervisor.busy, 1)
+        self.assertEqual(len(supervisor.orphans), 1)
+        self.assertEqual(len(supervisor.slot_orphans), 1)
+        self.assertFalse(supervisor.healthy)
 
     async def test_start_sweeps_stale_containers_from_previous_process(self):
         stale = self.stale_name("a" * 24)
