@@ -83,9 +83,11 @@
   `maksut-python-sandbox`; `packaging/maksut-python-sandbox.service` — тот же
   юнит вне NixOS. Сокет имеет режим `0666` внутри каталога `0755`: API строгий,
   ограниченный и не содержит секретов, а контейнер бота работает под uid 1000.
-- `packaging/python-sandbox.Dockerfile` собирает pinned Python-образ; на
-  production нужно закрепить digest базового образа и передать тот же ref в
-  `--image`.
+- `packaging/python-sandbox.Dockerfile` собирает pinned Python-образ:
+  базовый `python:3.12-slim-bookworm` закреплён digest
+  `sha256:44cf1793efa7c7a476bb0f2cff81443f4a072c90c1cb127e2924933daa3e8c64`,
+  версии numpy/pandas/sympy закреплены. Собранный образ передаётся в `--image`
+  (на production — по его digest).
 - В `docs/guides/security.md` граница описана отдельным пунктом; в
   `docs/guides/chat.md` — строка инструмента; в `docs/guides/layout.md` —
   модули и сервис.

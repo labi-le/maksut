@@ -2,9 +2,9 @@
 #
 # Build on the host:
 #   docker build -f packaging/python-sandbox.Dockerfile -t maksut-python-sandbox:v1 .
-# Pin the base image digest before production rollout and pass that exact ref
-# to `python_sandbox_supervisor.py --image`.
-FROM python:3.12-slim-bookworm
+# The base image is pinned by digest so a tag move cannot change the runtime;
+# update the digest and pinned package versions in one deliberate change.
+FROM python:3.12-slim-bookworm@sha256:44cf1793efa7c7a476bb0f2cff81443f4a072c90c1cb127e2924933daa3e8c64
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
 RUN pip install --no-cache-dir --disable-pip-version-check \
     numpy==2.1.3 \
