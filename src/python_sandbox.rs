@@ -120,12 +120,6 @@ pub(crate) enum QuotaDenied {
 }
 
 impl PythonQuota {
-    /// Current map sizes, for the bounded-growth regression test.
-    #[cfg(test)]
-    pub(crate) fn entry_counts(&self) -> (usize, usize) {
-        (self.users.len(), self.chats.len())
-    }
-
     /// Checks both cooldowns and records the call when allowed.
     ///
     /// # Errors

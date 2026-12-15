@@ -265,12 +265,6 @@ impl ToolRegistry {
         found
     }
 
-    /// Names of visible tools in declaration order.
-    #[cfg(test)]
-    pub(crate) fn names(&self, owner: bool) -> Vec<&'static str> {
-        self.visible(owner).map(|spec| spec.name).collect()
-    }
-
     /// Names of visible tools after applying the optional python gate.
     pub(crate) fn names_gated(&self, owner: bool, python: bool) -> Vec<&'static str> {
         self.visible(owner)

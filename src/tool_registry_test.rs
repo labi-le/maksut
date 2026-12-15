@@ -408,8 +408,11 @@ fn empty_registry_omits_tools_payload() {
     let registry = ToolRegistry::default();
     assert!(registry.payload(false).is_none());
     assert!(registry.payload(true).is_none());
-    assert_eq!(registry.names(false), Vec::<&'static str>::new());
-    assert_eq!(registry.names(true), Vec::<&'static str>::new());
+    assert_eq!(
+        registry.names_gated(false, true),
+        Vec::<&'static str>::new()
+    );
+    assert_eq!(registry.names_gated(true, true), Vec::<&'static str>::new());
 }
 
 /// # Panics

@@ -3,6 +3,7 @@ use crate::python_sandbox::*;
 use crate::test_support::*;
 use crate::*;
 use serde_json::json;
+use std::thread;
 use tokio::net::{UnixListener, UnixStream};
 
 /// # Panics
@@ -55,9 +56,9 @@ fn truncates_on_char_boundary_and_caps_combined_output() {
 
 /// # Panics
 ///
-/// Panics when quotas stop refusing or grow past the cap.
+/// Panics when quotas stop refusing or fail to evict the oldest entry.
 #[test]
-fn quota_refuses_repeat_and_bounds_entries() {
+fn quota_refuses_repeat_and_evicts_oldest_when_full() {
     let mut quota = PythonQuota::default();
     let user = UserId(7);
     let chat = ChatId(-100);
@@ -90,6 +91,17 @@ fn quota_refuses_repeat_and_bounds_entries() {
         ),
         Err(QuotaDenied::Chat)
     );
+    thread::sleep(Duration::from_millis(1));
+    quota
+        .check_and_claim(
+            UserId(8),
+            ChatId(9),
+            Duration::from_secs(0),
+            Duration::from_secs(0),
+            2,
+        )
+        .unwrap();
+    thread::sleep(Duration::from_millis(1));
     quota
         .check_and_claim(
             UserId(9),
@@ -99,9 +111,26 @@ fn quota_refuses_repeat_and_bounds_entries() {
             2,
         )
         .unwrap();
-    let (users, chats) = quota.entry_counts();
-    assert!(users <= 2_usize);
-    assert!(chats <= 2_usize);
+    // The oldest entry (7, -100) was evicted from both maps, so it is allowed again.
+    quota
+        .check_and_claim(
+            user,
+            chat,
+            Duration::from_secs(60),
+            Duration::from_secs(60),
+            2,
+        )
+        .unwrap();
+    assert_eq!(
+        quota.check_and_claim(
+            user,
+            chat,
+            Duration::from_secs(60),
+            Duration::from_secs(60),
+            2
+        ),
+        Err(QuotaDenied::User)
+    );
 }
 
 /// Reads one NDJSON request line from `stream` with a small bound.
