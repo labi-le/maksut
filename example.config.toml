@@ -353,7 +353,7 @@ max_body_bytes = 16384
 # attempts counts the first try: 1 disables retries. Backoff grows as
 # base_backoff_ms * 2^(attempt-1), capped at max_backoff_ms.
 [retry.llm]
-attempts = 3
+attempts = 5
 base_backoff_ms = 400
 max_backoff_ms = 2500
 retry_statuses = [408, 429, 500, 502, 503, 504]

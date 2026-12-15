@@ -38,7 +38,7 @@ impl RetryPolicy {
     /// Policy for LLM provider calls.
     pub(crate) fn llm() -> Self {
         Self {
-            attempts: 3,
+            attempts: 5,
             base_backoff_ms: 400,
             max_backoff_ms: 2500,
             retry_statuses: vec![408, 429, 500, 502, 503, 504],

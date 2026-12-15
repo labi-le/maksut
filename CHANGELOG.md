@@ -26,6 +26,7 @@
 
 ### Changed
 
+- A slow or wedged LLM provider now gets five attempts instead of three (about two extra 25-second windows) before a reply is reported as timed out ([#183](https://github.com/labi-le/maksut/issues/183)).
 - Thought-cloud progress now shows «Обрабатываю результаты» after a completed tool round and «Формирую ответ» only when the final answer is being generated; research stops announcing the terminal phase while another tool call may still follow, and a chat without an active progress bubble never creates one for terminal phases ([#187](https://github.com/labi-le/maksut/issues/187))
 - Chat-audit issues mask URL paths and chat IDs in the log excerpt before publishing, so a finding never exposes a private path or chat id.
 - All user-facing timestamps and date filters (prompts, search results, `chat_search` since/until, audit digests, issue bodies and log lines) follow the display zone from the new `[time] utc_offset_hours` setting, or the process `TZ` when unset, instead of UTC; the web settings page edits that section.
