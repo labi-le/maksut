@@ -5,6 +5,7 @@ use crate::chat_tools::{ToolContext, ToolState, ack_lookup};
 use crate::media::MediaKind;
 use crate::prelude::*;
 use crate::research_attachments::{ResearchAttachment, push_bounded};
+use crate::tool_progress;
 
 /// Resolves one `read_url` attachment for the reply.
 ///
@@ -72,19 +73,28 @@ pub(crate) async fn queue(
     }
     let started = time::Instant::now();
     let deadline = started.checked_add(allowed).unwrap_or(started);
+    if let Some(writer) = ctx.progress {
+        writer
+            .begin(&format!(
+                "🖼 Скачиваю изображение с {}",
+                tool_progress::host_label(&url)
+            ))
+            .await;
+    }
     let result = prepare(
         ctx.chat.attachment_fetcher.as_ref(),
         url,
         cap,
         &dir,
         deadline,
+        ctx.progress,
     )
     .await;
     match result {
         Ok(prepared) => {
             let origin = prepared.origin;
             let filename = prepared.display_name(&attachment.filename);
-            let description = describe(ctx, &prepared, deadline).await;
+            let description = describe(ctx, &prepared, deadline, ctx.progress).await;
             // Description time counts too: the turn budget bounds every
             // attachment step that holds the chat turn, not only the download.
             state.attachment_budget = Some(allowed.saturating_sub(started.elapsed()));
@@ -102,25 +112,34 @@ pub(crate) async fn queue(
             }
             message
         }
-        Err(error) => {
-            state.attachment_budget = Some(allowed.saturating_sub(started.elapsed()));
-            record_attachment_failure(ctx, &error).await;
-            tracing::warn!(
-                category = error.category(),
-                reason = %error.user_reason(),
-                host = error.host.as_deref(),
-                path = error.path.as_deref(),
-                status = error.status,
-                content_kind = error.content_kind,
-                retry_after = ?error.retry_after,
-                "attachment rejected"
-            );
-            format!(
-                "не отправлено: {}; попробуй другую ссылку из поиска",
-                error.user_reason()
-            )
-        }
+        Err(error) => failed_attachment(ctx, state, &error, allowed, started).await,
     }
+}
+
+/// Accounts one failed attachment download and returns the model-facing reason.
+async fn failed_attachment(
+    ctx: &ToolContext<'_>,
+    state: &mut ToolState,
+    error: &AttachmentError,
+    allowed: Duration,
+    started: time::Instant,
+) -> String {
+    state.attachment_budget = Some(allowed.saturating_sub(started.elapsed()));
+    record_attachment_failure(ctx, error).await;
+    tracing::warn!(
+        category = error.category(),
+        reason = %error.user_reason(),
+        host = error.host.as_deref(),
+        path = error.path.as_deref(),
+        status = error.status,
+        content_kind = error.content_kind,
+        retry_after = ?error.retry_after,
+        "attachment rejected"
+    );
+    format!(
+        "не отправлено: {}; попробуй другую ссылку из поиска",
+        error.user_reason()
+    )
 }
 
 /// Records one rejected attachment without the URL or its path.

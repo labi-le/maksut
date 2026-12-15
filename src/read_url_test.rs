@@ -1,10 +1,12 @@
+use crate::chat_stub::TurnProgress;
+use crate::feature_support::FeatureApi;
 use crate::prelude::*;
 use crate::read_url::*;
 use crate::read_url_html::{fallback_text, strip_chrome};
-use crate::read_url_sites::UrlSelector;
 use crate::retry::RetryDecision;
-use crate::test_support::mock_server_with_statuses;
+use crate::test_support::{mock_server, mock_server_with_statuses};
 use core::fmt::Write as _;
+use serde_json::json;
 
 /// # Panics
 ///
@@ -110,7 +112,7 @@ fn renders_text_with_a_limit() {
 #[tokio::test]
 #[ignore = "network smoke test"]
 async fn live_fetch_example_page() {
-    let page = read("https://example.com/").await.unwrap();
+    let page = read("https://example.com/", None).await.unwrap();
     assert!(page.text.contains("Example Domain"), "{}", page.text);
 }
 
@@ -120,9 +122,12 @@ async fn live_fetch_example_page() {
 #[tokio::test]
 #[ignore = "network smoke test"]
 async fn live_fetch_article_page() {
-    let page = read("https://en.wikipedia.org/wiki/Rust_(programming_language)")
-        .await
-        .unwrap();
+    let page = read(
+        "https://en.wikipedia.org/wiki/Rust_(programming_language)",
+        None,
+    )
+    .await
+    .unwrap();
     assert!(page.text.contains("Rust"), "{}", page.text);
     assert!(page.text.chars().count() <= config().read_url.max_chars + 200);
 }
@@ -560,6 +565,85 @@ fn direct_client(_url: &Url) -> reqwest::Client {
 
 /// # Panics
 ///
+/// Panics when a phase label changes or leaks content-type parameters.
+#[test]
+fn read_url_phase_labels_are_sanitized_and_bounded() {
+    let url = Url::parse("https://user:pass@example.com:443/path?token=secret#frag").unwrap();
+    assert_eq!(open_phase(&url), "🌐 Открываю example.com");
+    assert_eq!(
+        redirect_phase(1, 5, &url),
+        "🔁 Перенаправление 1/5 на example.com"
+    );
+    assert_eq!(content_type_label("text/html; charset=utf-8"), "text/html");
+    assert_eq!(content_type_label(""), "ответ");
+    assert_eq!(parse_label("text/html", b""), "HTML");
+    assert_eq!(parse_label("application/json", b""), "JSON");
+    assert_eq!(parse_label("text/plain", b""), "текст");
+    assert_eq!(parse_label("", b"<html><body>x</body></html>"), "HTML");
+}
+
+/// # Panics
+///
+/// Panics when the download phase is missing or reuses another message.
+#[tokio::test]
+async fn read_once_publishes_the_download_phase() {
+    let api = FeatureApi::new().await;
+    let progress = TurnProgress::new(api.bot.clone(), ChatId(-920_011), MessageId(81));
+    let server = mock_server(vec![r#"{"ok":true}"#.to_owned()]).await;
+    let client = direct_client(&server.url);
+    let page = read_once(
+        time::Instant::now() + Duration::from_secs(5),
+        &server.url,
+        &client,
+        &READ_URL_ACCEPT,
+        Some(&progress),
+    )
+    .await
+    .expect("page hop");
+    assert!(matches!(page, Hop::Page(_, _)), "expected a page hop");
+    let stub = progress.message_id().await.expect("stub message id");
+    let requests = api.snapshot().await;
+    let sends = requests
+        .iter()
+        .filter(|request| request.method == "sendmessage")
+        .count();
+    assert_eq!(sends, 1, "{requests:?}");
+    let edits: Vec<_> = requests
+        .iter()
+        .filter(|request| request.method == "editmessagetext")
+        .collect();
+    assert_eq!(edits.len(), 1, "{requests:?}");
+    assert_eq!(
+        edits[0].fields["text"],
+        json!("📄 Загружаю application/json")
+    );
+    assert_eq!(edits[0].fields["message_id"], json!(stub.0));
+    server.task.abort();
+}
+
+/// # Panics
+///
+/// Panics when a cached page creates a progress stub.
+#[tokio::test]
+async fn cache_hit_does_not_create_a_progress_stub() {
+    let api = FeatureApi::new().await;
+    let progress = TurnProgress::new(api.bot.clone(), ChatId(-920_012), MessageId(82));
+    let url = "https://cache-hit.example/page";
+    cache_put(
+        url.to_owned(),
+        ReadPage {
+            text: "cached text".to_owned(),
+            links: Vec::new(),
+        },
+    );
+    let page = read(url, Some(&progress)).await.expect("cached page");
+    assert!(page.text.contains("cached text"), "{}", page.text);
+    assert_eq!(progress.message_id().await, None);
+    assert!(api.snapshot().await.is_empty());
+}
+
+/// # Panics
+///
 /// Panics when the mock server setup or an assertion fails.
 #[tokio::test]
 async fn read_once_retries_a_429_then_succeeds() {
@@ -574,6 +658,7 @@ async fn read_once_retries_a_429_then_succeeds() {
         &server.url,
         &client,
         &READ_URL_ACCEPT,
+        None,
     )
     .await;
     assert!(page.is_ok(), "{:?}", page.err());
@@ -598,6 +683,7 @@ async fn read_once_returns_the_last_error_when_the_budget_is_exhausted() {
         &server.url,
         &client,
         &READ_URL_ACCEPT,
+        None,
     )
     .await;
     let failure = result.expect_err("429s must exhaust the budget");
@@ -635,6 +721,7 @@ async fn read_once_follows_a_redirect_to_a_fresh_budget() {
         &url,
         &client,
         &READ_URL_ACCEPT,
+        None,
     )
     .await;
     let hop = page.unwrap();

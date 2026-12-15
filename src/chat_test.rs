@@ -303,7 +303,7 @@ async fn duckduckgo_search_sends_browser_navigation_headers() {
         engine_cooldowns: Arc::new(Mutex::new(HashMap::new())),
     };
     let hits = client
-        .search_hits_with_recency("rust", 5, None)
+        .search_hits_with_recency("rust", 5, None, None)
         .await
         .unwrap();
     assert_eq!(hits.len(), 1);

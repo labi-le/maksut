@@ -1,3 +1,4 @@
+use crate::chat_stub::TurnProgress;
 use crate::github_render::OUTPUT_CHARS;
 use crate::read_url::truncate_chars;
 use crate::user_errors::internal_reason;
@@ -226,12 +227,18 @@ pub(crate) async fn issue(
     token: Option<&str>,
     number: u64,
     include_comments: bool,
+    progress: Option<&TurnProgress>,
 ) -> String {
     if !valid_number(number) {
         return "укажи номер issue или PR".to_owned();
     }
     if let Some(cached) = cache_get(settings, number, include_comments) {
         return cached;
+    }
+    if let Some(writer) = progress {
+        writer
+            .begin(&format!("🐙 Открываю issue/PR #{number}"))
+            .await;
     }
     let issue_path = format!("/repos/{}/issues/{number}", settings.repo);
     let issue = match fetch(
@@ -256,6 +263,11 @@ pub(crate) async fn issue(
         None
     };
     let (comments, note) = if include_comments {
+        if let Some(writer) = progress {
+            writer
+                .show(&format!("💬 Читаю комментарии #{number}"))
+                .await;
+        }
         // The per-issue comments endpoint has no `sort`/`direction` and returns
         // ascending ids, so the newest page must be addressed explicitly.
         let total = issue
@@ -342,6 +354,7 @@ pub(crate) async fn search(
     token: Option<&str>,
     query: &str,
     filters: SearchFilters<'_>,
+    progress: Option<&TurnProgress>,
 ) -> String {
     if let Err(reason) = validate_search(query, filters.label) {
         return reason;
@@ -349,7 +362,21 @@ pub(crate) async fn search(
     let trimmed_query = query.trim();
     let label = filters.label.trim();
     let limit = filters.limit.clamp(1, 10);
-    if matches!(filters.kind, "commit" | "commits") {
+    let commits = matches!(filters.kind, "commit" | "commits");
+    if let Some(writer) = progress {
+        let verb = if commits {
+            "🐙 Ищу коммиты"
+        } else {
+            "🐙 Ищу issue и PR"
+        };
+        writer
+            .begin(&format!(
+                "{verb}{}",
+                tool_progress::query_suffix(trimmed_query)
+            ))
+            .await;
+    }
+    if commits {
         let per_page = if trimmed_query.is_empty() || trimmed_query == "*" {
             limit
         } else {
@@ -361,6 +388,9 @@ pub(crate) async fn search(
             Ok(value) => value,
             Err(reason) => return reason,
         };
+        if let Some(writer) = progress {
+            writer.show("📚 Обрабатываю результаты GitHub").await;
+        }
         return github_render::commits(&value, trimmed_query, limit, &settings.repo);
     }
     let mut qualified = if trimmed_query.is_empty() || trimmed_query == "*" {
@@ -402,6 +432,9 @@ pub(crate) async fn search(
         Ok(value) => value,
         Err(reason) => return reason,
     };
+    if let Some(writer) = progress {
+        writer.show("📚 Обрабатываю результаты GitHub").await;
+    }
     github_render::search(&value, limit, &settings.repo)
 }
 
@@ -439,6 +472,7 @@ pub(crate) async fn comment(
     token: Option<&str>,
     number: u64,
     body: &str,
+    progress: Option<&TurnProgress>,
 ) -> String {
     if !valid_number(number) {
         return "укажи номер issue или PR".to_owned();
@@ -450,6 +484,11 @@ pub(crate) async fn comment(
     let Some(auth) = token else {
         return "GITHUB_TOKEN не настроен: писать комментарии нельзя".to_owned();
     };
+    if let Some(writer) = progress {
+        writer
+            .begin(&format!("✍️ Публикую комментарий в #{number}"))
+            .await;
+    }
     let path = format!("/repos/{}/issues/{number}/comments", settings.repo);
     let payload = json!({"body": message});
     match fetch(

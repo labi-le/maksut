@@ -77,7 +77,14 @@ async fn issue(args: &Value, ctx: &ToolContext<'_>, state: &mut ToolState) -> St
         .and_then(Value::as_bool)
         .unwrap_or(true);
     let token = github_tools::token_from_env();
-    github_tools::issue(&config().github, token.as_deref(), number, include_comments).await
+    github_tools::issue(
+        &config().github,
+        token.as_deref(),
+        number,
+        include_comments,
+        ctx.progress,
+    )
+    .await
 }
 
 /// Searches GitHub issues and PRs within the per-reply allowance.
@@ -104,7 +111,14 @@ async fn search(args: &Value, ctx: &ToolContext<'_>, state: &mut ToolState) -> S
         limit: usize::try_from(limit).unwrap_or(10),
     };
     let token = github_tools::token_from_env();
-    github_tools::search(&config().github, token.as_deref(), query, filters).await
+    github_tools::search(
+        &config().github,
+        token.as_deref(),
+        query,
+        filters,
+        ctx.progress,
+    )
+    .await
 }
 
 /// Posts an owner-only comment within its own per-reply allowance.
@@ -124,5 +138,12 @@ async fn comment(args: &Value, ctx: &ToolContext<'_>, state: &mut ToolState) -> 
         return "лимит комментариев в GitHub на ответ".to_owned();
     }
     state.github_comment_calls = state.github_comment_calls.saturating_add(1);
-    github_tools::comment(&config().github, token.as_deref(), number, body).await
+    github_tools::comment(
+        &config().github,
+        token.as_deref(),
+        number,
+        body,
+        ctx.progress,
+    )
+    .await
 }

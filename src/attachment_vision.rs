@@ -1,4 +1,5 @@
 use crate::attachment_image::PreparedAttachment;
+use crate::chat_stub::TurnProgress;
 use crate::chat_tools::ToolContext;
 use crate::media::MediaKind;
 use crate::prelude::*;
@@ -24,6 +25,7 @@ pub(crate) async fn describe(
     ctx: &ToolContext<'_>,
     prepared: &PreparedAttachment,
     deadline: time::Instant,
+    progress: Option<&TurnProgress>,
 ) -> Option<String> {
     if prepared.kind != MediaKind::Photo || !media_vision::enabled() {
         return None;
@@ -69,6 +71,9 @@ pub(crate) async fn describe(
     if time::Instant::now() >= deadline {
         unavailable(prepared, "deadline");
         return None;
+    }
+    if let Some(writer) = progress {
+        writer.show("👁 Описываю изображение").await;
     }
     let described = time::timeout_at(
         deadline,

@@ -1,4 +1,5 @@
 use crate::bounded_fetch::{Fetched, fetch_until};
+use crate::chat_stub::TurnProgress;
 use crate::fetch_error::{FetchCategory, FetchError};
 use crate::log_fields::content_kind;
 use crate::media::MediaKind;
@@ -446,11 +447,15 @@ pub(crate) async fn prepare(
     cap: usize,
     dir: &Path,
     deadline: time::Instant,
+    progress: Option<&TurnProgress>,
 ) -> Result<PreparedAttachment, AttachmentError> {
     let page = fetcher
         .fetch(url.clone(), ACCEPT_ANY, cap, deadline)
         .await
         .map_err(AttachmentError::from_fetch)?;
+    if let Some(writer) = progress {
+        writer.show("🔎 Проверяю формат").await;
+    }
     if let Some(format) = sniff_image(&page.body) {
         return save(&page, format, cap, dir, AttachmentOrigin::Direct).await;
     }
@@ -500,19 +505,24 @@ pub(crate) async fn prepare(
             break;
         }
         match fetcher.fetch(candidate, ACCEPT_ANY, cap, deadline).await {
-            Ok(preview) => match sniff_image(&preview.body) {
-                Some(format) => {
-                    return save(&preview, format, cap, dir, AttachmentOrigin::Page).await;
+            Ok(preview) => {
+                if let Some(writer) = progress {
+                    writer.show("🔎 Проверяю формат").await;
                 }
-                None => {
-                    last = Some(AttachmentError::not_image(
-                        preview.host,
-                        preview.path,
-                        None,
-                        &preview.content_type,
-                    ));
+                match sniff_image(&preview.body) {
+                    Some(format) => {
+                        return save(&preview, format, cap, dir, AttachmentOrigin::Page).await;
+                    }
+                    None => {
+                        last = Some(AttachmentError::not_image(
+                            preview.host,
+                            preview.path,
+                            None,
+                            &preview.content_type,
+                        ));
+                    }
                 }
-            },
+            }
             Err(error) => last = Some(AttachmentError::from_fetch(error)),
         }
     }

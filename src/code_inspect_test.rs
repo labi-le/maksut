@@ -1,21 +1,30 @@
 use crate::chat_doc::{candidate, select_injection_text};
 use crate::chat_doc_block::format_doc_block;
+use crate::chat_stub::TurnProgress;
 use crate::chat_style::{style_chat_reply, style_research_reply};
 use crate::chat_text::truncate_text;
 use crate::chat_urls::strip_prose_at_mentions;
 use crate::code_inspect::{
-    inspect, record_self_fact, speaker_owner_directives, valid_self_source_url,
+    InspectOutcome, record_self_fact, speaker_owner_directives, valid_self_source_url,
 };
+use crate::code_inspect_stage::{inspect_outcome, inspect_with_progress};
 use crate::database::open_database;
+use crate::feature_support::FeatureApi;
 use crate::research::ResearchSource;
 use crate::self_memory::{filter_self_memory, filter_self_memory_for_prompt, load_self_memory};
 use crate::test_support::offline_chat;
 use std::fs;
 #[cfg(unix)]
 use std::os::unix::fs::symlink;
+use std::path::Path;
 #[cfg(unix)]
 use std::process::Command;
 use teloxide::types::Message;
+use teloxide::types::{ChatId, MessageId};
+
+fn inspect(snapshot_base: &Path, raw_query: &str, path: Option<&str>) -> String {
+    inspect_outcome(snapshot_base, raw_query, path).text
+}
 
 /// # Panics
 ///
@@ -38,6 +47,103 @@ fn inspect_prefers_matches_and_respects_allowlist() {
     let src_pos = result.find("src/chat.rs:1").unwrap();
     let docs_pos = result.find("docs/guide.md:1").unwrap();
     assert!(src_pos < docs_pos, "src/ must sort before docs/: {result}");
+}
+
+/// # Panics
+///
+/// Panics when the structured counters do not match the inspected fixture.
+#[test]
+fn inspect_outcome_collects_real_files_and_matches() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::create_dir_all(dir.path().join("src")).unwrap();
+    fs::write(
+        dir.path().join("src/a.rs"),
+        "needle one\nother\nneedle two\n",
+    )
+    .unwrap();
+    fs::write(dir.path().join("src/b.rs"), "nothing\n").unwrap();
+
+    let file = inspect_outcome(dir.path(), "needle", Some("src/a.rs"));
+    assert_eq!(file.files, Some(1));
+    assert_eq!(file.matches, Some(2));
+    assert_eq!(
+        file.count_phase(true, true).as_deref(),
+        Some("📄 Найдено совпадений: 2")
+    );
+
+    let tree = inspect_outcome(dir.path(), "needle", None);
+    assert_eq!(tree.files, Some(2));
+    assert_eq!(tree.matches, Some(2));
+    assert_eq!(
+        tree.count_phase(false, true).as_deref(),
+        Some("📄 Проверено файлов: 2 · совпадений: 2")
+    );
+
+    let listing = inspect_outcome(dir.path(), "", Some("src"));
+    assert_eq!(listing.files, Some(2));
+    assert_eq!(listing.matches, None);
+    assert_eq!(
+        listing.count_phase(false, false).as_deref(),
+        Some("📄 Проверено файлов: 2")
+    );
+
+    let browse = inspect_outcome(dir.path(), "", Some("src/a.rs"));
+    assert_eq!(browse.matches, None);
+    assert_eq!(browse.count_phase(true, false), None);
+    assert_eq!(
+        InspectOutcome::default().count_phase(false, true),
+        None,
+        "a failed scan must not print fake zero counters"
+    );
+}
+
+/// # Panics
+///
+/// Panics when the first phase is missing or reuses another message.
+#[tokio::test]
+async fn inspect_with_progress_publishes_one_stub_for_the_resolved_path() {
+    let api = FeatureApi::new().await;
+    let progress = TurnProgress::new(api.bot.clone(), ChatId(-920_013), MessageId(83));
+    let dir = tempfile::tempdir().unwrap();
+    fs::create_dir_all(dir.path().join("src")).unwrap();
+    fs::write(dir.path().join("src/a.rs"), "needle\n").unwrap();
+
+    let result =
+        inspect_with_progress(dir.path(), "needle", Some("src/a.rs"), Some(&progress)).await;
+    assert!(result.contains("src/a.rs:1"), "{result}");
+    let stub = progress.message_id().await.expect("stub message id");
+    let requests = api.snapshot().await;
+    let sends = requests
+        .iter()
+        .filter(|request| request.method == "sendmessage")
+        .count();
+    assert_eq!(sends, 1, "{requests:?}");
+    let first_edit = requests
+        .iter()
+        .find(|request| request.method == "editmessagetext")
+        .expect("first phase edit");
+    assert_eq!(
+        first_edit.fields["text"],
+        serde_json::json!("📂 Читаю src/a.rs")
+    );
+    assert_eq!(first_edit.fields["message_id"], serde_json::json!(stub.0));
+}
+
+/// # Panics
+///
+/// Panics when a validation failure creates a progress stub.
+#[tokio::test]
+async fn inspect_validation_failure_does_not_create_a_stub() {
+    let api = FeatureApi::new().await;
+    let progress = TurnProgress::new(api.bot.clone(), ChatId(-920_014), MessageId(84));
+    let dir = tempfile::tempdir().unwrap();
+
+    let empty = inspect_with_progress(dir.path(), "", None, Some(&progress)).await;
+    assert_eq!(empty, "Укажи query или path.");
+    let missing = inspect_with_progress(dir.path(), "x", Some("missing.rs"), Some(&progress)).await;
+    assert_eq!(missing, "Файл не найден или недоступен.");
+    assert_eq!(progress.message_id().await, None);
+    assert!(api.snapshot().await.is_empty());
 }
 
 /// # Panics

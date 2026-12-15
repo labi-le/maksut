@@ -1,4 +1,5 @@
 use crate::browser::{NONE_SITE, navigation_headers};
+use crate::chat_stub::TurnProgress;
 use crate::permitted_ipv4;
 use crate::prelude::*;
 pub(crate) use crate::read_url_cache::{cache_get, cache_put};
@@ -6,7 +7,7 @@ pub(crate) use crate::read_url_html::{
     extract_html_with_links, html_is_too_complex, sanitize_title,
 };
 pub(crate) use crate::read_url_sites::{
-    apply_url_selector, format_special_json, render_feed_xml, rewrite_special_target,
+    UrlSelector, apply_url_selector, format_special_json, render_feed_xml, rewrite_special_target,
     split_url_selector,
 };
 pub(crate) use crate::read_url_text::{
@@ -14,6 +15,7 @@ pub(crate) use crate::read_url_text::{
 };
 use crate::retry::{AttemptCtx, AttemptFailure, Category};
 use crate::retryable;
+use crate::tool_progress;
 use crate::{read_url_extracted, read_url_response_type};
 use reqwest::header::{CONTENT_TYPE, HeaderValue, LOCATION};
 use tracing::field::Empty;
@@ -108,7 +110,10 @@ impl ReadUrlError {
 /// Returns the [`ReadUrlError`] matching the first failure: invalid input, a
 /// blocked target, a transport or HTTP failure, or an unrenderable body.
 #[tracing::instrument(skip_all, fields(host = Empty, path_len = Empty))]
-pub(crate) async fn read(raw: &str) -> Result<ReadPage, ReadUrlError> {
+pub(crate) async fn read(
+    raw: &str,
+    progress: Option<&TurnProgress>,
+) -> Result<ReadPage, ReadUrlError> {
     let (raw_url, selector) = split_url_selector(raw);
     let parsed_requested = parse_url(raw_url)?;
     let span = tracing::Span::current();
@@ -132,10 +137,17 @@ pub(crate) async fn read(raw: &str) -> Result<ReadPage, ReadUrlError> {
     let mut redirects = 0_usize;
     let mut http_fallback_tried = false;
     let mut pinned: Option<(String, reqwest::Client)> = None;
+    let mut started = false;
     loop {
         validate_url(&url).inspect_err(
  |error| tracing::warn!(host = url.host_str(), error = ?error, "read_url target rejected"),
  )?;
+        if !started {
+            if let Some(writer) = progress {
+                writer.begin(&open_phase(&url)).await;
+            }
+            started = true;
+        }
         let remaining = deadline.saturating_duration_since(time::Instant::now());
         if remaining.is_zero() {
             return Err(ReadUrlError::Timeout);
@@ -155,7 +167,7 @@ pub(crate) async fn read(raw: &str) -> Result<ReadPage, ReadUrlError> {
                 client
             }
         };
-        let hop = match read_once(deadline, &url, &client, &READ_URL_ACCEPT).await {
+        let hop = match read_once(deadline, &url, &client, &READ_URL_ACCEPT, progress).await {
             Ok(hop) => hop,
             Err(failure) => {
                 let error = failure.error;
@@ -181,28 +193,64 @@ pub(crate) async fn read(raw: &str) -> Result<ReadPage, ReadUrlError> {
                 }
                 redirects = redirects.saturating_add(1);
                 url = next;
+                if let Some(writer) = progress {
+                    writer
+                        .show(&redirect_phase(redirects, settings.max_redirects, &url))
+                        .await;
+                }
             }
             Hop::Page(content_type, body) => {
-                read_url_response_type(&content_type);
-                let page = special_method
-                    .map_or_else(
-                        || render_page(&url, &content_type, &body),
-                        |method| render_page_with_method(&url, &content_type, &body, Some(method)),
-                    )
-                    .inspect_err(|error| {
-                        if matches!(error, ReadUrlError::TooLarge | ReadUrlError::TooComplex) {
-                            tracing::warn!(error = ?error, "read_url page rejected");
-                        }
-                    })?;
-                read_url_extracted(page.text.chars().count(), page.links.len());
-                if page.text.chars().count() <= settings.cache_chars {
-                    cache_put(requested.clone(), page.clone());
-                    cache_put(url.as_str().to_owned(), page.clone());
-                }
-                return Ok(apply_url_selector(page, &selector));
+                return finish_page(
+                    &url,
+                    &requested,
+                    &content_type,
+                    &body,
+                    special_method,
+                    &selector,
+                    progress,
+                )
+                .await;
             }
         }
     }
+}
+
+/// Parses, caches and slices one downloaded page after its body arrived.
+///
+/// # Errors
+///
+/// Returns the [`ReadUrlError`] from the renderer when the body is unreadable.
+async fn finish_page(
+    url: &Url,
+    requested: &str,
+    content_type: &str,
+    body: &[u8],
+    special_method: Option<&str>,
+    selector: &UrlSelector,
+    progress: Option<&TurnProgress>,
+) -> Result<ReadPage, ReadUrlError> {
+    if let Some(writer) = progress {
+        writer
+            .show(&format!("📄 Разбираю {}", parse_label(content_type, body)))
+            .await;
+    }
+    read_url_response_type(content_type);
+    let page = special_method
+        .map_or_else(
+            || render_page(url, content_type, body),
+            |method| render_page_with_method(url, content_type, body, Some(method)),
+        )
+        .inspect_err(|error| {
+            if matches!(error, ReadUrlError::TooLarge | ReadUrlError::TooComplex) {
+                tracing::warn!(error = ?error, "read_url page rejected");
+            }
+        })?;
+    read_url_extracted(page.text.chars().count(), page.links.len());
+    if page.text.chars().count() <= config().read_url.cache_chars {
+        cache_put(requested.to_owned(), page.clone());
+        cache_put(url.as_str().to_owned(), page.clone());
+    }
+    Ok(apply_url_selector(page, selector))
 }
 
 /// One hop of a page read: either a redirect or a finished page.
@@ -221,6 +269,7 @@ pub(crate) async fn read_once(
     url: &Url,
     client: &reqwest::Client,
     accept: &'static HeaderValue,
+    progress: Option<&TurnProgress>,
 ) -> Result<Hop, AttemptFailure<ReadUrlError>> {
     let _: time::Instant = deadline;
     let remaining = ctx.deadline.saturating_duration_since(time::Instant::now());
@@ -290,6 +339,14 @@ pub(crate) async fn read_once(
         .and_then(|value| value.to_str().ok())
         .unwrap_or("")
         .to_owned();
+    if let Some(writer) = progress {
+        writer
+            .show(&format!(
+                "📄 Загружаю {}",
+                content_type_label(&content_type)
+            ))
+            .await;
+    }
     let body_remaining = ctx.deadline.saturating_duration_since(time::Instant::now());
     if body_remaining.is_zero() {
         return Err(AttemptFailure::stop(ReadUrlError::Timeout, "timeout"));
@@ -315,6 +372,52 @@ pub(crate) async fn read_once(
         }
     };
     Ok(Hop::Page(content_type, body))
+}
+
+/// First phase shown before opening the sanitized target host.
+pub(crate) fn open_phase(url: &Url) -> String {
+    format!("🌐 Открываю {}", tool_progress::host_label(url))
+}
+
+/// Phase shown after each accepted redirect hop.
+pub(crate) fn redirect_phase(redirects: usize, max: usize, url: &Url) -> String {
+    format!(
+        "🔁 Перенаправление {redirects}/{max} на {}",
+        tool_progress::host_label(url)
+    )
+}
+
+/// Sanitized base content type shown while the response body downloads.
+pub(crate) fn content_type_label(content_type: &str) -> String {
+    let kind = content_type
+        .split(';')
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+    let sanitized = tool_progress::phase_text(&kind);
+    if sanitized.is_empty() {
+        "ответ".to_owned()
+    } else {
+        sanitized
+    }
+}
+
+/// Renderer kind named before parsing the downloaded body.
+pub(crate) fn parse_label(content_type: &str, body: &[u8]) -> &'static str {
+    let kind = content_type
+        .split(';')
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+    if kind.contains("html") || (kind.is_empty() && body.starts_with(b"<")) {
+        "HTML"
+    } else if kind == "application/json" || kind.ends_with("+json") {
+        "JSON"
+    } else {
+        "текст"
+    }
 }
 
 /// Turn a transport error into a retry or stop decision.

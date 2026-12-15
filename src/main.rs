@@ -303,6 +303,8 @@ mod chat_audit_render;
 mod chat_incidents;
 /// Repository inspection tool.
 mod code_inspect;
+/// Staged `inspect_code` pipeline and progress phases.
+mod code_inspect_stage;
 /// Chat-audit queue writer.
 mod improve_audit;
 /// Self-improvement commands.

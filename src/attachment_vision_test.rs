@@ -1,7 +1,10 @@
 use crate::attachment_image::{AttachmentOrigin, PreparedAttachment};
 use crate::attachment_vision::describe;
+use crate::chat_stub::TurnProgress;
+use crate::feature_support::FeatureApi;
 use crate::test_support::{ONE_PIXEL_PNG, mock_server, test_pool};
 use crate::*;
+use serde_json::json;
 use std::process::Command as StdCommand;
 
 /// Writes a one-pixel PNG into `root` and describes it as a prepared attachment.
@@ -107,13 +110,45 @@ async fn a_small_image_is_described() {
         u64::try_from(ONE_PIXEL_PNG.len()).unwrap_or(u64::MAX),
     );
 
-    let description = describe(&ctx, &prepared, budget()).await;
+    let description = describe(&ctx, &prepared, budget(), None).await;
 
     assert_eq!(
         description.as_deref(),
         Some("красная туманность на звёздном фоне")
     );
     assert_eq!(server.requests.lock().unwrap().len(), 1);
+}
+
+/// # Panics
+///
+/// Panics when the vision phase is missing or reuses another message.
+#[tokio::test]
+async fn describe_publishes_the_vision_phase() {
+    let server = mock_server(vec![response("красная туманность")]).await;
+    let fixture = fixture(server.url.clone()).await;
+    let ctx = context(&fixture);
+    let prepared = prepared(
+        fixture.root.path(),
+        u64::try_from(ONE_PIXEL_PNG.len()).unwrap_or(u64::MAX),
+    );
+    let api = FeatureApi::new().await;
+    let progress = TurnProgress::new(api.bot.clone(), ChatId(-920_042), MessageId(112));
+
+    let description = describe(&ctx, &prepared, budget(), Some(&progress)).await;
+    assert_eq!(description.as_deref(), Some("красная туманность"));
+    let stub = progress.message_id().await.expect("stub message id");
+    let requests = api.snapshot().await;
+    let sends = requests
+        .iter()
+        .filter(|request| request.method == "sendmessage")
+        .count();
+    assert_eq!(sends, 1, "{requests:?}");
+    let edit = requests
+        .iter()
+        .find(|request| request.method == "editmessagetext")
+        .expect("vision phase edit");
+    assert_eq!(edit.fields["text"], json!("👁 Описываю изображение"));
+    assert_eq!(edit.fields["message_id"], json!(stub.0));
 }
 
 /// Checks that an oversized image is downscaled only for the vision call.
@@ -138,7 +173,7 @@ async fn an_oversized_image_is_downscaled_for_the_vlm_only() {
     let cap = config().chat.image_max_bytes;
     let prepared = prepared(fixture.root.path(), cap.saturating_add(1));
 
-    let description = describe(&ctx, &prepared, budget()).await;
+    let description = describe(&ctx, &prepared, budget(), None).await;
 
     assert_eq!(description.as_deref(), Some("тёмные облака"));
     assert_eq!(server.requests.lock().unwrap().len(), 1);
@@ -177,7 +212,7 @@ async fn an_exhausted_deadline_skips_describing() {
     );
 
     assert!(
-        describe(&ctx, &prepared, time::Instant::now())
+        describe(&ctx, &prepared, time::Instant::now(), None)
             .await
             .is_none()
     );
@@ -207,7 +242,7 @@ async fn a_flagged_description_is_withheld_but_billed() {
         u64::try_from(ONE_PIXEL_PNG.len()).unwrap_or(u64::MAX),
     );
 
-    assert!(describe(&ctx, &prepared, budget()).await.is_none());
+    assert!(describe(&ctx, &prepared, budget(), None).await.is_none());
     assert_eq!(
         server.requests.lock().unwrap().len(),
         1,

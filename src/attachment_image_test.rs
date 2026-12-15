@@ -3,10 +3,13 @@ use crate::attachment_image::{
     looks_like_html, prepare, sniff_image,
 };
 use crate::bounded_fetch::Fetched;
+use crate::chat_stub::TurnProgress;
+use crate::feature_support::FeatureApi;
 use crate::fetch_error::{FetchCategory, FetchError};
 use crate::media::MediaKind;
 use crate::prelude::*;
 use crate::test_support::MockAttachmentFetcher;
+use serde_json::json;
 use std::process;
 
 fn jpeg() -> Vec<u8> {
@@ -253,7 +256,7 @@ async fn prepare_follows_og_image_from_a_html_page() {
         "/wikipedia/commons/3/3a/Cat03.jpg",
     )));
     let url = Url::parse("https://commons.wikimedia.org/wiki/File:Cat03.jpg").unwrap();
-    let prepared = prepare(&fetcher, url, 0x0010_0000, &dir, deadline())
+    let prepared = prepare(&fetcher, url, 0x0010_0000, &dir, deadline(), None)
         .await
         .unwrap();
     assert_eq!(prepared.kind, MediaKind::Photo);
@@ -294,7 +297,7 @@ async fn prepare_trusts_sniffing_over_the_content_type() {
         "/cat.png",
     )));
     let url = Url::parse("https://cdn.example.com/cat.png").unwrap();
-    let prepared = prepare(&fetcher, url, 0x0010_0000, &dir, deadline())
+    let prepared = prepare(&fetcher, url, 0x0010_0000, &dir, deadline(), None)
         .await
         .unwrap();
     assert_eq!(prepared.kind, MediaKind::Photo);
@@ -325,7 +328,7 @@ async fn prepare_propagates_a_429_without_its_own_retry() {
         "/cat.webp",
     )));
     let url = Url::parse("https://cdn.example.com/cat.jpg").unwrap();
-    let error = prepare(&fetcher, url, 0x0010_0000, &dir, deadline())
+    let error = prepare(&fetcher, url, 0x0010_0000, &dir, deadline(), None)
         .await
         .unwrap_err();
     assert_eq!(error.kind, AttachmentErrorKind::Fetch);
@@ -351,7 +354,7 @@ async fn prepare_reports_a_page_without_an_image() {
         "/page",
     )));
     let url = Url::parse("https://example.com/page").unwrap();
-    let error = prepare(&fetcher, url, 0x0010_0000, &dir, deadline())
+    let error = prepare(&fetcher, url, 0x0010_0000, &dir, deadline(), None)
         .await
         .unwrap_err();
     assert_eq!(error.kind, AttachmentErrorKind::NoCandidate);
@@ -381,7 +384,7 @@ async fn prepare_reports_a_candidate_that_is_not_an_image() {
         "/cat.jpg",
     )));
     let url = Url::parse("https://example.com/page").unwrap();
-    let error = prepare(&fetcher, url, 0x0010_0000, &dir, deadline())
+    let error = prepare(&fetcher, url, 0x0010_0000, &dir, deadline(), None)
         .await
         .unwrap_err();
     assert_eq!(error.kind, AttachmentErrorKind::NotImage);
@@ -405,7 +408,7 @@ async fn prepare_rejects_a_body_over_the_cap_before_writing() {
         "/cat.jpg",
     )));
     let url = Url::parse("https://cdn.example.com/cat.jpg").unwrap();
-    let error = prepare(&fetcher, url, 16, &dir, deadline())
+    let error = prepare(&fetcher, url, 16, &dir, deadline(), None)
         .await
         .unwrap_err();
     assert_eq!(error.kind, AttachmentErrorKind::TooLarge);
@@ -427,7 +430,7 @@ async fn prepare_maps_a_fetcher_too_large_error() {
         "cdn.example.com",
     )));
     let url = Url::parse("https://cdn.example.com/cat.jpg").unwrap();
-    let error = prepare(&fetcher, url, 16, &dir, deadline())
+    let error = prepare(&fetcher, url, 16, &dir, deadline(), None)
         .await
         .unwrap_err();
     assert_eq!(error.kind, AttachmentErrorKind::TooLarge);
@@ -452,7 +455,7 @@ async fn prepare_refuses_an_html_page_over_the_reader_byte_cap() {
         path: Some("/page".to_owned()),
     }));
     let url = Url::parse("https://example.com/page.html").unwrap();
-    let error = prepare(&fetcher, url, 20 * 1024 * 1024, &dir, deadline())
+    let error = prepare(&fetcher, url, 20 * 1024 * 1024, &dir, deadline(), None)
         .await
         .unwrap_err();
     assert_eq!(error.kind, AttachmentErrorKind::NoCandidate);
@@ -492,4 +495,52 @@ fn a_page_preview_does_not_use_the_requested_file_name() {
     assert_eq!(direct.display_name("wallpaper.jpg"), "wallpaper.jpg");
     let page = prepared(AttachmentOrigin::Page, "attach-2-0.png");
     assert_eq!(page.display_name("wallpaper.jpg"), "preview-wallpaper.png");
+}
+
+/// # Panics
+///
+/// Panics when the format-check phase is missing or reuses another message.
+#[tokio::test]
+async fn prepare_publishes_the_format_check_phase() {
+    let api = FeatureApi::new().await;
+    let progress = TurnProgress::new(api.bot.clone(), ChatId(-920_041), MessageId(111));
+    let dir = tempfile::tempdir().unwrap();
+    let fetcher = MockAttachmentFetcher::new();
+    fetcher.push(Ok(Fetched {
+        body: png(),
+        content_type: "image/png".to_owned(),
+        host: Some("files.example.com".to_owned()),
+        path: Some("/cat.png".to_owned()),
+    }));
+    let url = Url::parse("https://files.example.com/cat.png").unwrap();
+    let prepared = prepare(
+        &fetcher,
+        url,
+        0x0010_0000,
+        dir.path(),
+        time::Instant::now() + Duration::from_secs(5),
+        Some(&progress),
+    )
+    .await
+    .expect("prepared image");
+    assert!(
+        Path::new(&prepared.filename)
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("png")),
+        "{}",
+        prepared.filename
+    );
+    let stub = progress.message_id().await.expect("stub message id");
+    let requests = api.snapshot().await;
+    let sends = requests
+        .iter()
+        .filter(|request| request.method == "sendmessage")
+        .count();
+    assert_eq!(sends, 1, "{requests:?}");
+    let edit = requests
+        .iter()
+        .find(|request| request.method == "editmessagetext")
+        .expect("format check edit");
+    assert_eq!(edit.fields["text"], json!("🔎 Проверяю формат"));
+    assert_eq!(edit.fields["message_id"], json!(stub.0));
 }

@@ -1,3 +1,4 @@
+use crate::chat_stub::TurnProgress;
 use crate::prelude::*;
 pub(crate) use crate::search_parse::clean_text;
 #[cfg(test)]
@@ -5,6 +6,7 @@ pub(crate) use crate::search_parse::{
     extract_search_results, extract_startpage_results, parse_exa_mcp_hits,
     parse_mcp_jsonrpc_result, parse_parallel_mcp_hits,
 };
+use crate::tool_progress;
 use crate::{search_failed, search_finished};
 use core::fmt::Write as _;
 use serde::de::Error as DeError;
@@ -221,10 +223,11 @@ impl SearchClient {
         query: &str,
         limit: usize,
         recency: Option<&str>,
+        progress: Option<&TurnProgress>,
     ) -> Result<Vec<SearchHit>, SearchFailure> {
         let started = time::Instant::now();
         let result = match self.provider {
-            SearchProvider::Auto => self.auto_search(query, limit, recency).await,
+            SearchProvider::Auto => self.auto_search(query, limit, recency, progress).await,
             SearchProvider::Public => self.public_web_search(query, limit, recency).await,
             SearchProvider::Parallel
             | SearchProvider::Exa
@@ -237,9 +240,12 @@ impl SearchClient {
                 // A single configured engine has no chain deadline of its own,
                 // so the retry loop is bounded by the same budget as auto mode.
                 let budget = Duration::from_secs(config().search.auto_deadline_secs);
-                time::timeout(budget, self.dispatch_single(query, limit, recency))
-                    .await
-                    .unwrap_or(Err(SearchFailure::Timeout))
+                time::timeout(
+                    budget,
+                    self.dispatch_single(query, limit, recency, progress),
+                )
+                .await
+                .unwrap_or(Err(SearchFailure::Timeout))
             }
         };
         let elapsed = crate::elapsed_ms(started);
@@ -260,6 +266,7 @@ impl SearchClient {
         query: &str,
         limit: usize,
         recency: Option<&str>,
+        progress: Option<&TurnProgress>,
     ) -> Result<Vec<SearchHit>, SearchFailure> {
         match self.provider {
             SearchProvider::Auto | SearchProvider::Public => Err(SearchFailure::Unavailable),
@@ -277,7 +284,7 @@ impl SearchClient {
                     self.tavily_search(&self.url, key, query, limit, recency)
                         .await
                 }
-                None => self.auto_search(query, limit, recency).await,
+                None => self.auto_search(query, limit, recency, progress).await,
             },
             SearchProvider::DuckDuckGo => self.ddg_search(&self.url, query, limit, recency).await,
             SearchProvider::Startpage => {
@@ -302,6 +309,7 @@ impl SearchClient {
         query: &str,
         limit: usize,
         recency: Option<&str>,
+        progress: Option<&TurnProgress>,
     ) -> Result<Vec<SearchHit>, SearchFailure> {
         let Some(deadline) = time::Instant::now()
             .checked_add(Duration::from_secs(config().search.auto_deadline_secs))
@@ -310,6 +318,7 @@ impl SearchClient {
         };
         let mut last_error = SearchFailure::Unavailable;
         let mut saw_empty = false;
+        let mut attempted = false;
         let tavily_key = self
             .tavily_key
             .as_deref()
@@ -317,6 +326,7 @@ impl SearchClient {
         if let Some(key) = tavily_key
             && let Ok(url) = Url::parse("https://api.tavily.com/search")
         {
+            attempted = true;
             let remaining = deadline.saturating_duration_since(time::Instant::now());
             match time::timeout(
                 remaining,
@@ -350,9 +360,15 @@ impl SearchClient {
                     Err(SearchFailure::Timeout)
                 };
             }
+            if attempted && let Some(writer) = progress {
+                writer
+                    .show(&format!("🔎 Пробую {}", provider_label(engine)))
+                    .await;
+            }
+            attempted = true;
             match time::timeout(
                 remaining,
-                self.run_single_engine(engine, query, limit, recency),
+                self.run_single_engine(engine, query, limit, recency, progress),
             )
             .await
             {
@@ -411,7 +427,13 @@ impl SearchClient {
             let owned_recency = recency.map(str::to_owned);
             drop(tasks.spawn(async move {
                 let res = client
-                    .run_single_engine(engine, &owned_query, limit.max(8), owned_recency.as_deref())
+                    .run_single_engine(
+                        engine,
+                        &owned_query,
+                        limit.max(8),
+                        owned_recency.as_deref(),
+                        None,
+                    )
                     .await;
                 (engine_idx, res)
             }));
@@ -527,6 +549,7 @@ impl SearchClient {
         query: &str,
         limit: usize,
         recency: Option<&str>,
+        progress: Option<&TurnProgress>,
     ) -> Result<Vec<SearchHit>, SearchFailure> {
         match engine {
             SearchProvider::Firecrawl => {
@@ -537,6 +560,9 @@ impl SearchClient {
                         Err(SearchFailure::Unavailable)
                     }
                     _ => {
+                        if let Some(writer) = progress {
+                            writer.show("🔎 Пробую Firecrawl").await;
+                        }
                         let v1 = Self::endpoint(DEFAULT_FIRECRAWL_V1_URL)?;
                         self.firecrawl_search(&v1, query, limit, recency).await
                     }
@@ -579,16 +605,25 @@ impl SearchClient {
         query: &str,
         recency: Option<&str>,
         limit: usize,
+        progress: Option<&TurnProgress>,
     ) -> String {
         let bounded_limit = limit.clamp(1, 10);
+        if let Some(writer) = progress {
+            writer
+                .begin(&format!("🔎 Ищу{}", tool_progress::query_suffix(query)))
+                .await;
+        }
         let hits = match self
-            .search_hits_with_recency(query, bounded_limit, recency)
+            .search_hits_with_recency(query, bounded_limit, recency, progress)
             .await
         {
             Ok(hits) => hits,
             Err(SearchFailure::TooLarge) => return "Поиск вернул слишком большой ответ.".into(),
             Err(_) => return "Поиск недоступен.".into(),
         };
+        if let Some(writer) = progress {
+            writer.show("📚 Обрабатываю результаты поиска").await;
+        }
         if hits.is_empty() {
             return "Ничего не найдено.".into();
         }
@@ -614,6 +649,22 @@ impl SearchClient {
             }
         }
         report.chars().take(result_chars).collect()
+    }
+}
+
+/// Human-readable provider name for a fallback progress line.
+const fn provider_label(provider: SearchProvider) -> &'static str {
+    match provider {
+        SearchProvider::Auto => "auto",
+        SearchProvider::Public => "public",
+        SearchProvider::Parallel => "Parallel",
+        SearchProvider::Exa => "Exa",
+        SearchProvider::Firecrawl => "Firecrawl",
+        SearchProvider::Tavily => "Tavily",
+        SearchProvider::DuckDuckGo => "DuckDuckGo",
+        SearchProvider::Startpage => "Startpage",
+        SearchProvider::Mojeek => "Mojeek",
+        SearchProvider::Ecosia => "Ecosia",
     }
 }
 

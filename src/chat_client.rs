@@ -13,6 +13,7 @@ use tokio::sync::{Mutex, OwnedSemaphorePermit};
 
 use crate::attachment_image::{AttachmentFetcher, HttpAttachmentFetcher};
 use crate::chat_profile::ProfileCache;
+use crate::chat_stub::TurnProgress;
 use crate::chat_urls::RecentUrls;
 use std::sync::Mutex as StdMutex;
 
@@ -385,8 +386,11 @@ impl ChatConfig {
         query: &str,
         recency: Option<&str>,
         limit: usize,
+        progress: Option<&TurnProgress>,
     ) -> String {
-        self.search.web_search_with(query, recency, limit).await
+        self.search
+            .web_search_with(query, recency, limit, progress)
+            .await
     }
 }
 
