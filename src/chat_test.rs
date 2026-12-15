@@ -4822,3 +4822,27 @@ async fn research_turn_ends_with_processing_and_answer_phases() {
     search.task.abort();
     server.abort();
 }
+
+/// # Panics
+///
+/// Panics when the scheduled non-owner notice advertises unavailable tools.
+#[test]
+fn scheduled_notice_matches_restricted_tool_profile() {
+    let notice = non_owner_system_notice(&ToolRegistry::builtin(), false, true);
+    assert!(
+        notice.contains(
+            "Доступные инструменты: web_search, research, research_status, research_cancel, read_url."
+        ),
+        "{notice}"
+    );
+    for forbidden in [
+        "propose_feature",
+        "inspect_code",
+        "send_sticker",
+        "передать техническую заявку",
+        "искать по коду",
+        "отправлять стикеры",
+    ] {
+        assert!(!notice.contains(forbidden), "{forbidden}: {notice}");
+    }
+}
