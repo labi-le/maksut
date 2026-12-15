@@ -13,6 +13,7 @@ import { initChats } from "./chats.js";
 import { stopChatPolling } from "./chat-view.js";
 import { initConfig } from "./config.js";
 import { initMemory } from "./memory.js";
+import { initTasks, stopTaskPolling } from "./tasks.js";
 
 const statusEl = document.getElementById("status");
 const logoutEl = document.getElementById("logout");
@@ -35,13 +36,15 @@ const tabs = [
   ["memory", document.getElementById("tab-memory"), document.getElementById("panel-memory")],
   ["config", document.getElementById("tab-config"), document.getElementById("panel-config")],
   ["chats", document.getElementById("tab-chats"), document.getElementById("panel-chats")],
+  ["tasks", document.getElementById("tab-tasks"), document.getElementById("panel-tasks")],
   ["access", document.getElementById("tab-access"), document.getElementById("panel-access")]
 ];
 
 const loaders = {
   memory: initMemory(),
   config: initConfig(),
-  chats: initChats()
+  chats: initChats(),
+  tasks: initTasks()
 };
 
 function setAuthMessage(text) {
@@ -88,6 +91,7 @@ function showApp() {
 
 async function selectTab(name) {
   stopChatPolling();
+  stopTaskPolling();
   for (const [key, tab, panel] of tabs) {
     tab.setAttribute("aria-selected", key === name ? "true" : "false");
     panel.hidden = key !== name;

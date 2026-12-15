@@ -4,6 +4,7 @@
 
 ### Added
 
+- The owner web panel now has a «Задачи» tab for scheduled chat tasks: create and edit a five-field cron schedule with a prompt, daily task/chat spend caps, enable/disable/delete, inspect upcoming runs and the last result, and start a manual run that answers asynchronously without moving the schedule; scheduled turns run unprivileged with only read-only web tools and respect disabled chats and locks (PR1 of [#203](https://github.com/labi-le/maksut/issues/203))
 - The bot's sticker catalog now includes the `myttcore` pack ([#186](https://github.com/labi-le/maksut/issues/186))
 - Daily chat-audit issues now attach the newest redacted WARN/ERROR log lines from a durable `/data/logs/maksut.log`, so a finding reaches the issue with reproduction context.
 - The owner web panel opens chat media in a full-screen lightbox: tap a photo or sticker, or press «Раскрыть» under a video, to swipe or arrow through the chat's media, zoom an image up to 4×, and close with Esc, a background tap or a downward swipe ([#165](https://github.com/labi-le/maksut/issues/165))

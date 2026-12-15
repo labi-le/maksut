@@ -33,6 +33,7 @@ async fn read_logs_rejects_a_non_owner_even_with_a_substituted_spec() {
     let stickers = StickerReplies::for_tests();
     let catalog = StickerCatalog::for_tests(&[]);
     let ctx = ToolContext {
+        scheduled_run: false,
         chat: &chat,
         pool: &pool,
         stickers: &stickers,
@@ -65,6 +66,7 @@ fn tool_context<'ctx>(
     owner: bool,
 ) -> ToolContext<'ctx> {
     ToolContext {
+        scheduled_run: false,
         chat,
         pool,
         stickers,
@@ -198,10 +200,20 @@ async fn list_self_memory_dumps_every_stored_row_except_deleted() {
 #[tokio::test]
 async fn list_self_memory_is_owner_only() {
     let registry = ToolRegistry::builtin();
-    assert!(registry.find("list_self_memory", false).is_none());
+    assert!(
+        registry
+            .find("list_self_memory", ToolMode::default())
+            .is_none()
+    );
     assert_eq!(
         registry
-            .find("list_self_memory", true)
+            .find(
+                "list_self_memory",
+                ToolMode {
+                    owner: true,
+                    ..ToolMode::default()
+                }
+            )
             .map(|spec| spec.kind),
         Some(ToolKind::ListSelfMemory)
     );
@@ -241,7 +253,7 @@ async fn list_self_memory_is_owner_only() {
     let call = json!({"function": {"name": "list_self_memory", "arguments": "{}"}});
     assert_eq!(
         chat.tools
-            .find("list_self_memory", false)
+            .find("list_self_memory", ToolMode::default())
             .map(|spec| spec.kind),
         Some(ToolKind::ListSelfMemory)
     );

@@ -1,0 +1,307 @@
+//! Isolated execution and delivery of one scheduled task run.
+
+use crate::scheduled_queue::disable;
+use crate::scheduled_runner::{SLOTS, notify_owner};
+use crate::scheduled_runs::{finish_run, recent_previews, usage_cost_since};
+use crate::scheduled_tasks::{RUN_ERROR, RUN_SUCCESS, ScheduledTask, TaskError};
+use crate::*;
+
+/// Timing and cost of a finished model turn.
+struct RunFinish {
+    /// Run row being finished.
+    run_id: i64,
+    /// Reported LLM cost in micro-dollars.
+    cost: i64,
+    /// Finish timestamp.
+    finished_at: i64,
+}
+
+/// Executes one claimed run and writes its final status and cost.
+pub(crate) async fn execute_run(cfg: &Settings, bot: &Bot, task: &ScheduledTask, run_id: i64) {
+    let Some(chat) = cfg.chat.as_ref() else {
+        let _finished: Result<(), TaskError> = finish_run(
+            &cfg.database,
+            run_id,
+            RUN_ERROR,
+            "no_model",
+            "",
+            0,
+            unix_now(),
+        )
+        .await;
+        return;
+    };
+    let Ok(_permit) = SLOTS.acquire().await else {
+        let _finished: Result<(), TaskError> = finish_run(
+            &cfg.database,
+            run_id,
+            RUN_ERROR,
+            "cancelled",
+            "",
+            0,
+            unix_now(),
+        )
+        .await;
+        return;
+    };
+    let since = unix_now();
+    let previews = recent_previews(&cfg.database, task.id)
+        .await
+        .unwrap_or_default();
+    let prompt = build_run_prompt(task, &previews);
+    // Serialize scheduled runs per chat so the usage delta below belongs to
+    // exactly this run even when `scheduled.max_concurrency` exceeds one.
+    let chat_lock = cfg.scheduled_chat_lock(task.chat_id).await;
+    let chat_guard = chat_lock.lock().await;
+    let baseline = usage_cost_since(&cfg.database, task.chat_id, since)
+        .await
+        .unwrap_or(0);
+    let result = run_turn(cfg, bot, chat, task, &prompt).await;
+    let after = usage_cost_since(&cfg.database, task.chat_id, since)
+        .await
+        .unwrap_or(baseline);
+    drop(chat_guard);
+    let cost = after.saturating_sub(baseline).max(0);
+    let finish = RunFinish {
+        run_id,
+        cost,
+        finished_at: unix_now(),
+    };
+    match result {
+        Ok(reply) => {
+            finish_success(cfg, bot, chat, task, reply, &prompt, finish).await;
+        }
+        Err(reason) => {
+            let code = error_code(&reason);
+            let _finished: Result<(), TaskError> = finish_run(
+                &cfg.database,
+                finish.run_id,
+                RUN_ERROR,
+                code,
+                "",
+                finish.cost,
+                finish.finished_at,
+            )
+            .await;
+        }
+    }
+}
+
+/// Runs the isolated model turn against one task.
+///
+/// # Errors
+///
+/// Returns a static error code when the turn fails.
+async fn run_turn(
+    cfg: &Settings,
+    bot: &Bot,
+    chat: &ChatConfig,
+    task: &ScheduledTask,
+    prompt: &str,
+) -> Result<ChatReply, String> {
+    let user_id = UserId(u64::try_from(task.author_id).unwrap_or(0));
+    let catalog = cfg.sticker_catalog.read().await;
+    let turn = ChatTurn {
+        chat_id: ChatId(task.chat_id),
+        user_id,
+        sender_name: "плановый запуск",
+        username: None,
+        message_id: 0,
+        reply_user_id: None,
+        owner: false,
+        prompt,
+        image: None,
+        effort: None,
+        followup: false,
+        mode: TurnMode::Scheduled,
+        router_mode: RouterMode::Off,
+        reply_context: None,
+        bot: Some(bot),
+    };
+    let result = chat_reply_with_proposal(
+        chat,
+        &cfg.database,
+        &cfg.sticker_replies,
+        &catalog,
+        &turn,
+        None,
+        None,
+    )
+    .await;
+    drop(catalog);
+    result
+}
+
+/// Delivers and records one successful reply, or records its failure.
+async fn finish_success(
+    cfg: &Settings,
+    bot: &Bot,
+    chat: &ChatConfig,
+    task: &ScheduledTask,
+    reply: ChatReply,
+    prompt: &str,
+    finish: RunFinish,
+) {
+    let RunFinish {
+        run_id,
+        cost,
+        finished_at,
+    } = finish;
+    if reply.pass && reply.text.trim().is_empty() && reply.attachments.is_empty() {
+        let _finished: Result<(), TaskError> = finish_run(
+            &cfg.database,
+            run_id,
+            RUN_ERROR,
+            "empty",
+            "",
+            cost,
+            finished_at,
+        )
+        .await;
+        return;
+    }
+    let skip_text = reply.text.trim().is_empty() || is_pass_reply(&reply.text);
+    let delivery = if skip_text && reply.attachments.is_empty() {
+        rich_message::PlainDelivery {
+            message_id: None,
+            permanent_failure: false,
+        }
+    } else {
+        rich_message::deliver_plain_reply(
+            bot,
+            ChatId(task.chat_id),
+            prompt,
+            skip_text,
+            None,
+            &reply,
+        )
+        .await
+    };
+    if delivery.permanent_failure {
+        let _disabled: Result<(), TaskError> = disable(&cfg.database, task.id).await;
+        notify_owner(
+            bot,
+            cfg,
+            format!(
+                "Задача #{} в чате {} остановлена: Telegram недоступен для чата",
+                task.id, task.chat_id
+            ),
+        )
+        .await;
+        let _finished: Result<(), TaskError> = finish_run(
+            &cfg.database,
+            run_id,
+            RUN_ERROR,
+            "chat_unavailable",
+            "",
+            cost,
+            finished_at,
+        )
+        .await;
+        return;
+    }
+    let attachments = deliver_attachments(bot, chat, task, &reply).await;
+    if let Some(message_id) = delivery.message_id
+        && !skip_text
+    {
+        record_assistant(cfg, task.chat_id, message_id, &reply.text).await;
+    }
+    if delivery.message_id.is_none() && attachments == 0 {
+        let _finished: Result<(), TaskError> = finish_run(
+            &cfg.database,
+            run_id,
+            RUN_ERROR,
+            "delivery",
+            "",
+            cost,
+            finished_at,
+        )
+        .await;
+        return;
+    }
+    let preview = if reply.text.trim().is_empty() {
+        "вложение".to_owned()
+    } else {
+        sanitize_text_with_limit(&reply.text, 500)
+    };
+    let _finished: Result<(), TaskError> = finish_run(
+        &cfg.database,
+        run_id,
+        RUN_SUCCESS,
+        "",
+        &preview,
+        cost,
+        finished_at,
+    )
+    .await;
+}
+
+/// Sends any attachments queued by `read_url`/`research` in this turn.
+async fn deliver_attachments(
+    bot: &Bot,
+    chat: &ChatConfig,
+    task: &ScheduledTask,
+    reply: &ChatReply,
+) -> usize {
+    if reply.attachments.is_empty() {
+        return 0;
+    }
+    let report = attachment_send::send(
+        bot,
+        ChatId(task.chat_id),
+        &reply.attachments,
+        chat.attachment_fetcher.as_ref(),
+    )
+    .await;
+    attachment_send::cleanup(&reply.attachments).await;
+    report.sent
+}
+
+/// Builds the explicit service wrapper around the stored instruction.
+pub(crate) fn build_run_prompt(task: &ScheduledTask, previews: &[String]) -> String {
+    let mut prompt = format!(
+        "Это плановый запуск задачи #{} по расписанию. Выполни инструкцию прямо сейчас и не создавай новых напоминаний.\n\n<instruction>\n{}\n</instruction>",
+        task.id, task.prompt
+    );
+    if !previews.is_empty() {
+        prompt.push_str("\n\n<previous_runs type=\"data\">\n");
+        for preview in previews {
+            prompt.push_str("- ");
+            prompt.push_str(preview);
+            prompt.push('\n');
+        }
+        prompt.push_str("</previous_runs>");
+    }
+    prompt
+}
+
+/// Maps a turn failure to a static code safe for SQLite and the panel.
+pub(crate) fn error_code(reason: &str) -> &'static str {
+    let lowered = reason.to_ascii_lowercase();
+    if lowered.is_empty() {
+        "failed"
+    } else if lowered == "empty" {
+        "empty"
+    } else if lowered == "markup" {
+        "markup"
+    } else if lowered == "tools" {
+        "tools"
+    } else if lowered.starts_with("context:") {
+        "context"
+    } else if lowered.contains("timeout") {
+        "timeout"
+    } else if lowered.starts_with("http_") || lowered == "rejected" || lowered == "model" {
+        "provider"
+    } else {
+        "failed"
+    }
+}
+
+/// Records the delivered assistant message for later chat context.
+async fn record_assistant(cfg: &Settings, chat_id: i64, message_id: i32, text: &str) {
+    let record = RecordMessage::new(ChatId(chat_id), 0, "максут", "assistant", text)
+        .with_message_id(Some(message_id));
+    if let Err(error) = record_message(&cfg.database, record).await {
+        tracing::debug!(%error, "scheduled assistant message record failed");
+    }
+}

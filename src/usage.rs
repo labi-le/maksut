@@ -22,6 +22,8 @@ pub(crate) const KIND_VOICE_STT: &str = "voice_stt";
 pub(crate) const KIND_MEDIA_DESCRIBE: &str = "media_describe";
 /// Usage kind for the daily chat audit completion.
 pub(crate) const KIND_CHAT_AUDIT: &str = "chat_audit";
+/// Usage kind for a scheduled task turn.
+pub(crate) const KIND_SCHEDULED_TASK: &str = "scheduled_task";
 /// Usage kind for on-demand media transcription.
 pub(crate) const KIND_MEDIA_TRANSCRIBE: &str = "media_transcribe";
 /// Usage kind for an inline-query answer, which has no chat log.

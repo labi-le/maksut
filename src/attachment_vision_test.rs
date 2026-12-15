@@ -68,6 +68,7 @@ async fn fixture(base_url: Url) -> Fixture {
 
 fn context(fixture: &Fixture) -> ToolContext<'_> {
     ToolContext {
+        scheduled_run: false,
         chat: &fixture.chat,
         pool: &fixture.pool,
         stickers: &fixture.stickers,

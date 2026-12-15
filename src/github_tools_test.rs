@@ -440,11 +440,36 @@ async fn invalid_arguments_never_reach_the_network() {
 fn github_visibility_and_research_filtering_match_the_contract() {
     let registry = ToolRegistry::builtin();
     for name in ["github_issue", "github_search"] {
-        assert!(registry.find(name, false).is_some(), "{name}");
-        assert!(registry.find(name, true).is_some(), "{name}");
+        assert!(registry.find(name, ToolMode::default()).is_some(), "{name}");
+        assert!(
+            registry
+                .find(
+                    name,
+                    ToolMode {
+                        owner: true,
+                        ..ToolMode::default()
+                    }
+                )
+                .is_some(),
+            "{name}"
+        );
     }
-    assert!(registry.find("github_comment", false).is_none());
-    assert!(registry.find("github_comment", true).is_some());
+    assert!(
+        registry
+            .find("github_comment", ToolMode::default())
+            .is_none()
+    );
+    assert!(
+        registry
+            .find(
+                "github_comment",
+                ToolMode {
+                    owner: true,
+                    ..ToolMode::default()
+                }
+            )
+            .is_some()
+    );
     assert!(ToolKind::GithubIssue.allowed_in_research(true, true));
     assert!(ToolKind::GithubSearch.allowed_in_research(true, true));
     assert!(!ToolKind::GithubComment.allowed_in_research(true, true));
@@ -496,6 +521,7 @@ async fn rejected_comment_does_not_spend_the_per_reply_budget() {
     let stickers = StickerReplies::for_tests();
     let catalog = StickerCatalog::default();
     let ctx = ToolContext {
+        scheduled_run: false,
         chat: &chat,
         pool: &pool,
         stickers: &stickers,

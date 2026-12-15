@@ -19,6 +19,8 @@ const MEMORY_JS: &str = include_str!("web_assets/memory.js");
 const CONFIG_JS: &str = include_str!("web_assets/config.js");
 /// Chat list, router and group controls.
 const CHATS_JS: &str = include_str!("web_assets/chats.js");
+/// Scheduled task list, editor, history and manual runs.
+const TASKS_JS: &str = include_str!("web_assets/tasks.js");
 /// Shared chat list cache and chat-memory renderer.
 const CHAT_VIEW_JS: &str = include_str!("web_assets/chat-view.js");
 /// Inline code and link rendering for stored message text.
@@ -61,6 +63,11 @@ pub(crate) async fn config_js() -> Response {
 /// Serves the chat list module.
 pub(crate) async fn chats_js() -> Response {
     asset(CHATS_JS, "text/javascript; charset=utf-8")
+}
+
+/// Serves the scheduled task module.
+pub(crate) async fn tasks_js() -> Response {
+    asset(TASKS_JS, "text/javascript; charset=utf-8")
 }
 
 /// Serves the shared chat-memory view module.

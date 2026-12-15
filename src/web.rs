@@ -40,6 +40,7 @@ pub(crate) fn router(state: WebState) -> Router {
         .route("/memory.js", get(web_static::memory_js))
         .route("/config.js", get(web_static::config_js))
         .route("/chats.js", get(web_static::chats_js))
+        .route("/tasks.js", get(web_static::tasks_js))
         .route("/chat-view.js", get(web_static::chat_view_js))
         .route("/message-text.js", get(web_static::message_text_js))
         .route("/media-lightbox.js", get(web_static::media_lightbox_js))

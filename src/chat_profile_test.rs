@@ -45,6 +45,7 @@ fn context<'test>(
     reply_user_id: Option<UserId>,
 ) -> ToolContext<'test> {
     ToolContext {
+        scheduled_run: false,
         chat: &fixture.chat,
         pool: &fixture.pool,
         stickers: &fixture.stickers,

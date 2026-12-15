@@ -34,11 +34,13 @@ struct ChatSettingsItem {
     summary_updated_at: Option<i64>,
     /// Characters in the stored summary.
     summary_chars: i64,
+    /// Stored scheduled tasks for this chat.
+    scheduled_tasks: i64,
 }
 
 impl ChatSettingsItem {
     /// Projects a stored overview into the wire shape.
-    fn from_overview(row: chat_admin::ChatOverview) -> Self {
+    fn from_overview(row: chat_admin::ChatOverview, scheduled_tasks: i64) -> Self {
         Self {
             chat_id: row.chat_id,
             title: row.title,
@@ -50,6 +52,7 @@ impl ChatSettingsItem {
             messages_active: row.messages_active,
             summary_updated_at: row.summary_updated_at,
             summary_chars: row.summary_chars,
+            scheduled_tasks,
         }
     }
 }
@@ -76,6 +79,9 @@ struct ChatSettingsList {
 pub(crate) async fn list_chats(State(state): State<WebState>) -> Response {
     match chat_admin::list_chat_overviews(&state.settings.database).await {
         Ok(rows) => {
+            let counts = scheduled_tasks::counts_by_chat(&state.settings.database)
+                .await
+                .unwrap_or_default();
             let global = ChatRouterSettings::global();
             Json(ChatSettingsList {
                 defaults: ChatDefaults {
@@ -84,7 +90,10 @@ pub(crate) async fn list_chats(State(state): State<WebState>) -> Response {
                 },
                 chats: rows
                     .into_iter()
-                    .map(ChatSettingsItem::from_overview)
+                    .map(|row| {
+                        let count = counts.get(&row.chat_id).copied().unwrap_or(0);
+                        ChatSettingsItem::from_overview(row, count)
+                    })
                     .collect(),
             })
             .into_response()

@@ -46,6 +46,7 @@ fn context<'test>(
     catalog: &'test StickerCatalog,
 ) -> ToolContext<'test> {
     ToolContext {
+        scheduled_run: false,
         chat,
         pool,
         stickers,

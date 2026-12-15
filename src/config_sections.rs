@@ -639,6 +639,34 @@ pub(crate) struct ChatAuditSettings {
     pub max_digest_chars: usize,
 }
 
+/// Scheduled chat tasks: limits, defaults, and per-turn budgets.
+#[derive(Clone, Debug, serde::Deserialize, serde::Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub(crate) struct ScheduledSettings {
+    /// Whether the background worker claims due tasks.
+    pub enabled: bool,
+    /// Maximum enabled tasks per chat.
+    pub max_tasks_per_chat: usize,
+    /// Minimum spacing between consecutive cron slots, in minutes.
+    pub min_interval_minutes: u32,
+    /// Maximum prompt length in characters.
+    pub max_prompt_chars: usize,
+    /// Default per-task daily spend cap in USD.
+    pub task_spend_cap_usd: f64,
+    /// Daily spend cap across all tasks of one chat in USD.
+    pub chat_spend_cap_usd: f64,
+    /// Tool/model rounds allowed in one scheduled turn.
+    pub max_tool_rounds: usize,
+    /// Web search calls allowed in one scheduled turn.
+    pub max_search_calls: usize,
+    /// Maximum concurrent scheduled/manual turns.
+    pub max_concurrency: usize,
+    /// Runs kept per task.
+    pub history_limit: usize,
+    /// Days of run history retained.
+    pub retention_days: u64,
+}
+
 /// Size caps for cookie jars and headers.
 #[derive(Clone, Debug, serde::Deserialize, serde::Serialize)]
 #[serde(default, deny_unknown_fields)]
@@ -816,6 +844,20 @@ defaults!(ChatSettings {
     github_comment_calls_per_reply: 1,
     send_chat_media_calls_per_reply: 3,
     transcribe_image_calls_per_reply: 2,
+});
+
+defaults!(ScheduledSettings {
+    enabled: true,
+    max_tasks_per_chat: 5,
+    min_interval_minutes: 30,
+    max_prompt_chars: 500,
+    task_spend_cap_usd: 0.20,
+    chat_spend_cap_usd: 0.50,
+    max_tool_rounds: 4,
+    max_search_calls: 2,
+    max_concurrency: 1,
+    history_limit: 50,
+    retention_days: 30,
 });
 
 defaults!(GithubSettings {

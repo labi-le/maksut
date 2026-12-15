@@ -391,6 +391,7 @@ async fn usage_tool_keeps_other_chats_private_and_honors_budget() {
     let catalog = StickerCatalog::for_tests(&[]);
     let call = tool_call("usage_stats", json!({"all_chats": true}));
     let ctx = ToolContext {
+        scheduled_run: false,
         chat: &chat,
         pool: &pool,
         stickers: &stickers,

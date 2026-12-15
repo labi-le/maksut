@@ -2201,6 +2201,7 @@ async fn research_request_marks_the_message_with_eyes() {
         None,
     );
     let turn = ChatTurn {
+        mode: TurnMode::Chat,
         chat_id: ChatId(1),
         user_id: UserId(2),
         sender_name: "tester",
@@ -2212,7 +2213,6 @@ async fn research_request_marks_the_message_with_eyes() {
         image: None,
         effort: None,
         followup: false,
-        sticker_mode: false,
         router_mode: RouterMode::Off,
         reply_context: None,
         bot: Some(&bot),
@@ -2280,6 +2280,7 @@ async fn plain_reply_does_not_react_to_the_message() {
         None,
     );
     let turn = ChatTurn {
+        mode: TurnMode::Chat,
         chat_id: ChatId(1),
         user_id: UserId(2),
         sender_name: "tester",
@@ -2291,7 +2292,6 @@ async fn plain_reply_does_not_react_to_the_message() {
         image: None,
         effort: None,
         followup: false,
-        sticker_mode: false,
         router_mode: RouterMode::Off,
         reply_context: None,
         bot: Some(&bot),
@@ -2352,6 +2352,7 @@ async fn web_search_marks_the_message_once_per_turn() {
         None,
     );
     let turn = ChatTurn {
+        mode: TurnMode::Chat,
         chat_id: ChatId(1),
         user_id: UserId(2),
         sender_name: "tester",
@@ -2363,7 +2364,6 @@ async fn web_search_marks_the_message_once_per_turn() {
         image: None,
         effort: None,
         followup: false,
-        sticker_mode: false,
         router_mode: RouterMode::Off,
         reply_context: None,
         bot: Some(&bot),
@@ -2448,6 +2448,7 @@ async fn read_url_marks_the_message_once_per_turn() {
     );
     let prompt = format!("открой {page_url}");
     let turn = ChatTurn {
+        mode: TurnMode::Chat,
         chat_id: ChatId(1),
         user_id: UserId(2),
         sender_name: "tester",
@@ -2459,7 +2460,6 @@ async fn read_url_marks_the_message_once_per_turn() {
         image: None,
         effort: None,
         followup: false,
-        sticker_mode: false,
         router_mode: RouterMode::Off,
         reply_context: None,
         bot: Some(&bot),
@@ -2545,6 +2545,7 @@ async fn mixed_lookup_tools_mark_the_message_once_per_turn() {
     );
     let prompt = format!("погугли rust и открой {page_url}");
     let turn = ChatTurn {
+        mode: TurnMode::Chat,
         chat_id: ChatId(1),
         user_id: UserId(2),
         sender_name: "tester",
@@ -2556,7 +2557,6 @@ async fn mixed_lookup_tools_mark_the_message_once_per_turn() {
         image: None,
         effort: None,
         followup: false,
-        sticker_mode: false,
         router_mode: RouterMode::Off,
         reply_context: None,
         bot: Some(&bot),
@@ -3445,6 +3445,7 @@ async fn sticker_mode_turn_finishes_in_one_round_without_verbose_second_round() 
         "девушка смеется в камеру",
     )]);
     let turn = ChatTurn {
+        mode: TurnMode::Sticker,
         chat_id: ChatId(1),
         user_id: UserId(2),
         sender_name: "tester",
@@ -3457,7 +3458,6 @@ async fn sticker_mode_turn_finishes_in_one_round_without_verbose_second_round() 
         // An escalated tier must still be ignored: sticker turns never deliberate.
         effort: Some(Effort::High),
         followup: false,
-        sticker_mode: true,
         router_mode: RouterMode::Off,
         reply_context: None,
         bot: None,
@@ -3622,7 +3622,7 @@ async fn sticker_mode_text_rules(
         None,
     );
     let non_sticker_direct_turn = ChatTurn {
-        sticker_mode: false,
+        mode: TurnMode::Chat,
         prompt: "короче похуй",
         ..*turn
     };
@@ -3720,6 +3720,7 @@ async fn normal_turn_sticker_placeholder_picks_sticker_and_burst_dedup_detects_a
         None,
     );
     let turn = ChatTurn {
+        mode: TurnMode::Chat,
         chat_id: ChatId(-100),
         user_id: UserId(1),
         sender_name: "Денис",
@@ -3731,7 +3732,6 @@ async fn normal_turn_sticker_placeholder_picks_sticker_and_burst_dedup_detects_a
         image: None,
         effort: None,
         followup: false,
-        sticker_mode: false,
         router_mode: RouterMode::Off,
         reply_context: None,
         bot: None,
@@ -4003,6 +4003,7 @@ async fn final_tool_round_forces_tool_free_synthesis_instead_of_tools_error() {
         None,
     );
     let turn = ChatTurn {
+        mode: TurnMode::Chat,
         chat_id: ChatId(1),
         user_id: UserId(1),
         sender_name: "Денис",
@@ -4014,7 +4015,6 @@ async fn final_tool_round_forces_tool_free_synthesis_instead_of_tools_error() {
         image: None,
         effort: None,
         followup: false,
-        sticker_mode: false,
         router_mode: RouterMode::Off,
         reply_context: None,
         bot: None,
@@ -4072,6 +4072,7 @@ async fn forced_synthesis_sends_none_and_never_retries_the_same_non_reasoning_ca
         None,
     );
     let turn = ChatTurn {
+        mode: TurnMode::Chat,
         chat_id: ChatId(1),
         user_id: UserId(1),
         sender_name: "Денис",
@@ -4083,7 +4084,6 @@ async fn forced_synthesis_sends_none_and_never_retries_the_same_non_reasoning_ca
         image: None,
         effort: None,
         followup: false,
-        sticker_mode: false,
         router_mode: RouterMode::Off,
         reply_context: None,
         bot: None,
@@ -4171,6 +4171,7 @@ async fn provider_markup_on_forced_synthesis_restores_tools_and_delivers_a_reply
         None,
     );
     let turn = ChatTurn {
+        mode: TurnMode::Chat,
         chat_id: ChatId(1),
         user_id: UserId(1),
         sender_name: "Денис",
@@ -4182,7 +4183,6 @@ async fn provider_markup_on_forced_synthesis_restores_tools_and_delivers_a_reply
         image: None,
         effort: None,
         followup: false,
-        sticker_mode: false,
         router_mode: RouterMode::Off,
         reply_context: None,
         bot: None,
@@ -4243,6 +4243,7 @@ async fn provider_markup_recovery_is_granted_once() {
         None,
     );
     let turn = ChatTurn {
+        mode: TurnMode::Chat,
         chat_id: ChatId(1),
         user_id: UserId(1),
         sender_name: "Денис",
@@ -4254,7 +4255,6 @@ async fn provider_markup_recovery_is_granted_once() {
         image: None,
         effort: None,
         followup: false,
-        sticker_mode: false,
         router_mode: RouterMode::Off,
         reply_context: None,
         bot: None,
@@ -4321,6 +4321,7 @@ async fn provider_markup_after_recovery_tool_round_returns_markup_error() {
         None,
     );
     let turn = ChatTurn {
+        mode: TurnMode::Chat,
         chat_id: ChatId(1),
         user_id: UserId(1),
         sender_name: "Денис",
@@ -4332,7 +4333,6 @@ async fn provider_markup_after_recovery_tool_round_returns_markup_error() {
         image: None,
         effort: None,
         followup: true,
-        sticker_mode: false,
         router_mode: RouterMode::Off,
         reply_context: None,
         bot: None,
@@ -4405,6 +4405,7 @@ async fn read_url_queues_direct_image_attachment_for_telegram_upload() {
     let shared_fetcher: Arc<dyn AttachmentFetcher> = Arc::<MockAttachmentFetcher>::clone(&fetcher);
     config.attachment_fetcher = shared_fetcher;
     let turn = ChatTurn {
+        mode: TurnMode::Chat,
         chat_id: ChatId(1),
         user_id: UserId(1),
         sender_name: "Денис",
@@ -4416,7 +4417,6 @@ async fn read_url_queues_direct_image_attachment_for_telegram_upload() {
         image: None,
         effort: None,
         followup: true,
-        sticker_mode: false,
         router_mode: RouterMode::Off,
         reply_context: None,
         bot: None,
@@ -4508,6 +4508,7 @@ fn throttled(host: &str, path: &str) -> FetchError {
 
 fn image_turn(prompt: &'static str) -> ChatTurn<'static> {
     ChatTurn {
+        mode: TurnMode::Chat,
         chat_id: ChatId(1),
         user_id: UserId(1),
         sender_name: "Денис",
@@ -4519,7 +4520,6 @@ fn image_turn(prompt: &'static str) -> ChatTurn<'static> {
         image: None,
         effort: None,
         followup: true,
-        sticker_mode: false,
         router_mode: RouterMode::Off,
         reply_context: None,
         bot: None,
@@ -4694,6 +4694,7 @@ async fn ordinary_chat_does_not_create_a_terminal_progress_stub() {
     );
     let progress = chat_stub::TurnProgress::new(bot.clone(), ChatId(1), MessageId(7));
     let turn = ChatTurn {
+        mode: TurnMode::Chat,
         chat_id: ChatId(1),
         user_id: UserId(2),
         sender_name: "tester",
@@ -4705,7 +4706,6 @@ async fn ordinary_chat_does_not_create_a_terminal_progress_stub() {
         image: None,
         effort: None,
         followup: false,
-        sticker_mode: false,
         router_mode: RouterMode::Off,
         reply_context: None,
         bot: Some(&bot),
@@ -4763,6 +4763,7 @@ async fn research_turn_ends_with_processing_and_answer_phases() {
     );
     let progress = chat_stub::TurnProgress::new(bot.clone(), ChatId(1), MessageId(7));
     let turn = ChatTurn {
+        mode: TurnMode::Chat,
         chat_id: ChatId(1),
         user_id: UserId(2),
         sender_name: "tester",
@@ -4774,7 +4775,6 @@ async fn research_turn_ends_with_processing_and_answer_phases() {
         image: None,
         effort: None,
         followup: false,
-        sticker_mode: false,
         router_mode: RouterMode::Off,
         reply_context: None,
         bot: Some(&bot),

@@ -1,0 +1,134 @@
+use crate::scheduled_cron::{ScheduleZone, ScheduledCron};
+use crate::scheduled_runner;
+use chrono::{FixedOffset, TimeZone as _};
+
+/// Builds a fixed-offset timestamp.
+///
+/// # Panics
+///
+/// Panics when the fixed offset or calendar time is invalid.
+fn local(offset_hours: i32, year: i32, month: u32, day: u32, hour: u32, minute: u32) -> i64 {
+    FixedOffset::east_opt(offset_hours.saturating_mul(3_600))
+        .unwrap()
+        .with_ymd_and_hms(year, month, day, hour, minute, 0)
+        .unwrap()
+        .timestamp()
+}
+
+/// # Panics
+///
+/// Panics when a valid cron expression is rejected or scheduled differently.
+#[test]
+fn five_field_cron_computes_next_slot_in_display_zone() {
+    let zone = ScheduleZone::Fixed(3);
+    let cron = ScheduledCron::parse("0 10 * * *").unwrap();
+    let from = local(3, 2026, 1, 1, 3, 0);
+    assert_eq!(
+        cron.next_after_in(zone, from),
+        Some(local(3, 2026, 1, 1, 10, 0))
+    );
+    assert_eq!(
+        cron.next_runs_in(zone, from, 2),
+        vec![local(3, 2026, 1, 1, 10, 0), local(3, 2026, 1, 2, 10, 0)]
+    );
+}
+
+/// # Panics
+///
+/// Panics when validation accepts a schedule outside the interval floor.
+#[test]
+fn frequency_floor_is_semantic_not_syntactic() {
+    let zone = ScheduleZone::Fixed(0);
+    let now = local(0, 2026, 1, 1, 0, 0);
+    let ok = ScheduledCron::parse("*/30 * * * *").unwrap();
+    ok.validate_in(zone, now, 30).unwrap();
+    for expr in ["*/15 * * * *", "1,2,3 * * * *", "0,1 * * * *"] {
+        let cron = ScheduledCron::parse(expr).unwrap();
+        let error = cron.validate_in(zone, now, 30).unwrap_err();
+        assert!(error.contains("слишком частый"), "{expr}: {error}");
+    }
+    let daily = ScheduledCron::parse("0 10 * * *").unwrap();
+    daily.validate_in(zone, now, 30).unwrap();
+}
+
+/// # Panics
+///
+/// Panics when a Vixie day-of-month/day-of-week match differs from OR semantics.
+#[test]
+fn dom_and_dow_use_vixie_or_semantics() {
+    let zone = ScheduleZone::Fixed(3);
+    let cron = ScheduledCron::parse("0 0 1 * 1").unwrap();
+    let from = local(3, 2026, 1, 1, 3, 0);
+    // Monday 2026-01-05 comes before the next 1st of month.
+    assert_eq!(
+        cron.next_after_in(zone, from),
+        Some(local(3, 2026, 1, 5, 0, 0))
+    );
+    let only_dom = ScheduledCron::parse("0 0 1 * *").unwrap();
+    assert_eq!(
+        only_dom.next_after_in(zone, from),
+        Some(local(3, 2026, 2, 1, 0, 0))
+    );
+}
+
+/// # Panics
+///
+/// Panics when impossible dates or malformed fields are accepted.
+#[test]
+fn invalid_and_impossible_expressions_are_rejected() {
+    let zone = ScheduleZone::Fixed(0);
+    let now = local(0, 2026, 1, 1, 0, 0);
+    let impossible = ScheduledCron::parse("0 0 30 2 *").unwrap();
+    assert_eq!(impossible.next_after_in(zone, now), None);
+    assert!(impossible.validate_in(zone, now, 30).is_err());
+    for expr in [
+        "0 10 * *",
+        "0 10 * * * *",
+        "60 10 * * *",
+        "0 24 * * *",
+        "0 0 0 * *",
+        "0 0 * 13 *",
+        "*/0 * * * *",
+        "10-5 * * * *",
+        "0 10 * * 8",
+        "mon * * * *",
+    ] {
+        assert!(ScheduledCron::parse(expr).is_err(), "{expr}");
+    }
+}
+
+/// # Panics
+///
+/// Panics when lists, ranges, steps, or Sunday `7` map incorrectly.
+#[test]
+fn lists_ranges_steps_and_sunday_seven_work() {
+    let zone = ScheduleZone::Fixed(0);
+    let from = local(0, 2026, 1, 1, 0, 0);
+    let steps = ScheduledCron::parse("5-10/2 * * * *").unwrap();
+    assert_eq!(
+        steps.next_after_in(zone, from),
+        Some(local(0, 2026, 1, 1, 0, 5))
+    );
+    let seven = ScheduledCron::parse("0 0 * * 7").unwrap();
+    let zero = ScheduledCron::parse("0 0 * * 0").unwrap();
+    assert_eq!(
+        seven.next_after_in(zone, from),
+        zero.next_after_in(zone, from)
+    );
+    assert_eq!(
+        seven.next_after_in(zone, from),
+        Some(local(0, 2026, 1, 4, 0, 0))
+    );
+    let daily = ScheduledCron::parse("0 0 * * *").unwrap();
+    assert_eq!(daily.next_runs_in(zone, from, 2).len(), 2);
+}
+
+/// # Panics
+///
+/// Panics when the minute-boundary wait is wrong.
+#[test]
+fn tick_wait_aligns_to_the_next_minute() {
+    assert_eq!(scheduled_runner::next_tick_secs(120), 60);
+    assert_eq!(scheduled_runner::next_tick_secs(121), 59);
+    assert_eq!(scheduled_runner::next_tick_secs(179), 1);
+}

@@ -58,6 +58,8 @@ pub(crate) struct Config {
     pub image_fetch: ImageFetchSettings,
     /// Daily chat audit schedule and bounds.
     pub chat_audit: ChatAuditSettings,
+    /// Scheduled chat task limits and defaults.
+    pub scheduled: ScheduledSettings,
     /// Cleanup retention.
     pub cleanup: CleanupSettings,
     /// Usage accounting retention and prices.

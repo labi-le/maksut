@@ -35,6 +35,7 @@ impl Config {
         self.code.validate()?;
         self.improve.validate()?;
         self.chat_audit.validate()?;
+        self.scheduled.validate()?;
         self.cookies.validate()?;
         self.image_fetch.validate()?;
         self.cleanup.validate()?;

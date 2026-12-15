@@ -147,6 +147,7 @@ async fn owner_tool_gets_sets_and_resets_the_current_chat() {
     let stickers = StickerReplies::for_tests();
     let catalog = StickerCatalog::for_tests(&[]);
     let ctx = ToolContext {
+        scheduled_run: false,
         chat: &chat_cfg,
         pool: &pool,
         stickers: &stickers,

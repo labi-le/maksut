@@ -1,0 +1,354 @@
+use crate::scheduled_runs::{ScheduledTaskView, list, runs_for_task};
+use crate::scheduled_tasks::{
+    NewScheduledTask, ScheduledTask, ScheduledTaskEdit, TaskError, create, day_bounds, delete,
+    microdollars_to_usd, usd_to_microdollars, validate_cron,
+};
+use crate::test_support::*;
+use crate::*;
+use sqlx::sqlite::SqliteQueryResult;
+
+/// Builds a valid task input with the default test cap.
+fn input(chat_id: i64, prompt: &str, cron_expr: &str, enabled: bool) -> NewScheduledTask {
+    NewScheduledTask {
+        chat_id,
+        author_id: 1,
+        prompt: prompt.to_owned(),
+        cron_expr: cron_expr.to_owned(),
+        enabled,
+        spend_cap_microdollars: 200_000,
+    }
+}
+
+/// # Panics
+///
+/// Panics when CRUD, validation, or the active-task cap drifts.
+#[tokio::test]
+async fn scheduled_tasks_crud_validation_and_active_cap() {
+    let (_dir, pool) = test_pool().await;
+    let task = create(&pool, input(42, "  проверь новости  ", "0 10 * * *", true))
+        .await
+        .unwrap();
+    assert_eq!(task.prompt, "проверь новости");
+    assert_eq!(task.chat_id, 42);
+    assert_eq!(task.approval_status, "approved");
+    assert!(task.next_run_at.is_some());
+    let views = list(&pool, Some(42)).await.unwrap();
+    assert_eq!(views.len(), 1);
+    assert!(views[0].last_run.is_none());
+
+    let updated = scheduled_tasks::update(
+        &pool,
+        task.id,
+        ScheduledTaskEdit {
+            prompt: Some("новая инструкция".into()),
+            cron_expr: Some("*/30 * * * *".into()),
+            enabled: Some(false),
+            spend_cap_microdollars: Some(usd_to_microdollars(0.5).unwrap()),
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(updated.prompt, "новая инструкция");
+    assert_eq!(updated.cron_expr, "*/30 * * * *");
+    assert!(!updated.enabled);
+    assert!(updated.next_run_at.is_none());
+    assert_eq!(updated.spend_cap_microdollars, 500_000);
+
+    for (bad_prompt, bad_cron) in [
+        ("", "0 10 * * *"),
+        ("x", "0 10 * *"),
+        ("x", "*/15 * * * *"),
+        ("x", "1,2 * * * *"),
+        ("x", "0 0 30 2 *"),
+    ] {
+        let error = create(&pool, input(42, bad_prompt, bad_cron, false))
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(error, TaskError::Rejected(_)),
+            "{bad_prompt:?} {bad_cron}"
+        );
+    }
+    let negative = NewScheduledTask {
+        spend_cap_microdollars: -1,
+        ..input(42, "x", "0 10 * * *", false)
+    };
+    assert!(matches!(
+        create(&pool, negative).await.unwrap_err(),
+        TaskError::Rejected(_)
+    ));
+    assert!(matches!(
+        create(&pool, input(0, "x", "0 10 * * *", false))
+            .await
+            .unwrap_err(),
+        TaskError::Rejected(_)
+    ));
+
+    // Default cap is five enabled tasks per chat.
+    for index in 0..5_usize {
+        let _created = create(
+            &pool,
+            input(7, &format!("задача {index}"), "0 10 * * *", true),
+        )
+        .await
+        .unwrap();
+    }
+    let sixth = create(&pool, input(7, "шестая", "0 10 * * *", true))
+        .await
+        .unwrap_err();
+    assert!(
+        sixth.message().contains("активных задач"),
+        "{}",
+        sixth.message()
+    );
+    let paused = create(&pool, input(7, "шестая", "0 10 * * *", false))
+        .await
+        .unwrap();
+    let enable = scheduled_tasks::update(
+        &pool,
+        paused.id,
+        ScheduledTaskEdit {
+            enabled: Some(true),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap_err();
+    assert!(matches!(enable, TaskError::Rejected(_)));
+
+    assert!(delete(&pool, task.id).await.unwrap());
+    assert!(!delete(&pool, task.id).await.unwrap());
+    assert!(
+        scheduled_tasks::get(&pool, task.id)
+            .await
+            .unwrap()
+            .is_none()
+    );
+}
+
+/// # Panics
+///
+/// Panics when run history is not joined or ordered newest first.
+#[tokio::test]
+async fn list_includes_latest_run_and_today_spend() {
+    let (_dir, pool) = test_pool().await;
+    let task = create(&pool, input(42, "сводка", "0 10 * * *", true))
+        .await
+        .unwrap();
+    let now = unix_now();
+    let first = scheduled_runs::insert_run(&pool, task.id, "scheduled", "success", now, Some(now))
+        .await
+        .unwrap();
+    scheduled_runs::finish_run(&pool, first, "success", "", "первая", 150_000, now)
+        .await
+        .unwrap();
+    let second = scheduled_runs::insert_run(&pool, task.id, "manual", "success", now, Some(now))
+        .await
+        .unwrap();
+    scheduled_runs::finish_run(&pool, second, "success", "", "вторая", 250_000, now)
+        .await
+        .unwrap();
+    let views: Vec<ScheduledTaskView> = list(&pool, None).await.unwrap();
+    assert_eq!(views.len(), 1);
+    assert_eq!(views[0].spent_today_microdollars, 400_000);
+    let latest = views[0].last_run.as_ref().unwrap();
+    assert_eq!(latest.preview, "вторая");
+    assert_eq!(latest.trigger, "manual");
+    let runs = runs_for_task(&pool, task.id, 10).await.unwrap();
+    assert_eq!(runs.len(), 2);
+    assert_eq!(runs[0].id, second);
+}
+
+/// # Panics
+///
+/// Panics when discipline helpers drift.
+#[test]
+fn day_bounds_caps_and_prompt_wrapper_are_stable() {
+    let offset = 3 * 3600;
+    let (start, end) = day_bounds(1_767_225_600 + 3600, offset);
+    assert_eq!(end - start, 86_400);
+    assert_eq!(start, 1_767_214_800);
+    assert_eq!(usd_to_microdollars(0.2).unwrap(), 200_000);
+    let _negative = usd_to_microdollars(-1.0).unwrap_err();
+    assert_eq!(microdollars_to_usd(1_000_000), 1.0_f64);
+    let _valid = validate_cron("0 10 * * *").unwrap();
+
+    let task = ScheduledTask {
+        id: 7,
+        chat_id: 42,
+        author_id: 1,
+        prompt: "проверь новости".into(),
+        cron_expr: "0 10 * * *".into(),
+        enabled: true,
+        approval_status: "approved".into(),
+        spend_cap_microdollars: 200_000,
+        created_at: 1,
+        approved_at: Some(1),
+        last_run_at: None,
+        next_run_at: Some(2),
+    };
+    let prompt = scheduled_exec::build_run_prompt(&task, &["прошлая сводка".into()]);
+    assert!(prompt.contains("задачи #7"));
+    assert!(prompt.contains("<instruction>\nпроверь новости\n</instruction>"));
+    assert!(prompt.contains("<previous_runs"));
+    assert_eq!(scheduled_exec::error_code("timeout"), "timeout");
+    assert_eq!(scheduled_exec::error_code("http_503"), "provider");
+    assert_eq!(scheduled_exec::error_code("context: disk"), "context");
+    assert_eq!(scheduled_exec::error_code("что-то"), "failed");
+}
+
+/// # Panics
+///
+/// Panics when a disabled group still receives a run or a skipped slot.
+#[tokio::test]
+async fn disabled_group_skips_slot_without_model_call() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut cfg = fake_settings(dir.path(), "#!/bin/sh\n").await;
+    cfg.chat = Some(offline_chat());
+    let task = create(&cfg.database, input(-100_123, "сводка", "0 10 * * *", true))
+        .await
+        .unwrap();
+    let now = unix_now();
+    let _: SqliteQueryResult =
+        sqlx::query("UPDATE scheduled_tasks SET next_run_at = ? WHERE id = ?")
+            .bind(now)
+            .bind(task.id)
+            .execute(&cfg.database)
+            .await
+            .unwrap();
+    let (bot, calls, server) = recording_bot(true, true).await;
+    scheduled_runner::run_due(&cfg, &bot, now).await.unwrap();
+    let runs = runs_for_task(&cfg.database, task.id, 10).await.unwrap();
+    assert_eq!(runs.len(), 1);
+    assert_eq!(runs[0].status, "skipped");
+    assert_eq!(runs[0].error_code, "disabled");
+    let updated = scheduled_tasks::get(&cfg.database, task.id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(updated.next_run_at.unwrap() > now);
+    assert!(calls.lock().await.is_empty());
+    server.abort();
+}
+
+/// # Panics
+///
+/// Panics when spend cap skips or owner notification are wrong.
+#[tokio::test]
+async fn spend_cap_skips_slot_and_notifies_owner_once_per_day() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut cfg = fake_settings(dir.path(), "#!/bin/sh\n").await;
+    cfg.chat = Some(offline_chat());
+    let mut new_task = input(42, "сводка", "0 10 * * *", true);
+    new_task.spend_cap_microdollars = 100;
+    let task = create(&cfg.database, new_task).await.unwrap();
+    let now = unix_now();
+    let prior = scheduled_runs::insert_run(
+        &cfg.database,
+        task.id,
+        "scheduled",
+        "success",
+        now,
+        Some(now),
+    )
+    .await
+    .unwrap();
+    scheduled_runs::finish_run(&cfg.database, prior, "success", "", "ok", 100, now)
+        .await
+        .unwrap();
+    let _: SqliteQueryResult =
+        sqlx::query("UPDATE scheduled_tasks SET next_run_at = ? WHERE id = ?")
+            .bind(now)
+            .bind(task.id)
+            .execute(&cfg.database)
+            .await
+            .unwrap();
+    let (bot, calls, server) = recording_bot(true, true).await;
+    scheduled_runner::run_due(&cfg, &bot, now).await.unwrap();
+    let runs = runs_for_task(&cfg.database, task.id, 10).await.unwrap();
+    assert_eq!(runs[0].status, "skipped");
+    assert_eq!(runs[0].error_code, "spend_cap");
+    let notified = calls
+        .lock()
+        .await
+        .iter()
+        .filter(|(path, body)| {
+            api_method_is(path, "sendMessage") && body.contains("дневной лимит расходов")
+        })
+        .count();
+    assert_eq!(notified, 1);
+
+    let _: SqliteQueryResult =
+        sqlx::query("UPDATE scheduled_tasks SET next_run_at = ? WHERE id = ?")
+            .bind(now)
+            .bind(task.id)
+            .execute(&cfg.database)
+            .await
+            .unwrap();
+    scheduled_runner::run_due(&cfg, &bot, now + 1)
+        .await
+        .unwrap();
+    let notified_again = calls
+        .lock()
+        .await
+        .iter()
+        .filter(|(path, body)| {
+            api_method_is(path, "sendMessage") && body.contains("дневной лимит расходов")
+        })
+        .count();
+    assert_eq!(notified_again, 1);
+    server.abort();
+}
+
+/// # Panics
+///
+/// Panics when recovery, pruning, or reanchoring leave stale state.
+#[tokio::test]
+async fn recovery_pruning_and_reanchor() {
+    let (_dir, pool) = test_pool().await;
+    let task = create(&pool, input(42, "сводка", "0 10 * * *", true))
+        .await
+        .unwrap();
+    let now = unix_now();
+    let running = scheduled_runs::insert_run(&pool, task.id, "manual", "running", now, None)
+        .await
+        .unwrap();
+    assert_eq!(
+        scheduled_runs::recover_interrupted(&pool, now + 1)
+            .await
+            .unwrap(),
+        1
+    );
+    let runs = runs_for_task(&pool, task.id, 10).await.unwrap();
+    assert_eq!(runs[0].id, running);
+    assert_eq!(runs[0].status, "error");
+    assert_eq!(runs[0].error_code, "interrupted");
+    assert!(runs[0].finished_at.is_some());
+
+    let old = scheduled_runs::insert_run(
+        &pool,
+        task.id,
+        "scheduled",
+        "success",
+        now - 40 * 86_400,
+        Some(now - 40 * 86_400),
+    )
+    .await
+    .unwrap();
+    scheduled_runs::finish_run(&pool, old, "success", "", "старое", 0, now - 40 * 86_400)
+        .await
+        .unwrap();
+    scheduled_runs::prune_runs(&pool, now).await.unwrap();
+    let all_runs = runs_for_task(&pool, task.id, 100).await.unwrap();
+    assert!(all_runs.iter().all(|run| run.id != old));
+
+    let _: SqliteQueryResult =
+        sqlx::query("UPDATE scheduled_tasks SET next_run_at = 1 WHERE id = ?")
+            .bind(task.id)
+            .execute(&pool)
+            .await
+            .unwrap();
+    scheduled_queue::reanchor(&pool, now).await.unwrap();
+    let updated = scheduled_tasks::get(&pool, task.id).await.unwrap().unwrap();
+    assert!(updated.next_run_at.unwrap() > now);
+}
