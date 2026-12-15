@@ -1815,6 +1815,8 @@ async fn last_attempt_status_reaches_the_caller() {
         (503, "{}".into()),
         (503, "{}".into()),
         (503, "{}".into()),
+        (503, "{}".into()),
+        (503, "{}".into()),
     ])
     .await;
     let config = ChatConfig::new(
@@ -1836,7 +1838,7 @@ async fn last_attempt_status_reaches_the_caller() {
         matches!(error, CompleteError::Status(503)),
         "last HTTP status must keep its variant: {error:?}"
     );
-    assert_eq!(llm.requests.lock().unwrap().len(), 3);
+    assert_eq!(llm.requests.lock().unwrap().len(), 5);
     llm.task.abort();
 }
 
