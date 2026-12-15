@@ -1,3 +1,4 @@
+use crate::chat::round_request;
 use crate::chat_tools::python_tool_with;
 use crate::python_sandbox::*;
 use crate::test_support::*;
@@ -540,4 +541,148 @@ async fn python_is_refused_after_untrusted_sources() {
     let denied = run_tool_call(&call, &ctx, &mut state).await;
     assert!(denied.contains("недоверенных"), "{denied}");
     assert_eq!(state.python_calls, 0);
+}
+
+fn payload_mentions(tools: &ToolRegistry, mode: ToolMode, name: &str) -> bool {
+    tools
+        .payload_for_mode(mode)
+        .and_then(|value| value.as_array().cloned())
+        .unwrap_or_default()
+        .iter()
+        .any(|tool| tool.pointer("/function/name").and_then(Value::as_str) == Some(name))
+}
+
+/// # Panics
+///
+/// Panics when `read_url` does not mark the turn untrusted or python still runs.
+#[tokio::test]
+async fn read_url_blocks_python_after_untrusted_content() {
+    let (_dir, pool) = test_pool().await;
+    let chat = offline_chat();
+    let stickers = StickerReplies::for_tests();
+    let catalog = StickerCatalog::for_tests(&[]);
+    let targets = vec![Url::parse("http://127.0.0.1/secret").unwrap()];
+    let mut ctx = tool_ctx(&chat, &pool, &stickers, &catalog);
+    ctx.read_url_targets = &targets;
+    let mut state = ToolState::new(false, false);
+    let read_call = json!({
+        "function": {
+            "name": "read_url",
+            "arguments": "{\"url\":\"http://127.0.0.1/secret\"}"
+        }
+    });
+    let read_output = run_tool_call(&read_call, &ctx, &mut state).await;
+    assert!(!read_output.is_empty(), "read_url returned nothing");
+    assert!(
+        state.untrusted_sources,
+        "read_url must mark untrusted content"
+    );
+    assert_eq!(state.read_url_calls, 1);
+    let python_call =
+        json!({"function": {"name": "python", "arguments": "{\"code\":\"print(1)\"}"}});
+    let denied = run_tool_call(&python_call, &ctx, &mut state).await;
+    assert!(denied.contains("недоверенных"), "{denied}");
+    assert_eq!(state.python_calls, 0);
+}
+
+/// # Panics
+///
+/// Panics when research does not mark the turn untrusted or python still runs.
+#[tokio::test]
+async fn research_blocks_python_after_untrusted_content() {
+    let (_db_dir, pool) = test_pool().await;
+    let search = mock_server(vec![
+        r#"<a rel="nofollow" class="result__a" href="https://example.com/page">Example</a><a class="result__snippet">Snippet</a>"#.into(),
+        r#"<a rel="nofollow" class="result__a" href="https://example.com/page">Example</a><a class="result__snippet">Snippet</a>"#.into(),
+    ])
+    .await;
+    let llm_url = Url::parse("http://127.0.0.1:9/v1").unwrap();
+    let chat = ChatConfig::new(
+        llm_url.clone(),
+        "key".into(),
+        "test".into(),
+        search.url.clone(),
+        SearchProvider::DuckDuckGo,
+        None,
+    );
+    let stickers = StickerReplies::for_tests();
+    let catalog = StickerCatalog::for_tests(&[]);
+    let mut ctx = tool_ctx(&chat, &pool, &stickers, &catalog);
+    ctx.owner = true;
+    let mut state = ToolState::new(false, false);
+    let research_call = json!({
+        "function": {
+            "name": "research",
+            "arguments": "{\"question\":\"чем отличается ownership от borrowing\",\"queries\":[\"rust ownership rules\",\"rust borrowing rules\"]}"
+        }
+    });
+    let output = run_tool_call(&research_call, &ctx, &mut state).await;
+    assert!(!output.is_empty(), "research returned nothing");
+    assert!(state.research.used, "research must enter research mode");
+    assert!(
+        state.untrusted_sources,
+        "research must mark untrusted sources"
+    );
+    let python_call =
+        json!({"function": {"name": "python", "arguments": "{\"code\":\"print(1)\"}"}});
+    let denied = run_tool_call(&python_call, &ctx, &mut state).await;
+    assert!(
+        denied.contains("недоступен") || denied.contains("недоверенных"),
+        "{denied}"
+    );
+    assert_eq!(state.python_calls, 0);
+    search.task.abort();
+}
+
+/// # Panics
+///
+/// Panics when `round_request` exposes python after untrusted sources or research.
+#[tokio::test]
+async fn round_request_hides_python_in_payload_after_untrusted_sources() {
+    let (_dir, pool) = test_pool().await;
+    let mut chat = offline_chat();
+    chat.python_enabled = true;
+    let stickers = StickerReplies::for_tests();
+    let catalog = StickerCatalog::for_tests(&[]);
+    let ctx = tool_ctx(&chat, &pool, &stickers, &catalog);
+    let turn = ChatTurn {
+        chat_id: ChatId(-100),
+        user_id: UserId(7),
+        sender_name: "тестер",
+        username: None,
+        message_id: 0_i32,
+        reply_user_id: None,
+        owner: false,
+        prompt: "посчитай",
+        image: None,
+        effort: None,
+        followup: false,
+        sticker_mode: false,
+        router_mode: RouterMode::Off,
+        reply_context: None,
+        bot: None,
+    };
+    let messages: Vec<Value> = Vec::new();
+    let mut state = ToolState::new(false, false);
+    let enabled = round_request(&ctx, &messages, &turn, &state, None, 100, false);
+    assert!(enabled.tool_mode().python);
+    assert!(payload_mentions(&chat.tools, enabled.tool_mode(), "python"));
+
+    state.untrusted_sources = true;
+    let blocked = round_request(&ctx, &messages, &turn, &state, None, 100, false);
+    assert!(!blocked.tool_mode().python);
+    assert!(!payload_mentions(
+        &chat.tools,
+        blocked.tool_mode(),
+        "python"
+    ));
+
+    state.untrusted_sources = false;
+    state.research.used = true;
+    let researched = round_request(&ctx, &messages, &turn, &state, None, 100, false);
+    assert!(!payload_mentions(
+        &chat.tools,
+        researched.tool_mode(),
+        "python"
+    ));
 }

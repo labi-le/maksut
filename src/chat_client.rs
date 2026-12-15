@@ -70,6 +70,8 @@ pub(crate) struct ChatConfig {
     pub judge: Arc<ReasoningJudge>,
     /// Per-user and per-chat Python sandbox cooldowns.
     pub python_quota: Arc<Mutex<PythonQuota>>,
+    /// Whether the operator enabled the python sandbox for this client.
+    pub python_enabled: bool,
 }
 
 impl ChatConfig {
@@ -127,6 +129,7 @@ impl ChatConfig {
             attachment_fetcher: Arc::new(HttpAttachmentFetcher),
             judge,
             python_quota: Arc::new(Mutex::new(PythonQuota::default())),
+            python_enabled: settings.python_sandbox.enabled,
         }
     }
 
