@@ -68,7 +68,9 @@
   `read_url` выставляется `ToolState.untrusted_sources`: инструмент не попадает
   в payload и отклоняется диспетчером до нового пользовательского запроса.
   stdout/stderr возвращаются как bounded untrusted data. Текст «You have no
-  direct shell access» остаётся верным: shell не предоставляется.
+  direct shell access» остаётся верным: shell хоста и отдельного shell-инструмента
+  нет; код внутри песочницы по природе arbitrary native code может вызывать
+  `subprocess`/`fork`, но процессы остаются внутри одноразового контейнера.
 - **Quotas.** `chat.python_calls_per_reply` (default 1),
   `python_sandbox.user_cooldown_secs` (30), `chat_cooldown_secs` (10),
   `max_rate_entries` (2048) с вытеснением самой старой записи. Глобальные слоты
