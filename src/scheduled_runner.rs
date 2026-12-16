@@ -16,7 +16,7 @@ use crate::scheduled_tasks::{
 };
 use crate::*;
 use std::sync::LazyLock;
-use tokio::sync::OwnedSemaphorePermit;
+use tokio::sync::{Mutex as TokioMutex, OwnedSemaphorePermit};
 
 /// Global concurrency limiter shared by scheduled and manual runs.
 pub(crate) static SLOTS: LazyLock<Arc<Semaphore>> = LazyLock::new(|| {
@@ -118,10 +118,11 @@ pub(crate) async fn spawn_manual(
 pub(crate) async fn worker(cfg: Arc<Settings>) {
     startup(&cfg).await;
     let mut prune_day = String::new();
+    let dispatch_gate = Arc::new(TokioMutex::new(()));
     loop {
         let now = unix_now();
         prune_day = prune_daily(&cfg, now, prune_day).await;
-        tick(&cfg, now).await;
+        tick(&cfg, now, &dispatch_gate);
         time::sleep(Duration::from_secs(next_tick_secs(unix_now()))).await;
     }
 }
@@ -149,14 +150,25 @@ async fn prune_daily(cfg: &Settings, now: i64, last_day: String) -> String {
     today
 }
 
-/// Runs one due-task pass when scheduling is enabled and a bot is attached.
-async fn tick(cfg: &Arc<Settings>, now: i64) {
-    if config().scheduled.enabled
-        && let Some(bot) = cfg.bot.clone()
-        && let Err(error) = run_due(cfg, &bot, now).await
-    {
-        tracing::warn!(reason = %error.message(), "scheduled worker tick failed");
+/// Starts one due-task pass in the background so a busy slot cannot block the
+/// worker loop; only one pass may run at a time.
+fn tick(cfg: &Arc<Settings>, now: i64, dispatch_gate: &Arc<TokioMutex<()>>) {
+    if !config().scheduled.enabled {
+        return;
     }
+    let Some(bot) = cfg.bot.clone() else {
+        return;
+    };
+    let Ok(guard) = Arc::clone(dispatch_gate).try_lock_owned() else {
+        return;
+    };
+    let task_cfg = Arc::clone(cfg);
+    drop(tokio::spawn(async move {
+        let _guard = guard;
+        if let Err(error) = run_due(&task_cfg, &bot, now).await {
+            tracing::warn!(reason = %error.message(), "scheduled worker tick failed");
+        }
+    }));
 }
 
 /// Seconds until the next minute boundary, at least one.
