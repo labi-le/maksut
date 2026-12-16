@@ -327,11 +327,16 @@ async fn send_rich_outcome(
             (RichOutcome::Ambiguous, false)
         }
         Err(failure) => {
+            let permanent = permanent_chat_error(&failure.error);
             log_send_failure(
-                "sendRichMessage failed, falling back to sendMessage",
+                if permanent {
+                    "sendRichMessage permanently rejected the chat, not falling back"
+                } else {
+                    "sendRichMessage failed, falling back to sendMessage"
+                },
                 &failure.error,
             );
-            (RichOutcome::Failed, permanent_chat_error(&failure.error))
+            (RichOutcome::Failed, permanent)
         }
     }
 }
