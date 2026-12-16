@@ -115,6 +115,8 @@ pub(crate) struct FeatureApiState {
     pub replies: VecDeque<FeatureReply>,
     /// Whether `deleteMessage` should fail.
     pub delete_fails: bool,
+    /// Whether `sendMessage` should fail with a non-permanent error.
+    pub send_message_fails: bool,
 }
 
 pub(crate) struct FeatureApi {
@@ -295,6 +297,10 @@ impl FeatureApi {
     pub(crate) async fn reject_next(&self, reply: FeatureReply) {
         self.state.lock().await.replies.push_back(reply);
     }
+    /// Makes every subsequent `sendMessage` fail non-permanently.
+    pub(crate) async fn reject_send_message(&self) {
+        self.state.lock().await.send_message_fails = true;
+    }
 }
 
 /// Accepts Bot API requests until the fixture is dropped.
@@ -364,6 +370,7 @@ async fn serve_request(
         None
     };
     let delete_fails = api_state.delete_fails;
+    let send_message_fails = api_state.send_message_fails;
     drop(api_state);
     let media = request.media();
     let method = request.method.clone();
@@ -373,6 +380,13 @@ async fn serve_request(
         .unwrap_or("file-1")
         .to_owned();
     records.lock().await.push(request);
+    if send_message_fails && method == "sendmessage" {
+        return Some(reject_response(
+            400,
+            "Bad Request: message text is empty",
+            None,
+        ));
+    }
     match reply {
         Some(FeatureReply::Disconnect) => None,
         Some(FeatureReply::InvalidResponse) => Some(Value::String(format!(

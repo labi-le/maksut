@@ -180,12 +180,12 @@ pub(crate) async fn run_due(cfg: &Arc<Settings>, bot: &Bot, now: i64) -> Result<
         return Ok(());
     }
     let due = due_tasks(&cfg.database, now).await?;
-    dispatch_due(cfg, bot, due, now, &SLOTS);
+    dispatch_due(cfg, bot, due, now, &SLOTS).await;
     Ok(())
 }
 
-/// Spawns due tasks while a concurrency slot is immediately available.
-pub(crate) fn dispatch_due(
+/// Spawns due tasks only after acquiring a concurrency slot for each one.
+pub(crate) async fn dispatch_due(
     cfg: &Arc<Settings>,
     bot: &Bot,
     due: Vec<ScheduledTask>,
@@ -193,13 +193,14 @@ pub(crate) fn dispatch_due(
     slots: &Arc<Semaphore>,
 ) {
     for task in due {
-        let Ok(permit) = Arc::clone(slots).try_acquire_owned() else {
+        let Ok(permit) = Arc::clone(slots).acquire_owned().await else {
             break;
         };
+        let task_now = unix_now().max(now);
         let task_cfg = Arc::clone(cfg);
         let task_bot = bot.clone();
         drop(tokio::spawn(async move {
-            if let Err(error) = run_task(&task_cfg, &task_bot, task, now, permit).await {
+            if let Err(error) = run_task(&task_cfg, &task_bot, task, task_now, permit).await {
                 tracing::warn!(reason = %error.message(), "scheduled task run failed");
             }
         }));

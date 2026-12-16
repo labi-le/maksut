@@ -13,13 +13,13 @@ use tokio::sync::OwnedSemaphorePermit;
 const SCHEDULED_USER_ID_BASE: u64 = 0x1000_0000_0000_0000;
 
 /// Timing and cost of a finished model turn.
-struct RunFinish {
+pub(crate) struct RunFinish {
     /// Run row being finished.
-    run_id: i64,
+    pub run_id: i64,
     /// Reported LLM cost in micro-dollars.
-    cost: i64,
+    pub cost: i64,
     /// Finish timestamp.
-    finished_at: i64,
+    pub finished_at: i64,
 }
 
 /// Executes one claimed run and writes its final status and cost.
@@ -249,7 +249,7 @@ async fn run_turn(
 }
 
 /// Delivers and records one successful reply, or records its failure.
-async fn finish_success(
+pub(crate) async fn finish_success(
     cfg: &Settings,
     bot: &Bot,
     chat: &ChatConfig,
@@ -328,20 +328,18 @@ async fn finish_success(
     {
         record_assistant(cfg, task.chat_id, message_id, &reply.text).await;
     }
-    if delivery.message_id.is_none() && attachments.sent == 0 {
-        let _finished: Result<(), TaskError> = finish_run(
-            &cfg.database,
-            run_id,
-            RUN_ERROR,
-            "delivery",
-            "",
-            cost,
-            finished_at,
-        )
-        .await;
+    if attachments.failed > 0 {
+        notify_attachment_failure(bot, task.chat_id, attachments.failed).await;
+    }
+    let text_failed = !skip_text && delivery.message_id.is_none();
+    if text_failed
+        || attachments.failed > 0
+        || (delivery.message_id.is_none() && attachments.sent == 0)
+    {
+        finish_delivery_error(cfg, run_id, cost, finished_at).await;
         return;
     }
-    let preview = if reply.text.trim().is_empty() {
+    let preview = if skip_text || delivery.message_id.is_none() {
         "вложение".to_owned()
     } else {
         sanitize_text_with_limit(&reply.text, 500)
@@ -352,6 +350,30 @@ async fn finish_success(
         RUN_SUCCESS,
         "",
         &preview,
+        cost,
+        finished_at,
+    )
+    .await;
+}
+
+/// Tells the chat how many attachments could not be delivered.
+async fn notify_attachment_failure(bot: &Bot, chat_id: i64, failed: usize) {
+    let _sent: bool = rich_message::send_quiet_message(
+        bot,
+        ChatId(chat_id),
+        format!("не удалось приложить файлов: {failed}"),
+    )
+    .await;
+}
+
+/// Records a run whose reply could not be fully delivered.
+async fn finish_delivery_error(cfg: &Settings, run_id: i64, cost: i64, finished_at: i64) {
+    let _finished: Result<(), TaskError> = finish_run(
+        &cfg.database,
+        run_id,
+        RUN_ERROR,
+        "delivery",
+        "",
         cost,
         finished_at,
     )

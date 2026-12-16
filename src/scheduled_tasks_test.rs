@@ -1,3 +1,6 @@
+use crate::attachment_image::{AttachmentOrigin, PreparedAttachment};
+use crate::feature_support::{FeatureApi, FeatureReply};
+use crate::research_attachments::ResearchAttachment;
 use crate::scheduled_runs::{ScheduledRun, ScheduledTaskView, list, runs_for_task};
 use crate::scheduled_tasks::{
     NewScheduledTask, ScheduledTask, ScheduledTaskEdit, TRIGGER_MANUAL, TaskError, create,
@@ -357,9 +360,9 @@ fn day_bounds_caps_and_prompt_wrapper_are_stable() {
 
 /// # Panics
 ///
-/// Panics when due dispatch claims more tasks than available concurrency slots.
+/// Panics when due dispatch claims a task before acquiring a concurrency slot.
 #[tokio::test]
-async fn due_dispatch_is_bounded_by_available_slots() {
+async fn due_dispatch_acquires_a_slot_before_claiming() {
     let dir = tempfile::tempdir().unwrap();
     let mut cfg = fake_settings(dir.path(), "#!/bin/sh\n").await;
     cfg.chat = Some(offline_chat());
@@ -386,17 +389,156 @@ async fn due_dispatch_is_bounded_by_available_slots() {
     let state = Arc::new(cfg);
     let (bot, _calls, server) = recording_bot(true, true).await;
     let slots = Arc::new(Semaphore::new(1));
-    scheduled_runner::dispatch_due(&state, &bot, due, now, &slots);
-    let runs = wait_for_skip(&state.database, first.id, 1, "disabled").await;
-    assert_eq!(runs.len(), 1);
-    let second_task = scheduled_tasks::get(&state.database, second.id)
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(second_task.next_run_at, Some(now));
-    let second_runs = runs_for_task(&state.database, second.id, 10).await.unwrap();
-    assert!(second_runs.is_empty());
+    let _held = Arc::clone(&slots).acquire_owned().await.unwrap();
+    let blocked = time::timeout(
+        Duration::ZERO,
+        scheduled_runner::dispatch_due(&state, &bot, due, now, &slots),
+    )
+    .await;
+    assert!(blocked.is_err(), "dispatch must wait for a free slot");
+    for id in [first.id, second.id] {
+        let task = scheduled_tasks::get(&state.database, id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(task.next_run_at, Some(now));
+        let runs = runs_for_task(&state.database, id, 10).await.unwrap();
+        assert!(runs.is_empty());
+    }
     server.abort();
+}
+
+/// Builds one prepared document attachment for delivery tests.
+///
+/// # Panics
+///
+/// Panics when the temporary file cannot be written.
+fn prepared_document(dir: &Path) -> Vec<ResearchAttachment> {
+    let path = dir.join("attach-doc.bin");
+    fs::write(&path, b"payload").unwrap();
+    vec![ResearchAttachment {
+        url: "https://cdn.example.com/document.bin".to_owned(),
+        filename: "document.bin".to_owned(),
+        prepared: Some(PreparedAttachment {
+            path,
+            kind: MediaKind::Document,
+            filename: "attach-doc.bin".to_owned(),
+            host: Some("cdn.example.com".to_owned()),
+            url_path: Some("/document.bin".to_owned()),
+            bytes: 7_u64,
+            origin: AttachmentOrigin::Direct,
+        }),
+    }]
+}
+
+/// # Panics
+///
+/// Panics when failed text delivery with a delivered attachment is recorded as success.
+#[tokio::test]
+async fn scheduled_failed_text_with_delivered_attachment_is_not_success() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut cfg = fake_settings(dir.path(), "#!/bin/sh\n").await;
+    let api = FeatureApi::new().await;
+    api.reject_send_message().await;
+    cfg.chat = Some(offline_chat());
+    let task = create(&cfg.database, input(42, "сводка", "0 10 * * *", true))
+        .await
+        .unwrap();
+    let now = unix_now();
+    let run_id = scheduled_runs::insert_run(&cfg.database, task.id, "manual", "running", now, None)
+        .await
+        .unwrap();
+    let reply = ChatReply {
+        text: "неотправленный текст".to_owned(),
+        attachments: prepared_document(dir.path()),
+        ..ChatReply::default()
+    };
+    scheduled_exec::finish_success(
+        &cfg,
+        &api.bot,
+        cfg.chat.as_ref().unwrap(),
+        &task,
+        reply,
+        "проверка",
+        scheduled_exec::RunFinish {
+            run_id,
+            cost: 0,
+            finished_at: now,
+        },
+    )
+    .await;
+    let runs = runs_for_task(&cfg.database, task.id, 10).await.unwrap();
+    assert_eq!(runs[0].status, "error");
+    assert_eq!(runs[0].error_code, "delivery");
+    assert_eq!(runs[0].preview, "");
+    let requests = api.snapshot().await;
+    assert!(
+        requests
+            .iter()
+            .any(|request| request.method == "senddocument"),
+        "the attachment must still be attempted"
+    );
+}
+
+/// # Panics
+///
+/// Panics when failed attachments after delivered text are not reported.
+#[tokio::test]
+async fn scheduled_attachment_failure_notifies_chat_and_records_error() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut cfg = fake_settings(dir.path(), "#!/bin/sh\n").await;
+    let api = FeatureApi::new().await;
+    api.reject_next(FeatureReply::reject("Bad Request: message text is empty"))
+        .await;
+    cfg.chat = Some(offline_chat());
+    let task = create(&cfg.database, input(42, "сводка", "0 10 * * *", true))
+        .await
+        .unwrap();
+    let now = unix_now();
+    let run_id = scheduled_runs::insert_run(&cfg.database, task.id, "manual", "running", now, None)
+        .await
+        .unwrap();
+    let reply = ChatReply {
+        text: "доставленный текст".to_owned(),
+        attachments: prepared_document(dir.path()),
+        ..ChatReply::default()
+    };
+    scheduled_exec::finish_success(
+        &cfg,
+        &api.bot,
+        cfg.chat.as_ref().unwrap(),
+        &task,
+        reply,
+        "проверка",
+        scheduled_exec::RunFinish {
+            run_id,
+            cost: 0,
+            finished_at: now,
+        },
+    )
+    .await;
+    let runs = runs_for_task(&cfg.database, task.id, 10).await.unwrap();
+    assert_eq!(runs[0].status, "error");
+    assert_eq!(runs[0].error_code, "delivery");
+    let requests = api.snapshot().await;
+    assert!(
+        requests
+            .iter()
+            .any(|request| request.method == "sendmessage"
+                && request.fields["text"]
+                    .as_str()
+                    .is_some_and(|text| text == "доставленный текст")),
+        "the reply text must be delivered"
+    );
+    assert!(
+        requests
+            .iter()
+            .any(|request| request.method == "sendmessage"
+                && request.fields["text"]
+                    .as_str()
+                    .is_some_and(|text| text.contains("не удалось приложить файлов: 1"))),
+        "the chat must receive the attachment failure note"
+    );
 }
 
 /// # Panics
