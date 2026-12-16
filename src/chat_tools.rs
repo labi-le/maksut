@@ -89,8 +89,8 @@ pub(crate) struct ToolState {
     pub github_comment_calls: usize,
     /// Python sandbox executions spent this turn.
     pub python_calls: usize,
-    /// A research pass or page read brought untrusted content into this turn;
-    /// the python tool stays hidden and refused until a new user request.
+    /// A web search, research pass or page read brought untrusted content into
+    /// this turn; the python tool stays hidden and refused until a new user request.
     pub untrusted_sources: bool,
     /// Whether the model was told which files were inspected.
     pub inspect_announced: bool,
@@ -758,6 +758,7 @@ async fn web_search_tool(ctx: &ToolContext<'_>, state: &mut ToolState, args: &Va
     )
     .unwrap_or(10);
     let output = ctx.chat.web_search_with(query, recency, search_limit).await;
+    state.untrusted_sources = true;
     for url in read_url::prompt_urls(&output) {
         if state.discovered_urls.len() < 64 && !state.discovered_urls.contains(&url) {
             state.discovered_urls.push(url);

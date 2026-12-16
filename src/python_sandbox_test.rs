@@ -587,6 +587,50 @@ async fn read_url_blocks_python_after_untrusted_content() {
 
 /// # Panics
 ///
+/// Panics when `web_search` does not mark the turn untrusted or python still runs.
+#[tokio::test]
+async fn web_search_blocks_python_after_untrusted_content() {
+    let (_db_dir, pool) = test_pool().await;
+    let search = mock_server(vec![
+        r#"<a rel="nofollow" class="result__a" href="https://example.com/page">Example</a><a class="result__snippet">Snippet</a>"#.into(),
+    ])
+    .await;
+    let llm_url = Url::parse("http://127.0.0.1:9/v1").unwrap();
+    let chat = ChatConfig::new(
+        llm_url.clone(),
+        "key".into(),
+        "test".into(),
+        search.url.clone(),
+        SearchProvider::DuckDuckGo,
+        None,
+    );
+    let stickers = StickerReplies::for_tests();
+    let catalog = StickerCatalog::for_tests(&[]);
+    let ctx = tool_ctx(&chat, &pool, &stickers, &catalog);
+    let mut state = ToolState::new(false, false);
+    let search_call = json!({
+        "function": {
+            "name": "web_search",
+            "arguments": "{\"query\":\"rust ownership\"}"
+        }
+    });
+    let output = run_tool_call(&search_call, &ctx, &mut state).await;
+    assert!(!output.is_empty(), "{output}");
+    assert!(
+        state.untrusted_sources,
+        "web_search must mark untrusted content"
+    );
+    assert_eq!(state.search_calls, 1);
+    let python_call =
+        json!({"function": {"name": "python", "arguments": "{\"code\":\"print(1)\"}"}});
+    let denied = run_tool_call(&python_call, &ctx, &mut state).await;
+    assert!(denied.contains("недоверенных"), "{denied}");
+    assert_eq!(state.python_calls, 0);
+    search.task.abort();
+}
+
+/// # Panics
+///
 /// Panics when research does not mark the turn untrusted or python still runs.
 #[tokio::test]
 async fn research_blocks_python_after_untrusted_content() {
