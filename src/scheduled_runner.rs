@@ -5,7 +5,7 @@
 //! tasks. Slots are claimed atomically before execution; manual runs share the
 //! same executor and per-task in-flight lock but never move `next_run_at`.
 
-use crate::scheduled_exec::execute_run;
+use crate::scheduled_exec::{execute_run, execute_run_with_permit};
 use crate::scheduled_queue::{claim_due, disable, due_tasks, reanchor};
 use crate::scheduled_runs::{
     finish_run, insert_run, prune_runs, record_skip, recover_interrupted, spend_today,
@@ -16,6 +16,7 @@ use crate::scheduled_tasks::{
 };
 use crate::*;
 use std::sync::LazyLock;
+use tokio::sync::OwnedSemaphorePermit;
 
 /// Global concurrency limiter shared by scheduled and manual runs.
 pub(crate) static SLOTS: LazyLock<Arc<Semaphore>> = LazyLock::new(|| {
@@ -179,16 +180,30 @@ pub(crate) async fn run_due(cfg: &Arc<Settings>, bot: &Bot, now: i64) -> Result<
         return Ok(());
     }
     let due = due_tasks(&cfg.database, now).await?;
+    dispatch_due(cfg, bot, due, now, &SLOTS);
+    Ok(())
+}
+
+/// Spawns due tasks while a concurrency slot is immediately available.
+pub(crate) fn dispatch_due(
+    cfg: &Arc<Settings>,
+    bot: &Bot,
+    due: Vec<ScheduledTask>,
+    now: i64,
+    slots: &Arc<Semaphore>,
+) {
     for task in due {
+        let Ok(permit) = Arc::clone(slots).try_acquire_owned() else {
+            break;
+        };
         let task_cfg = Arc::clone(cfg);
         let task_bot = bot.clone();
         drop(tokio::spawn(async move {
-            if let Err(error) = run_task(&task_cfg, &task_bot, task, now).await {
+            if let Err(error) = run_task(&task_cfg, &task_bot, task, now, permit).await {
                 tracing::warn!(reason = %error.message(), "scheduled task run failed");
             }
         }));
     }
-    Ok(())
 }
 
 /// Claims one due slot and runs its task under the in-flight gate.
@@ -201,6 +216,7 @@ async fn run_task(
     bot: &Bot,
     task: ScheduledTask,
     now: i64,
+    permit: OwnedSemaphorePermit,
 ) -> Result<(), TaskError> {
     let Some(expected) = task.next_run_at else {
         return Ok(());
@@ -226,7 +242,7 @@ async fn run_task(
         record_skip_quietly(&cfg.database, task.id, "overlap", now).await;
         return Ok(());
     }
-    let result = run_claimed(cfg, bot, &task, now).await;
+    let result = run_claimed(cfg, bot, &task, now, permit).await;
     end_in_flight(cfg, task.id).await;
     result
 }
@@ -241,6 +257,7 @@ async fn run_claimed(
     bot: &Bot,
     task: &ScheduledTask,
     now: i64,
+    permit: OwnedSemaphorePermit,
 ) -> Result<(), TaskError> {
     if chat_is_disabled(&cfg.database, task.chat_id).await? {
         record_skip_quietly(&cfg.database, task.id, "disabled", now).await;
@@ -262,7 +279,7 @@ async fn run_claimed(
             return Ok(());
         }
     };
-    execute_run(cfg, bot, task, run_id, TRIGGER_SCHEDULED).await;
+    execute_run_with_permit(cfg, bot, task, run_id, TRIGGER_SCHEDULED, permit).await;
     Ok(())
 }
 

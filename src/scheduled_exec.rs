@@ -7,6 +7,7 @@ use crate::scheduled_tasks::{
     RUN_ERROR, RUN_SKIPPED, RUN_SUCCESS, ScheduledTask, TRIGGER_SCHEDULED, TaskError, today_bounds,
 };
 use crate::*;
+use tokio::sync::OwnedSemaphorePermit;
 
 /// High user-id namespace reserved for synthetic scheduled-task actors.
 const SCHEDULED_USER_ID_BASE: u64 = 0x1000_0000_0000_0000;
@@ -29,12 +30,12 @@ pub(crate) async fn execute_run(
     run_id: i64,
     trigger: &'static str,
 ) {
-    let Some(chat) = cfg.chat.as_ref() else {
+    let Ok(permit) = SLOTS.clone().acquire_owned().await else {
         let _finished: Result<(), TaskError> = finish_run(
             &cfg.database,
             run_id,
             RUN_ERROR,
-            "no_model",
+            "cancelled",
             "",
             0,
             unix_now(),
@@ -42,12 +43,24 @@ pub(crate) async fn execute_run(
         .await;
         return;
     };
-    let Ok(_permit) = SLOTS.acquire().await else {
+    execute_run_with_permit(cfg, bot, task, run_id, trigger, permit).await;
+}
+
+/// Executes one claimed run that already owns a concurrency slot.
+pub(crate) async fn execute_run_with_permit(
+    cfg: &Settings,
+    bot: &Bot,
+    task: &ScheduledTask,
+    run_id: i64,
+    trigger: &'static str,
+    _permit: OwnedSemaphorePermit,
+) {
+    let Some(chat) = cfg.chat.as_ref() else {
         let _finished: Result<(), TaskError> = finish_run(
             &cfg.database,
             run_id,
             RUN_ERROR,
-            "cancelled",
+            "no_model",
             "",
             0,
             unix_now(),

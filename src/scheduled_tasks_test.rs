@@ -357,6 +357,50 @@ fn day_bounds_caps_and_prompt_wrapper_are_stable() {
 
 /// # Panics
 ///
+/// Panics when due dispatch claims more tasks than available concurrency slots.
+#[tokio::test]
+async fn due_dispatch_is_bounded_by_available_slots() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut cfg = fake_settings(dir.path(), "#!/bin/sh\n").await;
+    cfg.chat = Some(offline_chat());
+    let first = create(&cfg.database, input(-100_901, "первая", "0 10 * * *", true))
+        .await
+        .unwrap();
+    let second = create(&cfg.database, input(-100_902, "вторая", "0 10 * * *", true))
+        .await
+        .unwrap();
+    let now = unix_now();
+    for id in [first.id, second.id] {
+        let _: SqliteQueryResult =
+            sqlx::query("UPDATE scheduled_tasks SET next_run_at = ? WHERE id = ?")
+                .bind(now)
+                .bind(id)
+                .execute(&cfg.database)
+                .await
+                .unwrap();
+    }
+    let due = scheduled_queue::due_tasks(&cfg.database, now)
+        .await
+        .unwrap();
+    assert_eq!(due.len(), 2);
+    let state = Arc::new(cfg);
+    let (bot, _calls, server) = recording_bot(true, true).await;
+    let slots = Arc::new(Semaphore::new(1));
+    scheduled_runner::dispatch_due(&state, &bot, due, now, &slots);
+    let runs = wait_for_skip(&state.database, first.id, 1, "disabled").await;
+    assert_eq!(runs.len(), 1);
+    let second_task = scheduled_tasks::get(&state.database, second.id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(second_task.next_run_at, Some(now));
+    let second_runs = runs_for_task(&state.database, second.id, 10).await.unwrap();
+    assert!(second_runs.is_empty());
+    server.abort();
+}
+
+/// # Panics
+///
 /// Panics when a disabled group still receives a run or a skipped slot.
 #[tokio::test]
 async fn disabled_group_skips_slot_without_model_call() {
