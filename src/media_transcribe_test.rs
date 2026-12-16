@@ -47,6 +47,7 @@ fn context(fixture: &Fixture) -> ToolContext<'_> {
 /// Same context with an explicit triggering message id.
 fn context_with_message(fixture: &Fixture, message_id: i32) -> ToolContext<'_> {
     ToolContext {
+        scheduled_run: false,
         chat: &fixture.chat,
         pool: &fixture.pool,
         stickers: &fixture.stickers,

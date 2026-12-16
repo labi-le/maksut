@@ -1,5 +1,5 @@
 use crate::retryable;
-use crate::rich_message::delivery_failure;
+use crate::rich_message::{delivery_failure, permanent_chat_error};
 use crate::*;
 use core::mem::take;
 use teloxide::types::User;
@@ -13,6 +13,8 @@ pub(crate) struct DeliveryError {
     pub diagnostic: FailureDiagnostic,
     /// Whether the cached `file_id` must be dropped.
     pub invalid_cached_file: bool,
+    /// Whether Telegram permanently rejected the target chat.
+    pub permanent_chat_failure: bool,
 }
 
 impl DeliveryError {
@@ -22,6 +24,7 @@ impl DeliveryError {
             reason: user_errors::request_message(error, max_bytes),
             diagnostic: user_errors::request_diagnostic(error),
             invalid_cached_file: user_errors::invalid_cached_file(error),
+            permanent_chat_failure: permanent_chat_error(error),
         }
     }
 
@@ -31,6 +34,7 @@ impl DeliveryError {
             reason,
             diagnostic: FailureDiagnostic::new("preparation", "Media preparation failed"),
             invalid_cached_file: false,
+            permanent_chat_failure: false,
         }
     }
 }
@@ -644,6 +648,7 @@ async fn deliver_album(
                 reason: "Telegram вернул некорректный ответ на отправку альбома.".into(),
                 diagnostic: FailureDiagnostic::new("delivery", "Invalid response"),
                 invalid_cached_file: false,
+                permanent_chat_failure: false,
             });
             true
         }
@@ -685,6 +690,7 @@ pub(crate) async fn deliver_fresh(
                     reason: reason.into(),
                     diagnostic: FailureDiagnostic::new("caption", "Caption too long"),
                     invalid_cached_file: false,
+                    permanent_chat_failure: false,
                 });
                 return report;
             }
@@ -707,6 +713,7 @@ pub(crate) async fn deliver_fresh(
                     reason: reason.into(),
                     diagnostic: FailureDiagnostic::new("caption", "Caption too long"),
                     invalid_cached_file: false,
+                    permanent_chat_failure: false,
                 });
                 return report;
             }

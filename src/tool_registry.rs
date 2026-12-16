@@ -117,6 +117,22 @@ impl ToolKind {
         matches!(self, Self::FeatureStatus | Self::FeatureConfirmation)
     }
 
+    /// Tools available while executing a scheduled task.
+    ///
+    /// Scheduled turns run unattended against untrusted web content, so they
+    /// keep only read-only research/browsing tools: no owner tools, no
+    /// self-improve tools, no chat mutation, and no task management.
+    pub(crate) const fn allowed_in_scheduled_run(self) -> bool {
+        matches!(
+            self,
+            Self::WebSearch
+                | Self::Research
+                | Self::ResearchStatus
+                | Self::ResearchCancel
+                | Self::ReadUrl
+        )
+    }
+
     /// After research the model keeps only read-only search/inspect tools unless
     /// the user explicitly asked for a feature or a sticker.
     pub(crate) const fn allowed_in_research(
@@ -141,6 +157,7 @@ impl ToolKind {
             || (allow_sticker && matches!(self, Self::FindStickers | Self::SendSticker))
     }
 }
+
 /// One tool exposed to the model.
 #[derive(Clone)]
 pub(crate) struct ToolSpec {
@@ -180,6 +197,8 @@ pub(crate) struct ToolMode {
     pub allow_sticker: bool,
     /// Feature proposal tools are available during research.
     pub allow_feature: bool,
+    /// Restricted profile for an unattended scheduled task turn.
+    pub scheduled_run: bool,
     /// The python sandbox tool is enabled and may be offered.
     pub python: bool,
 }
@@ -248,20 +267,40 @@ impl ToolRegistry {
         Self { specs }
     }
 
+    /// Whether one spec is visible to the caller profile.
+    const fn allowed_for(spec: &ToolSpec, mode: ToolMode) -> bool {
+        spec.visibility.allows(mode.owner)
+            && (!mode.scheduled_run || spec.kind.allowed_in_scheduled_run())
+    }
+
     /// Only tools allowed for this role.
     pub(crate) fn visible(&self, owner: bool) -> impl Iterator<Item = &ToolSpec> {
+        self.visible_in_mode(ToolMode {
+            owner,
+            ..ToolMode::default()
+        })
+    }
+
+    /// Only tools allowed for this caller profile.
+    pub(crate) fn visible_in_mode(&self, mode: ToolMode) -> impl Iterator<Item = &ToolSpec> {
         self.specs
             .iter()
-            .filter(move |spec| spec.visibility.allows(owner))
+            .filter(move |spec| Self::allowed_for(spec, mode))
     }
 
     /// Visible tool by name; hidden and unknown tools both return `None`.
-    pub(crate) fn find(&self, name: &str, owner: bool) -> Option<&ToolSpec> {
+    pub(crate) fn find(&self, name: &str, mode: ToolMode) -> Option<&ToolSpec> {
         let found = self
             .specs
             .iter()
-            .find(|spec| spec.name == name && spec.visibility.allows(owner));
-        tracing::debug!(tool = name, owner, allowed = found.is_some(), "tool lookup");
+            .find(|spec| spec.name == name && Self::allowed_for(spec, mode));
+        tracing::debug!(
+            tool = name,
+            owner = mode.owner,
+            scheduled_run = mode.scheduled_run,
+            allowed = found.is_some(),
+            "tool lookup"
+        );
         found
     }
 
@@ -273,6 +312,14 @@ impl ToolRegistry {
             .collect()
     }
 
+    /// Names of tools visible to this caller profile.
+    pub(crate) fn names_in_mode(&self, mode: ToolMode) -> Vec<&'static str> {
+        self.visible_in_mode(mode)
+            .filter(|spec| mode.python || spec.kind != ToolKind::Python)
+            .map(|spec| spec.name)
+            .collect()
+    }
+
     /// After a successful research pass the model sees only read-only research
     /// tools.
     ///
@@ -280,7 +327,7 @@ impl ToolRegistry {
     /// explicitly; untrusted source text must not be able to trigger them.
     pub(crate) fn payload_for_mode(&self, mode: ToolMode) -> Option<Value> {
         let tools: Vec<Value> = self
-            .visible(mode.owner)
+            .visible_in_mode(mode)
             .filter(|spec| mode.feature_tools || !spec.kind.needs_proposal())
             .filter(|spec| mode.python || spec.kind != ToolKind::Python)
             .filter(|spec| {

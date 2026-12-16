@@ -73,6 +73,7 @@ async fn fixture(base_url: Url) -> Fixture {
 
 fn context(fixture: &Fixture) -> ToolContext<'_> {
     ToolContext {
+        scheduled_run: false,
         chat: &fixture.chat,
         pool: &fixture.pool,
         stickers: &fixture.stickers,
@@ -311,4 +312,41 @@ async fn a_flagged_description_is_withheld_but_billed() {
         recorded, 1,
         "a withheld description still consumed VLM tokens"
     );
+}
+
+/// Checks that a scheduled turn's VLM description bills as scheduled-task spend.
+///
+/// # Panics
+///
+/// Panics when the description is missing or stored under the wrong usage kind.
+#[tokio::test]
+async fn scheduled_vlm_description_is_billed_to_scheduled_task() {
+    let body = serde_json::json!({
+        "choices": [{"message": {
+            "role": "assistant",
+            "content": "красная туманность на звёздном фоне"
+        }}],
+        "usage": {"prompt_tokens": 10_u64, "completion_tokens": 5_u64, "total_tokens": 15_u64}
+    })
+    .to_string();
+    let server = mock_server(vec![body]).await;
+    let fixture = fixture(server.url.clone()).await;
+    let mut ctx = context(&fixture);
+    ctx.scheduled_run = true;
+    let prepared = prepared(
+        fixture.root.path(),
+        u64::try_from(ONE_PIXEL_PNG.len()).unwrap_or(u64::MAX),
+    );
+
+    assert_eq!(
+        describe(&ctx, &prepared, budget(), None, None)
+            .await
+            .as_deref(),
+        Some("красная туманность на звёздном фоне")
+    );
+    let kinds: Vec<String> = sqlx::query_scalar("SELECT kind FROM llm_usage")
+        .fetch_all(&fixture.pool)
+        .await
+        .unwrap();
+    assert_eq!(kinds, vec!["scheduled_task".to_owned()]);
 }

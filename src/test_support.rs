@@ -1,14 +1,40 @@
+use crate::scheduled_tasks::ScheduledTask;
 use crate::*;
 extern crate alloc;
 use core::str::from_utf8;
 use core::sync::atomic::{AtomicUsize, Ordering};
 use flate2::Compression;
 use flate2::write::DeflateEncoder;
+use std::collections::HashSet;
 use std::process::Command;
 use std::sync::LazyLock;
 pub(crate) use tokio::io::AsyncWriteExt;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::Mutex as TokioMutex;
+
+/// Executes a claimed scheduled run while holding a scheduled concurrency slot.
+///
+/// # Panics
+///
+/// Panics when the scheduled slot semaphore is closed.
+pub(crate) async fn execute_scheduled_run(
+    cfg: &Settings,
+    bot: &Bot,
+    task: &ScheduledTask,
+    run_id: i64,
+    trigger: &'static str,
+) {
+    let slots = Arc::new(Semaphore::new(1));
+    scheduled_exec::execute_run_with_permit(
+        cfg,
+        bot,
+        task,
+        run_id,
+        trigger,
+        slots.acquire_owned().await.unwrap(),
+    )
+    .await;
+}
 
 pub(crate) fn av_fixture() -> &'static Path {
     static FILE: LazyLock<tempfile::NamedTempFile> = LazyLock::new(|| {
@@ -74,6 +100,7 @@ pub(crate) async fn fake_settings(root: &Path, script: &str) -> Settings {
     Settings {
         owner_id: UserId(1),
         bot_username: "MyBot".into(),
+        bot: None,
         database: db,
         download_dir: root.into(),
         ytdlp_bin: fake,
@@ -86,6 +113,8 @@ pub(crate) async fn fake_settings(root: &Path, script: &str) -> Settings {
         garage: None,
         router: Router::default(),
         chat_locks: Arc::new(TokioMutex::new(HashMap::new())),
+        scheduled_in_flight: Arc::new(TokioMutex::new(HashSet::new())),
+        scheduled_chat_locks: Arc::new(TokioMutex::new(HashMap::new())),
         self_improve_dir: root.join("self-improve"),
         sticker_replies: StickerReplies::for_tests(),
         sticker_catalog: Arc::new(RwLock::new(StickerCatalog::default())),
@@ -1100,6 +1129,7 @@ macro_rules! chat_reply {
             $stickers,
             $catalog,
             &crate::ChatTurn {
+                mode: crate::TurnMode::Chat,
                 chat_id: $chat_id,
                 user_id: $user_id,
                 sender_name: $name,
@@ -1111,7 +1141,6 @@ macro_rules! chat_reply {
                 image: $image,
                 effort: None,
                 followup: false,
-                sticker_mode: false,
                 router_mode: crate::RouterMode::Off,
                 reply_context: None,
                 bot: None,
@@ -1130,6 +1159,7 @@ macro_rules! chat_reply_with_proposal {
             $stickers,
             $catalog,
             &crate::ChatTurn {
+                mode: crate::TurnMode::Chat,
                 chat_id: $chat_id,
                 user_id: $user_id,
                 sender_name: $name,
@@ -1141,7 +1171,6 @@ macro_rules! chat_reply_with_proposal {
                 image: $image,
                 effort: None,
                 followup: false,
-                sticker_mode: false,
                 router_mode: crate::RouterMode::Off,
                 reply_context: None,
                 bot: None,

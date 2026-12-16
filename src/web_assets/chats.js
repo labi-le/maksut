@@ -62,7 +62,8 @@ async function renderSelected() {
     "ID " + row.chat_id +
     (row.kind ? " · " + row.kind : "") +
     " · сообщений " + row.messages_active + "/" + row.messages_total +
-    " · сводка " + row.summary_chars + " символов";
+    " · сводка " + row.summary_chars + " символов" +
+    " · задач " + (row.scheduled_tasks || 0);
   groupActions.hidden = row.enabled === null;
   if (row.enabled !== null) {
     enabledEl.checked = row.enabled;

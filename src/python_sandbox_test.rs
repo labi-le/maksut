@@ -331,6 +331,7 @@ fn tool_ctx<'ctx>(
         bot: None,
         progress: None,
         read_url_targets: &[],
+        scheduled_run: false,
     }
 }
 
@@ -787,7 +788,7 @@ async fn round_request_hides_python_in_payload_after_untrusted_sources() {
         image: None,
         effort: None,
         followup: false,
-        sticker_mode: false,
+        mode: TurnMode::Chat,
         router_mode: RouterMode::Off,
         reply_context: None,
         bot: None,

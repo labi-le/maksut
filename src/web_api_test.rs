@@ -864,7 +864,7 @@ async fn exposes_every_config_leaf_with_types() {
     assert_eq!(response.status(), StatusCode::OK);
     let tree = json(response).await;
     let sections = tree.as_array().unwrap();
-    assert_eq!(sections.len(), 26);
+    assert_eq!(sections.len(), 27);
     let keys: Vec<&Value> = sections
         .iter()
         .flat_map(|section| section["keys"].as_array().unwrap())
@@ -922,6 +922,7 @@ base-uri 'none'; form-action 'none'; frame-ancestors 'self'"
     let bytes = to_bytes(response.into_body(), 1 << 20).await.unwrap();
     let html = String::from_utf8(bytes.to_vec()).unwrap();
     assert!(html.contains("panel-memory"));
+    assert!(html.contains("panel-tasks"));
     assert!(html.contains("/app.js"));
 
     for path in [
@@ -930,6 +931,7 @@ base-uri 'none'; form-action 'none'; frame-ancestors 'self'"
         "/memory.js",
         "/config.js",
         "/chats.js",
+        "/tasks.js",
         "/chat-view.js",
         "/message-text.js",
         "/media-lightbox.js",
@@ -1328,6 +1330,21 @@ async fn seeded_chat(chat_id: i64) -> (tempfile::TempDir, WebState, i64) {
 
 /// # Panics
 ///
+/// When the chat listing masks a scheduled-task count query failure.
+#[tokio::test]
+async fn chat_list_propagates_scheduled_task_count_failure() {
+    let (_dir, state) = fixture().await;
+    let auth = auth_cookie(&state).await;
+    let _: SqliteQueryResult = sqlx::query("DROP TABLE scheduled_tasks")
+        .execute(&state.settings.database)
+        .await
+        .unwrap();
+    let response = call(state, request("GET", "/api/chats", Some(&auth), None)).await;
+    assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+}
+
+/// # Panics
+///
 /// When the chat listing or memory view misses a stored row.
 #[tokio::test]
 async fn chat_memory_lists_summary_and_messages() {
@@ -1499,4 +1516,284 @@ async fn chat_media_requires_auth_and_404s_on_a_missing_binding() {
     )
     .await;
     assert_eq!(missing.status(), StatusCode::NOT_FOUND);
+}
+
+/// Task body used by scheduled-task CRUD tests.
+const TASK_BODY: &str = r#"{"chat_id":42,"prompt":"проверь новости","cron_expr":"0 10 * * *","enabled":true,"spend_cap_usd":0.2}"#;
+
+/// # Panics
+///
+/// When scheduled task CRUD validation or listing drifts.
+#[tokio::test]
+async fn scheduled_tasks_crud_validates_and_lists_next_runs() {
+    let (_dir, state) = fixture().await;
+    let auth = auth_cookie(&state).await;
+    let created = call(
+        state.clone(),
+        request("POST", "/api/scheduled-tasks", Some(&auth), Some(TASK_BODY)),
+    )
+    .await;
+    assert_eq!(created.status(), StatusCode::CREATED);
+    let task = json(created).await;
+    let id = task["id"].as_i64().unwrap();
+    assert_eq!(task["enabled"], true);
+    assert!(task["next_run_at"].as_i64().is_some());
+    assert_eq!(task["next_runs"].as_array().unwrap().len(), 3);
+    assert_eq!(task["spend_cap_usd"], serde_json::json!(0.2_f64));
+
+    let bad = call(
+        state.clone(),
+        request(
+            "POST",
+            "/api/scheduled-tasks",
+            Some(&auth),
+            Some(r#"{"chat_id":42,"prompt":"x","cron_expr":"*/5 * * * *"}"#),
+        ),
+    )
+    .await;
+    assert_eq!(bad.status(), StatusCode::BAD_REQUEST);
+
+    let listed_response = call(
+        state.clone(),
+        request("GET", "/api/scheduled-tasks?chat_id=42", Some(&auth), None),
+    )
+    .await;
+    assert_eq!(listed_response.status(), StatusCode::OK);
+    let listed = json(listed_response).await;
+    assert_eq!(
+        listed["defaults"]["min_interval_minutes"].as_i64().unwrap(),
+        30_i64
+    );
+    assert_eq!(listed["tasks"].as_array().unwrap().len(), 1);
+    assert_eq!(listed["tasks"][0]["id"].as_i64().unwrap(), id);
+
+    let updated_response = call(
+        state.clone(),
+        request(
+            "PUT",
+            &format!("/api/scheduled-tasks/{id}"),
+            Some(&auth),
+            Some(r#"{"prompt":"новый промпт","enabled":false}"#),
+        ),
+    )
+    .await;
+    assert_eq!(updated_response.status(), StatusCode::OK);
+    let updated = json(updated_response).await;
+    assert_eq!(updated["prompt"], "новый промпт");
+    assert_eq!(updated["enabled"], false);
+    assert!(updated["next_run_at"].is_null());
+
+    let runs = call(
+        state.clone(),
+        request(
+            "GET",
+            &format!("/api/scheduled-tasks/{id}/runs"),
+            Some(&auth),
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(runs.status(), StatusCode::OK);
+    assert_eq!(json(runs).await["runs"].as_array().unwrap().len(), 0);
+
+    let no_bot = call(
+        state.clone(),
+        request(
+            "POST",
+            &format!("/api/scheduled-tasks/{id}/run"),
+            Some(&auth),
+            Some("{}"),
+        ),
+    )
+    .await;
+    assert_eq!(no_bot.status(), StatusCode::SERVICE_UNAVAILABLE);
+
+    let deleted = call(
+        state.clone(),
+        request(
+            "DELETE",
+            &format!("/api/scheduled-tasks/{id}"),
+            Some(&auth),
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(deleted.status(), StatusCode::OK);
+    assert_eq!(json(deleted).await["deleted"], true);
+    let remaining_response = call(
+        state,
+        request("GET", "/api/scheduled-tasks", Some(&auth), None),
+    )
+    .await;
+    assert_eq!(
+        json(remaining_response).await["tasks"]
+            .as_array()
+            .unwrap()
+            .len(),
+        0
+    );
+}
+
+/// # Panics
+///
+/// When PUT drops the latest run or today's spend from the task response.
+#[tokio::test]
+async fn scheduled_task_update_returns_latest_run_and_spend() {
+    let (_dir, state) = fixture().await;
+    let auth = auth_cookie(&state).await;
+    let created = call(
+        state.clone(),
+        request("POST", "/api/scheduled-tasks", Some(&auth), Some(TASK_BODY)),
+    )
+    .await;
+    assert_eq!(created.status(), StatusCode::CREATED);
+    let id = json(created).await["id"].as_i64().unwrap();
+    let now = unix_now();
+    let run_id = scheduled_runs::insert_run(
+        &state.settings.database,
+        id,
+        "manual",
+        "success",
+        now,
+        Some(now),
+    )
+    .await
+    .unwrap();
+    scheduled_runs::finish_run(
+        &state.settings.database,
+        run_id,
+        "success",
+        "",
+        "сводка",
+        150_000,
+        now,
+    )
+    .await
+    .unwrap();
+    let updated_response = call(
+        state,
+        request(
+            "PUT",
+            &format!("/api/scheduled-tasks/{id}"),
+            Some(&auth),
+            Some(r#"{"prompt":"новый промпт"}"#),
+        ),
+    )
+    .await;
+    assert_eq!(updated_response.status(), StatusCode::OK);
+    let updated = json(updated_response).await;
+    assert_eq!(updated["spent_today_microdollars"], 150_000_i64);
+    assert_eq!(updated["spent_today_usd"], serde_json::json!(0.15_f64));
+    assert_eq!(updated["last_run"]["id"], run_id);
+    assert_eq!(updated["last_run"]["preview"], "сводка");
+}
+
+/// # Panics
+///
+/// When a manual run does not execute a paused task, deliver without a reply
+/// target, or leaves its schedule untouched.
+#[tokio::test]
+async fn manual_scheduled_run_answers_and_keeps_the_schedule() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut settings = test_support::fake_settings(dir.path(), "#!/bin/sh\n").await;
+    let llm = test_support::mock_server(vec![test_support::reply_response("готовая сводка")]).await;
+    let mut chat = ChatConfig::new(
+        llm.url.clone(),
+        "key".into(),
+        "test".into(),
+        llm.url.clone(),
+        SearchProvider::DuckDuckGo,
+        None,
+    );
+    chat.code_dir = dir.path().to_path_buf();
+    settings.chat = Some(chat);
+    let (bot, calls, server) = test_support::recording_bot(true, true).await;
+    settings.bot = Some(bot);
+    let state = WebState {
+        settings: Arc::new(settings),
+        config_lock: Arc::new(Mutex::new(())),
+    };
+    let auth = auth_cookie(&state).await;
+    let created = call(
+        state.clone(),
+        request(
+            "POST",
+            "/api/scheduled-tasks",
+            Some(&auth),
+            Some(r#"{"chat_id":42,"prompt":"проверь новости","cron_expr":"0 10 * * *","enabled":false}"#),
+        ),
+    )
+    .await;
+    assert_eq!(created.status(), StatusCode::CREATED);
+    let task = json(created).await;
+    let id = task["id"].as_i64().unwrap();
+
+    let started = call(
+        state.clone(),
+        request(
+            "POST",
+            &format!("/api/scheduled-tasks/{id}/run"),
+            Some(&auth),
+            Some("{}"),
+        ),
+    )
+    .await;
+    assert_eq!(started.status(), StatusCode::ACCEPTED);
+    let run_id = json(started).await["run_id"].as_i64().unwrap();
+
+    let mut finished = false;
+    for _ in 0..100_usize {
+        let runs = call(
+            state.clone(),
+            request(
+                "GET",
+                &format!("/api/scheduled-tasks/{id}/runs"),
+                Some(&auth),
+                None,
+            ),
+        )
+        .await;
+        let body = json(runs).await;
+        let run = body["runs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|run| run["id"].as_i64() == Some(run_id))
+            .cloned()
+            .unwrap();
+        if !run["finished_at"].is_null() {
+            assert_eq!(run["status"], "success");
+            assert_eq!(run["trigger"], "manual");
+            assert!(run["preview"].as_str().unwrap().contains("готовая сводка"));
+            finished = true;
+            break;
+        }
+        time::sleep(Duration::from_millis(25)).await;
+    }
+    assert!(finished, "manual run did not finish");
+
+    let listed_response = call(
+        state.clone(),
+        request("GET", "/api/scheduled-tasks", Some(&auth), None),
+    )
+    .await;
+    let listed = json(listed_response).await;
+    assert!(listed["tasks"][0]["next_run_at"].is_null());
+    assert!(
+        listed["tasks"][0]["last_run_at"].as_i64().is_some(),
+        "manual run must update last_run_at: {listed}"
+    );
+    let sent: Vec<(String, String)> = calls.lock().await.clone();
+    let message = sent
+        .iter()
+        .find(|(path, _)| test_support::api_method_is(path, "sendMessage"))
+        .expect("scheduled reply must reach Telegram");
+    assert!(message.1.contains("готовая сводка"), "{}", message.1);
+    let body = test_support::body_of(&message.1);
+    assert!(
+        body.get("reply_parameters").is_none_or(Value::is_null),
+        "scheduled reply must not carry reply_parameters: {body}"
+    );
+    server.abort();
+    llm.task.abort();
 }

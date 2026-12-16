@@ -1,6 +1,35 @@
 use crate::chat_media::ChatImage;
 use crate::{Bot, ChatId, Effort, FileId, RouterMode, UserId, research_attachments, self_improve};
 
+/// Delivery and isolation mode of one chat turn.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum TurnMode {
+    /// Ordinary inbound chat message.
+    #[default]
+    Chat,
+    /// Reply should pick a sticker.
+    Sticker,
+    /// Unattended scheduled task run with restricted tools and no chat state.
+    Scheduled,
+}
+
+impl TurnMode {
+    /// Mode for an ordinary chat turn with an optional sticker decision.
+    pub(crate) const fn from_sticker(sticker: bool) -> Self {
+        if sticker { Self::Sticker } else { Self::Chat }
+    }
+
+    /// Whether the turn should answer with a sticker.
+    pub(crate) const fn is_sticker(self) -> bool {
+        matches!(self, Self::Sticker)
+    }
+
+    /// Whether the turn is an unattended scheduled task run.
+    pub(crate) const fn is_scheduled(self) -> bool {
+        matches!(self, Self::Scheduled)
+    }
+}
+
 /// One inbound chat message plus who sent it.
 pub(crate) struct ChatTurn<'turn> {
     /// Chat the message arrived in.
@@ -28,8 +57,8 @@ pub(crate) struct ChatTurn<'turn> {
     pub effort: Option<Effort>,
     /// Whether this turn continues an active follow-up window.
     pub followup: bool,
-    /// Whether the turn should answer with a sticker.
-    pub sticker_mode: bool,
+    /// Delivery and isolation mode of this turn.
+    pub mode: TurnMode,
     /// Effective router mode resolved for this message before the gate; the
     /// prompt and the decision read one value, not two resolutions.
     pub router_mode: RouterMode,
@@ -37,6 +66,17 @@ pub(crate) struct ChatTurn<'turn> {
     pub reply_context: Option<&'turn str>,
     /// Bot identity the turn speaks for, when known.
     pub bot: Option<&'turn Bot>,
+}
+
+impl ChatTurn<'_> {
+    /// Effort used for a round: sticker turns are capped at low.
+    pub(crate) const fn round_effort(&self) -> Option<Effort> {
+        if self.mode.is_sticker() {
+            Some(Effort::Low)
+        } else {
+            self.effort
+        }
+    }
 }
 
 /// Everything a turn produces before delivery.

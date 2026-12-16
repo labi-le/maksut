@@ -1,4 +1,5 @@
 use crate::*;
+use std::collections::HashSet;
 use tokio::fs;
 use tokio::sync::Mutex;
 use tokio::task::{JoinError, spawn_blocking};
@@ -10,6 +11,8 @@ pub(crate) struct Settings {
     pub owner_id: UserId,
     /// Bot username used for addressing detection.
     pub bot_username: String,
+    /// Telegram client used by background tasks and manual scheduled runs.
+    pub bot: Option<Bot>,
     /// Shared SQLite pool.
     pub database: SqlitePool,
     /// Directory for downloaded media.
@@ -34,6 +37,10 @@ pub(crate) struct Settings {
     pub router: Router,
     /// Per-chat write locks.
     pub chat_locks: Arc<Mutex<HashMap<i64, Arc<RwLock<()>>>>>,
+    /// Scheduled tasks currently executing in this process.
+    pub scheduled_in_flight: Arc<Mutex<HashSet<i64>>>,
+    /// Per-chat locks serializing scheduled runs and their spend accounting.
+    pub scheduled_chat_locks: Arc<Mutex<HashMap<i64, Arc<Mutex<()>>>>>,
     /// Self-improvement queue root.
     pub self_improve_dir: PathBuf,
     /// Sticker reply catalog.
@@ -129,6 +136,7 @@ impl Settings {
         let settings = Self {
             owner_id: UserId(owner_id),
             bot_username: String::new(),
+            bot: None,
             database,
             download_dir,
             ytdlp_bin: PathBuf::from(&cfg.paths.ytdlp_bin),
@@ -141,6 +149,8 @@ impl Settings {
             garage: garage::GarageClient::from_config().map(Arc::new),
             router,
             chat_locks: Arc::new(Mutex::new(HashMap::new())),
+            scheduled_in_flight: Arc::new(Mutex::new(HashSet::new())),
+            scheduled_chat_locks: Arc::new(Mutex::new(HashMap::new())),
             self_improve_dir: PathBuf::from(&cfg.paths.self_improve_dir),
             sticker_replies: StickerReplies::default(),
             sticker_catalog: Arc::new(RwLock::new(StickerCatalog::default())),
@@ -177,6 +187,25 @@ impl Settings {
             }
         }
         Arc::clone(locks.entry(key).or_default())
+    }
+
+    /// Returns the mutex that serializes scheduled runs in one chat.
+    pub(crate) async fn scheduled_chat_lock(&self, chat_id: i64) -> Arc<Mutex<()>> {
+        let limit = config().chat.max_chat_locks;
+        let mut locks = self.scheduled_chat_locks.lock().await;
+        if locks.len() >= limit && !locks.contains_key(&chat_id) {
+            locks.retain(|_, lock| Arc::strong_count(lock) > 1);
+            if locks.len() >= limit {
+                let idle = locks
+                    .iter()
+                    .find(|(_, lock)| Arc::strong_count(lock) == 1)
+                    .map(|(idle_key, _)| *idle_key);
+                if let Some(idle_id) = idle {
+                    let _evicted_lock: Option<Arc<Mutex<()>>> = locks.remove(&idle_id);
+                }
+            }
+        }
+        Arc::clone(locks.entry(chat_id).or_default())
     }
 
     /// Returns the write lock that serializes one user's turn in a chat.

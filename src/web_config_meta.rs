@@ -110,6 +110,7 @@ const SECTION_TITLES: &[(&str, &str)] = &[
     ("garage", "Garage"),
     ("code", "Код"),
     ("improve", "Самоулучшение"),
+    ("scheduled", "Задачи по расписанию"),
     ("cookies", "Cookies"),
     ("image_fetch", "Загрузка картинок"),
     ("cleanup", "Очистка"),

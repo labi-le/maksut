@@ -51,6 +51,7 @@ impl<'messages> CompletionRequest<'messages> {
                 research_mode: false,
                 allow_sticker: false,
                 allow_feature: false,
+                scheduled_run: false,
                 python: false,
             },
         }
@@ -94,6 +95,12 @@ impl<'messages> CompletionRequest<'messages> {
     /// Allows the feature-request path for this turn.
     pub(crate) const fn allow_feature(mut self, enabled: bool) -> Self {
         self.tools.allow_feature = enabled;
+        self
+    }
+
+    /// Switches to the restricted unattended scheduled-task tool profile.
+    pub(crate) const fn scheduled_run(mut self, enabled: bool) -> Self {
+        self.tools.scheduled_run = enabled;
         self
     }
 

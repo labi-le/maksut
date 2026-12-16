@@ -292,6 +292,7 @@ async fn chat_search_tool_scopes_to_the_current_chat() {
     let stickers = StickerReplies::for_tests();
     let catalog = StickerCatalog::for_tests(&[]);
     let ctx = ToolContext {
+        scheduled_run: false,
         chat: &chat,
         pool: &pool,
         stickers: &stickers,

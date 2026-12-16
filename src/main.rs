@@ -47,7 +47,8 @@ pub(crate) use config_sections::{
     GithubSettings, ImageFetchSettings, ImproveSettings, LlmSettings, LogSettings,
     MediaCacheSettings, MediaSettings, MemorySettings, PathSettings, PythonSandboxSettings,
     ReadUrlSettings, ReasoningSettings, ResearchSettings, RetrySettings, RouterMode,
-    RouterSettings, SearchSettings, TelegramSettings, UsageSettings, VoiceSettings, WebSettings,
+    RouterSettings, ScheduledSettings, SearchSettings, TelegramSettings, UsageSettings,
+    VoiceSettings, WebSettings,
 };
 /// Disposable Python sandbox client and quotas.
 mod python_sandbox;
@@ -83,23 +84,21 @@ mod addressing;
 /// Compile-time embedded prompt catalog.
 mod prompts;
 pub(crate) use prompts::{
-    CHAT_AUDIT_PROMPT, EXPLICIT_STICKER_PROMPT, FOLLOWUP_PROMPT, INSPECT_REMINDER_PROMPT,
-    JEV_INSTRUCTIONS_PROMPT, JEV_REPLY_PROMPT, JEV_SILENT_PROMPT, JEV_STICKER_PROMPT,
-    JEV_WAIT_PROMPT, MEDIA_DESCRIBE_PROMPT, MEDIA_DIRECT_PROMPT, MEDIA_FOLLOWUP_PROMPT,
-    MEDIA_TRANSCRIBE_PROMPT, MEMORY_FOOTER_PROMPT, OWNER_CODE_PROMPT, OWNER_FEATURE_PROMPT,
-    RESEARCH_MODE_PROMPT, SPEAKER_DIRECTIVE_HEADER, STICKER_MODE_PROMPT,
+    CHAT_AUDIT_PROMPT, COMMUNICATION_GUIDE, EXPLICIT_STICKER_PROMPT, FOLLOWUP_PROMPT,
+    INSPECT_REMINDER_PROMPT, JEV_INSTRUCTIONS_PROMPT, JEV_REPLY_PROMPT, JEV_SILENT_PROMPT,
+    JEV_STICKER_PROMPT, JEV_WAIT_PROMPT, MEDIA_DESCRIBE_PROMPT, MEDIA_DIRECT_PROMPT,
+    MEDIA_FOLLOWUP_PROMPT, MEDIA_TRANSCRIBE_PROMPT, MEMORY_FOOTER_PROMPT, OWNER_CODE_PROMPT,
+    OWNER_FEATURE_PROMPT, RESEARCH_MODE_PROMPT, SPEAKER_DIRECTIVE_HEADER, STICKER_MODE_PROMPT,
 };
 #[cfg(test)]
-pub(crate) use prompts::{COMMUNICATION_GUIDE, FEATURE_TITLE_PROMPT, SYSTEM_PROMPT, trim_prompt};
+pub(crate) use prompts::{FEATURE_TITLE_PROMPT, SYSTEM_PROMPT, trim_prompt};
 
 /// LLM chat turn orchestration.
 mod chat;
-#[cfg(test)]
-pub(crate) use chat::chat_reply_with_proposal;
-pub(crate) use chat::reply_with_chat;
+pub(crate) use chat::{chat_reply_with_proposal, reply_with_chat};
 /// Chat turn and reply types.
 mod chat_turn;
-pub(crate) use chat_turn::{ChatReply, ChatTurn};
+pub(crate) use chat_turn::{ChatReply, ChatTurn, TurnMode};
 /// Delivery of chat replies.
 mod chat_delivery;
 pub(crate) use chat_delivery::{
@@ -173,8 +172,6 @@ mod chat_prefs;
 mod chat_sanitize;
 /// The thought-cloud reply stub.
 mod chat_stub;
-/// Shared phase texts for the thought-cloud progress writer.
-mod tool_progress;
 /// URL handling in chat messages.
 mod chat_urls;
 /// Inline-mode queries and chosen results.
@@ -191,8 +188,30 @@ mod reaction;
 mod rich_message;
 /// Chat routing decisions.
 mod router;
+/// Spend-cap conversion, validation, and display-day boundaries for scheduled tasks.
+mod scheduled_budget;
+/// Strict cron parsing and next-slot calculation.
+mod scheduled_cron;
+/// Delivery, chat recording, and terminal error helpers for scheduled runs.
+mod scheduled_delivery;
+/// Scheduled task isolated execution and delivery.
+mod scheduled_exec;
+/// Due-task claims, startup reanchor, and defensive disable.
+mod scheduled_queue;
+/// Background scheduler and isolated scheduled turns.
+mod scheduled_runner;
+/// Scheduled task run history and joined task views.
+mod scheduled_runs;
+/// Scheduled run spend totals, previews, and usage cost queries.
+mod scheduled_spend;
+/// Persistent scheduled chat tasks.
+mod scheduled_tasks;
+/// Prompt and cron validation for scheduled tasks.
+mod scheduled_validation;
 /// Wall-clock formatting for user-facing timestamps.
 mod time_fmt;
+/// Shared phase texts for the thought-cloud progress writer.
+mod tool_progress;
 /// Voice message transcription.
 mod voice;
 pub(crate) use router::{Decision, Router, clamp_state, jev_available};
@@ -284,8 +303,8 @@ mod usage;
 #[cfg(test)]
 pub(crate) use usage::format_cost;
 pub(crate) use usage::{
-    KIND_CHAT, KIND_CHAT_RETRY, KIND_FEATURE_TITLE, KIND_MEDIA_DESCRIBE, KIND_STATUS_REPAIR,
-    KIND_VOICE_STT, Usage, UsageQuery, UsageSite, prune, report,
+    KIND_CHAT, KIND_CHAT_RETRY, KIND_FEATURE_TITLE, KIND_MEDIA_DESCRIBE, KIND_SCHEDULED_TASK,
+    KIND_STATUS_REPAIR, KIND_VOICE_STT, Usage, UsageQuery, UsageSite, prune, report,
 };
 /// Daily chat audit.
 mod chat_audit;
@@ -369,14 +388,14 @@ mod media_transcribe;
 mod media_vision;
 /// URL reading pipeline.
 mod read_url;
-/// Progress timing and phase texts for the URL reader and attachments.
-mod read_url_progress;
 /// URL attachment handling.
 mod read_url_attachment;
 /// URL cache.
 mod read_url_cache;
 /// HTML extraction.
 mod read_url_html;
+/// Progress timing and phase texts for the URL reader and attachments.
+mod read_url_progress;
 /// Site-specific readers.
 mod read_url_sites;
 /// Telegram page readers.
@@ -499,6 +518,8 @@ mod web_api;
 mod web_api_chats;
 /// `/api/config` endpoints.
 mod web_api_config;
+/// Scheduled task web API.
+mod web_api_tasks;
 /// Web authentication.
 mod web_auth;
 /// Web configuration editor.
@@ -590,6 +611,7 @@ async fn main() -> ExitCode {
         }
     };
     cfg.sticker_replies = load_sticker_replies(&bot).await;
+    cfg.bot = Some(bot.clone());
     tracing::info!(
         username = %cfg.bot_username,
         owner_id = cfg.owner_id.0,
@@ -611,6 +633,8 @@ async fn main() -> ExitCode {
         Arc::clone(&settings),
     ));
     let _audit_task: JoinHandle<()> = tokio::spawn(chat_audit::daily(Arc::clone(&settings)));
+    let _scheduled_task: JoinHandle<()> =
+        tokio::spawn(scheduled_runner::worker(Arc::clone(&settings)));
     tracing::info!("background tasks started");
     web::start(Arc::clone(&settings));
     let handler = dptree::entry()
@@ -820,6 +844,10 @@ mod retry_test;
 mod rich_message_test;
 #[cfg(test)]
 mod router_test;
+#[cfg(test)]
+mod scheduled_cron_test;
+#[cfg(test)]
+mod scheduled_tasks_test;
 #[cfg(test)]
 mod search_retry_test;
 #[cfg(test)]

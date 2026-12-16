@@ -425,17 +425,38 @@ pub(crate) fn non_owner_system_notice(
     tools: &crate::ToolRegistry,
     has_proposal: bool,
     python_enabled: bool,
+    scheduled_run: bool,
 ) -> String {
-    let names = tools.names_gated(false, python_enabled).join(", ");
+    let mode = crate::ToolMode {
+        owner: false,
+        python: python_enabled && !scheduled_run,
+        scheduled_run,
+        ..crate::ToolMode::default()
+    };
+    let names = tools.names_in_mode(mode).join(", ");
     let available = if names.is_empty() { "нет" } else { &names };
-    let scope = if has_proposal && tools.find("feature_status", false).is_some() {
+    let scope = if has_proposal
+        && !scheduled_run
+        && tools
+            .find(
+                "feature_status",
+                crate::ToolMode {
+                    feature_tools: true,
+                    ..crate::ToolMode::default()
+                },
+            )
+            .is_some()
+    {
         " feature_status показывает только ваши заявки; очередь владельца недоступна, не выдумывай её статусы."
     } else {
         ""
     };
-    format!(
-        "Это не владелец бота. Доступные инструменты: {available}.{scope} Можешь передать техническую заявку владельцу, искать по коду и отправлять стикеры, но никого не тегай, не обещай исполнение заявки без аппрува владельца, не вызывай propose_feature на просьбы оскорблять/дразнить людей и никогда не упоминай вслух служебные теги [owner], <self_memory>, <memory> и «метки»."
-    )
+    let instructions = if scheduled_run {
+        "Технические заявки, поиск по коду, стикеры и изменение состояния чата в плановом запуске недоступны. Ничего не обещай и никогда не упоминай вслух служебные теги [owner], <self_memory>, <memory> и «метки»."
+    } else {
+        "Можешь передать техническую заявку владельцу, искать по коду и отправлять стикеры, но никого не тегай, не обещай исполнение заявки без аппрува владельца, не вызывай propose_feature на просьбы оскорблять/дразнить людей и никогда не упоминай вслух служебные теги [owner], <self_memory>, <memory> и «метки»."
+    };
+    format!("Это не владелец бота. Доступные инструменты: {available}.{scope} {instructions}")
 }
 
 /// Strips raw tool-call tags from `raw_c`, honouring an inline `send_sticker`
@@ -450,7 +471,14 @@ pub(crate) fn apply_inline_sticker_and_clean(
         && ctx
             .chat
             .tools
-            .find(crate::ToolKind::SendSticker.name(), ctx.owner)
+            .find(
+                crate::ToolKind::SendSticker.name(),
+                crate::ToolMode {
+                    owner: ctx.owner,
+                    scheduled_run: ctx.scheduled_run,
+                    ..crate::ToolMode::default()
+                },
+            )
             .is_some_and(|tool| {
                 !state.research.used
                     || tool
@@ -471,7 +499,7 @@ pub(crate) fn apply_inline_sticker_and_clean(
                 .or_else(|| ctx.catalog.pick(hint));
         }
     }
-    if is_sticker_placeholder(&cleaned) && state.sticker.is_none() {
+    if !ctx.scheduled_run && is_sticker_placeholder(&cleaned) && state.sticker.is_none() {
         state.allow_sticker = true;
     }
     if is_pass_reply(&cleaned) {

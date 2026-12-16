@@ -4,7 +4,7 @@ use crate::chat_tools::ToolContext;
 use crate::media::MediaKind;
 use crate::prelude::*;
 use crate::tool_progress::ProgressDelay;
-use crate::usage::{KIND_MEDIA_DESCRIBE, UsageSite};
+use crate::usage::{KIND_MEDIA_DESCRIBE, KIND_SCHEDULED_TASK, UsageSite};
 use crate::{image_downscale, media_describe, media_vision, memory, memory_guard};
 use tokio::fs as tokio_fs;
 
@@ -101,13 +101,13 @@ pub(crate) async fn describe(
         user_id: ctx.user_id,
         author_name: ctx.sender_name.to_owned(),
     };
-    site.record(
-        ctx.pool,
-        config().garage.describe_model.trim(),
-        KIND_MEDIA_DESCRIBE,
-        usage,
-    )
-    .await;
+    let kind = if ctx.scheduled_run {
+        KIND_SCHEDULED_TASK
+    } else {
+        KIND_MEDIA_DESCRIBE
+    };
+    site.record(ctx.pool, config().garage.describe_model.trim(), kind, usage)
+        .await;
     let flags = memory_guard::detect_flags(&description);
     if flags & (memory::FLAG_SECRET | memory::FLAG_INJECTION) != 0 {
         tracing::warn!(

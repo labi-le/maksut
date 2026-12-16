@@ -39,6 +39,8 @@ pub(crate) struct ToolContext<'ctx> {
     pub progress: Option<&'ctx chat_stub::TurnProgress>,
     /// URLs discovered earlier in the same turn that `read_url` may open.
     pub read_url_targets: &'ctx [Url],
+    /// Restricted unattended scheduled-task profile.
+    pub scheduled_run: bool,
 }
 
 /// Per-turn tool bookkeeping: results still owed to the reply and usage limits.
@@ -170,7 +172,7 @@ impl ToolState {
 /// Latches the per-turn ack: the first lookup pass reacts, later passes in the
 /// same turn spend one bool check and neither a Bot API call nor a spawned task.
 pub(crate) fn ack_lookup(ctx: &ToolContext<'_>, state: &mut ToolState) {
-    if state.lookup_acked {
+    if state.lookup_acked || ctx.scheduled_run {
         return;
     }
     let Some(bot) = ctx.bot else {
@@ -642,7 +644,12 @@ async fn research_status_tool(
 
 /// Runs a research pass and stores its sources and attachments.
 async fn research_tool(ctx: &ToolContext<'_>, state: &mut ToolState, args: &Value) -> String {
-    if state.research_calls >= config().chat.research_calls_per_reply {
+    let research_limit = if ctx.scheduled_run {
+        1
+    } else {
+        config().chat.research_calls_per_reply
+    };
+    if state.research_calls >= research_limit {
         return "один ресерч за ответ".to_owned();
     }
     state.research_calls = state.research_calls.saturating_add(1);
@@ -658,10 +665,7 @@ async fn research_tool(ctx: &ToolContext<'_>, state: &mut ToolState, args: &Valu
                 .collect()
         })
         .unwrap_or_default();
-    let budget = config()
-        .chat
-        .search_calls_per_reply
-        .saturating_sub(state.search_calls);
+    let budget = search_call_limit(ctx).saturating_sub(state.search_calls);
     ack_lookup(ctx, state);
     match ctx
         .chat
@@ -689,12 +693,12 @@ async fn research_tool(ctx: &ToolContext<'_>, state: &mut ToolState, args: &Valu
                 }
             }
             state.research.sources = outcome.sources;
-            let research_limit = config().research.max_attachments;
+            let attachment_limit = config().research.max_attachments;
             for att in outcome.attachments {
                 let _: bool = research_attachments::push_bounded(
                     &mut state.research.attachments,
                     att,
-                    research_limit,
+                    attachment_limit,
                 );
             }
             outcome.result
@@ -751,13 +755,22 @@ async fn usage_stats_tool(ctx: &ToolContext<'_>, state: &mut ToolState, args: &V
     }
 }
 
+/// Search-call budget for this turn profile.
+fn search_call_limit(ctx: &ToolContext<'_>) -> usize {
+    if ctx.scheduled_run {
+        config().scheduled.max_search_calls
+    } else {
+        config().chat.search_calls_per_reply
+    }
+}
+
 /// Runs a web search and folds its URLs into the turn's allowlist.
 async fn web_search_tool(ctx: &ToolContext<'_>, state: &mut ToolState, args: &Value) -> String {
     let query = args.get("query").and_then(Value::as_str).unwrap_or("");
     if query.trim().is_empty() {
         return "Инструмент недоступен.".to_owned();
     }
-    if state.search_calls >= config().chat.search_calls_per_reply {
+    if state.search_calls >= search_call_limit(ctx) {
         return "лимит поиска на ответ".to_owned();
     }
     state.search_calls = state.search_calls.saturating_add(1);
@@ -877,7 +890,16 @@ pub(crate) async fn run_tool_call(
     if name != ToolKind::Python.name() {
         tracing::trace!(args = %sanitize_json_text(&args), "tool arguments");
     }
-    let kind = ctx.chat.tools.find(name, ctx.owner).map(|spec| spec.kind);
+    let mode = ToolMode {
+        owner: ctx.owner,
+        feature_tools: ctx.proposal.is_some(),
+        research_mode: state.research.used,
+        allow_sticker: state.allow_sticker,
+        allow_feature: state.allow_feature,
+        python: ctx.chat.python_enabled && !state.untrusted_sources,
+        scheduled_run: ctx.scheduled_run,
+    };
+    let kind = ctx.chat.tools.find(name, mode).map(|spec| spec.kind);
     let blocked_in_research = kind.is_some_and(|candidate| {
         !candidate.allowed_in_research(state.allow_sticker, state.allow_feature)
     });

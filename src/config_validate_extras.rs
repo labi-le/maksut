@@ -2,8 +2,8 @@ use crate::config_validate::{count, non_empty, signed, usize_count};
 use crate::{
     ChatAuditSettings, CleanupSettings, CodeSettings, CookieSettings, GithubSettings,
     ImageFetchSettings, ImproveSettings, PythonSandboxSettings, RetryPolicy, RetrySettings,
-    RouterMode, RouterSettings, SocketAddr, UsageSettings, VoiceSettings, WebSettings,
-    parse_http_endpoint,
+    RouterMode, RouterSettings, ScheduledSettings, SocketAddr, UsageSettings, VoiceSettings,
+    WebSettings, parse_http_endpoint,
 };
 
 impl VoiceSettings {
@@ -169,6 +169,42 @@ impl ImageFetchSettings {
             1,
             86_400,
         )
+    }
+}
+
+impl ScheduledSettings {
+    /// Checks task limits, budgets, and retention bounds.
+    ///
+    /// # Errors
+    ///
+    /// Returns the first malformed or out-of-range setting.
+    pub(crate) fn validate(&self) -> Result<(), String> {
+        usize_count(
+            "scheduled.max_tasks_per_chat",
+            self.max_tasks_per_chat,
+            1,
+            100,
+        )?;
+        count(
+            "scheduled.min_interval_minutes",
+            u64::from(self.min_interval_minutes),
+            1,
+            1440,
+        )?;
+        usize_count("scheduled.max_prompt_chars", self.max_prompt_chars, 1, 5000)?;
+        for (key, value) in [
+            ("scheduled.task_spend_cap_usd", self.task_spend_cap_usd),
+            ("scheduled.chat_spend_cap_usd", self.chat_spend_cap_usd),
+        ] {
+            if !value.is_finite() || !(0.0_f64..=1000.0_f64).contains(&value) {
+                return Err(format!("{key} must be between 0 and 1000"));
+            }
+        }
+        usize_count("scheduled.max_tool_rounds", self.max_tool_rounds, 1, 32)?;
+        usize_count("scheduled.max_search_calls", self.max_search_calls, 0, 32)?;
+        usize_count("scheduled.max_concurrency", self.max_concurrency, 1, 16)?;
+        usize_count("scheduled.history_limit", self.history_limit, 1, 500)?;
+        count("scheduled.retention_days", self.retention_days, 1, 3650)
     }
 }
 

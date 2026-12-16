@@ -317,6 +317,23 @@ lookback_hours = 24
 min_incidents = 3
 max_digest_chars = 40000
 
+# Scheduled chat tasks. The worker claims due tasks once a minute; cron fields
+# are minute hour day month weekday in the display zone (`time.utc_offset_hours`
+# or the container zone). Limits are enforced when the owner creates or enables
+# a task in the web panel. A daily spend cap of 0 blocks spending at that scope.
+[scheduled]
+enabled = true
+max_tasks_per_chat = 5
+min_interval_minutes = 30
+max_prompt_chars = 500
+task_spend_cap_usd = 0.20
+chat_spend_cap_usd = 0.50
+max_tool_rounds = 4
+max_search_calls = 2
+max_concurrency = 1
+history_limit = 50
+retention_days = 30
+
 [cookies]
 max_jar_bytes = 4194304
 max_header_bytes = 8192

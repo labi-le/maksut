@@ -59,6 +59,16 @@ pub(crate) fn router(state: WebState) -> Router<WebState> {
             "/chats/{chat_id}/media/{message_id}",
             get(web_api_chats::get_chat_media),
         )
+        .route(
+            "/scheduled-tasks",
+            get(web_api_tasks::list_tasks).post(web_api_tasks::create_task),
+        )
+        .route(
+            "/scheduled-tasks/{id}",
+            put(web_api_tasks::update_task).delete(web_api_tasks::delete_task),
+        )
+        .route("/scheduled-tasks/{id}/run", post(web_api_tasks::run_task))
+        .route("/scheduled-tasks/{id}/runs", get(web_api_tasks::list_runs))
         .route("/auth/password", post(change_password))
         .route_layer(middleware::from_fn_with_state(state, require_session));
     Router::new()

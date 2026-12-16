@@ -2203,6 +2203,7 @@ async fn research_request_marks_the_message_with_eyes() {
         None,
     );
     let turn = ChatTurn {
+        mode: TurnMode::Chat,
         chat_id: ChatId(1),
         user_id: UserId(2),
         sender_name: "tester",
@@ -2214,7 +2215,6 @@ async fn research_request_marks_the_message_with_eyes() {
         image: None,
         effort: None,
         followup: false,
-        sticker_mode: false,
         router_mode: RouterMode::Off,
         reply_context: None,
         bot: Some(&bot),
@@ -2282,6 +2282,7 @@ async fn plain_reply_does_not_react_to_the_message() {
         None,
     );
     let turn = ChatTurn {
+        mode: TurnMode::Chat,
         chat_id: ChatId(1),
         user_id: UserId(2),
         sender_name: "tester",
@@ -2293,7 +2294,6 @@ async fn plain_reply_does_not_react_to_the_message() {
         image: None,
         effort: None,
         followup: false,
-        sticker_mode: false,
         router_mode: RouterMode::Off,
         reply_context: None,
         bot: Some(&bot),
@@ -2354,6 +2354,7 @@ async fn web_search_marks_the_message_once_per_turn() {
         None,
     );
     let turn = ChatTurn {
+        mode: TurnMode::Chat,
         chat_id: ChatId(1),
         user_id: UserId(2),
         sender_name: "tester",
@@ -2365,7 +2366,6 @@ async fn web_search_marks_the_message_once_per_turn() {
         image: None,
         effort: None,
         followup: false,
-        sticker_mode: false,
         router_mode: RouterMode::Off,
         reply_context: None,
         bot: Some(&bot),
@@ -2450,6 +2450,7 @@ async fn read_url_marks_the_message_once_per_turn() {
     );
     let prompt = format!("открой {page_url}");
     let turn = ChatTurn {
+        mode: TurnMode::Chat,
         chat_id: ChatId(1),
         user_id: UserId(2),
         sender_name: "tester",
@@ -2461,7 +2462,6 @@ async fn read_url_marks_the_message_once_per_turn() {
         image: None,
         effort: None,
         followup: false,
-        sticker_mode: false,
         router_mode: RouterMode::Off,
         reply_context: None,
         bot: Some(&bot),
@@ -2547,6 +2547,7 @@ async fn mixed_lookup_tools_mark_the_message_once_per_turn() {
     );
     let prompt = format!("погугли rust и открой {page_url}");
     let turn = ChatTurn {
+        mode: TurnMode::Chat,
         chat_id: ChatId(1),
         user_id: UserId(2),
         sender_name: "tester",
@@ -2558,7 +2559,6 @@ async fn mixed_lookup_tools_mark_the_message_once_per_turn() {
         image: None,
         effort: None,
         followup: false,
-        sticker_mode: false,
         router_mode: RouterMode::Off,
         reply_context: None,
         bot: Some(&bot),
@@ -3235,7 +3235,7 @@ async fn rich_reply_sends_one_send_rich_message_instead_of_chunking() {
         text: text.clone(),
         ..Default::default()
     };
-    let id = rich_message::deliver_reply_text(
+    let delivery = rich_message::deliver_reply_text(
         &bot,
         ChatId(1),
         MessageId(7),
@@ -3245,7 +3245,8 @@ async fn rich_reply_sends_one_send_rich_message_instead_of_chunking() {
         &reply,
     )
     .await;
-    assert_eq!(id, Some((99_i32, None)));
+    assert_eq!(delivery.first, Some((99_i32, None)));
+    assert!(delivery.complete);
     let locked_calls = calls.lock().await;
     assert_eq!(locked_calls.len(), 1, "{locked_calls:?}");
     assert!(
@@ -3276,7 +3277,7 @@ async fn rich_reply_falls_back_to_send_message_when_bot_api_rejects_it() {
         proposed_feature: true,
         ..Default::default()
     };
-    let id = rich_message::deliver_reply_text(
+    let delivery = rich_message::deliver_reply_text(
         &bot,
         ChatId(1),
         MessageId(7),
@@ -3286,7 +3287,8 @@ async fn rich_reply_falls_back_to_send_message_when_bot_api_rejects_it() {
         &reply,
     )
     .await;
-    assert_eq!(id, Some((99_i32, None)));
+    assert_eq!(delivery.first, Some((99_i32, None)));
+    assert!(delivery.complete);
     let locked_calls = calls.lock().await;
     let paths: Vec<_> = locked_calls.iter().map(|(path, _)| path.as_str()).collect();
     assert_eq!(paths.len(), 3, "{paths:?}");
@@ -3346,7 +3348,7 @@ async fn rich_reply_retries_transient_disconnect_before_falling_back() {
         text: "а".repeat(4000),
         ..Default::default()
     };
-    let id = rich_message::deliver_reply_text(
+    let delivery = rich_message::deliver_reply_text(
         &bot,
         ChatId(1),
         MessageId(7),
@@ -3356,7 +3358,8 @@ async fn rich_reply_retries_transient_disconnect_before_falling_back() {
         &reply,
     )
     .await;
-    assert_eq!(id, Some((99_i32, None)));
+    assert_eq!(delivery.first, Some((99_i32, None)));
+    assert!(delivery.complete);
     let calls = requests.lock().await;
     assert_eq!(calls.len(), 2, "{calls:?}");
     assert!(api_method_is(&calls[0].0, "sendRichMessage"));
@@ -3447,6 +3450,7 @@ async fn sticker_mode_turn_finishes_in_one_round_without_verbose_second_round() 
         "девушка смеется в камеру",
     )]);
     let turn = ChatTurn {
+        mode: TurnMode::Sticker,
         chat_id: ChatId(1),
         user_id: UserId(2),
         sender_name: "tester",
@@ -3459,7 +3463,6 @@ async fn sticker_mode_turn_finishes_in_one_round_without_verbose_second_round() 
         // An escalated tier must still be ignored: sticker turns never deliberate.
         effort: Some(Effort::High),
         followup: false,
-        sticker_mode: true,
         router_mode: RouterMode::Off,
         reply_context: None,
         bot: None,
@@ -3624,7 +3627,7 @@ async fn sticker_mode_text_rules(
         None,
     );
     let non_sticker_direct_turn = ChatTurn {
-        sticker_mode: false,
+        mode: TurnMode::Chat,
         prompt: "короче похуй",
         ..*turn
     };
@@ -3722,6 +3725,7 @@ async fn normal_turn_sticker_placeholder_picks_sticker_and_burst_dedup_detects_a
         None,
     );
     let turn = ChatTurn {
+        mode: TurnMode::Chat,
         chat_id: ChatId(-100),
         user_id: UserId(1),
         sender_name: "Денис",
@@ -3733,7 +3737,6 @@ async fn normal_turn_sticker_placeholder_picks_sticker_and_burst_dedup_detects_a
         image: None,
         effort: None,
         followup: false,
-        sticker_mode: false,
         router_mode: RouterMode::Off,
         reply_context: None,
         bot: None,
@@ -4005,6 +4008,7 @@ async fn final_tool_round_forces_tool_free_synthesis_instead_of_tools_error() {
         None,
     );
     let turn = ChatTurn {
+        mode: TurnMode::Chat,
         chat_id: ChatId(1),
         user_id: UserId(1),
         sender_name: "Денис",
@@ -4016,7 +4020,6 @@ async fn final_tool_round_forces_tool_free_synthesis_instead_of_tools_error() {
         image: None,
         effort: None,
         followup: false,
-        sticker_mode: false,
         router_mode: RouterMode::Off,
         reply_context: None,
         bot: None,
@@ -4074,6 +4077,7 @@ async fn forced_synthesis_sends_none_and_never_retries_the_same_non_reasoning_ca
         None,
     );
     let turn = ChatTurn {
+        mode: TurnMode::Chat,
         chat_id: ChatId(1),
         user_id: UserId(1),
         sender_name: "Денис",
@@ -4085,7 +4089,6 @@ async fn forced_synthesis_sends_none_and_never_retries_the_same_non_reasoning_ca
         image: None,
         effort: None,
         followup: false,
-        sticker_mode: false,
         router_mode: RouterMode::Off,
         reply_context: None,
         bot: None,
@@ -4173,6 +4176,7 @@ async fn provider_markup_on_forced_synthesis_restores_tools_and_delivers_a_reply
         None,
     );
     let turn = ChatTurn {
+        mode: TurnMode::Chat,
         chat_id: ChatId(1),
         user_id: UserId(1),
         sender_name: "Денис",
@@ -4184,7 +4188,6 @@ async fn provider_markup_on_forced_synthesis_restores_tools_and_delivers_a_reply
         image: None,
         effort: None,
         followup: false,
-        sticker_mode: false,
         router_mode: RouterMode::Off,
         reply_context: None,
         bot: None,
@@ -4245,6 +4248,7 @@ async fn provider_markup_recovery_is_granted_once() {
         None,
     );
     let turn = ChatTurn {
+        mode: TurnMode::Chat,
         chat_id: ChatId(1),
         user_id: UserId(1),
         sender_name: "Денис",
@@ -4256,7 +4260,6 @@ async fn provider_markup_recovery_is_granted_once() {
         image: None,
         effort: None,
         followup: false,
-        sticker_mode: false,
         router_mode: RouterMode::Off,
         reply_context: None,
         bot: None,
@@ -4323,6 +4326,7 @@ async fn provider_markup_after_recovery_tool_round_returns_markup_error() {
         None,
     );
     let turn = ChatTurn {
+        mode: TurnMode::Chat,
         chat_id: ChatId(1),
         user_id: UserId(1),
         sender_name: "Денис",
@@ -4334,7 +4338,6 @@ async fn provider_markup_after_recovery_tool_round_returns_markup_error() {
         image: None,
         effort: None,
         followup: true,
-        sticker_mode: false,
         router_mode: RouterMode::Off,
         reply_context: None,
         bot: None,
@@ -4407,6 +4410,7 @@ async fn read_url_queues_direct_image_attachment_for_telegram_upload() {
     let shared_fetcher: Arc<dyn AttachmentFetcher> = Arc::<MockAttachmentFetcher>::clone(&fetcher);
     config.attachment_fetcher = shared_fetcher;
     let turn = ChatTurn {
+        mode: TurnMode::Chat,
         chat_id: ChatId(1),
         user_id: UserId(1),
         sender_name: "Денис",
@@ -4418,7 +4422,6 @@ async fn read_url_queues_direct_image_attachment_for_telegram_upload() {
         image: None,
         effort: None,
         followup: true,
-        sticker_mode: false,
         router_mode: RouterMode::Off,
         reply_context: None,
         bot: None,
@@ -4510,6 +4513,7 @@ fn throttled(host: &str, path: &str) -> FetchError {
 
 fn image_turn(prompt: &'static str) -> ChatTurn<'static> {
     ChatTurn {
+        mode: TurnMode::Chat,
         chat_id: ChatId(1),
         user_id: UserId(1),
         sender_name: "Денис",
@@ -4521,7 +4525,6 @@ fn image_turn(prompt: &'static str) -> ChatTurn<'static> {
         image: None,
         effort: None,
         followup: true,
-        sticker_mode: false,
         router_mode: RouterMode::Off,
         reply_context: None,
         bot: None,
@@ -4696,6 +4699,7 @@ async fn ordinary_chat_does_not_create_a_terminal_progress_stub() {
     );
     let progress = chat_stub::TurnProgress::new(bot.clone(), ChatId(1), MessageId(7));
     let turn = ChatTurn {
+        mode: TurnMode::Chat,
         chat_id: ChatId(1),
         user_id: UserId(2),
         sender_name: "tester",
@@ -4707,7 +4711,6 @@ async fn ordinary_chat_does_not_create_a_terminal_progress_stub() {
         image: None,
         effort: None,
         followup: false,
-        sticker_mode: false,
         router_mode: RouterMode::Off,
         reply_context: None,
         bot: Some(&bot),
@@ -4765,6 +4768,7 @@ async fn research_turn_ends_with_processing_and_answer_phases() {
     );
     let progress = chat_stub::TurnProgress::new(bot.clone(), ChatId(1), MessageId(7));
     let turn = ChatTurn {
+        mode: TurnMode::Chat,
         chat_id: ChatId(1),
         user_id: UserId(2),
         sender_name: "tester",
@@ -4776,7 +4780,6 @@ async fn research_turn_ends_with_processing_and_answer_phases() {
         image: None,
         effort: None,
         followup: false,
-        sticker_mode: false,
         router_mode: RouterMode::Off,
         reply_context: None,
         bot: Some(&bot),
@@ -4823,4 +4826,99 @@ async fn research_turn_ends_with_processing_and_answer_phases() {
     llm.task.abort();
     search.task.abort();
     server.abort();
+}
+
+/// # Panics
+///
+/// Panics when a scheduled prompt asks the model to call the hidden sticker tool.
+#[tokio::test]
+async fn scheduled_turn_skips_sticker_prompt_and_hint() {
+    let (_dir, pool) = test_pool().await;
+    let llm = mock_server(vec![reply_response("готово")]).await;
+    let mut config = ChatConfig::new(
+        llm.url.clone(),
+        "key".into(),
+        "deepseek-v4.1-flash".into(),
+        llm.url.clone(),
+        SearchProvider::DuckDuckGo,
+        None,
+    );
+    config.system_prompt = Arc::from("CUSTOM_CHAT_SYSTEM_PROMPT");
+    let turn = ChatTurn {
+        mode: TurnMode::Scheduled,
+        chat_id: ChatId(1),
+        user_id: UserId(2),
+        sender_name: "плановый запуск",
+        username: None,
+        message_id: 0,
+        reply_user_id: None,
+        owner: false,
+        prompt: "покажи котиков",
+        image: None,
+        effort: None,
+        followup: false,
+        router_mode: RouterMode::Off,
+        reply_context: None,
+        bot: None,
+    };
+    let reply = chat_reply_with_proposal(
+        &config,
+        &pool,
+        &StickerReplies::for_tests(),
+        &StickerCatalog::default(),
+        &turn,
+        None,
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(reply.text, "готово");
+    let requests = llm.requests.lock().unwrap();
+    let body = body_of(&requests[0]);
+    let messages = body["messages"].as_array().unwrap();
+    for message in messages {
+        let content = message["content"].as_str().unwrap_or_default();
+        assert!(!content.contains(EXPLICIT_STICKER_PROMPT), "{content}");
+        assert!(!content.contains(STICKER_MODE_PROMPT), "{content}");
+        assert!(!content.contains("CUSTOM_CHAT_SYSTEM_PROMPT"), "{content}");
+        assert!(
+            !content.contains("обязательно вызови send_sticker"),
+            "{content}"
+        );
+        for forbidden in [
+            "send_sticker",
+            "inspect_code",
+            "chat_search",
+            "propose_feature",
+            "telegra.ph",
+        ] {
+            assert!(!content.contains(forbidden), "{forbidden}: {content}");
+        }
+    }
+    drop(requests);
+    llm.task.abort();
+}
+
+/// # Panics
+///
+/// Panics when the scheduled non-owner notice advertises unavailable tools.
+#[test]
+fn scheduled_notice_matches_restricted_tool_profile() {
+    let notice = non_owner_system_notice(&ToolRegistry::builtin(), false, false, true);
+    assert!(
+        notice.contains(
+            "Доступные инструменты: web_search, research, research_status, research_cancel, read_url."
+        ),
+        "{notice}"
+    );
+    for forbidden in [
+        "propose_feature",
+        "inspect_code",
+        "send_sticker",
+        "передать техническую заявку",
+        "искать по коду",
+        "отправлять стикеры",
+    ] {
+        assert!(!notice.contains(forbidden), "{forbidden}: {notice}");
+    }
 }

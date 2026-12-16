@@ -50,11 +50,19 @@ fn builtin_visibility_matches_current_roles() {
         "python",
     ] {
         assert!(
-            registry.find(name, false).is_some(),
+            registry.find(name, ToolMode::default()).is_some(),
             "{name} must be visible to non-owners"
         );
         assert!(
-            registry.find(name, true).is_some(),
+            registry
+                .find(
+                    name,
+                    ToolMode {
+                        owner: true,
+                        ..ToolMode::default()
+                    }
+                )
+                .is_some(),
             "{name} must be visible to the owner"
         );
     }
@@ -68,16 +76,34 @@ fn builtin_visibility_matches_current_roles() {
         "inline_access",
     ] {
         assert!(
-            registry.find(name, false).is_none(),
+            registry.find(name, ToolMode::default()).is_none(),
             "{name} must be hidden from non-owners"
         );
         assert!(
-            registry.find(name, true).is_some(),
+            registry
+                .find(
+                    name,
+                    ToolMode {
+                        owner: true,
+                        ..ToolMode::default()
+                    }
+                )
+                .is_some(),
             "{name} must be visible to the owner"
         );
     }
-    assert!(registry.find("unknown_tool", true).is_none());
-    assert!(registry.find("unknown_tool", false).is_none());
+    assert!(
+        registry
+            .find(
+                "unknown_tool",
+                ToolMode {
+                    owner: true,
+                    ..ToolMode::default()
+                }
+            )
+            .is_none()
+    );
+    assert!(registry.find("unknown_tool", ToolMode::default()).is_none());
 }
 
 /// Wire names the owner sees by default.
@@ -355,7 +381,15 @@ fn builtin_names_match_their_kinds_and_visibility() {
         assert_eq!(spec.visibility, visibility);
         for owner in [false, true] {
             assert_eq!(
-                registry.find(spec.name, owner).is_some(),
+                registry
+                    .find(
+                        spec.name,
+                        ToolMode {
+                            owner,
+                            ..ToolMode::default()
+                        }
+                    )
+                    .is_some(),
                 visibility.allows(owner),
                 "lookup and visibility predicate disagree for {}",
                 spec.name,
@@ -371,7 +405,17 @@ fn builtin_names_match_their_kinds_and_visibility() {
 fn public_tool_is_visible_to_owner_and_non_owner() {
     let registry = ToolRegistry::builtin().with(probe(ToolVisibility::All));
     for owner in [false, true] {
-        assert!(registry.find("visibility_probe", owner).is_some());
+        assert!(
+            registry
+                .find(
+                    "visibility_probe",
+                    ToolMode {
+                        owner,
+                        ..ToolMode::default()
+                    }
+                )
+                .is_some()
+        );
         assert!(
             payload_names(registry.payload(owner))
                 .iter()
@@ -386,13 +430,27 @@ fn public_tool_is_visible_to_owner_and_non_owner() {
 #[test]
 fn owner_only_probe_is_hidden_from_non_owner() {
     let registry = ToolRegistry::builtin().with(probe(ToolVisibility::Owner));
-    assert!(registry.find("visibility_probe", false).is_none());
+    assert!(
+        registry
+            .find("visibility_probe", ToolMode::default())
+            .is_none()
+    );
     assert!(
         !payload_names(registry.payload(false))
             .iter()
             .any(|name| name == "visibility_probe")
     );
-    assert!(registry.find("visibility_probe", true).is_some());
+    assert!(
+        registry
+            .find(
+                "visibility_probe",
+                ToolMode {
+                    owner: true,
+                    ..ToolMode::default()
+                }
+            )
+            .is_some()
+    );
     assert!(
         payload_names(registry.payload(true))
             .iter()
@@ -439,13 +497,66 @@ fn duplicate_tool_name_replaces_previous_spec() {
 
 /// # Panics
 ///
+/// Panics when the scheduled-turn profile leaks a mutation or owner tool.
+#[test]
+fn scheduled_run_profile_keeps_only_read_only_web_tools() {
+    let registry = ToolRegistry::builtin();
+    let mode = ToolMode {
+        owner: true,
+        feature_tools: true,
+        scheduled_run: true,
+        ..ToolMode::default()
+    };
+    assert_eq!(
+        payload_names(registry.payload_for_mode(mode)),
+        vec![
+            "web_search".to_owned(),
+            "research".to_owned(),
+            "research_status".to_owned(),
+            "research_cancel".to_owned(),
+            "read_url".to_owned(),
+        ],
+    );
+    for hidden in [
+        "propose_feature",
+        "feature_status",
+        "feature_confirmation",
+        "inspect_code",
+        "github_issue",
+        "github_search",
+        "chat_search",
+        "remember_self",
+        "list_self_memory",
+        "send_sticker",
+        "send_chat_media",
+        "chat_settings",
+        "inline_access",
+        "python",
+    ] {
+        assert!(
+            registry.find(hidden, mode).is_none(),
+            "{hidden} must be hidden in a scheduled run"
+        );
+    }
+    for visible in ["web_search", "research", "read_url"] {
+        assert!(registry.find(visible, mode).is_some(), "{visible}");
+    }
+    let owner_mode = ToolMode {
+        owner: true,
+        ..ToolMode::default()
+    };
+    assert!(registry.find("feature_confirmation", owner_mode).is_some());
+}
+
+/// # Panics
+///
 /// Panics when the disabled gate or research exclusion drifts.
 #[test]
 fn python_payload_is_gated_by_mode_and_hidden_in_research() {
     let registry = ToolRegistry::builtin();
     assert!(
         registry
-            .find("python", false)
+            .find("python", ToolMode::default())
             .is_some_and(|spec| spec.visibility == ToolVisibility::All)
     );
     assert!(
@@ -476,7 +587,17 @@ fn python_payload_is_gated_by_mode_and_hidden_in_research() {
         .any(|n| n == "python")
     );
     assert!(!ToolKind::Python.allowed_in_research(true, true));
-    let schema = (registry.find("python", true).unwrap().parameters)();
+    let schema = (registry
+        .find(
+            "python",
+            ToolMode {
+                owner: true,
+                python: true,
+                ..ToolMode::default()
+            },
+        )
+        .unwrap()
+        .parameters)();
     assert_eq!(schema["additionalProperties"], false);
     assert_eq!(schema["required"], serde_json::json!(["code"]));
     assert_eq!(schema["properties"].as_object().unwrap().len(), 1);

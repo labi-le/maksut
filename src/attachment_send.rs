@@ -16,11 +16,14 @@ use tokio::fs as tokio_fs;
 const ACCEPT: &str = "*/*";
 
 /// How many attachments of one reply were delivered and how many failed.
+#[derive(Default)]
 pub(crate) struct AttachmentReport {
     /// Attachments uploaded successfully.
     pub sent: usize,
     /// Attachments that failed at any stage.
     pub failed: usize,
+    /// Whether Telegram permanently rejected the target chat.
+    pub permanent_failure: bool,
 }
 
 /// A file this delivery owns: `path` is a temp file removed exactly once, after
@@ -102,7 +105,7 @@ pub(crate) async fn send(
     attachments: &[ResearchAttachment],
     fetcher: &dyn AttachmentFetcher,
 ) -> AttachmentReport {
-    let mut report = AttachmentReport { sent: 0, failed: 0 };
+    let mut report = AttachmentReport::default();
     if attachments.is_empty() {
         return report;
     }
@@ -116,7 +119,11 @@ pub(crate) async fn send(
     for (index, attachment) in attachments.iter().enumerate() {
         match send_one(bot, chat_id, &dir, index, attachment, fetcher).await {
             Ok(()) => report.sent = report.sent.saturating_add(1),
-            Err(_) => report.failed = report.failed.saturating_add(1),
+            Err(SendFailure::ChatUnavailable) => {
+                report.failed = report.failed.saturating_add(1);
+                report.permanent_failure = true;
+            }
+            Err(SendFailure::Other) => report.failed = report.failed.saturating_add(1),
         }
     }
     report
@@ -138,11 +145,19 @@ pub(crate) const fn delivery_kind(kind: MediaKind, bytes: Option<u64>) -> MediaK
     }
 }
 
+/// Whether one attachment failure permanently rejected the target chat.
+enum SendFailure {
+    /// Telegram rejected the chat itself.
+    ChatUnavailable,
+    /// The attachment failed for a non-permanent reason.
+    Other,
+}
+
 /// Resolves and uploads one attachment, logging either outcome.
 ///
 /// # Errors
 ///
-/// Returns the chat-visible reason when resolution or the upload fails.
+/// Returns the failure class when resolution or the upload fails.
 async fn send_one(
     bot: &Bot,
     chat_id: ChatId,
@@ -150,14 +165,14 @@ async fn send_one(
     index: usize,
     attachment: &ResearchAttachment,
     fetcher: &dyn AttachmentFetcher,
-) -> Result<(), String> {
+) -> Result<(), SendFailure> {
     let started = time::Instant::now();
     let kind = attachment.kind();
     let resolved = match resolve_attachment(dir, index, attachment, fetcher).await {
         Ok(resolved) => resolved,
         Err(failure) => {
             log_resolve_failure(index, kind, &failure, started);
-            return Err(failure.reason);
+            return Err(SendFailure::Other);
         }
     };
     let (_, max_bytes) = byte_cap();
@@ -195,7 +210,11 @@ async fn send_one(
                 error.reason.as_str(),
                 started,
             );
-            Err("файл не отправлен".to_owned())
+            Err(if error.permanent_chat_failure {
+                SendFailure::ChatUnavailable
+            } else {
+                SendFailure::Other
+            })
         }
     }
 }

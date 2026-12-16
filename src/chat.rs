@@ -81,7 +81,7 @@ pub(crate) async fn reply_with_chat(
         image: downloaded_image.as_ref(),
         effort: turn_effort,
         followup: input.followup,
-        sticker_mode: decision == Decision::Sticker,
+        mode: TurnMode::from_sticker(decision == Decision::Sticker),
         router_mode,
         reply_context: input.reply_context.as_deref(),
         bot: Some(bot),
@@ -102,8 +102,7 @@ pub(crate) async fn reply_with_chat(
         progress.as_ref(),
     )
     .await;
-    drop(catalog);
-    drop(typing);
+    drop((catalog, typing));
     let stub = match progress.as_ref() {
         Some(writer) => writer.message_id().await,
         None => None,
@@ -276,6 +275,9 @@ async fn prepare_turn<'turn>(
     pool: &SqlitePool,
     turn: &ChatTurn<'turn>,
 ) -> Result<Option<(&'turn str, (Option<String>, Vec<ChatMessage>))>, String> {
+    if turn.mode.is_scheduled() {
+        return Ok(Some((turn.prompt, (None, Vec::new()))));
+    }
     if is_stop_turn(turn.prompt, turn.followup) {
         chat.clear_followup(turn.chat_id).await;
         return Ok(None);
@@ -333,7 +335,8 @@ pub(crate) async fn chat_reply_with_proposal(
     };
     let (rendered, read_url_targets) =
         assemble_prompt(chat, pool, catalog, turn, prompt, memory, proposal).await;
-    let allow_sticker = explicit_sticker_request(prompt) || turn.sticker_mode;
+    let allow_sticker =
+        !turn.mode.is_scheduled() && (explicit_sticker_request(prompt) || turn.mode.is_sticker());
     let allow_feature = explicit_feature_request(prompt);
     let ctx = ToolContext {
         chat,
@@ -351,6 +354,7 @@ pub(crate) async fn chat_reply_with_proposal(
         bot: turn.bot,
         progress,
         read_url_targets: read_url_targets.as_slice(),
+        scheduled_run: turn.mode.is_scheduled(),
     };
     let state = ToolState::new(allow_sticker, allow_feature);
     run_chat_rounds(chat, &ctx, turn, prompt, rendered, state).await
@@ -367,14 +371,23 @@ async fn assemble_prompt(
     proposal: Option<&FeatureProposal>,
 ) -> (RenderedPrompt, Vec<Url>) {
     let (summary, recent) = memory;
-    let self_memory = code_inspect::load_self_memory_for(chat, pool, prompt)
-        .await
-        .ok()
-        .flatten();
+    let self_memory = if turn.mode.is_scheduled() {
+        None
+    } else {
+        code_inspect::load_self_memory_for(chat, pool, prompt)
+            .await
+            .ok()
+            .flatten()
+    };
     let system_prompt = build_system_prompt(chat, catalog, turn, prompt, proposal).await;
     let mut messages = vec![json!({"role": "system", "content": system_prompt})];
     if !turn.owner {
-        let notice = non_owner_system_notice(&chat.tools, proposal.is_some(), chat.python_enabled);
+        let notice = non_owner_system_notice(
+            &chat.tools,
+            proposal.is_some(),
+            chat.python_enabled,
+            turn.mode.is_scheduled(),
+        );
         messages.push(json!({"role": "system", "content": notice}));
     }
     let memory_text = build_memory_text(
@@ -394,19 +407,31 @@ async fn assemble_prompt(
                 .then_some(i64::try_from(turn.user_id.0).unwrap_or(i64::MAX))
         });
     messages.extend(build_history_messages(&recent, owner_id));
-    let remembered_urls = chat.recent_urls(turn.chat_id).await;
+    let remembered_urls = if turn.mode.is_scheduled() {
+        Vec::new()
+    } else {
+        chat.recent_urls(turn.chat_id).await
+    };
     let (fresh_urls, read_url_targets) =
         read_url::collect_turn_urls(prompt, turn.reply_context, &recent, &remembered_urls);
     let user_text = build_user_text(turn, prompt, self_memory.as_deref(), &remembered_urls);
     let user_msg_idx = messages.len();
     messages.push(json!({"role": "user", "content": turn.image.map_or_else(|| json!(user_text), |image| json!([{"type": "text", "text": user_text}, {"type": "image_url", "image_url": {"url": format!("data:{};base64,{}", image.mime, base64_encode(&image.bytes))}}]))}));
-    chat.remember_urls(turn.chat_id, &fresh_urls).await;
+    remember_turn_urls(chat, turn, &fresh_urls).await;
     let rendered = RenderedPrompt {
         messages,
         user_msg_idx,
         user_text,
     };
     (rendered, read_url_targets)
+}
+
+/// Stores URLs discovered by a turn unless it is an isolated scheduled run.
+async fn remember_turn_urls(chat: &ChatConfig, turn: &ChatTurn<'_>, urls: &[Url]) {
+    if turn.mode.is_scheduled() {
+        return;
+    }
+    chat.remember_urls(turn.chat_id, urls).await;
 }
 
 /// System prompt for the turn: base persona, tool list, and mode reminders.
@@ -418,6 +443,11 @@ async fn build_system_prompt(
     proposal: Option<&FeatureProposal>,
 ) -> String {
     let router_mode = turn.router_mode.as_str();
+    if turn.mode.is_scheduled() {
+        return format!(
+            "{COMMUNICATION_GUIDE}\n\nАктивный режим роутера (router.mode в рантайме): {router_mode}."
+        );
+    }
     let mut system_prompt = format!(
         "{}\n\n{}\nАктивный режим роутера (router.mode в рантайме): {router_mode}.",
         chat.system_prompt,
@@ -444,7 +474,7 @@ async fn build_system_prompt(
     if explicit_sticker {
         _ = write!(system_prompt, "\n\n{EXPLICIT_STICKER_PROMPT}");
     }
-    if turn.sticker_mode && !explicit_sticker {
+    if turn.mode.is_sticker() && !explicit_sticker {
         _ = write!(system_prompt, "\n\n{STICKER_MODE_PROMPT}");
     }
     if turn.followup {
@@ -552,7 +582,11 @@ fn build_user_text(
         turn.owner,
         prompt,
     );
-    let hint = chat_urls::sticker_turn_hint(prompt);
+    let hint = if turn.mode.is_scheduled() {
+        ""
+    } else {
+        chat_urls::sticker_turn_hint(prompt)
+    };
     _ = write!(
         user_text,
         "{hint}актуальная реплика, отвечай только на неё — говорит {speaker}"
@@ -586,13 +620,9 @@ async fn run_chat_rounds(
     };
     // Sticker turns answer in one round and skip the judge, so they must not
     // inherit a policy default above `low`.
-    let turn_effort = if turn.sticker_mode {
-        Some(Effort::Low)
-    } else {
-        turn.effort
-    };
-    let max_rounds = config().chat.tool_rounds;
-    let mut round_limit = max_rounds;
+    let turn_effort = turn.round_effort();
+    let scope = turn_scope(turn);
+    let mut round_limit = scope.max_rounds;
     let mut round = 0;
     while round < round_limit {
         let max_tokens = round_max_tokens(&state);
@@ -612,14 +642,18 @@ async fn run_chat_rounds(
             usage,
         } = complete_or_record(ctx, chat, turn, &request, force_synthesis, &mut state).await?;
         usage_site
-            .record(ctx.pool, &chat.model, KIND_CHAT, usage)
+            .record(ctx.pool, &chat.model, scope.usage_kind, usage)
             .await;
+        let retry_usage = RetryUsage {
+            pool: ctx.pool,
+            usage_site: &usage_site,
+            kind: scope.retry_kind,
+        };
         retry_without_reasoning(
             chat,
             &mut request,
             force_synthesis,
-            &usage_site,
-            ctx.pool,
+            &retry_usage,
             &state,
             &mut reply,
         )
@@ -631,7 +665,8 @@ async fn run_chat_rounds(
                 .and_then(Value::as_str)
                 .unwrap_or("")
                 .trim();
-            if recover_markup_synthesis(raw_content, force_synthesis, round_limit, max_rounds) {
+            if recover_markup_synthesis(raw_content, force_synthesis, round_limit, scope.max_rounds)
+            {
                 round_limit = round_limit.saturating_add(2);
                 round = round.saturating_add(1);
                 continue;
@@ -652,8 +687,7 @@ async fn run_chat_rounds(
         )
         .await;
         if let Some(sticker_reply) = sticker_only_reply(turn, &calls, &raw, &mut state) {
-            chat.remember_urls(turn.chat_id, &state.discovered_urls)
-                .await;
+            remember_turn_urls(chat, turn, &state.discovered_urls).await;
             return Ok(sticker_reply);
         }
         if let Some(writer) = ctx.progress {
@@ -669,10 +703,47 @@ async fn run_chat_rounds(
         }
         round = round.saturating_add(1);
     }
-    tracing::warn!(rounds = config().chat.tool_rounds, "tool rounds exhausted");
-    record_tool_rounds(ctx, turn, max_rounds).await;
+    tracing::warn!(rounds = scope.max_rounds, "tool rounds exhausted");
+    record_tool_rounds(ctx, turn, scope.max_rounds).await;
     state.cleanup_prepared().await;
     Err("tools".into())
+}
+
+/// Per-turn round budget and usage kinds chosen from the scheduled mode.
+struct TurnScope {
+    /// Maximum model/tool rounds for this turn.
+    max_rounds: usize,
+    /// Usage kind recorded for regular model calls.
+    usage_kind: &'static str,
+    /// Usage kind recorded for the reasoning retry.
+    retry_kind: &'static str,
+}
+
+/// Chooses the round budget and usage labels for a turn.
+fn turn_scope(turn: &ChatTurn<'_>) -> TurnScope {
+    if turn.mode.is_scheduled() {
+        TurnScope {
+            max_rounds: config().scheduled.max_tool_rounds,
+            usage_kind: KIND_SCHEDULED_TASK,
+            retry_kind: KIND_SCHEDULED_TASK,
+        }
+    } else {
+        TurnScope {
+            max_rounds: config().chat.tool_rounds,
+            usage_kind: KIND_CHAT,
+            retry_kind: KIND_CHAT_RETRY,
+        }
+    }
+}
+
+/// Usage attribution needed by the empty-reply retry.
+struct RetryUsage<'usage> {
+    /// Database that stores usage rows.
+    pool: &'usage SqlitePool,
+    /// Attribution for the turn.
+    usage_site: &'usage UsageSite,
+    /// Usage kind recorded for the retry.
+    kind: &'static str,
 }
 
 /// Grants one recovery round when a forced synthesis carried only tool markup.
@@ -841,6 +912,7 @@ pub(crate) const fn round_request<'messages>(
         .research_mode(state.research.used)
         .allow_sticker(state.allow_sticker)
         .allow_feature(state.allow_feature)
+        .scheduled_run(turn.mode.is_scheduled())
         .python_enabled(ctx.chat.python_enabled && !state.untrusted_sources);
     if let Some(effort) = turn_effort {
         request = request.effort(effort);
@@ -857,8 +929,7 @@ async fn retry_without_reasoning(
     chat: &ChatConfig,
     request: &mut CompletionRequest<'_>,
     force_synthesis: bool,
-    usage_site: &UsageSite,
-    pool: &SqlitePool,
+    usage: &RetryUsage<'_>,
     state: &ToolState,
     reply: &mut Value,
 ) {
@@ -872,8 +943,9 @@ async fn retry_without_reasoning(
         usage: retry_usage,
     }) = chat.complete_with(request, !force_synthesis, false).await
     {
-        usage_site
-            .record(pool, &chat.model, KIND_CHAT_RETRY, retry_usage)
+        usage
+            .usage_site
+            .record(usage.pool, &chat.model, usage.kind, retry_usage)
             .await;
         if !reply_is_empty(&retry) {
             *reply = retry;
@@ -912,9 +984,7 @@ async fn finalize_round(
         )
         .await;
     }
-    ctx.chat
-        .remember_urls(turn.chat_id, &state.discovered_urls)
-        .await;
+    remember_turn_urls(ctx.chat, turn, &state.discovered_urls).await;
     let bare_prompt = turn.prompt.trim().is_empty();
     let explicit_pass = is_pass_reply(raw_content);
     let can_pass = turn.followup || bare_prompt || state.sticker.is_some() || explicit_pass;
@@ -946,7 +1016,7 @@ async fn finalize_round(
     }
     let text = resolve_reply_text(ctx, state, messages, &content).await?;
     let sticker = pick_reply_sticker(ctx.catalog, turn, prompt, raw_content, state, &text);
-    let sticker_text = if turn.sticker_mode && sticker.is_none() && turn.followup {
+    let sticker_text = if turn.mode.is_sticker() && sticker.is_none() && turn.followup {
         String::new()
     } else {
         text
@@ -963,7 +1033,7 @@ async fn finalize_round(
         );
         return Err("markup".into());
     }
-    if !state.research.used && empty && !turn.followup && !bare_prompt && !turn.sticker_mode {
+    if !state.research.used && empty && !turn.followup && !bare_prompt && !turn.mode.is_sticker() {
         state.cleanup_prepared().await;
         return Err("empty".into());
     }
@@ -1024,7 +1094,7 @@ fn pick_reply_sticker(
 ) -> Option<FileId> {
     let query = sticker_request_query(prompt);
     let fallback = state.allow_sticker
-        && (!turn.sticker_mode
+        && (!turn.mode.is_sticker()
             || (text.is_empty() && (!turn.followup || is_sticker_placeholder(raw_content))));
     state
         .sticker
@@ -1044,7 +1114,7 @@ fn sticker_only_reply(
     let only_sticker = calls.iter().all(|entry| {
         entry.pointer("/function/name").and_then(Value::as_str) == Some("send_sticker")
     });
-    if !turn.sticker_mode || state.sticker.is_none() || !only_sticker {
+    if !turn.mode.is_sticker() || state.sticker.is_none() || !only_sticker {
         return None;
     }
     let (cleaned, _) = chat_sanitize::strip_raw_tool_call_tags(raw);

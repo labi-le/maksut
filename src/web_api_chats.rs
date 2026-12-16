@@ -34,11 +34,13 @@ struct ChatSettingsItem {
     summary_updated_at: Option<i64>,
     /// Characters in the stored summary.
     summary_chars: i64,
+    /// Stored scheduled tasks for this chat.
+    scheduled_tasks: i64,
 }
 
 impl ChatSettingsItem {
     /// Projects a stored overview into the wire shape.
-    fn from_overview(row: chat_admin::ChatOverview) -> Self {
+    fn from_overview(row: chat_admin::ChatOverview, scheduled_tasks: i64) -> Self {
         Self {
             chat_id: row.chat_id,
             title: row.title,
@@ -50,6 +52,7 @@ impl ChatSettingsItem {
             messages_active: row.messages_active,
             summary_updated_at: row.summary_updated_at,
             summary_chars: row.summary_chars,
+            scheduled_tasks,
         }
     }
 }
@@ -74,29 +77,41 @@ struct ChatSettingsList {
 
 /// Lists every known chat with its memory counters and effective settings.
 pub(crate) async fn list_chats(State(state): State<WebState>) -> Response {
-    match chat_admin::list_chat_overviews(&state.settings.database).await {
-        Ok(rows) => {
-            let global = ChatRouterSettings::global();
-            Json(ChatSettingsList {
-                defaults: ChatDefaults {
-                    router_mode: global.mode.as_str(),
-                    router_min_confidence: global.min_confidence,
-                },
-                chats: rows
-                    .into_iter()
-                    .map(ChatSettingsItem::from_overview)
-                    .collect(),
-            })
-            .into_response()
-        }
+    let rows = match chat_admin::list_chat_overviews(&state.settings.database).await {
+        Ok(rows) => rows,
         Err(failure) => {
             tracing::warn!(%failure, "chat list read failed");
-            error(
+            return error(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "не удалось прочитать чаты",
-            )
+            );
         }
-    }
+    };
+    let counts = match scheduled_tasks::counts_by_chat(&state.settings.database).await {
+        Ok(counts) => counts,
+        Err(failure) => {
+            tracing::warn!(reason = %failure.message(), "chat task counts read failed");
+            return error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "не удалось прочитать задачи чатов",
+            );
+        }
+    };
+    let global = ChatRouterSettings::global();
+    Json(ChatSettingsList {
+        defaults: ChatDefaults {
+            router_mode: global.mode.as_str(),
+            router_min_confidence: global.min_confidence,
+        },
+        chats: rows
+            .into_iter()
+            .map(|row| {
+                let count = counts.get(&row.chat_id).copied().unwrap_or(0);
+                ChatSettingsItem::from_overview(row, count)
+            })
+            .collect(),
+    })
+    .into_response()
 }
 
 #[derive(serde::Deserialize)]

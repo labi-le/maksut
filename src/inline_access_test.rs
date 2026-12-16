@@ -64,6 +64,7 @@ async fn the_owner_tool_lists_adds_removes_and_clears() {
     let stickers = StickerReplies::for_tests();
     let catalog = StickerCatalog::for_tests(&[]);
     let ctx = ToolContext {
+        scheduled_run: false,
         chat: &chat_cfg,
         pool: &pool,
         stickers: &stickers,
@@ -81,6 +82,7 @@ async fn the_owner_tool_lists_adds_removes_and_clears() {
         read_url_targets: &[],
     };
     let denied = ToolContext {
+        scheduled_run: false,
         owner: false,
         ..ctx
     };

@@ -115,6 +115,14 @@ pub(crate) struct FeatureApiState {
     pub replies: VecDeque<FeatureReply>,
     /// Whether `deleteMessage` should fail.
     pub delete_fails: bool,
+    /// Whether `sendMessage` should fail with a non-permanent error.
+    pub send_message_fails: bool,
+    /// Number of successful `sendMessage` calls before failures start.
+    pub send_message_success_limit: Option<usize>,
+    /// Whether a limited `sendMessage` failure is a permanent chat rejection.
+    pub send_message_failure_permanent: bool,
+    /// `sendMessage` calls observed while the limit is active.
+    pub send_message_calls: usize,
 }
 
 pub(crate) struct FeatureApi {
@@ -295,6 +303,24 @@ impl FeatureApi {
     pub(crate) async fn reject_next(&self, reply: FeatureReply) {
         self.state.lock().await.replies.push_back(reply);
     }
+    /// Makes every subsequent `sendMessage` fail non-permanently.
+    pub(crate) async fn reject_send_message(&self) {
+        self.state.lock().await.send_message_fails = true;
+    }
+    /// Lets `successes` `sendMessage` calls succeed, then fails non-permanently.
+    pub(crate) async fn fail_send_message_after(&self, successes: usize) {
+        let mut state = self.state.lock().await;
+        state.send_message_success_limit = Some(successes);
+        state.send_message_failure_permanent = false;
+        state.send_message_calls = 0;
+    }
+    /// Lets `successes` `sendMessage` calls succeed, then fails permanently.
+    pub(crate) async fn fail_send_message_after_permanent(&self, successes: usize) {
+        let mut state = self.state.lock().await;
+        state.send_message_success_limit = Some(successes);
+        state.send_message_failure_permanent = true;
+        state.send_message_calls = 0;
+    }
 }
 
 /// Accepts Bot API requests until the fixture is dropped.
@@ -350,6 +376,7 @@ async fn serve_request(
     replies: &Mutex<FeatureApiState>,
     ordinal: &mut usize,
 ) -> Option<Value> {
+    let method = request.method.clone();
     let chat = request.fields["chat_id"]
         .as_i64()
         .or_else(|| {
@@ -364,15 +391,34 @@ async fn serve_request(
         None
     };
     let delete_fails = api_state.delete_fails;
+    let send_message_failure_permanent = api_state.send_message_failure_permanent;
+    let send_message_fails = if method == "sendmessage" {
+        let limited = api_state
+            .send_message_success_limit
+            .is_some_and(|limit| api_state.send_message_calls >= limit);
+        if api_state.send_message_success_limit.is_some() {
+            api_state.send_message_calls = api_state.send_message_calls.saturating_add(1);
+        }
+        api_state.send_message_fails || limited
+    } else {
+        false
+    };
     drop(api_state);
     let media = request.media();
-    let method = request.method.clone();
     let inline_edit = request.fields.get("inline_message_id").is_some();
     let file_id = request.fields["file_id"]
         .as_str()
         .unwrap_or("file-1")
         .to_owned();
     records.lock().await.push(request);
+    if send_message_fails {
+        let description = if send_message_failure_permanent {
+            "Bad Request: not enough rights to send messages"
+        } else {
+            "Bad Request: message text is empty"
+        };
+        return Some(reject_response(400, description, None));
+    }
     match reply {
         Some(FeatureReply::Disconnect) => None,
         Some(FeatureReply::InvalidResponse) => Some(Value::String(format!(
