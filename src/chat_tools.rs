@@ -804,7 +804,7 @@ async fn web_search_tool(ctx: &ToolContext<'_>, state: &mut ToolState, args: &Va
 async fn python_tool(ctx: &ToolContext<'_>, state: &mut ToolState, args: &Value) -> String {
     let cfg = config();
     python_tool_with(
-        &cfg.python_sandbox,
+        &ctx.chat.python_sandbox,
         cfg.chat.python_calls_per_reply,
         ctx,
         state,
@@ -824,10 +824,11 @@ pub(crate) async fn python_tool_with(
     if !settings.enabled {
         return "Инструмент недоступен.".to_owned();
     }
-    // Owner is exempt from the per-user/per-chat cooldowns and the per-reply
-    // cap; global slots and execution bounds stay in the supervisor.
+    // The per-reply cap applies to everyone; the owner skips only the
+    // per-user/per-chat cooldowns. Global slots and execution bounds stay in
+    // the supervisor.
     let owner = ctx.owner;
-    if !owner && state.python_calls >= calls_per_reply {
+    if state.python_calls >= calls_per_reply {
         return "лимит запусков Python на ответ".to_owned();
     }
     let Some(object) = args.as_object() else {
@@ -845,7 +846,7 @@ pub(crate) async fn python_tool_with(
             settings.max_code_bytes
         );
     }
-    if !owner {
+    if !owner && state.python_calls == 0 {
         let quota = {
             let mut quota = ctx.chat.python_quota.lock().await;
             quota.check_and_claim(

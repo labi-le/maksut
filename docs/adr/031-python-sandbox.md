@@ -63,13 +63,15 @@
 - **Bot не видит Docker.** Контейнер `maksut` монтирует только каталог
   `/run/maksut-python-sandbox` с сокетом супервизора (`compose.yaml`), без
   Docker socket и `/dev/kvm`. Один NDJSON-запрос на соединение:
-  `{version, request_id, chat_id, user_id, code}`; `chat_id`/`user_id` берутся
+  `{version, request_id, chat_id, user_id, code}` с необязательным trusted
+  `public_egress` bool, скопированным из конфига бота; `chat_id`/`user_id` берутся
   из `ToolContext`, а не из аргументов модели. Ответ содержит только
   `{version, request_id, category, exit_code, stdout, stderr, truncated}`.
   Сырые ошибки runtime, argv и хостовые пути не возвращаются.
 - **Жёсткие границы.** Код ≤ 32 KiB, wall deadline 10 с (включая запуск,
   исполнение, сток вывода и cleanup), общий вывод stdout+stderr ≤ 32 KiB,
-  глобальных слотов 2, 1 вызов на ответ, cooldown на пользователя и чат.
+  глобальных слотов 2, до 32 вызовов на ответ, cooldown на пользователя и чат
+  только на первом Python-вызове одного turn.
   Источник и вывод не попадают в логи (аргументы `python` не пишутся даже на
   trace).
 - **Cleanup и здоровье.** После выхода основного процесса, а также до
@@ -119,15 +121,23 @@
   `ToolState.untrusted_sources`: инструмент не
   попадает в payload и отклоняется диспетчером до нового пользовательского
   запроса.
-  stdout/stderr возвращаются как bounded untrusted data. Текст «You have no
+  stdout/stderr возвращаются как bounded untrusted data, но сами по себе не
+  выставляют `ToolState.untrusted_sources` и не блокируют следующий `python`
+  (owner-selected `chain32` tradeoff). Обратный gate сохраняется: после
+  `read_url`/`web_search`/`research`/`chat_search`/`send_chat_media`/
+  `transcribe_image` Python остаётся скрыт и отклонён. Текст «You have no
   direct shell access» остаётся верным: shell хоста и отдельного shell-инструмента
   нет; код внутри песочницы по природе arbitrary native code может вызывать
   `subprocess`/`fork`, но процессы остаются внутри одноразового контейнера.
-- **Quotas.** `chat.python_calls_per_reply` (default 2),
-  `python_sandbox.user_cooldown_secs` (15), `chat_cooldown_secs` (5),
-  `max_rate_entries` (2048) с вытеснением самой старой записи. Владелец
-  (`ctx.owner`, не аргумент модели) не ограничивается cooldown и
-  `chat.python_calls_per_reply`; второй authorization gate не создаётся.
+- **Quotas.** `chat.python_calls_per_reply` (default 32) применяется ко всем,
+  включая владельца; 33-й вызов отклоняется. Cooldown проверяется только на
+  первом Python-вызове одного chat turn, иначе лимит 32 фиктивен. Владелец
+  (`ctx.owner`, не аргумент модели) освобождён только от
+  `python_sandbox.user_cooldown_secs` (15) и `chat_cooldown_secs` (5) с
+  `max_rate_entries` (2048) и вытеснением самой старой записи; второй
+  authorization gate не создаётся. Python-only turn получает до 32 Python-раундов
+  плюс отдельный финальный synthesis; первый non-Python tool отключает
+  расширенный budget, mixed/non-Python turn остаётся на `chat.tool_rounds = 8`.
   Глобальные слоты 2, wall deadline 10 с, лимиты кода/вывода, CPU/RAM/PID/tmpfs
   и подтверждённая зачистка остаются для всех, включая владельца, потому что
   это защита хоста, а не пользовательская квота.
@@ -144,7 +154,12 @@
   `MAKSUT_SANDBOX_RUNSC=1` и `MAKSUT_SANDBOX_PUBLIC_EGRESS=1`: публичные TCP
   connect/HTTPS/UDP DNS, запрет loopback/RFC1918/CGNAT/link-local/benchmark/
   multicast/reserved, gateway/host IPs, `mail.labile.cc` и других container
-  networks; default-off по-прежнему проверяет `--network=none`.
+  networks; default-off по-прежнему проверяет `--network=none`. Negative suite
+  доказывает listening-host listener и labeled container-listener в отдельной
+  Docker-сети снаружи песочницы, затем требует отказа из песочницы. Rust-тесты
+  доказывают 32 последовательных Python-вызова + финальный synthesis, отказ
+  33-го для owner и обычного участника, cooldown только на первом вызове turn,
+  неизменный mixed budget и отсутствие taint от Python stdout/stderr.
 
 ## Packaging
 

@@ -390,7 +390,7 @@ fn python_sandbox_defaults_and_bounds() {
     assert_eq!(defaults.max_output_bytes, 32 * 1024);
     assert_eq!(defaults.user_cooldown_secs, 15);
     assert_eq!(defaults.chat_cooldown_secs, 5);
-    assert_eq!(Config::default().chat.python_calls_per_reply, 2);
+    assert_eq!(Config::default().chat.python_calls_per_reply, 32);
     let parsed = Config::parse(
         "[python_sandbox]\nenabled = true\npublic_egress = true\nsocket_path = \"/tmp/sock\"\nmax_output_bytes = 1024\n[chat]\npython_calls_per_reply = 3\n",
     )

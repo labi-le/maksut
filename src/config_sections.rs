@@ -880,7 +880,7 @@ defaults!(ChatSettings {
     github_comment_calls_per_reply: 1,
     send_chat_media_calls_per_reply: 3,
     transcribe_image_calls_per_reply: 2,
-    python_calls_per_reply: 2,
+    python_calls_per_reply: 32,
 });
 
 defaults!(ScheduledSettings {

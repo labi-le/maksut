@@ -13,12 +13,10 @@ from __future__ import annotations
 
 import asyncio
 import importlib.util
-import ipaddress
 import json
 import os
 import pathlib
 import re
-import socket
 import statistics
 import sys
 import tempfile
@@ -32,6 +30,16 @@ sys.modules["python_sandbox_supervisor"] = supervisor_module
 spec.loader.exec_module(supervisor_module)
 runtime_module = sys.modules["python_sandbox_runtime"]
 policy_module = sys.modules["python_sandbox_policy"]
+
+TOOLS_DIR = pathlib.Path(__file__).resolve().parent
+if str(TOOLS_DIR) not in sys.path:
+    sys.path.insert(0, str(TOOLS_DIR))
+from python_sandbox_hostile_targets import (
+    LISTENER_PORT,
+    ContainerListener,
+    HostListener,
+    listener_host_addresses,
+)
 
 ENABLED = os.environ.get("MAKSUT_SANDBOX_RUNSC") == "1"
 PUBLIC_EGRESS = os.environ.get("MAKSUT_SANDBOX_PUBLIC_EGRESS") == "1"
@@ -309,13 +317,19 @@ class PublicEgressSuite(unittest.IsolatedAsyncioTestCase):
             return None
         return result[1].decode("utf-8", errors="replace")
 
-    def _host_negative_targets(self) -> list[tuple[str, str]]:
+    def _blocked_targets(
+        self,
+        host_listener: HostListener,
+        container_listener: ContainerListener,
+    ) -> list[tuple[str, int, str]]:
         targets: list[tuple[str, int, str]] = [
             ("10.255.255.1", 443, "private"),
             ("172.16.0.1", 443, "private"),
             ("192.168.1.2", 443, "mail"),
             ("100.64.0.1", 443, "cgnat"),
             ("169.254.169.254", 443, "link-local"),
+            ("192.0.0.1", 443, "reserved"),
+            ("192.88.99.1", 443, "reserved"),
             ("198.18.0.1", 443, "benchmark"),
             ("192.0.2.1", 443, "documentation"),
             ("198.51.100.1", 443, "documentation"),
@@ -325,86 +339,32 @@ class PublicEgressSuite(unittest.IsolatedAsyncioTestCase):
             ("0.0.0.1", 443, "reserved"),
             ("127.0.0.1", 443, "loopback"),
         ]
-        addresses: set[str] = set()
         routes = self._bounded_output("ip", ["-4", "route", "show", "default"])
         if routes:
             for match in IPV4_RE.finditer(routes):
-                addresses.add(match.group(1))
-        addresses_out = self._bounded_output("ip", ["-4", "-o", "addr", "show"])
-        if addresses_out:
-            for match in IPV4_RE.finditer(addresses_out):
-                addresses.add(match.group(1))
-        for probe in ("1.1.1.1", "8.8.8.8"):
-            try:
-                with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
-                    sock.settimeout(1.0)
-                    sock.connect((probe, 80))
-                    addresses.add(sock.getsockname()[0])
-            except OSError:
-                pass
-        for address in sorted(addresses):
-            try:
-                parsed = ipaddress.IPv4Address(address)
-            except ipaddress.AddressValueError:
-                continue
-            if parsed.is_loopback:
-                continue
-            targets.append((address, 443, "host"))
-
-        listed = runtime_module.run_command(
-            self.config.docker_bin,
-            ["network", "ls", "--format", "{{.Name}}"],
-            2.0,
-            cap=8192,
+                targets.append((match.group(1), 443, "gateway"))
+                break
+        host_addresses = listener_host_addresses(
+            self._bounded_output, policy_module.EGRESS_GATEWAY
         )
-        if listed is not None and listed[0] == 0:
-            for name in listed[1].decode("utf-8", errors="replace").splitlines()[:32]:
-                name = name.strip()
-                if not name or name == policy_module.EGRESS_NETWORK:
-                    continue
-                inspected = runtime_module.run_command(
-                    self.config.docker_bin,
-                    ["network", "inspect", "--format", "{{json .}}", name],
-                    2.0,
-                    cap=64 * 1024,
-                )
-                if inspected is None or inspected[0] != 0:
-                    continue
-                try:
-                    value = json.loads(inspected[1].decode("utf-8", errors="replace"))
-                except ValueError:
-                    continue
-                if isinstance(value, list) and len(value) == 1:
-                    value = value[0]
-                if not isinstance(value, dict):
-                    continue
-                ipam = value.get("IPAM")
-                configs = ipam.get("Config") if isinstance(ipam, dict) else None
-                if not isinstance(configs, list):
-                    continue
-                for config in configs:
-                    if not isinstance(config, dict):
-                        continue
-                    gateway = config.get("Gateway")
-                    subnet = config.get("Subnet")
-                    if isinstance(gateway, str):
-                        targets.append((gateway, 443, "other-network"))
-                    if isinstance(subnet, str):
-                        try:
-                            network = ipaddress.IPv4Network(subnet, strict=False)
-                        except ValueError:
-                            continue
-                        for offset in (1, 2):
-                            address = network.network_address + offset
-                            if address != network.broadcast_address:
-                                targets.append((str(address), 443, "other-network"))
-        unique: list[tuple[str, str]] = []
-        seen: set[str] = set()
-        for host, _port, kind in targets:
-            if host not in seen:
-                seen.add(host)
-                unique.append((host, kind))
-        return unique[:24]
+        self.assertTrue(host_addresses, "no non-loopback host IPv4 address found")
+        for address in host_addresses:
+            if host_listener.probe(address):
+                targets.append((address, host_listener.port, "host-listener"))
+        self.assertTrue(
+            any(kind == "host-listener" for _host, _port, kind in targets),
+            "host listener must be reachable outside the sandbox",
+        )
+        targets.append(
+            (container_listener.host, LISTENER_PORT, "container-listener")
+        )
+        unique: list[tuple[str, int, str]] = []
+        seen: set[tuple[str, int]] = set()
+        for host, port, kind in targets:
+            if (host, port) not in seen:
+                seen.add((host, port))
+                unique.append((host, port, kind))
+        return unique[:28]
 
     async def test_public_https_and_public_udp_dns_succeed(self):
         servers = list(policy_module.DEFAULT_DNS_SERVERS)
@@ -437,34 +397,46 @@ print('egress-ok')
         self.assertIn("egress-ok", response["stdout"])
 
     async def test_private_host_special_and_other_networks_are_blocked(self):
-        targets = self._host_negative_targets()
-        self.assertTrue(any(kind == "host" for _host, kind in targets))
-        payload = json.dumps(targets)
-        code = f"""
+        with (
+            HostListener() as host_listener,
+            ContainerListener(
+                self._bounded_output,
+                self.config.docker_bin,
+                self.config.image,
+                policy_module.EGRESS_NETWORK,
+            ) as container_listener,
+        ):
+            targets = self._blocked_targets(host_listener, container_listener)
+            payload = json.dumps(targets)
+            code = f"""
 import json, socket, time
 targets = json.loads({payload!r})
 reached = []
+listener_errors = []
 fast_private = []
-for host, kind in targets:
+for host, port, kind in targets:
     sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-    sock.settimeout(0.25)
+    sock.settimeout(0.2)
     started = time.monotonic()
     try:
-        sock.connect((host, 443))
-        reached.append(host)
+        sock.connect((host, port))
+        reached.append(f'{{host}}:{{port}}')
     except TimeoutError:
         pass
     except OSError as error:
-        if kind != 'loopback':
+        if kind in ('host-listener', 'container-listener'):
+            listener_errors.append(f'{{host}}:{{port}}:{{type(error).__name__}}')
+        elif kind != 'loopback':
             fast_private.append(host + ':' + type(error).__name__)
     finally:
         sock.close()
 assert not reached, 'reachable blocked targets: ' + ','.join(reached)
+assert not listener_errors, 'listener targets did not DROP-timeout: ' + ','.join(listener_errors)
 print('blocked', len(targets), 'fast', ','.join(fast_private))
 """
-        response = await self.run_code(code)
-        self.assertEqual(response["category"], "ok", response)
-        self.assertIn("blocked", response["stdout"])
+            response = await self.run_code(code)
+            self.assertEqual(response["category"], "ok", response)
+            self.assertIn("blocked", response["stdout"])
 
     async def test_mail_name_resolving_private_cannot_connect(self):
         code = """

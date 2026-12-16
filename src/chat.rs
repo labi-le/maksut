@@ -594,6 +594,175 @@ fn build_user_text(
     user_text
 }
 
+/// Tracks the normal and Python-only round budgets of one turn.
+struct RoundBudget {
+    /// Normal turn round limit, including forced synthesis.
+    normal_rounds: usize,
+    /// Total Python-only rounds, including the separate synthesis round.
+    python_only_rounds: usize,
+    /// Round limit currently in effect for this turn.
+    round_limit: usize,
+    /// Round limit before any one-shot markup-recovery extension.
+    base_limit: usize,
+    /// Whether every tool call so far is a `python` call.
+    python_only: bool,
+}
+
+impl RoundBudget {
+    /// Creates the round budget for a turn with the given normal limit and
+    /// whether Python is available in its tool profile.
+    fn from_scope(normal_rounds: usize, python_enabled: bool) -> Self {
+        let python_only_rounds = if python_enabled {
+            config()
+                .chat
+                .python_calls_per_reply
+                .saturating_add(1)
+                .max(normal_rounds)
+        } else {
+            normal_rounds
+        };
+        Self {
+            normal_rounds,
+            python_only_rounds,
+            round_limit: normal_rounds,
+            base_limit: normal_rounds,
+            python_only: python_enabled,
+        }
+    }
+
+    /// Current total round limit for the turn.
+    const fn limit(&self) -> usize {
+        self.round_limit
+    }
+
+    /// Whether this round is the final tool-free synthesis round.
+    const fn force_synthesis(&self, round: usize) -> bool {
+        self.round_limit > 1 && round.saturating_add(1) == self.round_limit
+    }
+
+    /// Whether a non-Python call would exceed the normal tool-round budget.
+    fn blocks_non_python(&self, round: usize, calls: &[Value]) -> bool {
+        self.python_only
+            && self.normal_rounds > 1
+            && round.saturating_add(1) >= self.normal_rounds
+            && !calls.iter().all(is_python_tool_call)
+    }
+
+    /// Extends the Python-only budget or reverts to the normal budget.
+    fn observe_calls(&mut self, calls: &[Value], python_enabled: bool, untrusted: bool) {
+        if !self.python_only {
+            return;
+        }
+        if calls.iter().all(is_python_tool_call) && python_enabled && !untrusted {
+            self.round_limit = self.round_limit.max(self.python_only_rounds);
+            self.base_limit = self.python_only_rounds;
+        } else {
+            self.python_only = false;
+            self.round_limit = self.normal_rounds;
+            self.base_limit = self.normal_rounds;
+        }
+    }
+
+    /// Grants the one-shot markup recovery round and extends the limit.
+    fn recover_markup(&mut self, raw_content: &str, force_synthesis: bool) -> bool {
+        if !recover_markup_synthesis(
+            raw_content,
+            force_synthesis,
+            self.round_limit,
+            self.base_limit,
+        ) {
+            return false;
+        }
+        self.round_limit = self.round_limit.saturating_add(2);
+        true
+    }
+}
+
+/// Rejects non-Python tool calls past the normal tool-round budget.
+///
+/// # Errors
+///
+/// Returns `"tools"` after recording the exhausted round budget.
+async fn ensure_normal_non_python_budget(
+    ctx: &ToolContext<'_>,
+    turn: &ChatTurn<'_>,
+    state: &mut ToolState,
+    budget: &RoundBudget,
+    round: usize,
+    calls: &[Value],
+) -> Result<(), String> {
+    if !budget.blocks_non_python(round, calls) {
+        return Ok(());
+    }
+    tracing::warn!(
+        round,
+        max_rounds = budget.normal_rounds,
+        "non-python tool requested beyond the normal round budget"
+    );
+    record_tool_rounds(ctx, turn, budget.normal_rounds).await;
+    state.cleanup_prepared().await;
+    Err("tools".into())
+}
+
+/// Input for the no-tool-calls branch of one round.
+struct NoCallInput<'reply> {
+    /// Model reply to inspect for final text.
+    reply: &'reply Value,
+    /// Whether tools were withheld for this round.
+    force_synthesis: bool,
+}
+
+/// Handles a round without tool calls: markup recovery or final answer.
+///
+/// # Errors
+///
+/// Returns the finalization failure reason from `finalize_round`.
+async fn handle_no_tool_calls(
+    ctx: &ToolContext<'_>,
+    turn: &ChatTurn<'_>,
+    prompt: &str,
+    messages: &mut Vec<Value>,
+    state: &mut ToolState,
+    budget: &mut RoundBudget,
+    input: NoCallInput<'_>,
+) -> Result<Option<ChatReply>, String> {
+    let raw_content = input
+        .reply
+        .get("content")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim();
+    if budget.recover_markup(raw_content, input.force_synthesis) {
+        return Ok(None);
+    }
+    if let Some(writer) = ctx.progress {
+        writer.finish(&tool_progress::answer_text()).await;
+    }
+    finalize_round(ctx, turn, prompt, raw_content, state, messages)
+        .await
+        .map(Some)
+}
+
+/// Transitions a chat progress stub to the processing phase, when present.
+async fn show_processing_progress(ctx: &ToolContext<'_>) {
+    if let Some(writer) = ctx.progress {
+        writer.transition(&tool_progress::processing_text()).await;
+    }
+}
+
+/// Handles a sticker-only tool round, recording discovered URLs first.
+async fn maybe_sticker_reply(
+    chat: &ChatConfig,
+    turn: &ChatTurn<'_>,
+    calls: &[Value],
+    raw: &str,
+    state: &mut ToolState,
+) -> Option<ChatReply> {
+    let reply = sticker_only_reply(turn, calls, raw, state)?;
+    remember_turn_urls(chat, turn, &state.discovered_urls).await;
+    Some(reply)
+}
+
 /// Executes the bounded model/tool rounds for one prepared turn.
 ///
 /// # Errors
@@ -622,11 +791,12 @@ async fn run_chat_rounds(
     // inherit a policy default above `low`.
     let turn_effort = turn.round_effort();
     let scope = turn_scope(turn);
-    let mut round_limit = scope.max_rounds;
+    let python_enabled = ctx.chat.python_enabled && !turn.mode.is_scheduled();
+    let mut budget = RoundBudget::from_scope(scope.max_rounds, python_enabled);
     let mut round = 0;
-    while round < round_limit {
+    while round < budget.limit() {
         let max_tokens = round_max_tokens(&state);
-        let force_synthesis = round_limit > 1 && round.saturating_add(1) == round_limit;
+        let force_synthesis = budget.force_synthesis(round);
         let mut request = round_request(
             ctx,
             &messages,
@@ -660,22 +830,27 @@ async fn run_chat_rounds(
         .await;
         let calls = tool_calls(&reply, force_synthesis);
         if calls.is_empty() {
-            let raw_content = reply
-                .get("content")
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .trim();
-            if recover_markup_synthesis(raw_content, force_synthesis, round_limit, scope.max_rounds)
-            {
-                round_limit = round_limit.saturating_add(2);
-                round = round.saturating_add(1);
-                continue;
+            let input = NoCallInput {
+                reply: &reply,
+                force_synthesis,
+            };
+            let no_call = handle_no_tool_calls(
+                ctx,
+                turn,
+                prompt,
+                &mut messages,
+                &mut state,
+                &mut budget,
+                input,
+            )
+            .await?;
+            if let Some(answer) = no_call {
+                return Ok(answer);
             }
-            if let Some(writer) = ctx.progress {
-                writer.finish(&tool_progress::answer_text()).await;
-            }
-            return finalize_round(ctx, turn, prompt, raw_content, &mut state, &mut messages).await;
+            round = round.saturating_add(1);
+            continue;
         }
+        ensure_normal_non_python_budget(ctx, turn, &mut state, &budget, round, &calls).await?;
         let raw = push_tool_round(
             &mut messages,
             &calls,
@@ -686,27 +861,31 @@ async fn run_chat_rounds(
             &reply,
         )
         .await;
-        if let Some(sticker_reply) = sticker_only_reply(turn, &calls, &raw, &mut state) {
-            remember_turn_urls(chat, turn, &state.discovered_urls).await;
+        budget.observe_calls(&calls, python_enabled, state.untrusted_sources);
+        if let Some(sticker_reply) = maybe_sticker_reply(chat, turn, &calls, &raw, &mut state).await
+        {
             return Ok(sticker_reply);
         }
-        if let Some(writer) = ctx.progress {
-            writer.transition(&tool_progress::processing_text()).await;
-        }
-        if state.inspect_calls > 0 && !state.inspect_announced {
-            state.inspect_announced = true;
-            messages.push(json!({"role": "system", "content": INSPECT_REMINDER_PROMPT}));
-        }
-        if state.research.used && !state.research.sources.is_empty() && !state.research.announced {
-            state.research.announced = true;
-            messages.push(json!({"role": "system", "content": RESEARCH_MODE_PROMPT}));
-        }
+        show_processing_progress(ctx).await;
+        push_tool_reminders(&mut messages, &mut state);
         round = round.saturating_add(1);
     }
-    tracing::warn!(rounds = scope.max_rounds, "tool rounds exhausted");
-    record_tool_rounds(ctx, turn, scope.max_rounds).await;
+    tracing::warn!(rounds = budget.normal_rounds, "tool rounds exhausted");
+    record_tool_rounds(ctx, turn, budget.normal_rounds).await;
     state.cleanup_prepared().await;
     Err("tools".into())
+}
+
+/// Appends the one-shot inspect/research reminders after a tool round.
+fn push_tool_reminders(messages: &mut Vec<Value>, state: &mut ToolState) {
+    if state.inspect_calls > 0 && !state.inspect_announced {
+        state.inspect_announced = true;
+        messages.push(json!({"role": "system", "content": INSPECT_REMINDER_PROMPT}));
+    }
+    if state.research.used && !state.research.sources.is_empty() && !state.research.announced {
+        state.research.announced = true;
+        messages.push(json!({"role": "system", "content": RESEARCH_MODE_PROMPT}));
+    }
 }
 
 /// Per-turn round budget and usage kinds chosen from the scheduled mode.
@@ -749,16 +928,16 @@ struct RetryUsage<'usage> {
 /// Grants one recovery round when a forced synthesis carried only tool markup.
 ///
 /// The model printed the call it wanted as text, so the tools come back and the
-/// loop re-synthesizes. The `max_rounds` comparison keeps this a one-shot
-/// recovery, and a fullwidth bar never occurs in prose, so the probe is free for
-/// an ordinary answer.
+/// loop re-synthesizes. The `base_round_limit` comparison keeps this a one-shot
+/// recovery, and a fullwidth bar never occurs in prose, so the probe is free
+/// for an ordinary answer.
 fn recover_markup_synthesis(
     raw_content: &str,
     force_synthesis: bool,
     round_limit: usize,
-    max_rounds: usize,
+    base_round_limit: usize,
 ) -> bool {
-    if !force_synthesis || round_limit != max_rounds {
+    if !force_synthesis || round_limit != base_round_limit {
         return false;
     }
     if !raw_content.contains('\u{FF5C}')
@@ -854,6 +1033,11 @@ async fn complete_or_record(
             Err(reason)
         }
     }
+}
+
+/// Whether a model tool call targets the sandbox `python` tool.
+fn is_python_tool_call(call: &Value) -> bool {
+    call.pointer("/function/name").and_then(Value::as_str) == Some(ToolKind::Python.name())
 }
 
 /// Tool calls reported by the model, suppressed on the synthesis round where
