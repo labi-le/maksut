@@ -73,6 +73,22 @@ fn dom_and_dow_use_vixie_or_semantics() {
 
 /// # Panics
 ///
+/// Panics when a star-step day field is treated as restricted.
+#[test]
+fn star_step_fields_are_not_restricted() {
+    let zone = ScheduleZone::Fixed(0);
+    let cron = ScheduledCron::parse("0 9 1 * */2").unwrap();
+    let from = local(0, 2026, 1, 1, 10, 0);
+    // Thursday 2026-01-01 is an allowed weekday, but January 1 already passed;
+    // the next allowed 1st is Sunday 2026-02-01, not Saturday 2026-01-03.
+    assert_eq!(
+        cron.next_after_in(zone, from),
+        Some(local(0, 2026, 2, 1, 9, 0))
+    );
+}
+
+/// # Panics
+///
 /// Panics when impossible dates or malformed fields are accepted.
 #[test]
 fn invalid_and_impossible_expressions_are_rejected() {

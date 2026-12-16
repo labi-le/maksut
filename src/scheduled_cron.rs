@@ -49,9 +49,9 @@ pub(crate) struct ScheduledCron {
     months: u16,
     /// Matching weekdays, bits `0..=6`, Sunday is `0`.
     weekday_mask: u8,
-    /// The original day-of-month field was not `*`.
+    /// The original day-of-month field did not start with `*`.
     day_restricted: bool,
-    /// The original day-of-week field was not `*`.
+    /// The original day-of-week field did not start with `*`.
     weekday_restricted: bool,
 }
 
@@ -101,8 +101,8 @@ impl ScheduledCron {
             day_mask,
             months,
             weekday_mask,
-            day_restricted: days_field != "*",
-            weekday_restricted: weekdays_field != "*",
+            day_restricted: !days_field.starts_with('*'),
+            weekday_restricted: !weekdays_field.starts_with('*'),
         })
     }
 
