@@ -1,5 +1,7 @@
 use crate::retry::{RetryDecision, RetryPolicy};
-use crate::rich_message::{DeliveryFault, delivery_action, delivery_failure_with};
+use crate::rich_message::{
+    DeliveryFault, delivery_action, delivery_failure_with, permanent_chat_error,
+};
 use core::time::Duration;
 use teloxide::types::Seconds;
 
@@ -115,4 +117,30 @@ fn delivery_rejections_stop_without_ambiguity() {
     let failure = delivery_failure_with(&policy(true, vec![429]), error);
     assert_eq!(failure.decision, RetryDecision::Stop);
     assert!(!failure.ambiguous);
+}
+
+/// # Panics
+///
+/// Panics when media-only permission errors are treated as chat loss.
+#[test]
+fn permanent_chat_error_ignores_media_specific_rights() {
+    for description in [
+        "Bad Request: chat not found",
+        "Forbidden: bot was blocked by the user",
+        "Bad Request: CHAT_WRITE_FORBIDDEN",
+        "Bad Request: not enough rights to send messages to the chat",
+        "Bad Request: have no rights to send a message",
+    ] {
+        let error = teloxide::RequestError::Api(teloxide::ApiError::Unknown(description.into()));
+        assert!(permanent_chat_error(&error), "{description}");
+    }
+    for description in [
+        "Bad Request: not enough rights to send photos to the chat",
+        "Bad Request: not enough rights to send documents to the chat",
+        "Bad Request: have no rights to send media messages to the chat",
+        "Bad Request: message text is empty",
+    ] {
+        let error = teloxide::RequestError::Api(teloxide::ApiError::Unknown(description.into()));
+        assert!(!permanent_chat_error(&error), "{description}");
+    }
 }

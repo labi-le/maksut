@@ -192,8 +192,9 @@ pub(crate) fn permanent_chat_error(error: &teloxide::RequestError) -> bool {
                 || lowered.contains("bot was blocked")
                 || lowered.contains("bot was kicked")
                 || lowered.contains("chat_write_forbidden")
-                || lowered.contains("have no rights to send")
-                || lowered.contains("not enough rights to send")
+                || lowered.contains("rights to send message")
+                || lowered.contains("rights to send a message")
+                || lowered.contains("rights to send text message")
         }
         teloxide::RequestError::Api(api) => matches!(
             api,
