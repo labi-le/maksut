@@ -55,7 +55,8 @@ IMAGE_DIGEST_RE = re.compile(
     r"^(?:[A-Za-z0-9.-]+(?::[0-9]+)?/)?[A-Za-z0-9._/-]+@sha256:[0-9a-f]{64}$"
 )
 NO_SUCH_OBJECT_RE = re.compile(
-    r"(?im)^\s*(?:error(?: response from daemon)?:\s*)?no such object:\s*\S"
+    r"(?im)^\s*(?:error(?: response from daemon)?:\s*)?"
+    r"no such (?:object|container):\s*\S"
 )
 MAX_SWEEP_CONTAINERS = 32
 STATIC_CATEGORIES = (
@@ -449,7 +450,7 @@ def list_containers(docker_bin: str, timeout: float) -> list[str] | None:
 
 
 def is_no_such_object(stderr: bytes) -> bool:
-    """True only for Docker's `No such object` answer, never for socket errors."""
+    """True only for Docker's missing-container answers, never socket errors."""
     return bool(
         NO_SUCH_OBJECT_RE.search(stderr.decode("utf-8", errors="replace"))
     )

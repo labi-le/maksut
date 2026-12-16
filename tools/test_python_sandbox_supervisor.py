@@ -144,7 +144,11 @@ def main():
         if container_path(name).exists():
             print("[]")
             return 0
-        print(f"Error: No such object: {name}", file=sys.stderr)
+        print("[]")
+        print(
+            f"Error response from daemon: No such container: {name}",
+            file=sys.stderr,
+        )
         return 1
     if cmd == "rm":
         name = args[-1]
@@ -440,6 +444,13 @@ class DestroyConfirmationTests(unittest.TestCase):
             missing_fake = self._fake(tmp, f"Error: No such object: {name}")
             self.assertTrue(
                 runtime_module.destroy_container(missing_fake, name, 1.0)
+            )
+            missing_container_fake = self._fake(
+                tmp,
+                f"[]\nError response from daemon: No such container: {name}",
+            )
+            self.assertTrue(
+                runtime_module.destroy_container(missing_container_fake, name, 1.0)
             )
 
 
