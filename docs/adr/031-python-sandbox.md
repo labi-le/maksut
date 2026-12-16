@@ -80,12 +80,17 @@
   из `ToolContext`, а не из аргументов модели. Ответ содержит только
   `{version, request_id, category, exit_code, stdout, stderr, truncated}`.
   Сырые ошибки runtime, argv и хостовые пути не возвращаются.
-- **Жёсткие границы.** Код ≤ 32 KiB, wall deadline 10 с (включая запуск,
-  исполнение, сток вывода и cleanup), общий вывод stdout+stderr ≤ 32 KiB,
-  глобальных слотов 2, до 32 вызовов на ответ, cooldown на пользователя и чат
-  только на первом Python-вызове одного turn.
-  Источник и вывод не попадают в логи (аргументы `python` не пишутся даже на
-  trace).
+- **Жёсткие границы.** Код ≤ 32 KiB, wall deadline 10 с (включая ожидание
+  lock, network/nft preflight, запуск, исполнение, сток вывода и cleanup),
+  общий вывод stdout+stderr ≤ 32 KiB, глобальных слотов 2, до 32 вызовов на
+  ответ, cooldown на пользователя и чат только на первом Python-вызове одного
+  turn. Слот проверяется до public preflight, сам preflight не держит
+  `slot_lock` через await, после него слот резервируется повторной проверкой;
+  старые Python tool calls/results в provider messages детерминированно
+  компактифицируются при превышении cumulative cap
+  `PYTHON_TOOL_CONTEXT_CAP_BYTES` (128 KiB), сохраняя число 32 executions и
+  финальный synthesis. Источник и вывод не попадают в логи (аргументы
+  `python` не пишутся даже на trace).
 - **Cleanup и здоровье.** После выхода основного процесса, а также до
   удаления по дедлайну (`timeout`) или лимиту вывода (`output_limit`),
   супервизор читает `docker inspect --format '{{json .State}}' <name>` и
@@ -116,7 +121,10 @@
   `maksut-python-*` (новые контейнеры также несут метку `maksut.python_sandbox=1`)
   все контейнеры, не входящие в
   `active`, удаляют их с тем же подтверждением `docker inspect` и повторяют
-  recovery без нового запроса; recover сам вызывает sweep и не открывает backend,
+  recovery без нового запроса; `start()` и `recover()` соблюдают порядок
+  guard/firewall → sweep stale → отдельный runtime probe, `recover()` получает
+  один deadline с начала и передаёт остаток во все шаги без повторного ensure.
+  Recovery не открывает backend,
   пока список stale-контейнеров не получен, все они не подтверждённо удалены и
   probe не прошёл; список ограничен `MAX_SWEEP_CONTAINERS` (32), и превышение
   лимита возвращает ошибку (`None`), а не усечённый успешный список, поэтому
@@ -173,10 +181,15 @@
   снаружи песочницы, затем требует отказа из песочницы; fake-docker тесты
   дополнительно проверяют атомарный create/replace одним `nft -f`,
   malformed JSON, конкурентные recovery, внешний public-IP drop и появление
-  Docker-сети с globally routable подсетью до allow. Rust-тесты
+  Docker-сети с globally routable подсетью до allow; fake-supervisor тесты
+  также проверяют slot/busy до preflight, отсутствие `slot_lock` через await,
+  единый deadline lock wait/preflight/execution, порядок startup/recovery и
+  один ensure в recover. Rust-тесты
   доказывают 32 последовательных Python-вызова + финальный synthesis, отказ
   33-го для owner и обычного участника, cooldown только на первом вызове turn,
-  неизменный mixed budget и отсутствие taint от Python stdout/stderr.
+  неизменный mixed budget, отсутствие taint от Python stdout/stderr и
+  cumulative cap компактификации старых Python calls/results при 32 больших
+  выводах.
 
 ## Packaging
 

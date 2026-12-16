@@ -1071,6 +1071,133 @@ async fn python_only_turn_runs_32_python_rounds_then_final_synthesis() {
     llm.task.abort();
 }
 
+/// Returns retained Python payload bytes, compacted result count and full
+/// result count from a recorded synthesis request.
+///
+/// # Panics
+///
+/// Panics when a Python call or tool message has an unexpected shape.
+fn python_context_usage(messages: &[Value]) -> (usize, usize, usize) {
+    let mut python_bytes = 0_usize;
+    let mut compacted_results = 0_usize;
+    let mut full_results = 0_usize;
+    for message in messages {
+        if let Some(calls) = message.get("tool_calls").and_then(Value::as_array) {
+            for call in calls {
+                if call.pointer("/function/name").and_then(Value::as_str) == Some("python") {
+                    let arguments = call
+                        .pointer("/function/arguments")
+                        .and_then(Value::as_str)
+                        .expect("python arguments string");
+                    python_bytes = python_bytes.saturating_add(arguments.len());
+                    assert!(
+                        serde_json::from_str::<Value>(arguments).is_ok(),
+                        "compacted python arguments must stay valid JSON: {arguments}"
+                    );
+                }
+            }
+        }
+        if message.get("role").and_then(Value::as_str) == Some("tool") {
+            let content = message
+                .get("content")
+                .and_then(Value::as_str)
+                .expect("tool content string");
+            python_bytes = python_bytes.saturating_add(content.len());
+            if content.starts_with("[python result compacted: ") {
+                compacted_results = compacted_results.saturating_add(1);
+            } else {
+                full_results = full_results.saturating_add(1);
+            }
+        }
+    }
+    (python_bytes, compacted_results, full_results)
+}
+
+/// # Panics
+///
+/// Panics when 32 large Python outputs are not bounded by the deterministic
+/// Python context compaction cap or the last result is lost.
+#[tokio::test]
+async fn python_only_turn_compacts_old_python_context_under_cap() {
+    let dir = tempfile::tempdir().unwrap();
+    let socket = dir.path().join("sandbox.sock");
+    let listener = UnixListener::bind(&socket).unwrap();
+    let server = spawn_server(listener, 32, "x".repeat(32 * 1024), String::new());
+    let (_db_dir, pool) = test_pool().await;
+    let mut responses = Vec::new();
+    for index in 0..32_u32 {
+        responses.push(tool_response(
+            "python",
+            json!({"code": format!("print({index})")}),
+        ));
+    }
+    responses.push(reply_response("итог"));
+    let llm = mock_server(responses).await;
+    let mut chat = ChatConfig::new(
+        llm.url.clone(),
+        "key".into(),
+        "deepseek-v4.1-flash".into(),
+        llm.url.clone(),
+        SearchProvider::DuckDuckGo,
+        None,
+    );
+    let mut settings = settings_for(&socket);
+    settings.max_output_bytes = 32 * 1024;
+    chat.python_enabled = true;
+    chat.python_sandbox = settings;
+    let turn = chat_turn_for_test(false);
+    let stickers = StickerReplies::for_tests();
+    let catalog = StickerCatalog::for_tests(&[]);
+    let reply = chat_reply_with_proposal(&chat, &pool, &stickers, &catalog, &turn, None, None)
+        .await
+        .expect("Python-only turn with large outputs must finish with synthesis");
+    assert_eq!(reply.text, "итог");
+
+    let body = {
+        let requests = llm.requests.lock().unwrap();
+        assert_eq!(
+            requests.len(),
+            config().chat.python_calls_per_reply + 1,
+            "32 Python tool rounds plus a separate synthesis round"
+        );
+        body_of(requests.last().unwrap())
+    };
+    let messages = body
+        .get("messages")
+        .and_then(Value::as_array)
+        .expect("synthesis request has messages");
+    let (python_bytes, compacted_results, full_results) = python_context_usage(messages);
+    assert!(
+        python_bytes <= chat::PYTHON_TOOL_CONTEXT_CAP_BYTES,
+        "retained Python payload {python_bytes} exceeds cap {}",
+        chat::PYTHON_TOOL_CONTEXT_CAP_BYTES
+    );
+    assert!(
+        compacted_results >= 20,
+        "old Python results must be compacted: {compacted_results}"
+    );
+    assert!(
+        full_results >= 1,
+        "newest Python results must stay available"
+    );
+    let last_tool = messages
+        .iter()
+        .rev()
+        .find(|message| message.get("role").and_then(Value::as_str) == Some("tool"))
+        .expect("last python result");
+    let last_content = last_tool
+        .get("content")
+        .and_then(Value::as_str)
+        .expect("last python content");
+    assert!(
+        !last_content.starts_with("[python result compacted: ") && last_content.contains("xxxx"),
+        "newest Python output must remain intact"
+    );
+    let sandbox_requests = server.await.unwrap();
+    assert_eq!(sandbox_requests.len(), 32_usize);
+    llm.task.abort();
+}
+
 /// # Panics
 ///
 /// Panics when the first non-Python tool keeps the Python-only round budget.

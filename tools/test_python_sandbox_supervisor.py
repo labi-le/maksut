@@ -1427,6 +1427,180 @@ class PublicEgressTests(SupervisorHarness):
         self.assertEqual(self.installed_nft_policy(), policy_module.nft_policy())
 
 
+class SchedulingTests(SupervisorHarness):
+    async def test_public_preflight_does_not_hold_slot_lock_and_busy_checked_first(self):
+        supervisor = await self.start(
+            public_egress=True, max_slots=1, wall_deadline_secs=3.0
+        )
+        entered = asyncio.Event()
+        release = asyncio.Event()
+        calls = 0
+
+        async def slow_verify(timeout=None):
+            nonlocal calls
+            calls += 1
+            entered.set()
+            await release.wait()
+            return True
+
+        supervisor._verify_egress = slow_verify
+        worker = asyncio.create_task(
+            self.send(
+                self.request("echo first", public_egress=True, request_id="first"),
+                timeout=4.0,
+            )
+        )
+        await asyncio.wait_for(entered.wait(), timeout=1.0)
+        self.assertFalse(supervisor.slot_lock.locked())
+        await asyncio.wait_for(supervisor.slot_lock.acquire(), timeout=0.2)
+        supervisor.slot_lock.release()
+        release.set()
+        first = await worker
+        self.assertEqual(first["category"], "ok")
+
+        supervisor._verify_egress = slow_verify
+        release.clear()
+        entered.clear()
+        # Re-check busy before preflight: with a running slot, no verification call.
+        supervisor.busy = 1
+        calls = 0
+        second = await self.send(
+            self.request("echo second", public_egress=True, request_id="second"),
+            timeout=2.0,
+        )
+        self.assertEqual(second["category"], "rate_limited")
+        self.assertEqual(calls, 0)
+        supervisor.busy = 0
+
+    async def test_lock_wait_and_slow_preflight_are_inside_call_deadline(self):
+        supervisor = await self.start(
+            public_egress=True, wall_deadline_secs=1.0
+        )
+        await asyncio.wait_for(supervisor.slot_lock.acquire(), timeout=0.2)
+        started = time.monotonic()
+        response = await self.send(
+            self.request("echo locked", public_egress=True, request_id="locked"),
+            timeout=3.0,
+        )
+        elapsed = time.monotonic() - started
+        supervisor.slot_lock.release()
+        self.assertEqual(response["category"], "unhealthy")
+        self.assertLess(elapsed, 2.0)
+        self.assertEqual(self.run_calls(), [])
+
+        async def forever_verify(timeout=None):
+            await asyncio.sleep(30)
+            return True
+
+        supervisor._verify_egress = forever_verify
+        started = time.monotonic()
+        response = await self.send(
+            self.request("echo slow", public_egress=True, request_id="slow"),
+            timeout=3.0,
+        )
+        elapsed = time.monotonic() - started
+        self.assertEqual(response["category"], "unhealthy")
+        self.assertLess(elapsed, 2.0)
+        self.assertEqual(self.run_calls(), [])
+
+    async def test_preflight_and_execution_share_call_deadline(self):
+        supervisor = await self.start(
+            public_egress=True, wall_deadline_secs=1.0
+        )
+
+        async def slow_verify(timeout=None):
+            await asyncio.sleep(0.55)
+            return True
+
+        supervisor._verify_egress = slow_verify
+        started = time.monotonic()
+        response = await self.send(
+            self.request("sleep_long", public_egress=True, request_id="shared"),
+            timeout=3.0,
+        )
+        elapsed = time.monotonic() - started
+        self.assertEqual(response["category"], "timeout")
+        self.assertLess(elapsed, 1.8)
+        self.assertEqual(supervisor.busy, 0)
+        self.assertEqual(supervisor.orphans, set())
+
+    async def test_startup_and_recover_order_one_guard_no_duplicate_ensure(self):
+        config = supervisor_module.Config(
+            socket_path=self.root / "schedule.sock",
+            docker_bin=str(self.fake),
+            image="maksut-python-sandbox@sha256:" + "a" * 64,
+            wall_deadline_secs=2.0,
+            probe_timeout_secs=2.0,
+            public_egress=True,
+            nft_bin=str(self.nft),
+        )
+        supervisor = supervisor_module.Supervisor(config)
+        self.config = config
+        self.supervisor = supervisor
+        events: list[str] = []
+
+        async def ensure(timeout=None):
+            events.append("ensure")
+            return True
+
+        async def sweep(timeout=None):
+            events.append("sweep")
+            return True
+
+        async def probe_runtime(timeout):
+            events.append("probe")
+            return True
+
+        supervisor._ensure_egress = ensure
+        supervisor.sweep_orphans = sweep
+        supervisor._probe_runtime = probe_runtime
+        await supervisor.start()
+        self.assertEqual(events, ["ensure", "sweep", "probe"])
+        self.assertTrue(supervisor.healthy)
+        events.clear()
+        self.assertTrue(await supervisor.recover(timeout=1.0))
+        self.assertEqual(events, ["ensure", "sweep", "probe"])
+        self.assertTrue(supervisor.healthy)
+
+    async def test_recover_single_deadline_aborts_slow_guard(self):
+        config = supervisor_module.Config(
+            socket_path=self.root / "deadline.sock",
+            docker_bin=str(self.fake),
+            image="maksut-python-sandbox@sha256:" + "a" * 64,
+            wall_deadline_secs=2.0,
+            probe_timeout_secs=2.0,
+            public_egress=True,
+            nft_bin=str(self.nft),
+        )
+        supervisor = supervisor_module.Supervisor(config)
+        self.config = config
+        self.supervisor = supervisor
+        events: list[str] = []
+
+        async def slow_ensure(timeout=None):
+            events.append("ensure")
+            await asyncio.sleep(5.0)
+            return True
+
+        async def sweep(timeout=None):
+            events.append("sweep")
+            return True
+
+        async def probe_runtime(timeout):
+            events.append("probe")
+            return True
+
+        supervisor._ensure_egress = slow_ensure
+        supervisor.sweep_orphans = sweep
+        supervisor._probe_runtime = probe_runtime
+        started = time.monotonic()
+        self.assertFalse(await supervisor.recover(timeout=0.5))
+        elapsed = time.monotonic() - started
+        self.assertLess(elapsed, 1.2)
+        self.assertEqual(events, ["ensure"])
+        self.assertFalse(supervisor.healthy)
+
+
 class ContainerListingTests(SupervisorHarness):
     async def test_container_listing_accepts_exact_limit(self):
         (self.state / "ps_extra").write_text("32")

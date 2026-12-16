@@ -415,6 +415,11 @@ print('egress-ok')
                 policy_module.EGRESS_NETWORK,
             ) as container_listener,
         ):
+            self.assertTrue(
+                await self.supervisor.recover(timeout=10.0),
+                "recover must rebuild egress policy for the new listener network",
+            )
+            self.assertTrue(self.supervisor.healthy)
             targets = self._blocked_targets(host_listener, container_listener)
             payload = json.dumps(targets)
             code = f"""

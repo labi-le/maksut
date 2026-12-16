@@ -1035,9 +1035,143 @@ async fn complete_or_record(
     }
 }
 
+/// Cumulative byte cap for Python call arguments and tool results retained in
+/// the provider message history. Old pairs are compacted deterministically
+/// once the running total exceeds this budget.
+pub(crate) const PYTHON_TOOL_CONTEXT_CAP_BYTES: usize = 128 * 1024;
+
 /// Whether a model tool call targets the sandbox `python` tool.
 fn is_python_tool_call(call: &Value) -> bool {
     call.pointer("/function/name").and_then(Value::as_str) == Some(ToolKind::Python.name())
+}
+
+/// Returns whether stored Python arguments are an old compacted marker.
+fn compacted_python_call(arguments: &str) -> bool {
+    serde_json::from_str::<Value>(arguments).is_ok_and(|value| {
+        value.get("compacted").and_then(Value::as_bool) == Some(true)
+            && value
+                .get("original_bytes")
+                .and_then(Value::as_u64)
+                .is_some()
+    })
+}
+
+/// Returns whether a stored Python tool result is an old compacted marker.
+fn compacted_python_result(content: &str) -> bool {
+    content.starts_with("[python result compacted: ") && content.ends_with(" bytes]")
+}
+
+/// One Python call paired with its tool result message.
+struct PythonContextUnit {
+    /// Index of the assistant message containing the Python tool call.
+    assistant_idx: usize,
+    /// Index of the Python call inside that assistant message's `tool_calls`.
+    call_idx: usize,
+    /// Serialized byte length of the stored Python call arguments.
+    call_bytes: usize,
+    /// Whether the stored Python call arguments are already compacted.
+    call_compacted: bool,
+    /// Index of the matching tool result message, when present.
+    result_idx: Option<usize>,
+    /// Byte length of the stored Python tool result content.
+    result_bytes: usize,
+    /// Whether the matching Python result is already compacted.
+    result_compacted: bool,
+}
+
+/// Deterministically compacts the oldest Python call/result pairs until the
+/// cumulative retained Python payload fits the explicit context byte cap.
+fn compact_python_context(messages: &mut [Value]) {
+    let mut result_indices: HashMap<String, Vec<usize>> = HashMap::new();
+    for (index, message) in messages.iter().enumerate() {
+        if message.get("role").and_then(Value::as_str) != Some("tool") {
+            continue;
+        }
+        let Some(id) = message.get("tool_call_id").and_then(Value::as_str) else {
+            continue;
+        };
+        result_indices.entry(id.to_owned()).or_default().push(index);
+    }
+    let mut units = Vec::new();
+    for (assistant_idx, message) in messages.iter().enumerate() {
+        let Some(calls) = message.get("tool_calls").and_then(Value::as_array) else {
+            continue;
+        };
+        for (call_idx, call) in calls.iter().enumerate() {
+            if !is_python_tool_call(call) {
+                continue;
+            }
+            let call_id = call
+                .get("id")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_owned();
+            let arguments = call
+                .pointer("/function/arguments")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            let result_idx = result_indices
+                .get_mut(&call_id)
+                .and_then(|entries| (!entries.is_empty()).then(|| entries.remove(0)));
+            let result_content = result_idx
+                .and_then(|index| messages.get(index))
+                .and_then(|result| result.get("content"))
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            units.push(PythonContextUnit {
+                assistant_idx,
+                call_idx,
+                call_bytes: arguments.len(),
+                call_compacted: compacted_python_call(arguments),
+                result_idx,
+                result_bytes: result_content.len(),
+                result_compacted: result_idx.is_none() || compacted_python_result(result_content),
+            });
+        }
+    }
+    let mut total: usize = units
+        .iter()
+        .map(|unit| unit.call_bytes.saturating_add(unit.result_bytes))
+        .sum();
+    if total <= PYTHON_TOOL_CONTEXT_CAP_BYTES {
+        return;
+    }
+    for unit in &units {
+        if total <= PYTHON_TOOL_CONTEXT_CAP_BYTES {
+            break;
+        }
+        if !unit.call_compacted {
+            let compacted = format!(
+                "{{\"compacted\":true,\"original_bytes\":{}}}",
+                unit.call_bytes
+            );
+            if let Some(arguments) = messages
+                .get_mut(unit.assistant_idx)
+                .and_then(|message| message.get_mut("tool_calls"))
+                .and_then(Value::as_array_mut)
+                .and_then(|calls| calls.get_mut(unit.call_idx))
+                .and_then(|call| call.pointer_mut("/function/arguments"))
+            {
+                total = total
+                    .saturating_sub(unit.call_bytes)
+                    .saturating_add(compacted.len());
+                *arguments = Value::String(compacted);
+            }
+        }
+        if !unit.result_compacted {
+            let compacted = format!("[python result compacted: {} bytes]", unit.result_bytes);
+            if let Some(content) = unit
+                .result_idx
+                .and_then(|index| messages.get_mut(index))
+                .and_then(|result| result.get_mut("content"))
+            {
+                total = total
+                    .saturating_sub(unit.result_bytes)
+                    .saturating_add(compacted.len());
+                *content = Value::String(compacted);
+            }
+        }
+    }
 }
 
 /// Tool calls reported by the model, suppressed on the synthesis round where
@@ -1077,6 +1211,7 @@ async fn push_tool_round(
         let id = call.get("id").and_then(Value::as_str).unwrap_or_default();
         messages.push(json!({"role": "tool", "tool_call_id": id, "content": run_tool_call(call, ctx, state).await}));
     }
+    compact_python_context(messages);
     raw
 }
 
