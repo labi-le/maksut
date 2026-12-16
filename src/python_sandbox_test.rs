@@ -378,6 +378,7 @@ async fn python_tool_accepts_only_code_within_byte_bound() {
         json!({}),
         json!({"code": 42_i32}),
         json!({"code": "a".repeat(32 * 1024 + 1)}),
+        json!({"code": "ж".repeat(16 * 1024 + 1)}),
     ] {
         let rejected = python_tool_with(&settings, 5, &ctx, &mut state, &bad).await;
         assert!(
@@ -402,6 +403,16 @@ async fn python_tool_accepts_only_code_within_byte_bound() {
     .await;
     assert!(rejected.contains("1024 байт"), "{rejected}");
     assert!(!rejected.contains("32 KiB"), "{rejected}");
+    let non_ascii = python_tool_with(
+        &small,
+        5,
+        &ctx,
+        &mut state,
+        &json!({"code": "ж".repeat(513)}),
+    )
+    .await;
+    assert!(non_ascii.contains("1024 байт"), "{non_ascii}");
+    assert_eq!(state.python_calls, 1);
     let requests = server.await.unwrap();
     let request = &requests[0];
     let keys: Vec<&str> = request

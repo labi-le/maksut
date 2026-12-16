@@ -417,6 +417,10 @@ fn python_parameters() -> Value {
 }
 
 /// Builds the `python` schema with the configured source limit.
+///
+/// JSON Schema `maxLength` counts Unicode code points, while the handler and
+/// supervisor enforce a UTF-8 byte bound; the byte cap is advertised in the
+/// description and enforced by the handler instead of a misleading `maxLength`.
 pub(crate) fn python_parameters_for(max_code_bytes: usize) -> Value {
     json!({
         "type": "object",
@@ -424,7 +428,6 @@ pub(crate) fn python_parameters_for(max_code_bytes: usize) -> Value {
         "properties": {
             "code": {
                 "type": "string",
-                "maxLength": max_code_bytes,
                 "description": format!(
                     "Python source fed to python3 -I -B - on stdin; {max_code_bytes} bytes max"
                 )

@@ -490,12 +490,16 @@ fn python_payload_is_gated_by_mode_and_hidden_in_research() {
 #[test]
 fn python_schema_advertises_configured_code_limit() {
     let schema = tool_registry::python_parameters_for(4096);
-    assert_eq!(
-        schema["properties"]["code"]["maxLength"].as_u64(),
-        Some(4096_u64)
+    let code = schema["properties"]["code"]
+        .as_object()
+        .expect("code schema is an object");
+    assert!(
+        !code.contains_key("maxLength"),
+        "JSON Schema maxLength counts characters, not UTF-8 bytes"
     );
-    let description = schema["properties"]["code"]["description"]
-        .as_str()
+    let description = code
+        .get("description")
+        .and_then(Value::as_str)
         .unwrap_or_default();
     assert!(description.contains("4096 bytes"), "{description}");
     assert!(!description.contains("32 KiB"), "{description}");
