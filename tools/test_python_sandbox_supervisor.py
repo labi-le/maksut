@@ -46,13 +46,12 @@ def state_path(name):
     return STATE / "states" / f"{name}.json"
 
 
-def finish(name, exit_code, oom=False, status="exited", error="", dead=False):
+def finish(name, exit_code, oom=False, status="exited", error=""):
     (STATE / "states").mkdir(exist_ok=True)
     state_path(name).write_text(
         json.dumps(
             {
                 "Status": status,
-                "Dead": dead,
                 "ExitCode": exit_code,
                 "OOMKilled": oom,
                 "Error": error,
@@ -210,14 +209,6 @@ def main():
         time.sleep(60)
         finish(name, 0)
         return 0
-    if "timeout_removing" in code:
-        finish(name, 137, status="removing", dead=True)
-        time.sleep(60)
-        return 137
-    if "timeout_dead" in code:
-        finish(name, 137, status="dead", dead=True)
-        time.sleep(60)
-        return 137
     if "sleep_short" in code:
         time.sleep(0.4)
         finish(name, 0)
@@ -615,19 +606,6 @@ class LifecycleTests(SupervisorHarness):
         self.assertEqual(list((self.state / "containers").iterdir()), [])
         second = await self.send(self.request("echo after", request_id="after"))
         self.assertEqual(second["category"], "ok")
-
-    async def test_timeout_accepts_removing_and_dead_status(self):
-        await self.start(wall_deadline_secs=1.0)
-        for code in ("timeout_removing", "timeout_dead"):
-            with self.subTest(code=code):
-                response = await self.send(
-                    self.request(code, request_id=f"timeout-{code}"),
-                    timeout=4.0,
-                )
-                self.assertEqual(response["category"], "timeout")
-                self.assertTrue(self.supervisor.healthy)
-                self.assertEqual(self.supervisor.busy, 0)
-                self.assertEqual(list((self.state / "containers").iterdir()), [])
 
     async def test_timeout_before_container_start_is_startup_failed_and_unhealthy(self):
         await self.start(wall_deadline_secs=1.0, recovery_interval_secs=5.0)

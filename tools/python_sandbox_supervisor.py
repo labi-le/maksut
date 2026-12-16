@@ -310,13 +310,7 @@ class Supervisor:
             oom_killed = state.get("OOMKilled") is True
             exit_code: int | None = None
             if timed_out or limit_hit:
-                # Docker can report terminal kill states as removing or dead.
-                allowed_status = status in (
-                    "running",
-                    "exited",
-                    "removing",
-                    "dead",
-                )
+                allowed_status = status in ("running", "exited")
                 valid_exit = True
             else:
                 allowed_status = status == "exited"
