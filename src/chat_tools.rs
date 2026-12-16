@@ -89,8 +89,9 @@ pub(crate) struct ToolState {
     pub github_comment_calls: usize,
     /// Python sandbox executions spent this turn.
     pub python_calls: usize,
-    /// A web search, research pass or page read brought untrusted content into
-    /// this turn; the python tool stays hidden and refused until a new user request.
+    /// A web search, research pass, page read, GitHub lookup, chat search or
+    /// image transcription brought untrusted content into this turn; the python
+    /// tool stays hidden and refused until a new user request.
     pub untrusted_sources: bool,
     /// Whether the model was told which files were inspected.
     pub inspect_announced: bool,
@@ -211,7 +212,10 @@ async fn chat_search_tool(ctx: &ToolContext<'_>, state: &mut ToolState, args: &V
     state.chat_search_calls = state.chat_search_calls.saturating_add(1);
     ack_lookup(ctx, state);
     match chat_search::search(ctx.chat, ctx.pool, ctx.chat_id, ctx.message_id, &request).await {
-        Ok(text) => text,
+        Ok(text) => {
+            state.untrusted_sources = true;
+            text
+        }
         Err(reason) => format!("chat_search: {reason}"),
     }
 }
@@ -362,7 +366,9 @@ async fn transcribe_image_tool(
         .get("message_id")
         .and_then(Value::as_i64)
         .filter(|id| *id > 0);
-    media_transcribe::run_tool(ctx, message_id).await
+    let output = media_transcribe::run_tool(ctx, message_id).await;
+    state.untrusted_sources = true;
+    output
 }
 
 /// Picks and records the sticker for this reply.

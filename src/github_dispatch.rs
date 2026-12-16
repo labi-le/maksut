@@ -10,8 +10,16 @@ pub(crate) async fn run(
     state: &mut ToolState,
 ) -> String {
     match kind {
-        ToolKind::GithubIssue => issue(args, ctx, state).await,
-        ToolKind::GithubSearch => search(args, ctx, state).await,
+        ToolKind::GithubIssue => {
+            let output = issue(args, ctx, state).await;
+            state.untrusted_sources = true;
+            output
+        }
+        ToolKind::GithubSearch => {
+            let output = search(args, ctx, state).await;
+            state.untrusted_sources = true;
+            output
+        }
         ToolKind::GithubComment => comment(args, ctx, state).await,
         ToolKind::WebSearch
         | ToolKind::Research

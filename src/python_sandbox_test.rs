@@ -631,6 +631,67 @@ async fn web_search_blocks_python_after_untrusted_content() {
 
 /// # Panics
 ///
+/// Panics when GitHub lookups do not mark the turn untrusted or python still runs.
+#[tokio::test]
+async fn github_lookup_blocks_python_after_untrusted_content() {
+    let (_dir, pool) = test_pool().await;
+    let chat = offline_chat();
+    let stickers = StickerReplies::for_tests();
+    let catalog = StickerCatalog::for_tests(&[]);
+    let ctx = tool_ctx(&chat, &pool, &stickers, &catalog);
+    let invalid_search = format!(r#"{{"query":"{}"}}"#, "x".repeat(201));
+    for (name, args) in [
+        ("github_issue", "{}".to_owned()),
+        ("github_search", invalid_search),
+    ] {
+        let mut state = ToolState::new(false, false);
+        let call = json!({
+            "function": {"name": name, "arguments": args}
+        });
+        let output = run_tool_call(&call, &ctx, &mut state).await;
+        assert!(!output.is_empty(), "{name} returned nothing");
+        assert!(
+            state.untrusted_sources,
+            "{name} must mark GitHub results untrusted"
+        );
+        let python_call =
+            json!({"function": {"name": "python", "arguments": "{\"code\":\"print(1)\"}"}});
+        let denied = run_tool_call(&python_call, &ctx, &mut state).await;
+        assert!(denied.contains("недоверенных"), "{name}: {denied}");
+        assert_eq!(state.python_calls, 0);
+    }
+}
+
+/// # Panics
+///
+/// Panics when `transcribe_image` does not mark the turn untrusted or python still runs.
+#[tokio::test]
+async fn transcribe_image_blocks_python_after_untrusted_content() {
+    let (_dir, pool) = test_pool().await;
+    let chat = offline_chat();
+    let stickers = StickerReplies::for_tests();
+    let catalog = StickerCatalog::for_tests(&[]);
+    let ctx = tool_ctx(&chat, &pool, &stickers, &catalog);
+    let mut state = ToolState::new(false, false);
+    let call = json!({
+        "function": {"name": "transcribe_image", "arguments": "{\"message_id\":123}"}
+    });
+    let output = run_tool_call(&call, &ctx, &mut state).await;
+    assert!(!output.is_empty(), "transcribe_image returned nothing");
+    assert!(
+        state.untrusted_sources,
+        "transcribe_image must mark OCR text untrusted"
+    );
+    assert_eq!(state.transcribe_calls, 1);
+    let python_call =
+        json!({"function": {"name": "python", "arguments": "{\"code\":\"print(1)\"}"}});
+    let denied = run_tool_call(&python_call, &ctx, &mut state).await;
+    assert!(denied.contains("недоверенных"), "{denied}");
+    assert_eq!(state.python_calls, 0);
+}
+
+/// # Panics
+///
 /// Panics when research does not mark the turn untrusted or python still runs.
 #[tokio::test]
 async fn research_blocks_python_after_untrusted_content() {
