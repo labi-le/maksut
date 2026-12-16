@@ -64,9 +64,10 @@
   схема только `{code}` (`additionalProperties: false`), без image, runtime,
   timeout, env, mount или command. Гейт `python_sandbox.enabled` по умолчанию
   `false`; при нём инструмент не попадает в payload модели и системные
-  списки. `allowed_in_research` возвращает `false`, а после успешного `research` или
-  `read_url` выставляется `ToolState.untrusted_sources`: инструмент не попадает
-  в payload и отклоняется диспетчером до нового пользовательского запроса.
+  списки. `allowed_in_research` возвращает `false`, а после `web_search`,
+  `research` или `read_url` выставляется `ToolState.untrusted_sources`:
+  инструмент не попадает в payload и отклоняется диспетчером до нового
+  пользовательского запроса.
   stdout/stderr возвращаются как bounded untrusted data. Текст «You have no
   direct shell access» остаётся верным: shell хоста и отдельного shell-инструмента
   нет; код внутри песочницы по природе arbitrary native code может вызывать
