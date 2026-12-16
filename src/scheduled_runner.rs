@@ -48,8 +48,9 @@ fn manual_task_error(error: TaskError) -> ManualError {
 ///
 /// # Errors
 ///
-/// Returns a user-facing reason when the task is missing, paused, blocked by
-/// its chat or spend cap, or already running.
+/// Returns a user-facing reason when the task is missing, unapproved, blocked
+/// by a disabled chat or spend cap, or already running. Paused tasks may still
+/// be run manually.
 pub(crate) async fn spawn_manual(
     cfg: Arc<Settings>,
     bot: Bot,
