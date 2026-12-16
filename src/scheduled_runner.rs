@@ -80,6 +80,10 @@ pub(crate) async fn spawn_manual(
         return Err(ManualError::Rejected("задача уже выполняется".to_owned()));
     }
     let now = unix_now();
+    if let Err(error) = scheduled_tasks::touch_last_run(&cfg.database, task.id, now).await {
+        end_in_flight(&cfg, task.id).await;
+        return Err(manual_task_error(error));
+    }
     let run_id = match insert_run(
         &cfg.database,
         task.id,

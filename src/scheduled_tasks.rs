@@ -463,6 +463,28 @@ pub(crate) async fn update(
         .ok_or(TaskError::Storage("не удалось прочитать задачу"))
 }
 
+/// Records the start time of a manual run on the task row.
+///
+/// # Errors
+///
+/// Returns `NotFound` when the task disappeared or a storage error.
+pub(crate) async fn touch_last_run(pool: &SqlitePool, id: i64, now: i64) -> Result<(), TaskError> {
+    let result: SqliteQueryResult =
+        sqlx::query("UPDATE scheduled_tasks SET last_run_at = ? WHERE id = ?")
+            .bind(now)
+            .bind(id)
+            .execute(pool)
+            .await
+            .map_err(|error| {
+                tracing::warn!(%error, "scheduled task last_run update failed");
+                TaskError::Storage("не удалось обновить задачу")
+            })?;
+    if result.rows_affected() == 0 {
+        return Err(TaskError::NotFound);
+    }
+    Ok(())
+}
+
 /// Deletes a task and its run history.
 ///
 /// # Errors

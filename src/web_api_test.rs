@@ -1764,6 +1764,10 @@ async fn manual_scheduled_run_answers_and_keeps_the_schedule() {
     .await;
     let listed = json(listed_response).await;
     assert!(listed["tasks"][0]["next_run_at"].is_null());
+    assert!(
+        listed["tasks"][0]["last_run_at"].as_i64().is_some(),
+        "manual run must update last_run_at: {listed}"
+    );
     let sent: Vec<(String, String)> = calls.lock().await.clone();
     let message = sent
         .iter()
