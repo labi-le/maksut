@@ -1088,6 +1088,34 @@ async fn execute_run_rechecks_chat_and_task_state_after_queue() {
 
 /// # Panics
 ///
+/// Panics when a usage accounting query failure is treated as zero cost.
+#[tokio::test]
+async fn scheduled_usage_query_failure_marks_run_error() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut cfg = fake_settings(dir.path(), "#!/bin/sh\n").await;
+    cfg.chat = Some(offline_chat());
+    let task = create(&cfg.database, input(42, "сводка", "0 10 * * *", true))
+        .await
+        .unwrap();
+    let now = unix_now();
+    let run_id = scheduled_runs::insert_run(&cfg.database, task.id, "manual", "running", now, None)
+        .await
+        .unwrap();
+    let _: SqliteQueryResult = sqlx::query("DROP TABLE llm_usage")
+        .execute(&cfg.database)
+        .await
+        .unwrap();
+    let (bot, _calls, server) = recording_bot(true, true).await;
+    execute_scheduled_run(&cfg, &bot, &task, run_id, TRIGGER_MANUAL).await;
+    let runs = runs_for_task(&cfg.database, task.id, 10).await.unwrap();
+    assert_eq!(runs[0].status, "error");
+    assert_eq!(runs[0].error_code, "usage");
+    assert_eq!(runs[0].preview, "");
+    server.abort();
+}
+
+/// # Panics
+///
 /// Panics when an empty scheduled reply is reported as a delivery failure.
 #[tokio::test]
 async fn scheduled_empty_reply_is_recorded_as_empty() {

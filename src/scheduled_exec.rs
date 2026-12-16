@@ -59,13 +59,13 @@ pub(crate) async fn execute_run_with_permit(
         .await
         .unwrap_or_default();
     let prompt = build_run_prompt(&current, &previews);
-    let baseline = usage_cost_since(&cfg.database, current.chat_id, started_at)
-        .await
-        .unwrap_or(0);
+    let Some(baseline) = usage_baseline(cfg, current.chat_id, run_id, started_at).await else {
+        return;
+    };
     let result = run_turn(cfg, bot, chat, &current, &prompt).await;
-    let after = usage_cost_since(&cfg.database, current.chat_id, started_at)
-        .await
-        .unwrap_or(baseline);
+    let Some(after) = usage_after(cfg, current.chat_id, run_id, started_at, &result).await else {
+        return;
+    };
     let cost = after.saturating_sub(baseline).max(0);
     let finish = RunFinish {
         run_id,
@@ -125,6 +125,45 @@ async fn prepare_run(
         return Ok(None);
     }
     Ok(Some(current))
+}
+
+/// Reads the pre-turn usage baseline, or finishes the run as a usage error.
+async fn usage_baseline(cfg: &Settings, chat_id: i64, run_id: i64, started_at: i64) -> Option<i64> {
+    match usage_cost_since(&cfg.database, chat_id, started_at).await {
+        Ok(cost) => Some(cost),
+        Err(error) => {
+            tracing::warn!(reason = %error.message(), "scheduled usage baseline failed");
+            let _finished: Result<(), TaskError> =
+                finish_run(&cfg.database, run_id, RUN_ERROR, "usage", "", 0, started_at).await;
+            None
+        }
+    }
+}
+
+/// Reads post-turn usage, or finishes the run as an accounting error.
+async fn usage_after(
+    cfg: &Settings,
+    chat_id: i64,
+    run_id: i64,
+    started_at: i64,
+    result: &Result<ChatReply, String>,
+) -> Option<i64> {
+    match usage_cost_since(&cfg.database, chat_id, started_at).await {
+        Ok(cost) => Some(cost),
+        Err(error) => {
+            tracing::warn!(reason = %error.message(), "scheduled usage accounting failed");
+            if let Ok(reply) = result {
+                attachment_send::cleanup(&reply.attachments).await;
+            }
+            let code = match result {
+                Ok(_) => "usage",
+                Err(reason) => error_code(reason),
+            };
+            let _finished: Result<(), TaskError> =
+                finish_run(&cfg.database, run_id, RUN_ERROR, code, "", 0, unix_now()).await;
+            None
+        }
+    }
 }
 
 /// Marks one run as failed after a pre-execution storage error.
