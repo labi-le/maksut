@@ -19,9 +19,47 @@
   --memory-swap=512m --pids-limit=64 --tmpfs=/tmp:rw,noexec,nosuid,nodev,size=64m,mode=1777`
   (без `--rm`, чтобы контейнер дожил до проверки своего `State`)
   из одного pinned Python-образа (`packaging/python-sandbox.Dockerfile`,
-  CPython 3.12 + numpy/pandas/sympy). Код передаётся на stdin в
-  `python3 -I -B -`; host-файл для кода не создаётся. Ни host mounts, ни env
-  бота, ни сеть, ни persistent workspace, ни `/dev/kvm` контейнер не получает.
+  CPython 3.12 + numpy/pandas/sympy). По умолчанию сеть остаётся
+  `--network=none`; при включённом public egress вместо неё передаются только
+  выделенная сеть и явные публичные `--dns=...` (см. ниже). Код передаётся на
+  stdin в `python3 -I -B -`; host-файл для кода не создаётся. Ни host mounts,
+  ни env бота, ни дополнительных сетей, ни persistent workspace, ни `/dev/kvm`
+  контейнер не получает.
+- **Public-only TCP/UDP egress — opt-in.** В `config.toml` добавлен
+  `python_sandbox.public_egress` (default `false`), а супервизор включает
+  политику только своим `--public-egress`/`MAKSUT_SANDBOX_PUBLIC_EGRESS`
+  (default `false`) и запросом с доверенным флагом из конфигурации бота. При
+  `false` супервизор не вызывает `docker network` и `iptables`/`ip6tables`,
+  контейнеры работают с `--network=none`, ничего не меняется. При `true` до
+  перехода в `healthy=True` (и при recovery) супервизор создаёт/проверяет
+  выделенную user-defined bridge-сеть `maksut-python-egress` с фиксированной
+  конфликт-проверяемой подсетью `172.31.254.0/24` (проверяются все Docker-сети
+  и таблица маршрутов хоста), шлюзом `172.31.254.1`,
+  интерфейсом `maksut-pyegr`, `enable_icc=false` и меткой
+  `maksut.python_sandbox.egress=1`. Другие Docker-сети не изменяются; любое
+  пересечение подсети или имени интерфейса, чужая/изменённая сеть с тем же
+  именем, недоступный inspect или ошибка create дают `healthy=False` и отказ
+  Python без fallback. В `filter` создаются только собственные цепочки
+  `MAKSUT-PY-FWD`/`MAKSUT-PY-IN` (и IPv6 `MAKSUT-PY-FWD6`/`MAKSUT-PY-IN6`):
+  `MAKSUT-PY-FWD` вызывается первой scoped-вставкой из `DOCKER-USER` для
+  `-i maksut-pyegr`, а `MAKSUT-PY-IN` — первой вставкой из `INPUT`. В
+  `MAKSUT-PY-FWD` до разрешающих правил перечислены DROP для
+  `0.0.0.0/8`, `10.0.0.0/8`, `100.64.0.0/10`, `127.0.0.0/8`,
+  `169.254.0.0/16`, `172.16.0.0/12`, `192.0.0.0/24`, `192.0.2.0/24`,
+  `192.88.99.0/24`, `192.168.0.0/16`, `198.18.0.0/15`, `198.51.100.0/24`,
+  `203.0.113.0/24`, `224.0.0.0/4`, `240.0.0.0/4`; DNS UDP/TCP 53 разрешён
+  только к явно заданным публичным `1.1.1.1`/`8.8.8.8` (остальной 53 DROP),
+  затем TCP/UDP к оставшимся публичным адресам и финальный `DROP`. ICMP и
+  прочие протоколы не разрешены; IPv6 целиком уходит в DROP. Весь `INPUT` от
+  интерфейса песочницы безусловно DROP, поэтому host private/public адреса,
+  шлюз, опубликованные порты (в том числе через DNAT/hairpin) и внутренние
+  контейнеры недоступны; DNS использует Docker embedded resolver только с
+  явными публичными upstream-серверами, а решение принимается по destination
+  IP, поэтому DNS rebinding и `mail.labile.cc -> 192.168.1.2` не дают
+  соединения. Супервизор сверяет снимки правил перед каждым public-вызовом и
+  в reaper, пересобирает только свои цепочки под fail-closed guard-DROP,
+  идемпотентен при рестарте (без дублирования правил и без потери bind-mount
+  сокета) и при любой ошибке сети/DNS/firewall остаётся `unhealthy`.
 - **Bot не видит Docker.** Контейнер `maksut` монтирует только каталог
   `/run/maksut-python-sandbox` с сокетом супервизора (`compose.yaml`), без
   Docker socket и `/dev/kvm`. Один NDJSON-запрос на соединение:
@@ -85,21 +123,40 @@
   direct shell access» остаётся верным: shell хоста и отдельного shell-инструмента
   нет; код внутри песочницы по природе arbitrary native code может вызывать
   `subprocess`/`fork`, но процессы остаются внутри одноразового контейнера.
-- **Quotas.** `chat.python_calls_per_reply` (default 1),
-  `python_sandbox.user_cooldown_secs` (30), `chat_cooldown_secs` (10),
-  `max_rate_entries` (2048) с вытеснением самой старой записи. Глобальные слоты
-  и wall deadline принадлежат супервизору, не модели.
+- **Quotas.** `chat.python_calls_per_reply` (default 2),
+  `python_sandbox.user_cooldown_secs` (15), `chat_cooldown_secs` (5),
+  `max_rate_entries` (2048) с вытеснением самой старой записи. Владелец
+  (`ctx.owner`, не аргумент модели) не ограничивается cooldown и
+  `chat.python_calls_per_reply`; второй authorization gate не создаётся.
+  Глобальные слоты 2, wall deadline 10 с, лимиты кода/вывода, CPU/RAM/PID/tmpfs
+  и подтверждённая зачистка остаются для всех, включая владельца, потому что
+  это защита хоста, а не пользовательская квота.
 - **Ошибки.** Статические категории: `ok`, `nonzero_exit`, `timeout`,
   `memory_limit` (`State.OOMKilled`), `output_limit`,
   `startup_failed`, `unhealthy`, `rate_limited`. Таймаут и отказ cleanup не
   маскируются пустым результатом; ненулевой exit возвращает bounded вывод.
+- **Проверки.** Детерминированные политики и setup проверяются
+  `tools/test_python_sandbox_network.py` и fake-docker/fake-iptables тестами
+  `tools/test_python_sandbox_supervisor.py` (default-off без network/iptables,
+  argv сети/DNS, fail-closed конфликт/ошибки, дрейф политики, идемпотентный
+  restart). Реальная матрица на `runsc` и production firewall лежит в
+  `tools/test_python_sandbox_hostile.py` за
+  `MAKSUT_SANDBOX_RUNSC=1` и `MAKSUT_SANDBOX_PUBLIC_EGRESS=1`: публичные TCP
+  connect/HTTPS/UDP DNS, запрет loopback/RFC1918/CGNAT/link-local/benchmark/
+  multicast/reserved, gateway/host IPs, `mail.labile.cc` и других container
+  networks; default-off по-прежнему проверяет `--network=none`.
 
 ## Packaging
 
 - `packaging/python-sandbox.nix` объявляет `pkgs.gvisor`, регистрирует
   `runsc` в `virtualisation.docker.daemon.settings.runtimes` и systemd-юнит
   `maksut-python-sandbox`; `packaging/maksut-python-sandbox.service` — тот же
-  юнит вне NixOS. NixOS-модуль требует `services.maksut-python-sandbox.image`,
+  юнит вне NixOS. Включение egress требует `public_egress = true` в
+  `[python_sandbox]` конфига бота и `--public-egress` (или
+  `MAKSUT_SANDBOX_PUBLIC_EGRESS=true` / NixOS
+  `services.maksut-python-sandbox.publicEgress = true`) на хосте; путь к
+  `iptables`/`ip6tables` задают `--iptables-bin`/`--ip6tables-bin`. NixOS-модуль
+  требует `services.maksut-python-sandbox.image`,
   а внешний юнит читает `MAKSUT_SANDBOX_IMAGE` из
   `/etc/maksut-python-sandbox/image.env`; оба обязаны передать digest, а не
   тег. Супервизор отклоняет mutable-теги в `--image`, принимает

@@ -214,6 +214,7 @@ async fn run_at_roundtrips_and_rejects_oversize_or_foreign_responses() {
         &path,
         Duration::from_secs(2),
         1024,
+        false,
         ChatId(1),
         UserId(2),
         "ok",
@@ -225,6 +226,7 @@ async fn run_at_roundtrips_and_rejects_oversize_or_foreign_responses() {
         &path,
         Duration::from_secs(2),
         1024,
+        false,
         ChatId(1),
         UserId(2),
         "foreign",
@@ -235,6 +237,7 @@ async fn run_at_roundtrips_and_rejects_oversize_or_foreign_responses() {
         &path,
         Duration::from_secs(2),
         1024,
+        false,
         ChatId(1),
         UserId(2),
         "slow",
@@ -246,6 +249,7 @@ async fn run_at_roundtrips_and_rejects_oversize_or_foreign_responses() {
         &path,
         Duration::from_secs(2),
         1024,
+        false,
         ChatId(1),
         UserId(2),
         "eof",
@@ -299,6 +303,7 @@ fn spawn_server(
 fn settings_for(socket: &Path) -> PythonSandboxSettings {
     PythonSandboxSettings {
         enabled: true,
+        public_egress: false,
         socket_path: socket.display().to_string(),
         request_timeout_secs: 2,
         max_code_bytes: 32 * 1024,
@@ -377,6 +382,7 @@ async fn python_tool_accepts_only_code_within_byte_bound() {
     for bad in [
         json!({"code": "print(1)", "timeout": 1_i32}),
         json!({"code": "print(1)", "image": "evil"}),
+        json!({"code": "print(1)", "owner": true}),
         json!({}),
         json!({"code": 42_i32}),
         json!({"code": "a".repeat(32 * 1024 + 1)}),
@@ -432,6 +438,100 @@ async fn python_tool_accepts_only_code_within_byte_bound() {
     assert_eq!(request["chat_id"], -100_i64);
     assert_eq!(request["user_id"], 7_i64);
     assert_eq!(request["version"], 1_i64);
+}
+
+/// # Panics
+///
+/// Panics when the public-egress wire flag is sent unconditionally or omitted.
+#[tokio::test]
+async fn public_egress_request_flag_is_opt_in() {
+    let dir = tempfile::tempdir().unwrap();
+    let socket = dir.path().join("sandbox.sock");
+    let listener = UnixListener::bind(&socket).unwrap();
+    let server = spawn_server(listener, 2, "ok".into(), String::new());
+    let enabled = run_at(
+        &socket,
+        Duration::from_secs(2),
+        1024,
+        true,
+        ChatId(1),
+        UserId(2),
+        "enabled",
+    )
+    .await;
+    assert_eq!(enabled.category, SandboxCategory::Ok);
+    let disabled = run_at(
+        &socket,
+        Duration::from_secs(2),
+        1024,
+        false,
+        ChatId(1),
+        UserId(2),
+        "disabled",
+    )
+    .await;
+    assert_eq!(disabled.category, SandboxCategory::Ok);
+    let requests = server.await.unwrap();
+    assert_eq!(requests[0]["public_egress"], true);
+    assert!(requests[1].get("public_egress").is_none());
+}
+
+/// # Panics
+///
+/// Panics when the owner is throttled or an owner call consumes others' quota.
+#[tokio::test]
+async fn owner_bypasses_python_quotas_without_consuming_them() {
+    let dir = tempfile::tempdir().unwrap();
+    let socket = dir.path().join("sandbox.sock");
+    let listener = UnixListener::bind(&socket).unwrap();
+    let server = spawn_server(listener, 4, "ok".into(), String::new());
+    let (_db_dir, pool) = test_pool().await;
+    let chat = offline_chat();
+    let stickers = StickerReplies::for_tests();
+    let catalog = StickerCatalog::for_tests(&[]);
+    let mut owner_chat = tool_ctx(&chat, &pool, &stickers, &catalog);
+    owner_chat.owner = true;
+    let mut state = ToolState::new(false, false);
+    let mut settings = settings_for(&socket);
+    settings.user_cooldown_secs = 60;
+    settings.chat_cooldown_secs = 60;
+    for index in 0..3_u32 {
+        let result = python_tool_with(
+            &settings,
+            1,
+            &owner_chat,
+            &mut state,
+            &json!({"code": format!("print({index})")}),
+        )
+        .await;
+        assert!(result.contains("вывод Python"), "{result}");
+    }
+    assert_eq!(state.python_calls, 3);
+
+    let regular_chat = tool_ctx(&chat, &pool, &stickers, &catalog);
+    let mut regular_state = ToolState::new(false, false);
+    let first = python_tool_with(
+        &settings,
+        5,
+        &regular_chat,
+        &mut regular_state,
+        &json!({"code": "print(4)"}),
+    )
+    .await;
+    assert!(first.contains("вывод Python"), "{first}");
+    assert_eq!(regular_state.python_calls, 1);
+    let blocked = python_tool_with(
+        &settings,
+        5,
+        &regular_chat,
+        &mut regular_state,
+        &json!({"code": "print(5)"}),
+    )
+    .await;
+    assert!(blocked.contains("лимит"), "{blocked}");
+    assert_eq!(regular_state.python_calls, 1);
+    let requests = server.await.unwrap();
+    assert_eq!(requests.len(), 4_usize);
 }
 
 /// # Panics

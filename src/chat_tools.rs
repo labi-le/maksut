@@ -824,7 +824,10 @@ pub(crate) async fn python_tool_with(
     if !settings.enabled {
         return "Инструмент недоступен.".to_owned();
     }
-    if state.python_calls >= calls_per_reply {
+    // Owner is exempt from the per-user/per-chat cooldowns and the per-reply
+    // cap; global slots and execution bounds stay in the supervisor.
+    let owner = ctx.owner;
+    if !owner && state.python_calls >= calls_per_reply {
         return "лимит запусков Python на ответ".to_owned();
     }
     let Some(object) = args.as_object() else {
@@ -842,23 +845,25 @@ pub(crate) async fn python_tool_with(
             settings.max_code_bytes
         );
     }
-    let quota = {
-        let mut quota = ctx.chat.python_quota.lock().await;
-        quota.check_and_claim(
-            ctx.user_id,
-            ctx.chat_id,
-            Duration::from_secs(settings.user_cooldown_secs),
-            Duration::from_secs(settings.chat_cooldown_secs),
-            settings.max_rate_entries,
-        )
-    };
-    match quota {
-        Ok(()) => {}
-        Err(QuotaDenied::User) => {
-            return "лимит: Python для этого участника временно ограничен".to_owned();
-        }
-        Err(QuotaDenied::Chat) => {
-            return "лимит: Python для этого чата временно ограничен".to_owned();
+    if !owner {
+        let quota = {
+            let mut quota = ctx.chat.python_quota.lock().await;
+            quota.check_and_claim(
+                ctx.user_id,
+                ctx.chat_id,
+                Duration::from_secs(settings.user_cooldown_secs),
+                Duration::from_secs(settings.chat_cooldown_secs),
+                settings.max_rate_entries,
+            )
+        };
+        match quota {
+            Ok(()) => {}
+            Err(QuotaDenied::User) => {
+                return "лимит: Python для этого участника временно ограничен".to_owned();
+            }
+            Err(QuotaDenied::Chat) => {
+                return "лимит: Python для этого чата временно ограничен".to_owned();
+            }
         }
     }
     state.python_calls = state.python_calls.saturating_add(1);

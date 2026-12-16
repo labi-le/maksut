@@ -11,11 +11,21 @@
 # `docker info --format '{{json .Runtimes}}'` lists runsc and the hostile
 # suite passes (`MAKSUT_SANDBOX_RUNSC=1`, `MAKSUT_SANDBOX_IMAGE=sha256:<id>`,
 # with `maksut-python-sandbox.service` stopped; restart it after testing).
+# Public-only TCP/UDP egress is opt-in: set
+# `services.maksut-python-sandbox.publicEgress = true` here and
+# `python_sandbox.public_egress = true` in config.toml only after the
+# `MAKSUT_SANDBOX_PUBLIC_EGRESS=1` hostile matrix passes on the host; both
+# sides must be enabled, otherwise Python refuses public calls.
 { pkgs, config, lib, ... }:
 {
   options.services.maksut-python-sandbox.image = lib.mkOption {
     type = lib.types.str;
     description = "Digest-pinned sandbox image reference (sha256:<id> or name@sha256:<digest>).";
+  };
+  options.services.maksut-python-sandbox.publicEgress = lib.mkOption {
+    type = lib.types.bool;
+    default = false;
+    description = "Enable the fail-closed public-only IPv4 TCP/UDP egress network and firewall policy.";
   };
 
   config = {
@@ -33,12 +43,15 @@
 
       serviceConfig = {
         Type = "simple";
+        Environment = "MAKSUT_SANDBOX_PUBLIC_EGRESS=${lib.boolToString config.services.maksut-python-sandbox.publicEgress}";
         ExecStart = lib.concatStringsSep " " [
           "${pkgs.python3}/bin/python3"
           "/home/labile/projects/maksut/tools/python_sandbox_supervisor.py"
           "--socket /run/maksut-python-sandbox/sandbox.sock"
           "--image ${config.services.maksut-python-sandbox.image}"
           "--docker-bin ${config.virtualisation.docker.package}/bin/docker"
+          "--iptables-bin ${pkgs.iptables}/bin/iptables"
+          "--ip6tables-bin ${pkgs.iptables}/bin/ip6tables"
           "--socket-mode 0666"
         ];
         RuntimeDirectory = "maksut-python-sandbox";

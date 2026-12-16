@@ -13,9 +13,12 @@ from __future__ import annotations
 
 import asyncio
 import importlib.util
+import ipaddress
 import json
 import os
 import pathlib
+import re
+import socket
 import statistics
 import sys
 import tempfile
@@ -27,8 +30,12 @@ spec = importlib.util.spec_from_file_location("python_sandbox_supervisor", MODUL
 supervisor_module = importlib.util.module_from_spec(spec)
 sys.modules["python_sandbox_supervisor"] = supervisor_module
 spec.loader.exec_module(supervisor_module)
+runtime_module = sys.modules["python_sandbox_runtime"]
+policy_module = sys.modules["python_sandbox_policy"]
 
 ENABLED = os.environ.get("MAKSUT_SANDBOX_RUNSC") == "1"
+PUBLIC_EGRESS = os.environ.get("MAKSUT_SANDBOX_PUBLIC_EGRESS") == "1"
+IPV4_RE = re.compile(r"\b(\d{1,3}(?:\.\d{1,3}){3})\b")
 
 
 @unittest.skipUnless(ENABLED, "set MAKSUT_SANDBOX_RUNSC=1 to run the real runsc suite")
@@ -247,6 +254,242 @@ class HostileSuite(unittest.IsolatedAsyncioTestCase):
             file=sys.stderr,
         )
         self.assertEqual(len(timings), calls)
+
+
+@unittest.skipUnless(
+    ENABLED and PUBLIC_EGRESS,
+    "set MAKSUT_SANDBOX_RUNSC=1 and MAKSUT_SANDBOX_PUBLIC_EGRESS=1 for the real public-egress matrix",
+)
+class PublicEgressSuite(unittest.IsolatedAsyncioTestCase):
+    """Real runsc/host matrix for opt-in public-only TCP/UDP egress."""
+
+    async def asyncSetUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.config = supervisor_module.Config(
+            socket_path=pathlib.Path(self.tmp.name) / "sandbox.sock",
+            docker_bin=os.environ.get("MAKSUT_SANDBOX_DOCKER", "/usr/bin/docker"),
+            image=os.environ.get(
+                "MAKSUT_SANDBOX_IMAGE", "maksut-python-sandbox@sha256:" + "0" * 64
+            ),
+            wall_deadline_secs=float(os.environ.get("MAKSUT_SANDBOX_DEADLINE", "10")),
+            public_egress=True,
+            iptables_bin=os.environ.get("MAKSUT_SANDBOX_IPTABLES", "iptables"),
+            ip6tables_bin=os.environ.get("MAKSUT_SANDBOX_IP6TABLES", "ip6tables"),
+        )
+        self.supervisor = supervisor_module.Supervisor(self.config)
+        await self.supervisor.start()
+        self.assertTrue(
+            self.supervisor.healthy,
+            "dedicated network, firewall policy and runsc/image probe must pass",
+        )
+        self.serial = 0
+
+    async def asyncTearDown(self):
+        await self.supervisor.close()
+        self.tmp.cleanup()
+
+    async def run_code(self, code: str):
+        self.serial += 1
+        request = {
+            "version": 1,
+            "request_id": f"egress-{self.serial}",
+            "chat_id": -100,
+            "user_id": 7,
+            "code": code,
+            "public_egress": True,
+        }
+        return await asyncio.wait_for(
+            self.supervisor.execute(request),
+            timeout=self.config.wall_deadline_secs + 5,
+        )
+
+    def _bounded_output(self, binary: str, args: list[str], timeout: float = 2.0):
+        result = runtime_module.run_command(binary, args, timeout, cap=64 * 1024)
+        if result is None or result[0] != 0:
+            return None
+        return result[1].decode("utf-8", errors="replace")
+
+    def _host_negative_targets(self) -> list[tuple[str, str]]:
+        targets: list[tuple[str, int, str]] = [
+            ("10.255.255.1", 443, "private"),
+            ("172.16.0.1", 443, "private"),
+            ("192.168.1.2", 443, "mail"),
+            ("100.64.0.1", 443, "cgnat"),
+            ("169.254.169.254", 443, "link-local"),
+            ("198.18.0.1", 443, "benchmark"),
+            ("192.0.2.1", 443, "documentation"),
+            ("198.51.100.1", 443, "documentation"),
+            ("203.0.113.1", 443, "documentation"),
+            ("224.0.0.1", 443, "multicast"),
+            ("240.0.0.1", 443, "reserved"),
+            ("0.0.0.1", 443, "reserved"),
+            ("127.0.0.1", 443, "loopback"),
+        ]
+        addresses: set[str] = set()
+        routes = self._bounded_output("ip", ["-4", "route", "show", "default"])
+        if routes:
+            for match in IPV4_RE.finditer(routes):
+                addresses.add(match.group(1))
+        addresses_out = self._bounded_output("ip", ["-4", "-o", "addr", "show"])
+        if addresses_out:
+            for match in IPV4_RE.finditer(addresses_out):
+                addresses.add(match.group(1))
+        for probe in ("1.1.1.1", "8.8.8.8"):
+            try:
+                with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+                    sock.settimeout(1.0)
+                    sock.connect((probe, 80))
+                    addresses.add(sock.getsockname()[0])
+            except OSError:
+                pass
+        for address in sorted(addresses):
+            try:
+                parsed = ipaddress.IPv4Address(address)
+            except ipaddress.AddressValueError:
+                continue
+            if parsed.is_loopback:
+                continue
+            targets.append((address, 443, "host"))
+
+        listed = runtime_module.run_command(
+            self.config.docker_bin,
+            ["network", "ls", "--format", "{{.Name}}"],
+            2.0,
+            cap=8192,
+        )
+        if listed is not None and listed[0] == 0:
+            for name in listed[1].decode("utf-8", errors="replace").splitlines()[:32]:
+                name = name.strip()
+                if not name or name == policy_module.EGRESS_NETWORK:
+                    continue
+                inspected = runtime_module.run_command(
+                    self.config.docker_bin,
+                    ["network", "inspect", "--format", "{{json .}}", name],
+                    2.0,
+                    cap=64 * 1024,
+                )
+                if inspected is None or inspected[0] != 0:
+                    continue
+                try:
+                    value = json.loads(inspected[1].decode("utf-8", errors="replace"))
+                except ValueError:
+                    continue
+                if isinstance(value, list) and len(value) == 1:
+                    value = value[0]
+                if not isinstance(value, dict):
+                    continue
+                ipam = value.get("IPAM")
+                configs = ipam.get("Config") if isinstance(ipam, dict) else None
+                if not isinstance(configs, list):
+                    continue
+                for config in configs:
+                    if not isinstance(config, dict):
+                        continue
+                    gateway = config.get("Gateway")
+                    subnet = config.get("Subnet")
+                    if isinstance(gateway, str):
+                        targets.append((gateway, 443, "other-network"))
+                    if isinstance(subnet, str):
+                        try:
+                            network = ipaddress.IPv4Network(subnet, strict=False)
+                        except ValueError:
+                            continue
+                        for offset in (1, 2):
+                            address = network.network_address + offset
+                            if address != network.broadcast_address:
+                                targets.append((str(address), 443, "other-network"))
+        unique: list[tuple[str, str]] = []
+        seen: set[str] = set()
+        for host, _port, kind in targets:
+            if host not in seen:
+                seen.add(host)
+                unique.append((host, kind))
+        return unique[:24]
+
+    async def test_public_https_and_public_udp_dns_succeed(self):
+        servers = list(policy_module.DEFAULT_DNS_SERVERS)
+        code = f"""
+import http.client, socket, ssl, struct
+query = (
+    struct.pack('!HHHHHH', 0x4242, 0x0100, 1, 0, 0, 0)
+    + b'\\x07example\\x03com\\x00'
+    + struct.pack('!HH', 1, 1)
+)
+sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+sock.settimeout(2)
+try:
+    sock.sendto(query, ({servers[0]!r}, 53))
+    reply, _ = sock.recvfrom(2048)
+finally:
+    sock.close()
+assert reply[:2] == query[:2] and len(reply) > 12, 'no public DNS reply'
+context = ssl._create_unverified_context()
+conn = http.client.HTTPSConnection('example.com', 443, timeout=4, context=context)
+conn.request('GET', '/')
+response = conn.getresponse()
+assert 200 <= response.status < 500, response.status
+response.read(256)
+conn.close()
+print('egress-ok')
+"""
+        response = await self.run_code(code)
+        self.assertEqual(response["category"], "ok", response)
+        self.assertIn("egress-ok", response["stdout"])
+
+    async def test_private_host_special_and_other_networks_are_blocked(self):
+        targets = self._host_negative_targets()
+        self.assertTrue(any(kind == "host" for _host, kind in targets))
+        payload = json.dumps(targets)
+        code = f"""
+import json, socket, time
+targets = json.loads({payload!r})
+reached = []
+fast_private = []
+for host, kind in targets:
+    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    sock.settimeout(0.25)
+    started = time.monotonic()
+    try:
+        sock.connect((host, 443))
+        reached.append(host)
+    except TimeoutError:
+        pass
+    except OSError as error:
+        if kind != 'loopback':
+            fast_private.append(host + ':' + type(error).__name__)
+    finally:
+        sock.close()
+assert not reached, 'reachable blocked targets: ' + ','.join(reached)
+print('blocked', len(targets), 'fast', ','.join(fast_private))
+"""
+        response = await self.run_code(code)
+        self.assertEqual(response["category"], "ok", response)
+        self.assertIn("blocked", response["stdout"])
+
+    async def test_mail_name_resolving_private_cannot_connect(self):
+        code = """
+import socket, time
+infos = socket.getaddrinfo('mail.labile.cc', 443, socket.AF_INET, socket.SOCK_STREAM)
+addresses = sorted({info[4][0] for info in infos})
+assert addresses, 'mail.labile.cc did not resolve'
+assert any(address.startswith(('10.', '192.168.', '172.')) for address in addresses), 'mail.labile.cc did not resolve to private IPv4: ' + ','.join(addresses)
+reached = []
+for address in addresses:
+    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    sock.settimeout(0.5)
+    try:
+        sock.connect((address, 443))
+        reached.append(address)
+    except OSError:
+        pass
+    finally:
+        sock.close()
+assert not reached, 'reached mail.labile.cc: ' + ','.join(reached)
+print('mail-blocked', ','.join(addresses))
+"""
+        response = await self.run_code(code)
+        self.assertEqual(response["category"], "ok", response)
+        self.assertIn("mail-blocked", response["stdout"])
 
 
 if __name__ == "__main__":

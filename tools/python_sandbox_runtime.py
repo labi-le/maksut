@@ -18,6 +18,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from python_sandbox_policy import validate_fixed_policy
+
 PROTOCOL_VERSION = 1
 MAX_REQUEST_LINE_BYTES = 512 * 1024
 MAX_CONNECTIONS = 8
@@ -35,7 +37,6 @@ CONTAINER_FLAGS = (
     "--pull=never",
     "--label=maksut.python_sandbox=1",
     "--log-driver=none",
-    "--network=none",
     "--read-only",
     "--cap-drop=ALL",
     "--security-opt=no-new-privileges",
@@ -48,6 +49,7 @@ CONTAINER_FLAGS = (
 )
 PYTHON_COMMAND = ("python3", "-I", "-B", "-")
 REQUEST_KEYS = frozenset({"version", "request_id", "chat_id", "user_id", "code"})
+OPTIONAL_REQUEST_KEYS = frozenset({"public_egress"})
 REQUEST_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
 CONTAINER_NAME_RE = re.compile(r"^maksut-python-[0-9a-f]{24}$")
 IMAGE_ID_RE = re.compile(r"^sha256:[0-9a-f]{64}$")
@@ -84,6 +86,9 @@ class Config:
     recovery_interval_secs: float = 30.0
     reaper_interval_secs: float = 5.0
     socket_mode: int = 0o660
+    public_egress: bool = False
+    iptables_bin: str = "iptables"
+    ip6tables_bin: str = "ip6tables"
 
     def validate(self) -> None:
         if not self.image.strip():
@@ -97,6 +102,15 @@ class Config:
             )
         if not self.docker_bin.strip():
             raise ValueError("docker binary must not be blank")
+        if not self.iptables_bin.strip():
+            raise ValueError("iptables binary must not be blank")
+        if not self.ip6tables_bin.strip():
+            raise ValueError("ip6tables binary must not be blank")
+        if self.public_egress:
+            try:
+                validate_fixed_policy()
+            except ValueError as error:
+                raise ValueError(str(error)) from error
         if not 1 <= self.max_slots <= 8:
             raise ValueError("max_slots must be between 1 and 8")
         if not 1 <= self.wall_deadline_secs <= 30:
@@ -126,6 +140,17 @@ class Config:
         parser.add_argument("--recovery-interval-secs", type=float, default=30.0)
         parser.add_argument("--reaper-interval-secs", type=float, default=5.0)
         parser.add_argument("--socket-mode", type=lambda raw: int(raw, 8), default=0o660)
+        default_public = os.environ.get(
+            "MAKSUT_SANDBOX_PUBLIC_EGRESS", ""
+        ).strip().lower() in ("1", "true", "yes", "on")
+        parser.add_argument(
+            "--public-egress",
+            action=argparse.BooleanOptionalAction,
+            default=default_public,
+            help="Enable the dedicated public-only TCP/UDP egress network and firewall policy.",
+        )
+        parser.add_argument("--iptables-bin", default="iptables")
+        parser.add_argument("--ip6tables-bin", default="ip6tables")
         args = parser.parse_args(argv)
         config = cls(
             socket_path=Path(args.socket),
@@ -139,6 +164,9 @@ class Config:
             recovery_interval_secs=args.recovery_interval_secs,
             reaper_interval_secs=args.reaper_interval_secs,
             socket_mode=args.socket_mode,
+            public_egress=args.public_egress,
+            iptables_bin=args.iptables_bin,
+            ip6tables_bin=args.ip6tables_bin,
         )
         config.validate()
         return config
@@ -180,7 +208,10 @@ def validate_request(value: Any, max_code_bytes: int) -> dict[str, Any] | None:
     """Returns the request or None for any schema violation."""
     if not isinstance(value, dict):
         return None
-    if set(value.keys()) != REQUEST_KEYS:
+    keys = set(value.keys())
+    if not REQUEST_KEYS <= keys or not keys <= REQUEST_KEYS | OPTIONAL_REQUEST_KEYS:
+        return None
+    if "public_egress" in value and not isinstance(value.get("public_egress"), bool):
         return None
     version = value.get("version")
     if isinstance(version, bool) or not isinstance(version, int) or version != PROTOCOL_VERSION:
@@ -296,6 +327,16 @@ def _drain_raw(stream: Any, sink: bytearray, cap: int) -> None:
                 sink.extend(chunk[:room])
     except OSError:
         return
+
+
+def run_bounded(
+    binary: str, args: list[str], deadline: float, cap: int
+) -> tuple[int, bytes, bytes] | None:
+    """Runs one command within the shared monotonic deadline and byte cap."""
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        return None
+    return run_command(binary, args, remaining, cap=cap)
 
 
 def run_command(

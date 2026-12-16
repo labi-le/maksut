@@ -191,6 +191,7 @@ pub(crate) async fn run(
         Path::new(&settings.socket_path),
         Duration::from_secs(settings.request_timeout_secs),
         settings.max_output_bytes,
+        settings.public_egress,
         chat_id,
         user_id,
         code,
@@ -205,18 +206,22 @@ pub(crate) async fn run_at(
     socket_path: &Path,
     request_timeout: Duration,
     max_output_bytes: usize,
+    public_egress: bool,
     chat_id: ChatId,
     user_id: UserId,
     code: &str,
 ) -> SandboxResult {
     let request_id = next_request_id();
-    let request = json!({
+    let mut request = json!({
         "version": PROTOCOL_VERSION,
         "request_id": request_id,
         "chat_id": chat_id.0,
         "user_id": user_id.0,
         "code": code,
     });
+    if public_egress && let Some(object) = request.as_object_mut() {
+        drop(object.insert("public_egress".to_owned(), Value::Bool(true)));
+    }
     time::timeout(
         request_timeout,
         exchange(socket_path, &request, &request_id, max_output_bytes),

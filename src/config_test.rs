@@ -385,16 +385,20 @@ fn every_new_retry_plan_is_validated() {
 fn python_sandbox_defaults_and_bounds() {
     let defaults = Config::default().python_sandbox;
     assert!(!defaults.enabled);
+    assert!(!defaults.public_egress);
     assert_eq!(defaults.max_code_bytes, 32 * 1024);
     assert_eq!(defaults.max_output_bytes, 32 * 1024);
-    assert_eq!(Config::default().chat.python_calls_per_reply, 1);
+    assert_eq!(defaults.user_cooldown_secs, 15);
+    assert_eq!(defaults.chat_cooldown_secs, 5);
+    assert_eq!(Config::default().chat.python_calls_per_reply, 2);
     let parsed = Config::parse(
-        "[python_sandbox]\nenabled = true\nsocket_path = \"/tmp/sock\"\nmax_output_bytes = 1024\n[chat]\npython_calls_per_reply = 2\n",
+        "[python_sandbox]\nenabled = true\npublic_egress = true\nsocket_path = \"/tmp/sock\"\nmax_output_bytes = 1024\n[chat]\npython_calls_per_reply = 3\n",
     )
     .unwrap();
     parsed.validate().unwrap();
     assert!(parsed.python_sandbox.enabled);
-    assert_eq!(parsed.chat.python_calls_per_reply, 2);
+    assert!(parsed.python_sandbox.public_egress);
+    assert_eq!(parsed.chat.python_calls_per_reply, 3);
 
     let mut code_cfg = Config::default();
     code_cfg.python_sandbox.max_code_bytes = 32 * 1024 + 1;

@@ -15,6 +15,7 @@ supervisor_module = importlib.util.module_from_spec(spec)
 sys.modules["python_sandbox_supervisor"] = supervisor_module
 spec.loader.exec_module(supervisor_module)
 runtime_module = sys.modules["python_sandbox_runtime"]
+policy_module = sys.modules["python_sandbox_policy"]
 
 FAKE_DOCKER = r'''#!/usr/bin/env python3
 import json
@@ -175,6 +176,80 @@ def main():
         path.unlink(missing_ok=True)
         state_path(name).unlink(missing_ok=True)
         return 0
+    if cmd == "network":
+        sub = args[1] if len(args) > 1 else ""
+        netdir = STATE / "networks"
+        netdir.mkdir(exist_ok=True)
+
+        def net_path(net_name):
+            return netdir / f"{net_name}.json"
+
+        if sub == "ls":
+            for path in sorted(netdir.iterdir()):
+                if path.suffix == ".json":
+                    print(path.stem)
+            return 0
+        if sub == "create":
+            if (STATE / "fail_network_create").exists():
+                print("Error response from daemon: network create failed", file=sys.stderr)
+                return 1
+            rest = args[2:]
+            name = rest[-1]
+            if net_path(name).exists():
+                print(f"Error response from daemon: network with name {name} already exists", file=sys.stderr)
+                return 1
+            info = {
+                "Name": name,
+                "Driver": "bridge",
+                "Internal": False,
+                "EnableIPv6": False,
+                "Labels": {},
+                "Options": {},
+                "IPAM": {"Config": []},
+            }
+            index = 0
+            config = {}
+            while index < len(rest) - 1:
+                flag = rest[index]
+                if flag == "--driver":
+                    info["Driver"] = rest[index + 1]
+                    index += 2
+                elif flag == "--subnet":
+                    config["Subnet"] = rest[index + 1]
+                    index += 2
+                elif flag == "--gateway":
+                    config["Gateway"] = rest[index + 1]
+                    index += 2
+                elif flag == "--opt":
+                    key, _, value = rest[index + 1].partition("=")
+                    info["Options"][key] = value
+                    index += 2
+                elif flag == "--label":
+                    key, _, value = rest[index + 1].partition("=")
+                    info["Labels"][key] = value
+                    index += 2
+                elif flag.startswith("--ipv6="):
+                    info["EnableIPv6"] = not flag.endswith("=false")
+                    index += 1
+                else:
+                    print(f"unsupported network create flag {flag}", file=sys.stderr)
+                    return 1
+            if config:
+                info["IPAM"]["Config"].append(config)
+            net_path(name).write_text(json.dumps(info))
+            return 0
+        if sub == "inspect":
+            if (STATE / "fail_network_inspect").exists():
+                print("Error response from daemon: inspect failed", file=sys.stderr)
+                return 1
+            name = args[-1]
+            path = net_path(name)
+            if not path.exists():
+                print(f"Error response from daemon: No such network: {name}", file=sys.stderr)
+                return 1
+            print(path.read_text())
+            return 0
+        return 1
     if cmd != "run":
         return 1
     name = args[args.index("--name") + 1] if "--name" in args else "unknown"
@@ -272,6 +347,163 @@ if __name__ == "__main__":
     raise SystemExit(main())
 '''
 
+FAKE_IPTABLES = r'''#!/usr/bin/env -S python3 -S
+import os
+import sys
+
+STATE_DIR = __STATE_DIR__
+LOG = STATE_DIR + "/calls.txt"
+STATE_FILE = STATE_DIR + "/state.txt"
+DEFAULT_LINES = [
+    "B\tINPUT,FORWARD,OUTPUT",
+    "C\tINPUT",
+    "C\tFORWARD",
+    "R\tFORWARD\t-j\tDOCKER-USER",
+    "C\tOUTPUT",
+    "C\tDOCKER-USER",
+]
+
+
+def record():
+    with open(LOG, "a") as handle:
+        handle.write("\t".join(sys.argv[1:]) + "\n")
+
+
+def load_state():
+    if not os.path.exists(STATE_FILE):
+        lines = list(DEFAULT_LINES)
+    else:
+        with open(STATE_FILE) as handle:
+            lines = [line.rstrip("\n") for line in handle if line.strip()]
+    builtin = []
+    order = []
+    chains = {}
+    for line in lines:
+        parts = line.split("\t")
+        if parts[0] == "B":
+            builtin = parts[1].split(",") if len(parts) > 1 and parts[1] else []
+        elif parts[0] == "C":
+            order.append(parts[1])
+            chains[parts[1]] = []
+        elif parts[0] == "R" and parts[1] in chains:
+            chains[parts[1]].append(parts[2:])
+    return builtin, order, chains
+
+
+def save_state(builtin, order, chains):
+    lines = ["B\t" + ",".join(builtin)]
+    for name in order:
+        lines.append("C\t" + name)
+        for rule in chains[name]:
+            lines.append("R\t" + name + "\t" + "\t".join(rule))
+    with open(STATE_FILE, "w") as handle:
+        handle.write("\n".join(lines) + "\n")
+
+
+def main():
+    record()
+    args = sys.argv[1:]
+    while args and args[0] == "-w":
+        args = args[1:]
+        if args and args[0].isdigit():
+            args = args[1:]
+    if len(args) >= 2 and args[0] == "-t":
+        if args[1] != "filter":
+            return 1
+        args = args[2:]
+    if not args:
+        return 1
+    action = args[0]
+    if os.path.exists(STATE_DIR + "/fail"):
+        print("iptables: simulated failure", file=sys.stderr)
+        return 1
+    if os.path.exists(STATE_DIR + "/fail_action"):
+        with open(STATE_DIR + "/fail_action") as handle:
+            if handle.read().strip() == action:
+                print("iptables: simulated action failure", file=sys.stderr)
+                return 1
+    builtin, order, chains = load_state()
+    if action == "-S":
+        selected = args[1:] if len(args) > 1 else order
+        for name in selected:
+            if name not in chains:
+                print(
+                    "iptables: No chain/target/match by that name.",
+                    file=sys.stderr,
+                )
+                return 1
+            if name in builtin:
+                print(f"-P {name} ACCEPT")
+            else:
+                print(f"-N {name}")
+            for rule in chains[name]:
+                print("-A " + name + " " + " ".join(rule))
+        return 0
+    if action == "-N" and len(args) == 2:
+        name = args[1]
+        if name in chains:
+            print("iptables: Chain already exists.", file=sys.stderr)
+            return 1
+        order.append(name)
+        chains[name] = []
+        save_state(builtin, order, chains)
+        return 0
+    if len(args) < 2:
+        return 1
+    name = args[1]
+    if name not in chains:
+        print("iptables: No chain/target/match by that name.", file=sys.stderr)
+        return 1
+    if action == "-F":
+        chains[name] = []
+        save_state(builtin, order, chains)
+        return 0
+    if action == "-A":
+        chains[name].append(args[2:])
+        save_state(builtin, order, chains)
+        return 0
+    if action == "-I":
+        if len(args) < 4:
+            return 1
+        try:
+            position = int(args[2])
+        except ValueError:
+            return 1
+        if position < 1 or position > len(chains[name]) + 1:
+            print("iptables: Index of insertion too big.", file=sys.stderr)
+            return 1
+        chains[name].insert(position - 1, args[3:])
+        save_state(builtin, order, chains)
+        return 0
+    if action == "-D":
+        if len(args) == 3:
+            try:
+                position = int(args[2])
+            except ValueError:
+                return 1
+            if position < 1 or position > len(chains[name]):
+                print("iptables: Index of deletion too big.", file=sys.stderr)
+                return 1
+            del chains[name][position - 1]
+            save_state(builtin, order, chains)
+            return 0
+        target = args[2:]
+        if target in chains[name]:
+            chains[name].remove(target)
+            save_state(builtin, order, chains)
+            return 0
+        print("iptables: Bad rule (does a matching rule exist in that chain?).", file=sys.stderr)
+        return 1
+    if action == "-C":
+        target = args[2:]
+        return 0 if target in chains[name] else 1
+    return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
+'''
+
 class SupervisorHarness(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -280,9 +512,24 @@ class SupervisorHarness(unittest.IsolatedAsyncioTestCase):
         (self.state / "containers").mkdir(parents=True)
         (self.state / "pids").mkdir(parents=True)
         (self.state / "states").mkdir(parents=True)
+        (self.state / "networks").mkdir(parents=True)
         self.fake = self.root / "docker"
         self.fake.write_text(FAKE_DOCKER.replace("__STATE__", json.dumps(str(self.state))))
         self.fake.chmod(0o755)
+        self.iptables_dir = self.state / "iptables"
+        self.ip6tables_dir = self.state / "ip6tables"
+        for directory in (self.iptables_dir, self.ip6tables_dir):
+            directory.mkdir(parents=True)
+        self.iptables = self.root / "iptables"
+        self.ip6tables = self.root / "ip6tables"
+        self.iptables.write_text(
+            FAKE_IPTABLES.replace("__STATE_DIR__", json.dumps(str(self.iptables_dir)))
+        )
+        self.ip6tables.write_text(
+            FAKE_IPTABLES.replace("__STATE_DIR__", json.dumps(str(self.ip6tables_dir)))
+        )
+        self.iptables.chmod(0o755)
+        self.ip6tables.chmod(0o755)
         self.log = self.state / "calls.jsonl"
         self.supervisor = None
         self.config = None
@@ -301,6 +548,9 @@ class SupervisorHarness(unittest.IsolatedAsyncioTestCase):
             ),
             wall_deadline_secs=overrides.pop("wall_deadline_secs", 2.0),
             recovery_interval_secs=overrides.pop("recovery_interval_secs", 1.0),
+            probe_timeout_secs=overrides.pop("probe_timeout_secs", 10.0),
+            iptables_bin=str(self.iptables),
+            ip6tables_bin=str(self.ip6tables),
             **overrides,
         )
         config.validate()
@@ -316,6 +566,62 @@ class SupervisorHarness(unittest.IsolatedAsyncioTestCase):
 
     def run_calls(self):
         return [call for call in self.calls() if call and call[0] == "run"]
+
+    def network_calls(self):
+        return [
+            call
+            for call in self.calls()
+            if len(call) >= 2 and call[0] == "network"
+        ]
+
+    def iptables_calls(self, family="v4"):
+        directory = self.iptables_dir if family == "v4" else self.ip6tables_dir
+        log = directory / "calls.txt"
+        if not log.exists():
+            return []
+        return [line.split("\t") for line in log.read_text().splitlines() if line]
+
+    def iptables_state(self, family="v4"):
+        directory = self.iptables_dir if family == "v4" else self.ip6tables_dir
+        state_file = directory / "state.txt"
+        if not state_file.exists():
+            return None
+        builtin = []
+        order = []
+        chains = {}
+        for line in state_file.read_text().splitlines():
+            parts = line.split("\t")
+            if parts[0] == "B":
+                builtin = parts[1].split(",") if len(parts) > 1 and parts[1] else []
+            elif parts[0] == "C":
+                order.append(parts[1])
+                chains[parts[1]] = []
+            elif parts[0] == "R":
+                chains[parts[1]].append(parts[2:])
+        return {"builtin": builtin, "order": order, "chains": chains}
+
+    def set_iptables_state(self, family, state):
+        directory = self.iptables_dir if family == "v4" else self.ip6tables_dir
+        lines = ["B\t" + ",".join(state.get("builtin", []))]
+        for name in state.get("order", list(state["chains"])):
+            lines.append("C\t" + name)
+            for rule in state["chains"][name]:
+                lines.append("R\t" + name + "\t" + "\t".join(rule))
+        (directory / "state.txt").write_text("\n".join(lines) + "\n")
+
+    def seed_network(self, name, subnet=None, driver="bridge", labels=None, options=None):
+        info = {
+            "Name": name,
+            "Driver": driver,
+            "Internal": False,
+            "EnableIPv6": False,
+            "Labels": labels or {},
+            "Options": options or {},
+            "IPAM": {"Config": []},
+        }
+        if subnet is not None:
+            info["IPAM"]["Config"].append({"Subnet": subnet})
+        (self.state / "networks" / f"{name}.json").write_text(json.dumps(info))
 
     async def send_raw(self, payload: bytes, timeout: float = 3.0):
         reader, writer = await asyncio.open_unix_connection(str(self.config.socket_path))
@@ -544,6 +850,8 @@ class ProtocolAndSchemaTests(SupervisorHarness):
             self.request("x", request_id="bad id with spaces"),
             self.request("x", chat_id=True),
             self.request("x", user_id="7"),
+            self.request("x", public_egress="true"),
+            self.request("x", public_egress=1),
             {"version": 1, "request_id": "r", "chat_id": 1, "user_id": 2, "code": 42},
             self.request("x" * (32 * 1024 + 1)),
         ]
@@ -563,6 +871,263 @@ class ProtocolAndSchemaTests(SupervisorHarness):
         closed = await self.send_raw((json.dumps(self.request(over)) + "\n").encode("utf-8"))
         self.assertEqual(closed, b"")
         self.assertEqual(len(self.run_calls()), 1)
+
+
+class PublicEgressTests(SupervisorHarness):
+    async def test_default_off_keeps_network_none_and_no_network_commands(self):
+        supervisor = await self.start()
+        self.assertTrue(supervisor.healthy)
+        response = await self.send(self.request("echo ok"))
+        self.assertEqual(response["category"], "ok")
+        self.assertEqual(self.network_calls(), [])
+        self.assertEqual(self.iptables_calls("v4"), [])
+        self.assertEqual(self.iptables_calls("v6"), [])
+        run = self.run_calls()[0]
+        self.assertIn("--network=none", run)
+        self.assertNotIn(f"--network={policy_module.EGRESS_NETWORK}", run)
+        self.assertFalse(any(str(arg).startswith("--dns=") for arg in run))
+
+    async def test_public_request_refused_when_config_off(self):
+        supervisor = await self.start()
+        response = await self.send(self.request("echo blocked", public_egress=True))
+        self.assertEqual(response["category"], "unhealthy")
+        self.assertFalse(supervisor.healthy)
+        self.assertEqual(self.run_calls(), [])
+        self.assertEqual(self.network_calls(), [])
+
+    async def test_public_egress_sets_up_network_and_firewall_before_healthy(self):
+        supervisor = await self.start(public_egress=True)
+        self.assertTrue(supervisor.healthy)
+        creates = [call for call in self.network_calls() if call[1] == "create"]
+        self.assertEqual(len(creates), 1)
+        create = creates[0]
+        self.assertEqual(
+            create[create.index("--subnet") + 1], policy_module.EGRESS_SUBNET
+        )
+        self.assertEqual(
+            create[create.index("--gateway") + 1], policy_module.EGRESS_GATEWAY
+        )
+        self.assertIn("--ipv6=false", create)
+        self.assertIn(
+            f"com.docker.network.bridge.name={policy_module.EGRESS_BRIDGE}", create
+        )
+        self.assertIn("com.docker.network.bridge.enable_icc=false", create)
+        self.assertIn(
+            f"{policy_module.EGRESS_NETWORK_LABEL}=1", create
+        )
+        network_file = (
+            self.state / "networks" / f"{policy_module.EGRESS_NETWORK}.json"
+        )
+        self.assertTrue(network_file.exists())
+        network = json.loads(network_file.read_text())
+        self.assertEqual(network["Driver"], "bridge")
+        self.assertEqual(network["Labels"][policy_module.EGRESS_NETWORK_LABEL], "1")
+        self.assertEqual(
+            network["Options"]["com.docker.network.bridge.name"],
+            policy_module.EGRESS_BRIDGE,
+        )
+        self.assertEqual(
+            network["Options"]["com.docker.network.bridge.enable_icc"], "false"
+        )
+        self.assertEqual(
+            network["IPAM"]["Config"],
+            [
+                {
+                    "Subnet": policy_module.EGRESS_SUBNET,
+                    "Gateway": policy_module.EGRESS_GATEWAY,
+                }
+            ],
+        )
+        self.assertFalse(network["EnableIPv6"])
+
+        bridge = policy_module.EGRESS_BRIDGE
+        forward_jump = ["-i", bridge, "-j", policy_module.FORWARD_CHAIN]
+        input_jump = ["-i", bridge, "-j", policy_module.INPUT_CHAIN]
+        v4 = self.iptables_state("v4")
+        self.assertEqual(v4["chains"]["FORWARD"][0], ["-j", "DOCKER-USER"])
+        self.assertEqual(v4["chains"]["DOCKER-USER"][0], forward_jump)
+        self.assertEqual(v4["chains"]["INPUT"][0], input_jump)
+        self.assertEqual(
+            v4["chains"][policy_module.FORWARD_CHAIN],
+            [list(rule) for rule in policy_module.forward_rules()],
+        )
+        self.assertEqual(
+            v4["chains"][policy_module.INPUT_CHAIN],
+            [list(rule) for rule in policy_module.input_rules()],
+        )
+        v6 = self.iptables_state("v6")
+        self.assertEqual(
+            v6["chains"]["FORWARD"][0],
+            ["-i", bridge, "-j", policy_module.FORWARD_CHAIN6],
+        )
+        self.assertEqual(
+            v6["chains"]["INPUT"][0],
+            ["-i", bridge, "-j", policy_module.INPUT_CHAIN6],
+        )
+        self.assertEqual(
+            v6["chains"][policy_module.FORWARD_CHAIN6],
+            [list(rule) for rule in policy_module.deny_rules()],
+        )
+        self.assertEqual(
+            v6["chains"][policy_module.INPUT_CHAIN6],
+            [list(rule) for rule in policy_module.deny_rules()],
+        )
+
+        response = await self.send(self.request("echo egress", public_egress=True))
+        self.assertEqual(response["category"], "ok")
+        run = self.run_calls()[0]
+        self.assertIn(f"--network={policy_module.EGRESS_NETWORK}", run)
+        self.assertNotIn("--network=none", run)
+        for server in policy_module.DEFAULT_DNS_SERVERS:
+            self.assertIn(f"--dns={server}", run)
+        self.assertEqual(
+            sum(1 for arg in run if str(arg).startswith("--network")), 1
+        )
+
+        none_response = await self.send(self.request("echo none"))
+        self.assertEqual(none_response["category"], "ok")
+        none_run = self.run_calls()[1]
+        self.assertIn("--network=none", none_run)
+        self.assertFalse(
+            any(str(arg).startswith("--dns=") for arg in none_run)
+        )
+
+    async def test_public_egress_restart_is_idempotent(self):
+        await self.start(public_egress=True)
+        self.assertTrue(self.supervisor.healthy)
+        response = await self.send(self.request("echo first", public_egress=True))
+        self.assertEqual(response["category"], "ok")
+        network_before = (
+            self.state / "networks" / f"{policy_module.EGRESS_NETWORK}.json"
+        ).read_text()
+        v4_before = self.iptables_state("v4")
+        v6_before = self.iptables_state("v6")
+        mutations_before = (
+            [
+                call
+                for call in self.iptables_calls("v4")
+                if call and call[0] in ("-A", "-I", "-D", "-N", "-F")
+            ],
+            [
+                call
+                for call in self.iptables_calls("v6")
+                if call and call[0] in ("-A", "-I", "-D", "-N", "-F")
+            ],
+        )
+        creates_before = len(
+            [call for call in self.network_calls() if call[1] == "create"]
+        )
+        await self.supervisor.close()
+        self.supervisor = None
+        supervisor = await self.start(public_egress=True)
+        self.assertTrue(supervisor.healthy)
+        self.assertEqual(
+            (
+                self.state
+                / "networks"
+                / f"{policy_module.EGRESS_NETWORK}.json"
+            ).read_text(),
+            network_before,
+        )
+        self.assertEqual(self.iptables_state("v4"), v4_before)
+        self.assertEqual(self.iptables_state("v6"), v6_before)
+        self.assertEqual(
+            len([call for call in self.network_calls() if call[1] == "create"]),
+            creates_before,
+        )
+        mutations_after = (
+            [
+                call
+                for call in self.iptables_calls("v4")
+                if call and call[0] in ("-A", "-I", "-D", "-N", "-F")
+            ],
+            [
+                call
+                for call in self.iptables_calls("v6")
+                if call and call[0] in ("-A", "-I", "-D", "-N", "-F")
+            ],
+        )
+        self.assertEqual(mutations_after, mutations_before)
+        again = await self.send(self.request("echo second", public_egress=True))
+        self.assertEqual(again["category"], "ok")
+
+    async def test_public_egress_network_conflict_fails_closed(self):
+        self.seed_network("other-net", subnet=policy_module.EGRESS_SUBNET)
+        supervisor = await self.start(public_egress=True)
+        self.assertFalse(supervisor.healthy)
+        response = await self.send(self.request("echo blocked", public_egress=True))
+        self.assertEqual(response["category"], "unhealthy")
+        self.assertEqual(self.run_calls(), [])
+        self.assertEqual(
+            [call for call in self.network_calls() if call[1] == "create"], []
+        )
+        self.assertFalse(
+            (
+                self.state
+                / "networks"
+                / f"{policy_module.EGRESS_NETWORK}.json"
+            ).exists()
+        )
+        self.assertEqual(self.iptables_calls("v4"), [])
+
+    async def test_public_egress_wrong_existing_network_fails_closed(self):
+        self.seed_network(
+            policy_module.EGRESS_NETWORK,
+            subnet="10.99.0.0/24",
+            labels={},
+        )
+        before = (
+            self.state / "networks" / f"{policy_module.EGRESS_NETWORK}.json"
+        ).read_text()
+        supervisor = await self.start(public_egress=True)
+        self.assertFalse(supervisor.healthy)
+        response = await self.send(self.request("echo blocked", public_egress=True))
+        self.assertEqual(response["category"], "unhealthy")
+        self.assertEqual(self.run_calls(), [])
+        self.assertEqual(
+            (
+                self.state / "networks" / f"{policy_module.EGRESS_NETWORK}.json"
+            ).read_text(),
+            before,
+        )
+        self.assertEqual(self.iptables_calls("v4"), [])
+
+    async def test_public_egress_firewall_failure_fails_closed(self):
+        (self.iptables_dir / "fail").write_text("1")
+        supervisor = await self.start(public_egress=True)
+        self.assertFalse(supervisor.healthy)
+        response = await self.send(self.request("echo blocked", public_egress=True))
+        self.assertEqual(response["category"], "unhealthy")
+        self.assertEqual(self.run_calls(), [])
+
+    async def test_public_egress_network_create_failure_fails_closed(self):
+        (self.state / "fail_network_create").write_text("1")
+        supervisor = await self.start(public_egress=True)
+        self.assertFalse(supervisor.healthy)
+        response = await self.send(self.request("echo blocked", public_egress=True))
+        self.assertEqual(response["category"], "unhealthy")
+        self.assertEqual(self.run_calls(), [])
+        self.assertEqual(self.iptables_calls("v4"), [])
+
+    async def test_public_egress_policy_drift_refuses_and_recovers(self):
+        supervisor = await self.start(public_egress=True)
+        self.assertTrue(supervisor.healthy)
+        drifted = self.iptables_state("v4")
+        drifted["chains"]["DOCKER-USER"] = []
+        self.set_iptables_state("v4", drifted)
+        response = await self.send(self.request("echo blocked", public_egress=True))
+        self.assertEqual(response["category"], "unhealthy")
+        self.assertFalse(supervisor.healthy)
+        self.assertEqual(self.run_calls(), [])
+        self.assertTrue(await supervisor.recover(timeout=10.0))
+        self.assertTrue(supervisor.healthy)
+        restored = await self.send(self.request("echo restored", public_egress=True))
+        self.assertEqual(restored["category"], "ok")
+        v4 = self.iptables_state("v4")
+        self.assertEqual(
+            v4["chains"]["DOCKER-USER"][0],
+            ["-i", policy_module.EGRESS_BRIDGE, "-j", policy_module.FORWARD_CHAIN],
+        )
 
 
 class ContainerListingTests(SupervisorHarness):

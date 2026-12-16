@@ -28,6 +28,11 @@ _TOOLS_DIR = str(Path(__file__).resolve().parent)
 if _TOOLS_DIR not in sys.path:
     sys.path.insert(0, _TOOLS_DIR)
 
+from python_sandbox_network import (  # noqa: E402
+    ensure_egress,
+    verify_egress,
+)
+from python_sandbox_policy import container_network_flags  # noqa: E402
 from python_sandbox_runtime import (  # noqa: E402
     CONTAINER_FLAGS,
     MAX_CONNECTIONS,
@@ -71,9 +76,31 @@ class Supervisor:
     # ---- health ---------------------------------------------------------
 
     async def probe(self, timeout: float | None = None) -> bool:
+        if self.config.public_egress and not await self._ensure_egress():
+            return False
         budget = timeout if timeout is not None else self.config.probe_timeout_secs
         return await asyncio.to_thread(
             probe_runtime, self.config.docker_bin, self.config.image, budget
+        )
+
+    async def _ensure_egress(self) -> bool:
+        return await asyncio.to_thread(
+            ensure_egress,
+            self.config.docker_bin,
+            self.config.iptables_bin,
+            self.config.ip6tables_bin,
+            self.config.probe_timeout_secs,
+        )
+
+    async def _verify_egress(self) -> bool:
+        if not self.config.public_egress:
+            return True
+        return await asyncio.to_thread(
+            verify_egress,
+            self.config.docker_bin,
+            self.config.iptables_bin,
+            self.config.ip6tables_bin,
+            self.config.probe_timeout_secs,
         )
 
     async def _destroy(self, name: str, timeout: float) -> bool:
@@ -128,6 +155,8 @@ class Supervisor:
     async def recover(self, timeout: float | None = None) -> bool:
         """Removes tracked orphans, then probes; slots stay held until confirmed."""
         budget = timeout if timeout is not None else self.config.probe_timeout_secs
+        if self.config.public_egress:
+            await self._ensure_egress()
         with self.state_lock:
             orphans = list(self.orphans)
         deadline = time.monotonic() + budget
@@ -157,6 +186,10 @@ class Supervisor:
             while True:
                 await asyncio.sleep(self.config.reaper_interval_secs)
                 try:
+                    policy_ok = await self._verify_egress()
+                    if not policy_ok:
+                        with self.state_lock:
+                            self.healthy = False
                     swept = await self.sweep_orphans(
                         timeout=self.config.probe_timeout_secs
                     )
@@ -172,7 +205,7 @@ class Supervisor:
     # ---- execution ------------------------------------------------------
 
     def _job_sync(
-        self, request_id: str, code: str, name: str
+        self, request_id: str, code: str, name: str, public_egress: bool
     ) -> tuple[dict[str, Any], bool, bool]:
         """Runs one container and returns (response, cleanup_confirmed, started)."""
         loop_start = time.monotonic()
@@ -197,6 +230,7 @@ class Supervisor:
                         "--name",
                         name,
                         *CONTAINER_FLAGS,
+                        *container_network_flags(public_egress),
                         "-i",
                         self.config.image,
                         *PYTHON_COMMAND,
@@ -380,6 +414,7 @@ class Supervisor:
     async def execute(self, request: dict[str, Any]) -> dict[str, Any]:
         request_id = str(request["request_id"])
         code = str(request["code"])
+        public_egress = request.get("public_egress", False) is True
         loop = asyncio.get_running_loop()
         async with self.slot_lock:
             if not self.healthy:
@@ -392,6 +427,15 @@ class Supervisor:
                     )
                 if not self.healthy:
                     return response_frame(request_id, "unhealthy")
+            if public_egress:
+                if not self.config.public_egress:
+                    with self.state_lock:
+                        self.healthy = False
+                    return response_frame(request_id, "unhealthy")
+                if not await self._verify_egress():
+                    with self.state_lock:
+                        self.healthy = False
+                    return response_frame(request_id, "unhealthy")
             if self.busy >= self.config.max_slots:
                 return response_frame(request_id, "rate_limited")
             self.busy += 1
@@ -402,7 +446,7 @@ class Supervisor:
         started = True
         try:
             response, confirmed, started = await asyncio.to_thread(
-                self._job_sync, request_id, code, name
+                self._job_sync, request_id, code, name, public_egress
             )
         except Exception as error:  # never leak internals or keep a slot hostage
             log(f"job error: {type(error).__name__}")
@@ -472,8 +516,8 @@ class Supervisor:
             path.unlink()
         except FileNotFoundError:
             pass
-        swept = await self.sweep_orphans(timeout=self.config.probe_timeout_secs)
         probed = await self.probe()
+        swept = await self.sweep_orphans(timeout=self.config.probe_timeout_secs)
         with self.state_lock:
             self.healthy = swept and probed and not self.orphans
             self.last_probe = time.monotonic()
