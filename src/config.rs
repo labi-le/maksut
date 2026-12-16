@@ -68,6 +68,8 @@ pub(crate) struct Config {
     pub web: WebSettings,
     /// Per-plan retry budgets.
     pub retry: RetrySettings,
+    /// Disposable Python sandbox client and quotas.
+    pub python_sandbox: PythonSandboxSettings,
 }
 
 /// The configuration installed by startup, or defaults before installation.

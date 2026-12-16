@@ -3,7 +3,7 @@
 > Superseded in part by [ADR 020](020-reply-casing.md): `style_research_reply` no longer lowercases the body or the source titles. Paragraph handling, citation sanitizing, the source block and the 4800/6000 character bounds below are unchanged.
 > Amended 2026-12-09 ([#180](https://github.com/labi-le/maksut/issues/180)): `research.timeout_secs` bounds waiting on query tasks; progress edits are capped separately and are not charged to it.
 > Amended 2026-12-10: research lazily creates the 💭 stub on its first phase; ordinary chat sends no stub. Phases show actions without the «думаю» prefix.
-> Amended 2026-12-15 ([#187](https://github.com/labi-le/maksut/issues/187)): `src/chat_stub.rs` owns the shared `TurnProgress` writer; research publishes its own search and tracker phases only. «Обрабатываю результаты» and the terminal «Формирую ответ» belong to the common chat turn, and terminal phases never create a stub when no tool created one.
+> Amended 2026-12-15 ([#187](https://github.com/labi-le/maksut/issues/187)): `src/chat_stub.rs` owns the shared `TurnProgress` writer; research publishes its own search and tracker phases only. «Обрабатываю результаты» and the terminal «Формирую ответ» belong to the common chat turn, and terminal phases never create a stub when no tool created one. The same writer now carries event-driven phases for `web_search`, `read_url`, the GitHub tools, `inspect_code` and `read_url` image checks, with sanitized, bounded fragments and no phases from validation failures or cache hits.
 
 ## Context
 

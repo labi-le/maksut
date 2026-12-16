@@ -432,10 +432,12 @@ fn expand(item: &ItemFn, args: &Args) -> syn::Result<TokenStream> {
         #vis async fn #fn_name(#(#wrapper_params),*) #return_ty {
             fn __maksut_assert_copy<T: Copy>(_: &T) {}
             #(#copy_asserts)*
-            crate::retry::run(
+            let __maksut_extension = core::sync::atomic::AtomicU64::new(0);
+            crate::retry::run_with_extension(
                 crate::retry::Plan::#plan_variant.settings(&crate::config::config().retry),
                 #category,
                 #deadline_ident,
+                &__maksut_extension,
                 |#ctx_ident| #body_fn(#ctx_ident, #deadline_ident #(, #call_args)*),
             ).await
         }

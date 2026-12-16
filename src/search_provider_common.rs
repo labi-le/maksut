@@ -40,7 +40,7 @@ pub(crate) fn recency_tavily(recency: &str) -> Option<&'static str> {
 /// failures until the plan budget or the deadline runs out.
 #[retryable(plan = Search, at_least_once)]
 pub(crate) async fn search_once(
-    ctx: AttemptCtx,
+    ctx: AttemptCtx<'_>,
     deadline: time::Instant,
     build: &(dyn Fn() -> reqwest::RequestBuilder + Sync),
 ) -> Result<reqwest::Response, AttemptFailure<SearchFailure>> {

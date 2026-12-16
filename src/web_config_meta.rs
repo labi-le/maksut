@@ -117,6 +117,7 @@ const SECTION_TITLES: &[(&str, &str)] = &[
     ("usage", "Статистика"),
     ("web", "Веб-настройки"),
     ("retry", "Повторы"),
+    ("python_sandbox", "Python-песочница"),
 ];
 
 /// Russian labels for the keys an operator most often edits. Every other key

@@ -16,8 +16,8 @@ the lists could drift.
   `ToolVisibility::Owner` means owner-only. `ToolVisibility::allows` is the
   visibility predicate; `ToolRegistry::allowed_for` combines it with the
   per-turn `ToolMode` profile (`scheduled_run` narrows tools to read-only web
-  tools), and `visible_in_mode`, `find`, `names_in_mode`, and
-  `payload_for_mode` all use it.
+  tools; `python` gates the optional Python sandbox), and `visible_in_mode`,
+  `find`, `names_in_mode`, `names_gated`, and `payload_for_mode` all use it.
 - `ToolRegistry::find(name, mode: ToolMode)` is the single authorization point
   for a tool call. An unknown name and a hidden tool both return `None`, and the
   dispatcher replies `"Инструмент недоступен."`. Dispatch matches on the
@@ -28,10 +28,13 @@ the lists could drift.
   without tools; tool calls returned anyway pass through `find` like any other.
 - Non-owners receive `All` tools unless the turn profile is narrower;
   `ToolMode::scheduled_run` allows only `web_search`, `research`,
-  `research_status`, `research_cancel`, and `read_url`. The non-owner system
-  line is generated from `ToolRegistry::names_in_mode(mode)`. Instructions for
-  owner-only tools (`feature_confirmation`, `remember_self`) stay in owner-only
-  prompt blocks so the base prompt never tells non-owners to call hidden tools.
+  `research_status`, `research_cancel`, and `read_url`. The `python` tool stays
+  unadvertised unless `python_sandbox.enabled` is on and no untrusted source
+  was read in the turn. The non-owner system line is generated from
+  `ToolRegistry::names_in_mode(mode)` with the Python gate applied. Instructions
+  for owner-only tools (`feature_confirmation`, `remember_self`) stay in
+  owner-only prompt blocks so the base prompt never tells non-owners to call
+  hidden tools.
 - Visibility remains binary (`ToolVisibility::All` vs `Owner`, with `owner`
   derived from `OWNER_ID`); `ToolMode` carries the owner bit and per-turn
   profile flags, and `allowed_for` is the single predicate combining them.

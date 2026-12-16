@@ -424,10 +424,12 @@ pub(crate) fn strip_url_schemes(text: &str) -> String {
 pub(crate) fn non_owner_system_notice(
     tools: &crate::ToolRegistry,
     has_proposal: bool,
+    python_enabled: bool,
     scheduled_run: bool,
 ) -> String {
     let mode = crate::ToolMode {
         owner: false,
+        python: python_enabled && !scheduled_run,
         scheduled_run,
         ..crate::ToolMode::default()
     };

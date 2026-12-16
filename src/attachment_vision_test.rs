@@ -1,8 +1,13 @@
 use crate::attachment_image::{AttachmentOrigin, PreparedAttachment};
 use crate::attachment_vision::describe;
+use crate::chat_stub::TurnProgress;
+use crate::feature_support::FeatureApi;
 use crate::test_support::{ONE_PIXEL_PNG, mock_server, test_pool};
+use crate::tool_progress::ProgressDelay;
 use crate::*;
+use serde_json::json;
 use std::process::Command as StdCommand;
+use tokio::net::TcpListener;
 
 /// Writes a one-pixel PNG into `root` and describes it as a prepared attachment.
 ///
@@ -108,13 +113,93 @@ async fn a_small_image_is_described() {
         u64::try_from(ONE_PIXEL_PNG.len()).unwrap_or(u64::MAX),
     );
 
-    let description = describe(&ctx, &prepared, budget()).await;
+    let description = describe(&ctx, &prepared, budget(), None, None).await;
 
     assert_eq!(
         description.as_deref(),
         Some("красная туманность на звёздном фоне")
     );
     assert_eq!(server.requests.lock().unwrap().len(), 1);
+}
+
+/// # Panics
+///
+/// Panics when the vision phase is missing or reuses another message.
+#[tokio::test]
+async fn describe_publishes_the_vision_phase() {
+    let server = mock_server(vec![response("красная туманность")]).await;
+    let fixture = fixture(server.url.clone()).await;
+    let ctx = context(&fixture);
+    let prepared = prepared(
+        fixture.root.path(),
+        u64::try_from(ONE_PIXEL_PNG.len()).unwrap_or(u64::MAX),
+    );
+    let api = FeatureApi::new().await;
+    let progress = TurnProgress::new(api.bot.clone(), ChatId(-920_042), MessageId(112));
+
+    let description = describe(&ctx, &prepared, budget(), Some(&progress), None).await;
+    assert_eq!(description.as_deref(), Some("красная туманность"));
+    let stub = progress.message_id().await.expect("stub message id");
+    let requests = api.snapshot().await;
+    let sends = requests
+        .iter()
+        .filter(|request| request.method == "sendmessage")
+        .count();
+    assert_eq!(sends, 1, "{requests:?}");
+    let edit = requests
+        .iter()
+        .find(|request| request.method == "editmessagetext")
+        .expect("vision phase edit");
+    assert_eq!(edit.fields["text"], json!("👁 Описываю изображение"));
+    assert_eq!(edit.fields["message_id"], json!(stub.0));
+}
+
+/// # Panics
+///
+/// Panics when a slow progress edit consumes the VLM call's remaining budget.
+#[tokio::test]
+async fn slow_progress_edit_does_not_cancel_the_vision_call() {
+    let server = mock_server(vec![response("описание после медленного прогресса")]).await;
+    let fixture = fixture(server.url.clone()).await;
+    let ctx = context(&fixture);
+    let prepared = prepared(
+        fixture.root.path(),
+        u64::try_from(ONE_PIXEL_PNG.len()).unwrap_or(u64::MAX),
+    );
+    let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let url = Url::parse(&format!("http://{address}/")).unwrap();
+    let bot = Bot::new("123:features-token-one").set_api_url(url);
+    let stalled = tokio::spawn(async move {
+        let mut held = Vec::new();
+        loop {
+            let Ok((stream, _)) = listener.accept().await else {
+                break;
+            };
+            held.push(stream);
+        }
+        drop(held);
+    });
+    let progress = TurnProgress::new(bot, ChatId(-920_045), MessageId(115));
+    let progress_delay = ProgressDelay::default();
+    let deadline = time::Instant::now() + Duration::from_secs(1);
+
+    let description = describe(
+        &ctx,
+        &prepared,
+        deadline,
+        Some(&progress),
+        Some(&progress_delay),
+    )
+    .await;
+    stalled.abort();
+
+    assert_eq!(
+        description.as_deref(),
+        Some("описание после медленного прогресса")
+    );
+    assert_eq!(server.requests.lock().unwrap().len(), 1);
+    assert!(progress_delay.spent() >= Duration::from_secs(2));
 }
 
 /// Checks that an oversized image is downscaled only for the vision call.
@@ -139,7 +224,7 @@ async fn an_oversized_image_is_downscaled_for_the_vlm_only() {
     let cap = config().chat.image_max_bytes;
     let prepared = prepared(fixture.root.path(), cap.saturating_add(1));
 
-    let description = describe(&ctx, &prepared, budget()).await;
+    let description = describe(&ctx, &prepared, budget(), None, None).await;
 
     assert_eq!(description.as_deref(), Some("тёмные облака"));
     assert_eq!(server.requests.lock().unwrap().len(), 1);
@@ -178,7 +263,7 @@ async fn an_exhausted_deadline_skips_describing() {
     );
 
     assert!(
-        describe(&ctx, &prepared, time::Instant::now())
+        describe(&ctx, &prepared, time::Instant::now(), None, None)
             .await
             .is_none()
     );
@@ -208,7 +293,11 @@ async fn a_flagged_description_is_withheld_but_billed() {
         u64::try_from(ONE_PIXEL_PNG.len()).unwrap_or(u64::MAX),
     );
 
-    assert!(describe(&ctx, &prepared, budget()).await.is_none());
+    assert!(
+        describe(&ctx, &prepared, budget(), None, None)
+            .await
+            .is_none()
+    );
     assert_eq!(
         server.requests.lock().unwrap().len(),
         1,
@@ -250,7 +339,9 @@ async fn scheduled_vlm_description_is_billed_to_scheduled_task() {
     );
 
     assert_eq!(
-        describe(&ctx, &prepared, budget()).await.as_deref(),
+        describe(&ctx, &prepared, budget(), None, None)
+            .await
+            .as_deref(),
         Some("красная туманность на звёздном фоне")
     );
     let kinds: Vec<String> = sqlx::query_scalar("SELECT kind FROM llm_usage")

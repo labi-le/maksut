@@ -44,6 +44,50 @@ fn public_log_fields_hide_paths_and_chat_ids() {
     );
 }
 
+/// Every private field inside nested tracing spans is masked.
+///
+/// # Panics
+///
+/// Panics when an assertion fails.
+#[test]
+fn public_log_fields_redact_nested_span_ids() {
+    let line = "WARN handle_message{chat_id=[redacted] message_id=229923 user_id=[redacted] owner=true}:reply_with_chat{chat_id=-1002045081420 user_id=-2002 owner=true}:chat_reply_with_proposal{chat_id=-4680813787 user_id=[redacted] owner=true followup=false}";
+    let expected = "WARN handle_message{chat_id=[redacted] message_id=229923 user_id=[redacted] owner=true}:reply_with_chat{chat_id=[redacted] user_id=[redacted] owner=true}:chat_reply_with_proposal{chat_id=[redacted] user_id=[redacted] owner=true followup=false}";
+    assert_eq!(chat_audit_logs::public_fields(line), expected);
+}
+
+/// Several private fields inside one whitespace token are all masked.
+///
+/// # Panics
+///
+/// Panics when an assertion fails.
+#[test]
+fn public_log_fields_redact_multiple_fields_in_one_token() {
+    let line = "WARN followup=false}:chat_reply_with_proposal{chat_id=-4680813787}:run_tool_call{chat_id=-555,user_id=-666,path=/private/a,url_path=/v/1}";
+    let expected = "WARN followup=false}:chat_reply_with_proposal{chat_id=[redacted]}:run_tool_call{chat_id=[redacted],user_id=[redacted],path=[redacted],url_path=[redacted]}";
+    assert_eq!(chat_audit_logs::public_fields(line), expected);
+}
+
+/// Nested paths, quoted values, and trailing punctuation keep their syntax.
+///
+/// # Panics
+///
+/// Panics when an assertion fails.
+#[test]
+fn public_log_fields_preserve_nested_syntax_and_delimiters() {
+    let line = "WARN span{owner=true}:inner{path=\"/a/b\"}, url_path='/c d'} list{path=/q]}; url_path=/r),;";
+    let expected = "WARN span{owner=true}:inner{path=[redacted]}, url_path=[redacted]} list{path=[redacted]]}; url_path=[redacted]),;";
+    assert_eq!(chat_audit_logs::public_fields(line), expected);
+    let sanitized = chat_audit_logs::public_fields(line);
+    assert_eq!(chat_audit_logs::public_fields(&sanitized), sanitized);
+    assert_eq!(
+        chat_audit_logs::public_fields(
+            "WARN detail=path=/private host=chat_id=-1001 owner=true}:inner{chat_id=-1}"
+        ),
+        "WARN detail=path=/private host=chat_id=-1001 owner=true}:inner{chat_id=[redacted]}"
+    );
+}
+
 /// Fingerprints ignore message ids and numbers but react to severity.
 #[test]
 /// # Panics
@@ -973,6 +1017,57 @@ async fn log_only_jev_opens_gate_and_reaches_prompt() {
     assert!(request.contains("action"), "{request}");
     assert!(request.contains("effort"), "{request}");
     llm.task.abort();
+}
+
+/// Nested spans are redacted before logs reach the prompt or issue evidence.
+///
+/// # Panics
+///
+/// Panics when the fixture or an assertion fails.
+#[cfg(unix)]
+#[tokio::test]
+async fn log_block_redacts_nested_span_fields() {
+    let dir = tempfile::tempdir().unwrap();
+    let now = unix_now();
+    let stamp = time_fmt::format_log_stamp(now);
+    let path = dir.path().join("maksut.log");
+    let text = format!(
+        "{stamp} WARN handle_message{{chat_id=-1002045081420 message_id=229923 user_id=-4680813787 owner=true}}:reply_with_chat{{chat_id=-1002045081420 user_id=-4680813787 owner=true}}\n\
+         {stamp} WARN followup=false}}:chat_reply_with_proposal{{chat_id=-4680813787,user_id=-999}}:run_tool_call{{chat_id=-555,path=/private/nested,url_path=/private/url}} url=https://example.org/secret/path?token=xyz\n"
+    );
+    fs::write(&path, text).unwrap();
+    let paths = vec![path.to_string_lossy().into_owned()];
+    let logs = chat_audit_logs::block_paths(now - 60, &paths)
+        .await
+        .unwrap();
+    assert!(logs.contains("owner=true"), "{logs}");
+    assert!(logs.contains("message_id=229923"), "{logs}");
+    assert!(logs.contains("followup=false"), "{logs}");
+    assert!(logs.contains("chat_id=[redacted]"), "{logs}");
+    assert!(logs.contains("user_id=[redacted]"), "{logs}");
+    assert!(logs.contains("path=[redacted]"), "{logs}");
+    assert!(logs.contains("url_path=[redacted]"), "{logs}");
+    assert!(!logs.contains("[[redacted]]"), "{logs}");
+    for raw in [
+        "-1002045081420",
+        "-4680813787",
+        "-555",
+        "-999",
+        "/private/nested",
+        "/private/url",
+        "secret/path",
+        "?token",
+    ] {
+        assert!(!logs.contains(raw), "{raw} leaked: {logs}");
+    }
+    assert!(!logs.contains('\n') || logs.lines().count() <= 2, "{logs}");
+    for line in logs.lines() {
+        assert!(line.chars().count() <= 300, "{}", line.chars().count());
+    }
+    let prompt =
+        chat_audit_llm::prompt_input("<chat_digest type=\"data\">\n</chat_digest>\n", Some(&logs));
+    assert!(!prompt.contains("-1002045081420"), "{prompt}");
+    assert!(!prompt.contains("-4680813787"), "{prompt}");
 }
 
 /// Log blocks are bounded and redacted before prompt or issue use.

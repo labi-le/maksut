@@ -1,10 +1,13 @@
 use crate::attachment_image::AttachmentFetcher;
 use crate::bounded_fetch::Fetched;
+use crate::chat_stub::TurnProgress;
+use crate::feature_support::FeatureApi;
 use crate::fetch_error::{FetchCategory, FetchError};
 use crate::read_url_attachment::queue;
 use crate::research_attachments::ResearchAttachment;
 use crate::test_support::{MockAttachmentFetcher, test_pool};
 use crate::*;
+use serde_json::json;
 
 fn attachment(url: &str, filename: &str) -> ResearchAttachment {
     ResearchAttachment {
@@ -398,4 +401,123 @@ async fn cleanup_prepared_removes_a_file_left_by_a_failed_turn() {
 
     assert!(!path.exists(), "the prepared file must be removed");
     assert_eq!(state.research.attachments, Vec::<ResearchAttachment>::new());
+}
+
+/// # Panics
+///
+/// Panics when an invalid photo URL creates a progress stub or fetches.
+#[tokio::test]
+async fn invalid_photo_url_does_not_publish_a_progress_stub() {
+    let (_dir, pool) = test_pool().await;
+    let url = Url::parse("http://127.0.0.1:1/v1").unwrap();
+    let mut chat = ChatConfig::new(
+        url.clone(),
+        "key".into(),
+        "deepseek-v4.1-flash".into(),
+        url,
+        SearchProvider::DuckDuckGo,
+        None,
+    );
+    let fetcher = Arc::new(MockAttachmentFetcher::new());
+    let shared_fetcher: Arc<dyn AttachmentFetcher> = Arc::<MockAttachmentFetcher>::clone(&fetcher);
+    chat.attachment_fetcher = shared_fetcher;
+    let stickers = StickerReplies::for_tests();
+    let catalog = StickerCatalog::for_tests(&[]);
+    let api = FeatureApi::new().await;
+    let progress = TurnProgress::new(api.bot.clone(), ChatId(-920_045), MessageId(115));
+    let mut ctx = context(&chat, &pool, &stickers, &catalog);
+    ctx.progress = Some(&progress);
+    let mut state = ToolState::new(false, false);
+
+    let output = queue(
+        &ctx,
+        &mut state,
+        attachment("http://127.0.0.1/x.png", "x.png"),
+        3,
+    )
+    .await;
+
+    assert!(
+        output.contains("не отправлено: локальные и служебные адреса запрещены"),
+        "{output}"
+    );
+    assert_eq!(fetcher.calls(), 0);
+    assert_eq!(progress.message_id().await, None);
+    assert!(api.snapshot().await.is_empty());
+    assert_eq!(state.research.attachments, Vec::<ResearchAttachment>::new());
+}
+
+/// # Panics
+///
+/// Panics when the download phase is missing, split across messages, or shown
+/// for a rejected download.
+#[tokio::test]
+async fn photo_progress_publishes_download_phase_on_one_stub() {
+    let (_dir, pool) = test_pool().await;
+    let url = Url::parse("http://127.0.0.1:1/v1").unwrap();
+    let mut chat = ChatConfig::new(
+        url.clone(),
+        "key".into(),
+        "deepseek-v4.1-flash".into(),
+        url,
+        SearchProvider::DuckDuckGo,
+        None,
+    );
+    let fetcher = Arc::new(MockAttachmentFetcher::new());
+    fetcher.push(Ok(image("/cat.png")));
+    let shared_fetcher: Arc<dyn AttachmentFetcher> = Arc::<MockAttachmentFetcher>::clone(&fetcher);
+    chat.attachment_fetcher = shared_fetcher;
+    let stickers = StickerReplies::for_tests();
+    let catalog = StickerCatalog::for_tests(&[]);
+    let api = FeatureApi::new().await;
+    let progress = TurnProgress::new(api.bot.clone(), ChatId(-920_043), MessageId(113));
+    let mut ctx = context(&chat, &pool, &stickers, &catalog);
+    ctx.progress = Some(&progress);
+    let mut state = ToolState::new(false, false);
+
+    let output = queue(
+        &ctx,
+        &mut state,
+        attachment("https://files.example.com/cat.png", "cat.png"),
+        3,
+    )
+    .await;
+    assert!(output.contains("готова к отправке"), "{output}");
+    let prepared = state.research.attachments[0]
+        .prepared
+        .as_ref()
+        .expect("prepared image");
+    let _guard = FileGuard(prepared.path.clone());
+    let stub = progress.message_id().await.expect("stub message id");
+    let requests = api.snapshot().await;
+    let sends = requests
+        .iter()
+        .filter(|request| request.method == "sendmessage")
+        .count();
+    assert_eq!(sends, 1, "{requests:?}");
+    let edit = requests
+        .iter()
+        .find(|request| request.method == "editmessagetext")
+        .expect("download phase edit");
+    assert_eq!(
+        edit.fields["text"],
+        json!("🖼 Скачиваю изображение с files.example.com")
+    );
+    assert_eq!(edit.fields["message_id"], json!(stub.0));
+
+    api.clear().await;
+    let rejected = TurnProgress::new(api.bot.clone(), ChatId(-920_044), MessageId(114));
+    let mut rejected_ctx = context(&chat, &pool, &stickers, &catalog);
+    rejected_ctx.progress = Some(&rejected);
+    let mut empty_state = ToolState::new(false, false);
+    let limit = queue(
+        &rejected_ctx,
+        &mut empty_state,
+        attachment("https://files.example.com/other.png", "other.png"),
+        0,
+    )
+    .await;
+    assert_eq!(limit, "лимит вложений на ответ");
+    assert_eq!(rejected.message_id().await, None);
+    assert!(api.snapshot().await.is_empty());
 }

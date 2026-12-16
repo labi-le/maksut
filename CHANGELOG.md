@@ -5,7 +5,7 @@
 ### Added
 
 - The owner web panel now has a «Задачи» tab for scheduled chat tasks: create and edit a five-field cron schedule with a prompt, daily task/chat spend caps, enable/disable/delete, inspect upcoming runs and the last result, and start a manual run that answers asynchronously without moving the schedule; scheduled turns run unprivileged with only read-only web tools and respect disabled chats and locks (PR1 of [#203](https://github.com/labi-le/maksut/issues/203))
-- The bot's sticker catalog now includes the `myttcore` pack ([#186](https://github.com/labi-le/maksut/issues/186))
+- The bot can run short Python programs for calculations, parsing and algorithm checks through the new `python` tool: each call gets a fresh disposable gVisor (`runsc`) container with no network, host files, bot env or persistent state, bounded to 32 KiB code, 32 KiB output and a 10 s wall deadline, available to all participants once `python_sandbox.enabled = true` (off by default), with 1 call per reply and per-user/per-chat cooldowns. The bot container receives only the supervisor UDS; the host supervisor confirms container destruction before freeing a slot and disables the tool if the runtime probe or cleanup fails ([#179](https://github.com/labi-le/maksut/issues/179))- The bot's sticker catalog now includes the `myttcore` pack ([#186](https://github.com/labi-le/maksut/issues/186))
 - Daily chat-audit issues now attach the newest redacted WARN/ERROR log lines from a durable `/data/logs/maksut.log`, so a finding reaches the issue with reproduction context.
 - The owner web panel opens chat media in a full-screen lightbox: tap a photo or sticker, or press «Раскрыть» under a video, to swipe or arrow through the chat's media, zoom an image up to 4×, and close with Esc, a background tap or a downward swipe ([#165](https://github.com/labi-le/maksut/issues/165))
 - The bot answers inline: `@maksut <question>` typed in any chat offers one result whose sent message is edited into the answer within Telegram's 48-hour edit window, and the owner manages who may use it through the new `inline_access` tool (the owner is always allowed, an empty list refuses everyone else, and a refused caller spends no model call); the deployment must enable inline mode and inline feedback in @BotFather ([#168](https://github.com/labi-le/maksut/issues/168))
@@ -27,7 +27,9 @@
 
 ### Changed
 
+- A slow or wedged LLM provider now gets five attempts instead of three (about two extra 25-second windows) before a reply is reported as timed out ([#183](https://github.com/labi-le/maksut/issues/183)).
 - Thought-cloud progress now shows «Обрабатываю результаты» after a completed tool round and «Формирую ответ» only when the final answer is being generated; research stops announcing the terminal phase while another tool call may still follow, and a chat without an active progress bubble never creates one for terminal phases ([#187](https://github.com/labi-le/maksut/issues/187))
+- Thought-cloud progress now shows the real stages of `web_search`, `read_url`, GitHub issue/search/comment, `inspect_code`, and `read_url` image checks — queries, hosts, redirects, comment fetches, file paths and real file/match counters — on the same lazy message, with validation failures and cache hits creating none ([#187](https://github.com/labi-le/maksut/issues/187))
 - Chat-audit issues mask URL paths and chat IDs in the log excerpt before publishing, so a finding never exposes a private path or chat id.
 - All user-facing timestamps and date filters (prompts, search results, `chat_search` since/until, audit digests, issue bodies and log lines) follow the display zone from the new `[time] utc_offset_hours` setting, or the process `TZ` when unset, instead of UTC; the web settings page edits that section.
 - The web settings panel's memory and chat views now name their save actions — «Сохранить запись», «Сохранить порог», «Сохранить группу» — and keep at most two prominent buttons per view ([#163](https://github.com/labi-le/maksut/issues/163))
@@ -37,6 +39,7 @@
 
 ### Fixed
 
+- Chat-audit log excerpts now mask `path`, `url_path`, `chat_id`, and `user_id` inside every nested tracing span without double-wrapping already-redacted values ([#199](https://github.com/labi-le/maksut/issues/199))
 - Daily chat audit no longer skips download-only days or log-only failures: download failure causes (for example `Format unavailable` versus `Timeout`) and empty-reply/undescribed-photo facts count toward the gate, sanitized WARN/ERROR lines including JEV `action`/`effort` failures open the audit and reach the model alongside the digest, and the same redacted log excerpt still backs each issue ([#192](https://github.com/labi-le/maksut/issues/192))
 - The web panel renders inline code and `[text](https://…)` links in message text and media descriptions instead of showing raw backticks and markdown links ([#165](https://github.com/labi-le/maksut/issues/165))
 - The web settings panel now works with assistive technology: control boundaries are visible at 3:1, every input, select and textarea has an accessible name, the tabs are wired to their panels, and failures are announced assertively in a dedicated `role="alert"` region while progress stays polite ([#163](https://github.com/labi-le/maksut/issues/163))

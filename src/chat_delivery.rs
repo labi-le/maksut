@@ -10,14 +10,14 @@ use tracing::Instrument as _;
 /// Returns the delivery failure when Telegram rejects the sticker.
 #[retryable(plan = Delivery, at_most_once)]
 pub(crate) async fn sticker_once(
-    ctx: AttemptCtx,
+    ctx: AttemptCtx<'_>,
     deadline: time::Instant,
     bot: &Bot,
     chat_id: ChatId,
     reply_to: MessageId,
     file_id: &FileId,
 ) -> Result<Message, AttemptFailure<teloxide::RequestError>> {
-    let _: AttemptCtx = ctx;
+    let _: AttemptCtx<'_> = ctx;
     let _: time::Instant = deadline;
     bot.send_sticker(chat_id, InputFile::file_id(file_id.clone()))
         .reply_parameters(ReplyParameters::new(reply_to).allow_sending_without_reply())

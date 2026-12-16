@@ -1,6 +1,7 @@
-use crate::retry::run;
+use crate::retry::run_with_extension;
 use crate::test_support::*;
 use crate::*;
+use core::sync::atomic::AtomicU64;
 
 #[cfg(unix)]
 /// # Panics
@@ -257,10 +258,12 @@ printf '%s\n' "$dir/link.mp4" > "$manifest"
     let cfg_ref = &cfg;
     let url_ref = &url;
     let dir = work.path();
-    let result = run(
+    let extension = AtomicU64::new(0);
+    let result = run_with_extension(
         &policy,
         Category::AtLeastOnce,
         time::Instant::now() + Duration::from_secs(5),
+        &extension,
         async move |ctx| {
             download_selected_attempt(ctx.deadline, url_ref, cfg_ref, dir, Some("18"), true).await
         },

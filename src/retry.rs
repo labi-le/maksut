@@ -1,4 +1,5 @@
 use crate::*;
+use core::sync::atomic::{AtomicU64, Ordering};
 
 /// Network retry policy. `attempts` counts the first try, so `1` disables
 /// retries. Backoff grows as `base * 2^(n-1)`, capped at `max`.
@@ -38,7 +39,7 @@ impl RetryPolicy {
     /// Policy for LLM provider calls.
     pub(crate) fn llm() -> Self {
         Self {
-            attempts: 3,
+            attempts: 5,
             base_backoff_ms: 400,
             max_backoff_ms: 2500,
             retry_statuses: vec![408, 429, 500, 502, 503, 504],
@@ -205,11 +206,27 @@ impl<E> AttemptFailure<E> {
 
 /// What the driver hands to one attempt; `deadline` is capped by the plan window.
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct AttemptCtx {
+pub(crate) struct AttemptCtx<'ctx> {
     /// Zero-based index of the attempt that is starting.
     pub attempt: u32,
     /// Hard deadline for this attempt, already capped by the plan window.
     pub deadline: time::Instant,
+    /// Best-effort time excluded from the retry deadline across attempts.
+    pub extension: &'ctx AtomicU64,
+}
+
+impl AttemptCtx<'_> {
+    /// Extends the retry deadline so best-effort work does not spend budget.
+    pub(crate) fn extend_deadline(&self, elapsed: Duration) {
+        let nanos = u64::try_from(elapsed.as_nanos()).unwrap_or(u64::MAX);
+        let _: u64 = self.extension.fetch_add(nanos, Ordering::Relaxed);
+    }
+}
+
+/// Deadline extended by recorded best-effort time.
+fn effective_deadline(deadline: time::Instant, extension: &AtomicU64) -> time::Instant {
+    let extra = Duration::from_nanos(extension.load(Ordering::Relaxed));
+    deadline.checked_add(extra).unwrap_or(deadline)
 }
 
 /// The closed set of plans; the attribute name maps to exactly one policy.
@@ -250,27 +267,30 @@ impl Plan {
 ///
 /// The attempt is never interrupted by the driver: only the operation knows
 /// how to kill its own processes, stop its own body reader, or close its
-/// socket.
+/// socket. Best-effort time recorded through `AttemptCtx::extend_deadline`
+/// is excluded from the retry budget across attempts.
 ///
 /// # Errors
 ///
 /// Returns the last [`AttemptFailure`] when the operation stops, the retry
 /// budget is exhausted, or an `AtMostOnce` attempt is ambiguous.
-pub(crate) async fn run<T, E, F, Fut>(
+pub(crate) async fn run_with_extension<'ctx, T, E, F, Fut>(
     plan: &RetryPolicy,
     category: Category,
     deadline: time::Instant,
+    extension: &'ctx AtomicU64,
     mut attempt: F,
 ) -> Result<T, AttemptFailure<E>>
 where
-    F: FnMut(AttemptCtx) -> Fut,
+    F: FnMut(AttemptCtx<'ctx>) -> Fut,
     Fut: Future<Output = Result<T, AttemptFailure<E>>>,
 {
     let mut attempt_index = 0_u32;
     let mut last_failure: Option<AttemptFailure<E>> = None;
     loop {
+        let current_deadline = effective_deadline(deadline, extension);
         if attempt_index > 0
-            && deadline
+            && current_deadline
                 .saturating_duration_since(time::Instant::now())
                 .is_zero()
         {
@@ -280,25 +300,29 @@ where
             }
         }
         let window = plan.attempt_window_ms.map(Duration::from_millis);
-        let attempt_deadline = window.map_or(deadline, |window_length| {
+        let attempt_deadline = window.map_or(current_deadline, |window_length| {
             time::Instant::now()
                 .checked_add(window_length)
-                .map_or(deadline, |window_end| deadline.min(window_end))
+                .map_or(current_deadline, |window_end| {
+                    current_deadline.min(window_end)
+                })
         });
         let ctx = AttemptCtx {
             attempt: attempt_index,
             deadline: attempt_deadline,
+            extension,
         };
         let failure = match attempt(ctx).await {
             Ok(value) => return Ok(value),
             Err(failure) => failure,
         };
+        let after_deadline = effective_deadline(deadline, extension);
         tracing::debug!(
             attempt = attempt_index.saturating_add(1),
             detail = failure.detail,
             decision = ?failure.decision,
             remaining_ms = u64::try_from(
-                deadline.saturating_duration_since(time::Instant::now()).as_millis()
+                after_deadline.saturating_duration_since(time::Instant::now()).as_millis()
             ).unwrap_or(u64::MAX),
             "retry attempt failed"
         );
@@ -307,7 +331,7 @@ where
         if !keep || ambiguous_at_most_once {
             return Err(failure);
         }
-        let left = deadline.saturating_duration_since(time::Instant::now());
+        let left = after_deadline.saturating_duration_since(time::Instant::now());
         if attempt_index.saturating_add(1) >= plan.attempts || left.is_zero() {
             return Err(failure);
         }

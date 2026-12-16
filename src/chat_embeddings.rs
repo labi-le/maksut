@@ -132,7 +132,7 @@ pub(crate) async fn embed_texts(
 
 #[retryable(plan = Llm, at_least_once)]
 async fn embedding_once(
-    ctx: AttemptCtx,
+    ctx: AttemptCtx<'_>,
     deadline: time::Instant,
     chat: &ChatConfig,
     url: &Url,

@@ -303,7 +303,7 @@ async fn duckduckgo_search_sends_browser_navigation_headers() {
         engine_cooldowns: Arc::new(Mutex::new(HashMap::new())),
     };
     let hits = client
-        .search_hits_with_recency("rust", 5, None)
+        .search_hits_with_recency("rust", 5, None, None)
         .await
         .unwrap();
     assert_eq!(hits.len(), 1);
@@ -1815,6 +1815,8 @@ async fn last_attempt_status_reaches_the_caller() {
         (503, "{}".into()),
         (503, "{}".into()),
         (503, "{}".into()),
+        (503, "{}".into()),
+        (503, "{}".into()),
     ])
     .await;
     let config = ChatConfig::new(
@@ -1836,7 +1838,7 @@ async fn last_attempt_status_reaches_the_caller() {
         matches!(error, CompleteError::Status(503)),
         "last HTTP status must keep its variant: {error:?}"
     );
-    assert_eq!(llm.requests.lock().unwrap().len(), 3);
+    assert_eq!(llm.requests.lock().unwrap().len(), 5);
     llm.task.abort();
 }
 
@@ -4899,7 +4901,7 @@ async fn scheduled_turn_skips_sticker_prompt_and_hint() {
 /// Panics when the scheduled non-owner notice advertises unavailable tools.
 #[test]
 fn scheduled_notice_matches_restricted_tool_profile() {
-    let notice = non_owner_system_notice(&ToolRegistry::builtin(), false, true);
+    let notice = non_owner_system_notice(&ToolRegistry::builtin(), false, false, true);
     assert!(
         notice.contains(
             "Доступные инструменты: web_search, research, research_status, research_cancel, read_url."

@@ -326,6 +326,15 @@ async fn chat_search_tool_scopes_to_the_current_chat() {
         .collect();
     assert_eq!(texts, vec!["котики любят рыбу"]);
     assert_eq!(state.chat_search_calls, 1);
+    assert!(
+        state.untrusted_sources,
+        "chat_search must mark archived text untrusted"
+    );
+    let python_call =
+        json!({"function": {"name": "python", "arguments": "{\"code\":\"print(1)\"}"}});
+    let denied = run_tool_call(&python_call, &ctx, &mut state).await;
+    assert!(denied.contains("недоверенных"), "{denied}");
+    assert_eq!(state.python_calls, 0);
     server.task.abort();
 }
 

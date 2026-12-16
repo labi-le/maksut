@@ -137,51 +137,133 @@ pub(crate) fn public_fields(line: &str) -> String {
     let mut quoted_value: Option<char> = None;
     for token in line.split_whitespace() {
         if let Some(quote) = quoted_value {
-            if token.ends_with(quote) {
-                quoted_value = None;
+            if let Some(close) = token.find(quote) {
+                let suffix = token
+                    .get(close.saturating_add(quote.len_utf8())..)
+                    .unwrap_or("");
+                quoted_value = redact_token_into(suffix, &mut out);
             }
             continue;
         }
         if !out.is_empty() {
             out.push(' ');
         }
-        match redacted_field(token) {
-            Some((field, quote)) => {
-                out.push_str(&field);
-                quoted_value = quote;
-            }
-            None => out.push_str(token),
-        }
+        quoted_value = redact_token_into(token, &mut out);
     }
     out
 }
 
-/// Redacts one `key=value` token whose key names a private field.
-fn redacted_field(token: &str) -> Option<(String, Option<char>)> {
-    let (key, value) = token.split_once('=')?;
-    let key_name = key
-        .rsplit(|ch: char| !(ch.is_ascii_alphanumeric() || ch == '_'))
-        .next()?;
-    if !matches!(key_name, "path" | "url_path" | "chat_id" | "user_id") {
-        return None;
+/// Appends `token` with every private `key=value` assignment redacted.
+fn redact_token_into(token: &str, out: &mut String) -> Option<char> {
+    let mut cursor = 0_usize;
+    let mut open_quote: Option<char> = None;
+    while cursor < token.len() {
+        let rest = token.get(cursor..).unwrap_or("");
+        let Some(relative) = rest.find('=') else {
+            out.push_str(rest);
+            break;
+        };
+        let eq = cursor.saturating_add(relative);
+        let key_start = key_start(token, eq);
+        let key = token.get(key_start..eq).unwrap_or("");
+        if !is_private_key(key) {
+            let value_end = safe_value_end(token, eq.saturating_add(1));
+            out.push_str(token.get(cursor..value_end).unwrap_or(""));
+            cursor = value_end;
+            continue;
+        }
+        let value_start = eq.saturating_add(1);
+        out.push_str(token.get(cursor..value_start).unwrap_or(""));
+        let value = token.get(value_start..).unwrap_or("");
+        if value.starts_with("[redacted]") {
+            out.push_str("[redacted]");
+            cursor = value_start.saturating_add("[redacted]".len());
+            continue;
+        }
+        if let Some(quote) = value.chars().next().filter(|ch| matches!(*ch, '"' | '\'')) {
+            let body_start = value_start.saturating_add(quote.len_utf8());
+            let body = token.get(body_start..).unwrap_or("");
+            out.push_str("[redacted]");
+            if let Some(close) = body.find(quote) {
+                cursor = body_start
+                    .saturating_add(close)
+                    .saturating_add(quote.len_utf8());
+            } else {
+                open_quote = Some(quote);
+                break;
+            }
+            continue;
+        }
+        out.push_str("[redacted]");
+        cursor = bare_value_end(token, value_start);
     }
-    let prefix = token.get(..key.len().saturating_add(1))?;
-    let quote = value.chars().next().filter(|ch| matches!(*ch, '"' | '\''));
-    let open_quote = quote.filter(|_| !(value.len() > 1 && value.ends_with(quote.unwrap_or('"'))));
-    let tail = if quote.is_some() {
-        ""
-    } else {
-        trailing_delimiters(value)
-    };
-    let mut out = String::with_capacity(prefix.len().saturating_add(9).saturating_add(tail.len()));
-    out.push_str(prefix);
-    out.push_str("[redacted]");
-    out.push_str(tail);
-    Some((out, open_quote))
+    open_quote
 }
 
-/// Keeps structural punctuation that followed a redacted value.
-fn trailing_delimiters(value: &str) -> &str {
-    let end = value.trim_end_matches(['}', ')', ']', ',', ';']).len();
-    value.get(end..).unwrap_or("")
+/// Returns the start of the identifier immediately before `=`.
+fn key_start(token: &str, eq: usize) -> usize {
+    let bytes = token.as_bytes();
+    let mut start = eq;
+    while start > 0 {
+        let Some(previous) = bytes.get(start.saturating_sub(1)) else {
+            break;
+        };
+        if previous.is_ascii_alphanumeric() || *previous == b'_' {
+            start = start.saturating_sub(1);
+        } else {
+            break;
+        }
+    }
+    start
+}
+
+/// Whether `key` names a field that must not reach a public issue.
+fn is_private_key(key: &str) -> bool {
+    matches!(key, "path" | "url_path" | "chat_id" | "user_id")
+}
+
+/// Returns the end of a safe field value without inspecting its contents.
+fn safe_value_end(token: &str, value_start: usize) -> usize {
+    let value = token.get(value_start..).unwrap_or("");
+    if let Some(quote) = value.chars().next().filter(|ch| matches!(*ch, '"' | '\'')) {
+        let body_start = value_start.saturating_add(quote.len_utf8());
+        let body = token.get(body_start..).unwrap_or("");
+        return body.find(quote).map_or(token.len(), |close| {
+            body_start
+                .saturating_add(close)
+                .saturating_add(quote.len_utf8())
+        });
+    }
+    bare_value_end(token, value_start)
+}
+
+/// Returns the end of a bare value, preserving following tracing syntax.
+fn bare_value_end(token: &str, value_start: usize) -> usize {
+    let rest = token.get(value_start..).unwrap_or("");
+    for (offset, ch) in rest.char_indices() {
+        if !matches!(ch, '}' | ')' | ']' | ',' | ';') {
+            continue;
+        }
+        let after = value_start
+            .saturating_add(offset)
+            .saturating_add(ch.len_utf8());
+        if is_value_boundary(token, after) {
+            return value_start.saturating_add(offset);
+        }
+    }
+    token.len()
+}
+
+/// Whether the suffix after a delimiter starts new tracing syntax or a field.
+fn is_value_boundary(token: &str, after: usize) -> bool {
+    let suffix = token.get(after..).unwrap_or("");
+    let trimmed = suffix.trim_start_matches(['}', ')', ']', ',', ';']);
+    if trimmed.is_empty() || trimmed.starts_with(':') || trimmed.starts_with('{') {
+        return true;
+    }
+    let key_len = trimmed
+        .bytes()
+        .take_while(|byte| byte.is_ascii_alphanumeric() || *byte == b'_')
+        .count();
+    trimmed.as_bytes().get(key_len) == Some(&b'=')
 }

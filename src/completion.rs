@@ -52,6 +52,7 @@ impl<'messages> CompletionRequest<'messages> {
                 allow_sticker: false,
                 allow_feature: false,
                 scheduled_run: false,
+                python: false,
             },
         }
     }
@@ -100,6 +101,12 @@ impl<'messages> CompletionRequest<'messages> {
     /// Switches to the restricted unattended scheduled-task tool profile.
     pub(crate) const fn scheduled_run(mut self, enabled: bool) -> Self {
         self.tools.scheduled_run = enabled;
+        self
+    }
+
+    /// Exposes the python sandbox tool when the operator enabled it.
+    pub(crate) const fn python_enabled(mut self, enabled: bool) -> Self {
+        self.tools.python = enabled;
         self
     }
 }

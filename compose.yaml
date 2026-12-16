@@ -62,6 +62,9 @@ services:
       - ${MAKSUT_CODE_DIR:-.}/Cargo.toml:/var/lib/maksut/code/Cargo.toml:ro
       - ${MAKSUT_CODE_DIR:-.}/README.md:/var/lib/maksut/code/README.md:ro
       - ${MAKSUT_CODE_DIR:-.}/AGENTS.md:/var/lib/maksut/code/AGENTS.md:ro
+      # Host supervisor UDS for the disposable Python sandbox; the bot gets
+      # only this directory, never the Docker socket or /dev/kvm.
+      - /run/maksut-python-sandbox:/run/maksut-python-sandbox:ro
 
   # Vector index for chat history and code facts. SQLite stays canonical, so
   # the bot runs (and retrieval degrades to lexical) when this service is down.

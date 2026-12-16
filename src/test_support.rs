@@ -797,12 +797,42 @@ pub(crate) async fn mock_byte_server(bodies: Vec<Vec<u8>>) -> MockServer {
 /// One canned mock response: status, extra headers, body.
 type MockResponse = (u16, Vec<(&'static str, &'static str)>, Vec<u8>);
 
+/// One timed mock response: delay before replying, status, headers, body.
+type TimedMockResponse = (Duration, u16, Vec<(&'static str, &'static str)>, Vec<u8>);
+
 /// Same endpoint with explicit status codes and response headers.
 ///
 /// # Panics
 ///
 /// Panics when the listener cannot bind or a request cannot be read.
 pub(crate) async fn mock_server_with_headers(responses: Vec<MockResponse>) -> MockServer {
+    let parts = responses
+        .into_iter()
+        .map(|(status, headers, body)| (Duration::ZERO, status, headers, body))
+        .collect();
+    mock_server_inner(parts).await
+}
+
+/// Same endpoint that waits `delay` before each queued response, so a test can
+/// cross the progress throttle between real tool stages.
+///
+/// # Panics
+///
+/// Panics when the listener cannot bind or a request cannot be read.
+pub(crate) async fn timed_mock_server(responses: Vec<(Duration, String)>) -> MockServer {
+    let parts = responses
+        .into_iter()
+        .map(|(delay, body)| (delay, 200, Vec::new(), body.into_bytes()))
+        .collect();
+    mock_server_inner(parts).await
+}
+
+/// Shared HTTP mock server loop.
+///
+/// # Panics
+///
+/// Panics when the listener cannot bind or a request cannot be read.
+async fn mock_server_inner(responses: Vec<TimedMockResponse>) -> MockServer {
     let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
     let address = listener.local_addr().unwrap();
     let requests = Arc::new(Mutex::new(Vec::new()));
@@ -851,13 +881,17 @@ pub(crate) async fn mock_server_with_headers(responses: Vec<MockResponse>) -> Mo
                         Some(pending.remove(0))
                     }
                 };
-                let (status, headers, body) = queued.unwrap_or_else(|| {
+                let (delay, status, headers, body) = queued.unwrap_or_else(|| {
                     (
+                        Duration::ZERO,
                         200,
                         Vec::new(),
                         br#"{"choices":[{"message":{"role":"assistant","content":""}}]}"#.to_vec(),
                     )
                 });
+                if !delay.is_zero() {
+                    time::sleep(delay).await;
+                }
                 let mut response = format!(
                     "HTTP/1.1 {status} Status\r\nContent-Type: application/json\r\nContent-Length: {}\r\n",
                     body.len(),

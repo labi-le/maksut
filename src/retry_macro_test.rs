@@ -5,12 +5,12 @@ static CALLS: AtomicU32 = AtomicU32::new(0);
 
 #[retryable(plan = Llm, at_least_once)]
 async fn flaky(
-    ctx: AttemptCtx,
+    ctx: AttemptCtx<'_>,
     deadline: time::Instant,
     marker: u32,
 ) -> Result<u32, AttemptFailure<String>> {
     let call = CALLS.fetch_add(1, Ordering::SeqCst);
-    let _: AttemptCtx = ctx;
+    let _: AttemptCtx<'_> = ctx;
     let _: u32 = marker;
     let _: time::Instant = deadline;
     if call == 0 {

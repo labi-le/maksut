@@ -3,12 +3,13 @@ use crate::prelude::*;
 
 use crate::chat_client::ChatConfig;
 use crate::chat_stub::TurnProgress;
-use crate::chat_text::{is_bidi_or_control, strip_url_schemes, truncate_text};
+use crate::chat_text::truncate_text;
 use crate::research_attachments::{ResearchAttachment, select};
 use crate::research_dossier::{Interrupted, fit_dossier};
 use crate::research_progress::{progress_count_text, progress_start_text, tracker_progress_text};
 use crate::research_registry::{ResearchJob, ResearchStatus};
-use crate::search::{SearchClient, SearchFailure, SearchHit, clean_text};
+use crate::search::{SearchClient, SearchFailure, SearchHit};
+use crate::tool_progress;
 use crate::torrent::{TorrentHit, search as search_torrents, wants_torrents};
 use crate::torrent_parse::hit_snippet;
 use std::collections::HashSet;
@@ -728,24 +729,5 @@ fn is_tracking_parameter(key: &str) -> bool {
 /// Removes markup, decodes HTML entities, strips bidi/control characters,
 /// neutralizes citation brackets and mentions, and cuts on a word boundary.
 pub(crate) fn sanitize_research_text(raw: &str, max_chars: usize) -> String {
-    let raw_limit = max_chars.saturating_mul(8).max(512);
-    let bounded = truncate_text(raw, raw_limit);
-    let cleaned = clean_text(&bounded);
-    let mut text = String::with_capacity(cleaned.len());
-    for ch in cleaned.chars() {
-        if is_bidi_or_control(ch) {
-            continue;
-        }
-        match ch {
-            '[' => text.push('('),
-            ']' => text.push(')'),
-            '@' => text.push(' '),
-            _ => text.push(ch),
-        }
-    }
-    let stripped = strip_url_schemes(&text);
-    truncate_text(
-        &stripped.split_whitespace().collect::<Vec<_>>().join(" "),
-        max_chars,
-    )
+    tool_progress::sanitize_fragment(raw, max_chars)
 }

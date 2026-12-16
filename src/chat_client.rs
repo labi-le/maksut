@@ -4,8 +4,8 @@ use crate::retry::{AttemptCtx, AttemptFailure, Category};
 use crate::retryable;
 use crate::search::{SearchClient, SearchProvider};
 use crate::{
-    CompleteError, Completion, CompletionRequest, LlmSettings, ReasoningJudge, ReasoningMode,
-    ResearchRegistry, TitleResult, ToolRegistry, Usage,
+    CompleteError, Completion, CompletionRequest, LlmSettings, PythonQuota, ReasoningJudge,
+    ReasoningMode, ResearchRegistry, TitleResult, ToolRegistry, Usage,
 };
 use crate::{llm_request_built, llm_response};
 use serde_json::json;
@@ -13,6 +13,7 @@ use tokio::sync::{Mutex, OwnedSemaphorePermit};
 
 use crate::attachment_image::{AttachmentFetcher, HttpAttachmentFetcher};
 use crate::chat_profile::ProfileCache;
+use crate::chat_stub::TurnProgress;
 use crate::chat_urls::RecentUrls;
 use std::sync::Mutex as StdMutex;
 
@@ -68,6 +69,10 @@ pub(crate) struct ChatConfig {
     pub attachment_fetcher: Arc<dyn AttachmentFetcher>,
     /// Effort classifier applied to `auto` turns.
     pub judge: Arc<ReasoningJudge>,
+    /// Per-user and per-chat Python sandbox cooldowns.
+    pub python_quota: Arc<Mutex<PythonQuota>>,
+    /// Whether the operator enabled the python sandbox for this client.
+    pub python_enabled: bool,
 }
 
 impl ChatConfig {
@@ -124,6 +129,8 @@ impl ChatConfig {
             code_dir: PathBuf::from(&settings.paths.code_dir),
             attachment_fetcher: Arc::new(HttpAttachmentFetcher),
             judge,
+            python_quota: Arc::new(Mutex::new(PythonQuota::default())),
+            python_enabled: settings.python_sandbox.enabled,
         }
     }
 
@@ -379,8 +386,11 @@ impl ChatConfig {
         query: &str,
         recency: Option<&str>,
         limit: usize,
+        progress: Option<&TurnProgress>,
     ) -> String {
-        self.search.web_search_with(query, recency, limit).await
+        self.search
+            .web_search_with(query, recency, limit, progress)
+            .await
     }
 }
 
@@ -419,7 +429,7 @@ fn completion_body(
 
 #[retryable(plan = Llm, at_least_once)]
 async fn completion_once(
-    ctx: AttemptCtx,
+    ctx: AttemptCtx<'_>,
     deadline: time::Instant,
     chat: &ChatConfig,
     body: &str,

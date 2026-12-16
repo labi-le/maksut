@@ -91,6 +91,12 @@ pub(crate) struct ToolState {
     pub github_calls: usize,
     /// GitHub comments spent this turn.
     pub github_comment_calls: usize,
+    /// Python sandbox executions spent this turn.
+    pub python_calls: usize,
+    /// A web search, research pass, page read, GitHub lookup, chat search or
+    /// image transcription brought untrusted content into this turn; the python
+    /// tool stays hidden and refused until a new user request.
+    pub untrusted_sources: bool,
     /// Whether the model was told which files were inspected.
     pub inspect_announced: bool,
     /// Global memory writes spent this turn.
@@ -136,6 +142,8 @@ impl ToolState {
             read_logs_calls: 0,
             github_calls: 0,
             github_comment_calls: 0,
+            python_calls: 0,
+            untrusted_sources: false,
             inspect_announced: false,
             remember_calls: 0,
             usage_calls: 0,
@@ -208,7 +216,10 @@ async fn chat_search_tool(ctx: &ToolContext<'_>, state: &mut ToolState, args: &V
     state.chat_search_calls = state.chat_search_calls.saturating_add(1);
     ack_lookup(ctx, state);
     match chat_search::search(ctx.chat, ctx.pool, ctx.chat_id, ctx.message_id, &request).await {
-        Ok(text) => text,
+        Ok(text) => {
+            state.untrusted_sources = true;
+            text
+        }
         Err(reason) => format!("chat_search: {reason}"),
     }
 }
@@ -322,12 +333,13 @@ async fn inspect_code_tool(ctx: &ToolContext<'_>, state: &mut ToolState, args: &
     ack_lookup(ctx, state);
     let inspect_query = args.get("query").and_then(Value::as_str).unwrap_or("");
     let inspect_path = args.get("path").and_then(Value::as_str);
-    let base = ctx.chat.code_dir.clone();
-    let owned_query = inspect_query.to_owned();
-    let owned_path = inspect_path.map(str::to_owned);
-    spawn_blocking(move || code_inspect::inspect(&base, &owned_query, owned_path.as_deref()))
-        .await
-        .unwrap_or_else(|_| "Снимок кода недоступен.".to_owned())
+    code_inspect_stage::inspect_with_progress(
+        &ctx.chat.code_dir,
+        inspect_query,
+        inspect_path,
+        ctx.progress,
+    )
+    .await
 }
 
 /// Sends archived media back to the chat through the archive tool.
@@ -359,7 +371,9 @@ async fn transcribe_image_tool(
         .get("message_id")
         .and_then(Value::as_i64)
         .filter(|id| *id > 0);
-    media_transcribe::run_tool(ctx, message_id).await
+    let output = media_transcribe::run_tool(ctx, message_id).await;
+    state.untrusted_sources = true;
+    output
 }
 
 /// Picks and records the sticker for this reply.
@@ -508,6 +522,7 @@ async fn read_url_tool(ctx: &ToolContext<'_>, state: &mut ToolState, args: &Valu
     if state.read_url_calls >= config().chat.read_url_calls_per_reply {
         return "лимит чтения ссылок на ответ".to_owned();
     }
+    state.untrusted_sources = true;
     if let Some(att) =
         research_attachments::source_attachment(read_url::split_url_selector(target).0)
     {
@@ -519,7 +534,7 @@ async fn read_url_tool(ctx: &ToolContext<'_>, state: &mut ToolState, args: &Valu
     }
     state.read_url_calls = state.read_url_calls.saturating_add(1);
     ack_lookup(ctx, state);
-    match read_url::read(target).await {
+    match read_url::read(target, ctx.progress).await {
         Ok(page) => {
             for url in page.links {
                 if state.discovered_urls.len() < 64 && !state.discovered_urls.contains(&url) {
@@ -661,6 +676,7 @@ async fn research_tool(ctx: &ToolContext<'_>, state: &mut ToolState, args: &Valu
         Ok(outcome) => {
             state.search_calls = state.search_calls.saturating_add(outcome.queries_used);
             state.research.used = true;
+            state.untrusted_sources = true;
             for source in &outcome.sources {
                 if let Ok(url) = Url::parse(&source.url)
                     && state.discovered_urls.len() < 64
@@ -764,13 +780,84 @@ async fn web_search_tool(ctx: &ToolContext<'_>, state: &mut ToolState, args: &Va
             .clamp(1, 10),
     )
     .unwrap_or(10);
-    let output = ctx.chat.web_search_with(query, recency, search_limit).await;
+    let output = ctx
+        .chat
+        .web_search_with(query, recency, search_limit, ctx.progress)
+        .await;
+    state.untrusted_sources = true;
     for url in read_url::prompt_urls(&output) {
         if state.discovered_urls.len() < 64 && !state.discovered_urls.contains(&url) {
             state.discovered_urls.push(url);
         }
     }
     output
+}
+
+/// Runs one `python` sandbox call under the installed config.
+async fn python_tool(ctx: &ToolContext<'_>, state: &mut ToolState, args: &Value) -> String {
+    let cfg = config();
+    python_tool_with(
+        &cfg.python_sandbox,
+        cfg.chat.python_calls_per_reply,
+        ctx,
+        state,
+        args,
+    )
+    .await
+}
+
+/// Testable body of `python_tool` with explicit settings.
+pub(crate) async fn python_tool_with(
+    settings: &PythonSandboxSettings,
+    calls_per_reply: usize,
+    ctx: &ToolContext<'_>,
+    state: &mut ToolState,
+    args: &Value,
+) -> String {
+    if !settings.enabled {
+        return "Инструмент недоступен.".to_owned();
+    }
+    if state.python_calls >= calls_per_reply {
+        return "лимит запусков Python на ответ".to_owned();
+    }
+    let Some(object) = args.as_object() else {
+        return "укажи только code".to_owned();
+    };
+    if object.keys().any(|key| key != "code") {
+        return "укажи только code".to_owned();
+    }
+    let Some(code) = object.get("code").and_then(Value::as_str) else {
+        return "укажи code".to_owned();
+    };
+    if code.len() > settings.max_code_bytes {
+        return format!(
+            "лимит размера кода Python ({} байт)",
+            settings.max_code_bytes
+        );
+    }
+    let quota = {
+        let mut quota = ctx.chat.python_quota.lock().await;
+        quota.check_and_claim(
+            ctx.user_id,
+            ctx.chat_id,
+            Duration::from_secs(settings.user_cooldown_secs),
+            Duration::from_secs(settings.chat_cooldown_secs),
+            settings.max_rate_entries,
+        )
+    };
+    match quota {
+        Ok(()) => {}
+        Err(QuotaDenied::User) => {
+            return "лимит: Python для этого участника временно ограничен".to_owned();
+        }
+        Err(QuotaDenied::Chat) => {
+            return "лимит: Python для этого чата временно ограничен".to_owned();
+        }
+    }
+    state.python_calls = state.python_calls.saturating_add(1);
+    ack_lookup(ctx, state);
+    let result = python_sandbox::run(settings, ctx.chat_id, ctx.user_id, code).await;
+    python_sandbox::format_for_model(&result, settings.max_output_bytes)
 }
 
 /// Executes one model tool call and returns the text fed back to the model.
@@ -793,13 +880,16 @@ pub(crate) async fn run_tool_call(
     let span = tracing::Span::current();
     let _: &tracing::Span = span.record("tool", name);
     tool_call_args(&args, arguments.len());
-    tracing::trace!(args = %sanitize_json_text(&args), "tool arguments");
+    if name != ToolKind::Python.name() {
+        tracing::trace!(args = %sanitize_json_text(&args), "tool arguments");
+    }
     let mode = ToolMode {
         owner: ctx.owner,
         feature_tools: ctx.proposal.is_some(),
         research_mode: state.research.used,
         allow_sticker: state.allow_sticker,
         allow_feature: state.allow_feature,
+        python: ctx.chat.python_enabled && !state.untrusted_sources,
         scheduled_run: ctx.scheduled_run,
     };
     let kind = ctx.chat.tools.find(name, mode).map(|spec| spec.kind);
@@ -809,6 +899,12 @@ pub(crate) async fn run_tool_call(
     if state.research.used && blocked_in_research {
         tracing::warn!(tool = name, reason = "research mode", "tool denied");
         let denied = "в режиме ресерча инструмент недоступен".to_owned();
+        tool_finished(name, denied.len(), elapsed_ms(started), "denied");
+        return denied;
+    }
+    if kind == Some(ToolKind::Python) && state.untrusted_sources {
+        tracing::warn!(tool = name, reason = "untrusted sources", "tool denied");
+        let denied = "после чтения недоверенных данных Python недоступен в этом запросе".to_owned();
         tool_finished(name, denied.len(), elapsed_ms(started), "denied");
         return denied;
     }
@@ -840,6 +936,7 @@ pub(crate) async fn run_tool_call(
         Some(ToolKind::ResearchCancel) => research_cancel_tool(ctx, state, &args).await,
         Some(ToolKind::FindStickers) => find_stickers_tool(ctx, &args),
         Some(ToolKind::SendSticker) => send_sticker_tool(ctx, state, &args),
+        Some(ToolKind::Python) => python_tool(ctx, state, &args).await,
     };
     tool_finished(
         name,

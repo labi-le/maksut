@@ -382,10 +382,13 @@ async fn assemble_prompt(
     let system_prompt = build_system_prompt(chat, catalog, turn, prompt, proposal).await;
     let mut messages = vec![json!({"role": "system", "content": system_prompt})];
     if !turn.owner {
-        messages.push(json!({
-            "role": "system",
-            "content": non_owner_system_notice(&chat.tools, proposal.is_some(), turn.mode.is_scheduled())
-        }));
+        let notice = non_owner_system_notice(
+            &chat.tools,
+            proposal.is_some(),
+            chat.python_enabled,
+            turn.mode.is_scheduled(),
+        );
+        messages.push(json!({"role": "system", "content": notice}));
     }
     let memory_text = build_memory_text(
         self_memory.as_deref(),
@@ -451,7 +454,7 @@ async fn build_system_prompt(
         catalog.summary()
     );
     if turn.owner {
-        let available = chat.tools.names(true).join(", ");
+        let available = chat.tools.names_gated(true, chat.python_enabled).join(", ");
         _ = write!(
             system_prompt,
             "\n\nТебе доступны инструменты владельца: {available}. Используй их проактивно и комбинируй в цепочки.\n\n{OWNER_CODE_PROMPT}"
@@ -895,7 +898,7 @@ async fn push_tool_round(
 
 /// Builds the completion request for one round, pinning the turn's tier and
 /// dropping reasoning for vision and synthesis calls.
-const fn round_request<'messages>(
+pub(crate) const fn round_request<'messages>(
     ctx: &ToolContext<'_>,
     messages: &'messages [Value],
     turn: &ChatTurn<'_>,
@@ -909,7 +912,8 @@ const fn round_request<'messages>(
         .research_mode(state.research.used)
         .allow_sticker(state.allow_sticker)
         .allow_feature(state.allow_feature)
-        .scheduled_run(turn.mode.is_scheduled());
+        .scheduled_run(turn.mode.is_scheduled())
+        .python_enabled(ctx.chat.python_enabled && !state.untrusted_sources);
     if let Some(effort) = turn_effort {
         request = request.effort(effort);
     }

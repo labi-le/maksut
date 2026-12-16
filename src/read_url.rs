@@ -1,12 +1,14 @@
 use crate::browser::{NONE_SITE, navigation_headers};
+use crate::chat_stub::TurnProgress;
 use crate::permitted_ipv4;
 use crate::prelude::*;
 pub(crate) use crate::read_url_cache::{cache_get, cache_put};
 pub(crate) use crate::read_url_html::{
     extract_html_with_links, html_is_too_complex, sanitize_title,
 };
+use crate::read_url_progress::{content_type_label, open_phase, parse_label, redirect_phase};
 pub(crate) use crate::read_url_sites::{
-    apply_url_selector, format_special_json, render_feed_xml, rewrite_special_target,
+    UrlSelector, apply_url_selector, format_special_json, render_feed_xml, rewrite_special_target,
     split_url_selector,
 };
 pub(crate) use crate::read_url_text::{
@@ -14,6 +16,7 @@ pub(crate) use crate::read_url_text::{
 };
 use crate::retry::{AttemptCtx, AttemptFailure, Category};
 use crate::retryable;
+use crate::tool_progress::{ProgressDelay, timed_progress};
 use crate::{read_url_extracted, read_url_response_type};
 use reqwest::header::{CONTENT_TYPE, HeaderValue, LOCATION};
 use tracing::field::Empty;
@@ -108,7 +111,10 @@ impl ReadUrlError {
 /// Returns the [`ReadUrlError`] matching the first failure: invalid input, a
 /// blocked target, a transport or HTTP failure, or an unrenderable body.
 #[tracing::instrument(skip_all, fields(host = Empty, path_len = Empty))]
-pub(crate) async fn read(raw: &str) -> Result<ReadPage, ReadUrlError> {
+pub(crate) async fn read(
+    raw: &str,
+    progress: Option<&TurnProgress>,
+) -> Result<ReadPage, ReadUrlError> {
     let (raw_url, selector) = split_url_selector(raw);
     let parsed_requested = parse_url(raw_url)?;
     let span = tracing::Span::current();
@@ -124,38 +130,41 @@ pub(crate) async fn read(raw: &str) -> Result<ReadPage, ReadUrlError> {
         None => (parsed_requested, None),
     };
     let settings = &config().read_url;
-    let Some(deadline) =
+    let Some(base_deadline) =
         time::Instant::now().checked_add(Duration::from_secs(settings.total_timeout_secs))
     else {
         return Err(ReadUrlError::Timeout);
     };
+    let progress_delay = ProgressDelay::default();
     let mut redirects = 0_usize;
     let mut http_fallback_tried = false;
     let mut pinned: Option<(String, reqwest::Client)> = None;
+    let mut started = false;
     loop {
         validate_url(&url).inspect_err(
  |error| tracing::warn!(host = url.host_str(), error = ?error, "read_url target rejected"),
  )?;
+        if !started {
+            let elapsed = timed_progress(progress, &open_phase(&url), true).await;
+            progress_delay.add(elapsed);
+            started = true;
+        }
+        let deadline = progress_delay.extend(base_deadline);
         let remaining = deadline.saturating_duration_since(time::Instant::now());
         if remaining.is_zero() {
             return Err(ReadUrlError::Timeout);
         }
-        // One pinned client per URL, reused by every retry, so DNS is resolved
-        // and validated once for the attempt sequence.
-        let client = match pinned.as_ref() {
-            Some((cached, client)) if cached == url.as_str() => client.clone(),
-            _ => {
-                let client = time::timeout(remaining, pinned_public_client(&url))
-                    .await
-                    .map_err(|error| {
-                        tracing::debug!(error = ?error, "read_url client build timed out");
-                        ReadUrlError::Timeout
-                    })??;
-                pinned = Some((url.as_str().to_owned(), client.clone()));
-                client
-            }
-        };
-        let hop = match read_once(deadline, &url, &client, &READ_URL_ACCEPT).await {
+        let client = pinned_client_for(&mut pinned, &url, remaining).await?;
+        let hop = match read_once(
+            deadline,
+            &url,
+            &client,
+            &READ_URL_ACCEPT,
+            progress,
+            Some(&progress_delay),
+        )
+        .await
+        {
             Ok(hop) => hop,
             Err(failure) => {
                 let error = failure.error;
@@ -181,28 +190,92 @@ pub(crate) async fn read(raw: &str) -> Result<ReadPage, ReadUrlError> {
                 }
                 redirects = redirects.saturating_add(1);
                 url = next;
+                let elapsed = timed_progress(
+                    progress,
+                    &redirect_phase(redirects, settings.max_redirects, &url),
+                    false,
+                )
+                .await;
+                progress_delay.add(elapsed);
             }
             Hop::Page(content_type, body) => {
-                read_url_response_type(&content_type);
-                let page = special_method
-                    .map_or_else(
-                        || render_page(&url, &content_type, &body),
-                        |method| render_page_with_method(&url, &content_type, &body, Some(method)),
-                    )
-                    .inspect_err(|error| {
-                        if matches!(error, ReadUrlError::TooLarge | ReadUrlError::TooComplex) {
-                            tracing::warn!(error = ?error, "read_url page rejected");
-                        }
-                    })?;
-                read_url_extracted(page.text.chars().count(), page.links.len());
-                if page.text.chars().count() <= settings.cache_chars {
-                    cache_put(requested.clone(), page.clone());
-                    cache_put(url.as_str().to_owned(), page.clone());
-                }
-                return Ok(apply_url_selector(page, &selector));
+                return finish_page(
+                    &url,
+                    &requested,
+                    &content_type,
+                    &body,
+                    special_method,
+                    &selector,
+                    progress,
+                )
+                .await;
             }
         }
     }
+}
+
+/// Returns the pinned client for `url`, reused across retries of one attempt sequence.
+///
+/// # Errors
+///
+/// Returns [`ReadUrlError::Timeout`] when the client build exceeds `remaining`,
+/// or the DNS/client error from [`pinned_public_client`].
+async fn pinned_client_for(
+    pinned: &mut Option<(String, reqwest::Client)>,
+    url: &Url,
+    remaining: Duration,
+) -> Result<reqwest::Client, ReadUrlError> {
+    if let Some((cached, client)) = pinned.as_ref()
+        && cached == url.as_str()
+    {
+        return Ok(client.clone());
+    }
+    let client = time::timeout(remaining, pinned_public_client(url))
+        .await
+        .map_err(|error| {
+            tracing::debug!(error = ?error, "read_url client build timed out");
+            ReadUrlError::Timeout
+        })??;
+    *pinned = Some((url.as_str().to_owned(), client.clone()));
+    Ok(client)
+}
+
+/// Parses, caches and slices one downloaded page after its body arrived.
+///
+/// # Errors
+///
+/// Returns the [`ReadUrlError`] from the renderer when the body is unreadable.
+async fn finish_page(
+    url: &Url,
+    requested: &str,
+    content_type: &str,
+    body: &[u8],
+    special_method: Option<&str>,
+    selector: &UrlSelector,
+    progress: Option<&TurnProgress>,
+) -> Result<ReadPage, ReadUrlError> {
+    if let Some(writer) = progress {
+        writer
+            .show(&format!("📄 Разбираю {}", parse_label(content_type, body)))
+            .await;
+    }
+    read_url_response_type(content_type);
+    let page = special_method
+        .map_or_else(
+            || render_page(url, content_type, body),
+            |method| render_page_with_method(url, content_type, body, Some(method)),
+        )
+        .inspect_err(|error| {
+            if matches!(error, ReadUrlError::TooLarge | ReadUrlError::TooComplex) {
+                tracing::warn!(error = ?error, "read_url page rejected");
+            }
+        })?;
+    read_url_extracted(page.text.chars().count(), page.links.len());
+    if page.text.chars().count() <= config().read_url.cache_chars {
+        cache_put(requested.to_owned(), page.clone());
+        cache_put(url.as_str().to_owned(), page.clone());
+    }
+    Ok(apply_url_selector(page, selector))
 }
 
 /// One hop of a page read: either a redirect or a finished page.
@@ -216,11 +289,13 @@ pub(crate) enum Hop {
 
 #[retryable(plan = ReadUrl, at_least_once)]
 pub(crate) async fn read_once(
-    ctx: AttemptCtx,
+    ctx: AttemptCtx<'_>,
     deadline: time::Instant,
     url: &Url,
     client: &reqwest::Client,
     accept: &'static HeaderValue,
+    progress: Option<&TurnProgress>,
+    progress_delay: Option<&ProgressDelay>,
 ) -> Result<Hop, AttemptFailure<ReadUrlError>> {
     let _: time::Instant = deadline;
     let remaining = ctx.deadline.saturating_duration_since(time::Instant::now());
@@ -290,7 +365,18 @@ pub(crate) async fn read_once(
         .and_then(|value| value.to_str().ok())
         .unwrap_or("")
         .to_owned();
-    let body_remaining = ctx.deadline.saturating_duration_since(time::Instant::now());
+    let elapsed = timed_progress(
+        progress,
+        &format!("📄 Загружаю {}", content_type_label(&content_type)),
+        false,
+    )
+    .await;
+    if let Some(delay) = progress_delay {
+        delay.add(elapsed);
+    }
+    ctx.extend_deadline(elapsed);
+    let body_deadline = ctx.deadline.checked_add(elapsed).unwrap_or(ctx.deadline);
+    let body_remaining = body_deadline.saturating_duration_since(time::Instant::now());
     if body_remaining.is_zero() {
         return Err(AttemptFailure::stop(ReadUrlError::Timeout, "timeout"));
     }
