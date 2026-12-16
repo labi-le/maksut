@@ -11,8 +11,10 @@ use chrono::{Datelike as _, FixedOffset, LocalResult, NaiveDate, NaiveDateTime, 
 
 /// Upper bound for the forward search of the next matching minute.
 const HORIZON_DAYS: i64 = 5 * 366;
-/// Seconds in one minute.
-const MINUTE_SECONDS: i64 = 60;
+/// Days in the Gregorian 400-year calendar/weekday cycle.
+const CALENDAR_CYCLE_DAYS: u64 = 146_097;
+/// Minutes in one civil day.
+const DAY_MINUTES: u32 = 1_440;
 
 /// Time zone used to resolve wall-clock cron fields.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -125,25 +127,59 @@ impl ScheduledCron {
         now: i64,
         min_interval_minutes: u32,
     ) -> Result<(), String> {
-        let mut previous = self
-            .next_after_in(zone, now)
-            .ok_or_else(|| "cron не имеет допустимых дат в ближайшие 5 лет".to_owned())?;
-        let minimum = i64::from(min_interval_minutes).saturating_mul(MINUTE_SECONDS);
-        // Sampling a bounded run of consecutive slots catches close pairs even
-        // when the first slot after `now` skips the earlier half of the pair
-        // (for example `0,1 * * * *` started at 00:00:00).
-        for _ in 0..128_usize {
-            let Some(next) = self.next_after_in(zone, previous) else {
-                break;
-            };
-            if next.saturating_sub(previous) < minimum {
-                return Err(format!(
-                    "cron слишком частый: минимальный интервал {min_interval_minutes} мин"
-                ));
+        if self.next_after_in(zone, now).is_none() {
+            return Err("cron не имеет допустимых дат в ближайшие 5 лет".to_owned());
+        }
+        let mut first_pick: Option<u32> = None;
+        let mut previous: Option<u32> = None;
+        for hour in 0_u32..24 {
+            if self.hours & (1_u32 << hour) == 0 {
+                continue;
             }
-            previous = next;
+            for minute in 0_u32..60 {
+                if self.minutes & (1_u64 << minute) == 0 {
+                    continue;
+                }
+                let minute_of_day = hour.saturating_mul(60).saturating_add(minute);
+                if let Some(prev) = previous
+                    && minute_of_day.saturating_sub(prev) < min_interval_minutes
+                {
+                    return Err(frequency_error(min_interval_minutes));
+                }
+                if first_pick.is_none() {
+                    first_pick = Some(minute_of_day);
+                }
+                previous = Some(minute_of_day);
+            }
+        }
+        let (Some(first), Some(last)) = (first_pick, previous) else {
+            return Ok(());
+        };
+        let cross_midnight = DAY_MINUTES.saturating_sub(last).saturating_add(first);
+        if cross_midnight < min_interval_minutes {
+            let start_date = local_time(zone, now)
+                .ok_or_else(|| "cron не имеет допустимых дат в ближайшие 5 лет".to_owned())?
+                .date();
+            if self.has_consecutive_matching_dates(start_date) {
+                return Err(frequency_error(min_interval_minutes));
+            }
         }
         Ok(())
+    }
+
+    /// Whether any two adjacent calendar dates match the day fields.
+    fn has_consecutive_matching_dates(&self, start: NaiveDate) -> bool {
+        let mut date = start;
+        for _ in 0..CALENDAR_CYCLE_DAYS {
+            let Some(next) = date.checked_add_days(chrono::Days::new(1)) else {
+                break;
+            };
+            if self.matches_date(date) && self.matches_date(next) {
+                return true;
+            }
+            date = next;
+        }
+        false
     }
 
     /// Next matching Unix timestamp strictly after `from`, in the current zone.
@@ -243,6 +279,11 @@ impl ScheduledCron {
         }
         earliest
     }
+}
+
+/// User-facing error for schedules that violate the interval floor.
+fn frequency_error(min_interval_minutes: u32) -> String {
+    format!("cron слишком частый: минимальный интервал {min_interval_minutes} мин")
 }
 
 /// Parses one numeric field into a bitmask.

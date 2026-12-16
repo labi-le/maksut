@@ -53,6 +53,24 @@ fn frequency_floor_is_semantic_not_syntactic() {
 
 /// # Panics
 ///
+/// Panics when frequency validation depends on where the sampling window ends.
+#[test]
+fn frequency_floor_checks_the_whole_day_and_midnight_boundary() {
+    let zone = ScheduleZone::Fixed(0);
+    let now = local(0, 2026, 1, 1, 0, 0);
+    let dense = ScheduledCron::parse(
+        "0,2,4,6,8,10,12,14,16,18,20,22,24,26,28,30,32,34,36,38,40,42,44,46,48,50,52,54,56,59 0,5,10,15,23 * * *",
+    )
+    .unwrap();
+    let error = dense.validate_in(zone, now, 2).unwrap_err();
+    assert!(error.contains("слишком частый"), "{error}");
+    dense.validate_in(zone, now, 1).unwrap();
+    let weekly = ScheduledCron::parse("0,59 0,23 * * 1").unwrap();
+    weekly.validate_in(zone, now, 2).unwrap();
+}
+
+/// # Panics
+///
 /// Panics when a Vixie day-of-month/day-of-week match differs from OR semantics.
 #[test]
 fn dom_and_dow_use_vixie_or_semantics() {
