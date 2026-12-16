@@ -70,11 +70,23 @@ def main():
     if cmd == "info":
         if (STATE / "docker_down").exists():
             return 1
-        if (STATE / "no_runsc").exists():
-            print('{"runc": {}}')
-        else:
-            print('{"runc": {}, "runsc": {"path": "/runsc"}}')
-        return 0
+        fmt = args[args.index("--format") + 1] if "--format" in args else ""
+        has_runsc = not (STATE / "no_runsc").exists()
+        if fmt == '{{if index .Runtimes "runsc"}}yes{{else}}no{{end}}':
+            print("yes" if has_runsc else "no")
+            return 0
+        if fmt == "{{json .Runtimes}}":
+            runtimes = {
+                "runc": {
+                    "path": "/usr/bin/runc",
+                    "features": {"mountOptions": "m" * 5000},
+                }
+            }
+            if has_runsc:
+                runtimes["runsc"] = {"path": "/runsc"}
+            print(json.dumps(runtimes))
+            return 0
+        return 1
     if cmd == "image":
         if (STATE / "no_image").exists():
             return 1
@@ -819,6 +831,12 @@ class LifecycleTests(SupervisorHarness):
         response = await self.send(self.request("echo blocked"))
         self.assertEqual(response["category"], "unhealthy")
         self.assertEqual(self.run_calls(), [])
+
+    async def test_probe_handles_large_runtimes_metadata_before_runsc(self):
+        supervisor = await self.start()
+        self.assertTrue(supervisor.healthy)
+        response = await self.send(self.request("echo ok"))
+        self.assertEqual(response["category"], "ok")
 
     async def test_probe_failure_disables_execution_and_recovers(self):
         (self.state / "no_runsc").write_text("1")

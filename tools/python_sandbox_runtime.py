@@ -365,17 +365,15 @@ def probe_runtime(docker_bin: str, image: str, timeout: float) -> bool:
     start = time.monotonic()
     info = run_command(
         docker_bin,
-        ["info", "--format", "{{json .Runtimes}}"],
+        [
+            "info",
+            "--format",
+            '{{if index .Runtimes "runsc"}}yes{{else}}no{{end}}',
+        ],
         timeout=timeout,
         cap=DOCKER_VERIFY_CAP,
     )
-    if info is None or info[0] != 0:
-        return False
-    try:
-        runtimes = json.loads(info[1].decode("utf-8", errors="replace") or "{}")
-    except ValueError:
-        return False
-    if not isinstance(runtimes, dict) or "runsc" not in runtimes:
+    if info is None or info[0] != 0 or info[1].strip() != b"yes":
         return False
     remaining = timeout - (time.monotonic() - start)
     if remaining <= 0:
