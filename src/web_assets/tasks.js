@@ -49,6 +49,7 @@ const ERROR_LABELS = {
   paused: "задача выключена",
   deleted: "задача удалена",
   spend_cap: "лимит расходов",
+  usage: "учёт расходов",
   overlap: "уже выполняется",
   chat_unavailable: "чат недоступен",
   delivery: "доставка",
