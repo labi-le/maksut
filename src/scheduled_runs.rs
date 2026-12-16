@@ -1,8 +1,8 @@
 //! Run history, spend attribution, and joined task views for scheduled tasks.
 
 use crate::scheduled_tasks::{
-    RUN_ERROR, RUN_RUNNING, RUN_SKIPPED, RUN_SUCCESS, SCHEDULED_USER_ID_BASE, ScheduledTask,
-    TaskError, scheduled_user_id, storage_run, task_from_row, today_bounds,
+    RUN_ERROR, RUN_RUNNING, RUN_SKIPPED, RUN_SUCCESS, ScheduledTask, TaskError, scheduled_user_id,
+    storage_run, task_from_row, today_bounds,
 };
 use crate::*;
 use sqlx::Row as _;
@@ -379,8 +379,8 @@ async fn recovered_cost(
     started_at: i64,
 ) -> Result<i64, TaskError> {
     let actor = i64::try_from(scheduled_user_id(task_id).0).unwrap_or(i64::MAX);
-    let (exact_count, exact_cost): (i64, i64) = sqlx::query_as(
-        "SELECT COUNT(*), COALESCE(SUM(cost_microdollars), 0) FROM llm_usage \
+    sqlx::query_scalar(
+        "SELECT COALESCE(SUM(cost_microdollars), 0) FROM llm_usage \
          WHERE chat_id = ? AND user_id = ? AND kind = ? AND created_at >= ?",
     )
     .bind(chat_id)
@@ -392,26 +392,7 @@ async fn recovered_cost(
     .map_err(|error| {
         tracing::warn!(%error, "scheduled recovered usage query failed");
         TaskError::Storage("не удалось восстановить расход")
-    })?;
-    if exact_count > 0 {
-        return Ok(exact_cost);
-    }
-    let base = i64::try_from(SCHEDULED_USER_ID_BASE).unwrap_or(i64::MAX);
-    let fallback: i64 = sqlx::query_scalar(
-        "SELECT COALESCE(SUM(cost_microdollars), 0) FROM llm_usage \
-         WHERE chat_id = ? AND kind = ? AND created_at >= ? AND user_id < ?",
-    )
-    .bind(chat_id)
-    .bind(KIND_SCHEDULED_TASK)
-    .bind(started_at)
-    .bind(base)
-    .fetch_one(pool)
-    .await
-    .map_err(|error| {
-        tracing::warn!(%error, "scheduled recovered fallback usage query failed");
-        TaskError::Storage("не удалось восстановить расход")
-    })?;
-    Ok(fallback)
+    })
 }
 
 /// Deletes runs older than retention and keeps only the newest per task.

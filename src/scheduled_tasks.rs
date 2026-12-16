@@ -17,7 +17,7 @@ use sqlx::sqlite::{SqliteQueryResult, SqliteRow};
 /// Maximum due tasks claimed by one worker tick.
 pub(crate) const DUE_LIMIT: i64 = 50;
 /// High user-id namespace reserved for synthetic scheduled-task actors.
-pub(crate) const SCHEDULED_USER_ID_BASE: u64 = 0x1000_0000_0000_0000;
+const SCHEDULED_USER_ID_BASE: u64 = 0x1000_0000_0000_0000;
 
 /// Synthetic per-task actor id: distinct from real Telegram users and other tasks.
 pub(crate) fn scheduled_user_id(task_id: i64) -> UserId {
