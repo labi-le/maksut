@@ -77,35 +77,41 @@ struct ChatSettingsList {
 
 /// Lists every known chat with its memory counters and effective settings.
 pub(crate) async fn list_chats(State(state): State<WebState>) -> Response {
-    match chat_admin::list_chat_overviews(&state.settings.database).await {
-        Ok(rows) => {
-            let counts = scheduled_tasks::counts_by_chat(&state.settings.database)
-                .await
-                .unwrap_or_default();
-            let global = ChatRouterSettings::global();
-            Json(ChatSettingsList {
-                defaults: ChatDefaults {
-                    router_mode: global.mode.as_str(),
-                    router_min_confidence: global.min_confidence,
-                },
-                chats: rows
-                    .into_iter()
-                    .map(|row| {
-                        let count = counts.get(&row.chat_id).copied().unwrap_or(0);
-                        ChatSettingsItem::from_overview(row, count)
-                    })
-                    .collect(),
-            })
-            .into_response()
-        }
+    let rows = match chat_admin::list_chat_overviews(&state.settings.database).await {
+        Ok(rows) => rows,
         Err(failure) => {
             tracing::warn!(%failure, "chat list read failed");
-            error(
+            return error(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "не удалось прочитать чаты",
-            )
+            );
         }
-    }
+    };
+    let counts = match scheduled_tasks::counts_by_chat(&state.settings.database).await {
+        Ok(counts) => counts,
+        Err(failure) => {
+            tracing::warn!(reason = %failure.message(), "chat task counts read failed");
+            return error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "не удалось прочитать задачи чатов",
+            );
+        }
+    };
+    let global = ChatRouterSettings::global();
+    Json(ChatSettingsList {
+        defaults: ChatDefaults {
+            router_mode: global.mode.as_str(),
+            router_min_confidence: global.min_confidence,
+        },
+        chats: rows
+            .into_iter()
+            .map(|row| {
+                let count = counts.get(&row.chat_id).copied().unwrap_or(0);
+                ChatSettingsItem::from_overview(row, count)
+            })
+            .collect(),
+    })
+    .into_response()
 }
 
 #[derive(serde::Deserialize)]

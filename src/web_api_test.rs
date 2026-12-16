@@ -1330,6 +1330,21 @@ async fn seeded_chat(chat_id: i64) -> (tempfile::TempDir, WebState, i64) {
 
 /// # Panics
 ///
+/// When the chat listing masks a scheduled-task count query failure.
+#[tokio::test]
+async fn chat_list_propagates_scheduled_task_count_failure() {
+    let (_dir, state) = fixture().await;
+    let auth = auth_cookie(&state).await;
+    let _: SqliteQueryResult = sqlx::query("DROP TABLE scheduled_tasks")
+        .execute(&state.settings.database)
+        .await
+        .unwrap();
+    let response = call(state, request("GET", "/api/chats", Some(&auth), None)).await;
+    assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+}
+
+/// # Panics
+///
 /// When the chat listing or memory view misses a stored row.
 #[tokio::test]
 async fn chat_memory_lists_summary_and_messages() {
