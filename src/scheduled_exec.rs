@@ -282,35 +282,40 @@ async fn finish_success(
     };
     if delivery.permanent_failure {
         attachment_send::cleanup(&reply.attachments).await;
-        let _disabled: Result<(), TaskError> = disable(&cfg.database, task.id).await;
-        notify_owner(
-            bot,
+        finish_chat_unavailable(
             cfg,
-            format!(
-                "Задача #{} в чате {} остановлена: Telegram недоступен для чата",
-                task.id, task.chat_id
-            ),
-        )
-        .await;
-        let _finished: Result<(), TaskError> = finish_run(
-            &cfg.database,
-            run_id,
-            RUN_ERROR,
-            "chat_unavailable",
-            "",
-            cost,
-            finished_at,
+            bot,
+            task,
+            RunFinish {
+                run_id,
+                cost,
+                finished_at,
+            },
         )
         .await;
         return;
     }
     let attachments = deliver_attachments(bot, chat, task, &reply).await;
+    if attachments.permanent_failure {
+        finish_chat_unavailable(
+            cfg,
+            bot,
+            task,
+            RunFinish {
+                run_id,
+                cost,
+                finished_at,
+            },
+        )
+        .await;
+        return;
+    }
     if let Some(message_id) = delivery.message_id
         && !skip_text
     {
         record_assistant(cfg, task.chat_id, message_id, &reply.text).await;
     }
-    if delivery.message_id.is_none() && attachments == 0 {
+    if delivery.message_id.is_none() && attachments.sent == 0 {
         let _finished: Result<(), TaskError> = finish_run(
             &cfg.database,
             run_id,
@@ -340,15 +345,44 @@ async fn finish_success(
     .await;
 }
 
+/// Disables a task whose target chat permanently rejected Telegram delivery.
+async fn finish_chat_unavailable(
+    cfg: &Settings,
+    bot: &Bot,
+    task: &ScheduledTask,
+    finish: RunFinish,
+) {
+    let _disabled: Result<(), TaskError> = disable(&cfg.database, task.id).await;
+    notify_owner(
+        bot,
+        cfg,
+        format!(
+            "Задача #{} в чате {} остановлена: Telegram недоступен для чата",
+            task.id, task.chat_id
+        ),
+    )
+    .await;
+    let _finished: Result<(), TaskError> = finish_run(
+        &cfg.database,
+        finish.run_id,
+        RUN_ERROR,
+        "chat_unavailable",
+        "",
+        finish.cost,
+        finish.finished_at,
+    )
+    .await;
+}
+
 /// Sends any attachments queued by `read_url`/`research` in this turn.
 async fn deliver_attachments(
     bot: &Bot,
     chat: &ChatConfig,
     task: &ScheduledTask,
     reply: &ChatReply,
-) -> usize {
+) -> attachment_send::AttachmentReport {
     if reply.attachments.is_empty() {
-        return 0;
+        return attachment_send::AttachmentReport::default();
     }
     let report = attachment_send::send(
         bot,
@@ -358,7 +392,7 @@ async fn deliver_attachments(
     )
     .await;
     attachment_send::cleanup(&reply.attachments).await;
-    report.sent
+    report
 }
 
 /// Builds the explicit service wrapper around the stored instruction.

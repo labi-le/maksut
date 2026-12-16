@@ -1482,6 +1482,41 @@ fn an_oversized_photo_is_delivered_as_a_document() {
 
 /// # Panics
 ///
+/// Panics when a permanent attachment rejection is not reported as such.
+#[tokio::test]
+async fn attachment_send_reports_permanent_chat_failure() {
+    let api = FeatureApi::new().await;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("attach-doc.bin");
+    fs::write(&path, b"payload").unwrap();
+    let attachments = vec![ResearchAttachment {
+        url: "https://cdn.example.com/document.bin".to_owned(),
+        filename: "document.bin".to_owned(),
+        prepared: Some(PreparedAttachment {
+            path,
+            kind: MediaKind::Document,
+            filename: "attach-doc.bin".to_owned(),
+            host: Some("cdn.example.com".to_owned()),
+            url_path: Some("/document.bin".to_owned()),
+            bytes: 7_u64,
+            origin: AttachmentOrigin::Direct,
+        }),
+    }];
+    let fetcher = MockAttachmentFetcher::new();
+    api.reject_next(FeatureReply::reject(
+        "Bad Request: not enough rights to send messages",
+    ))
+    .await;
+
+    let report = attachment_send::send(&api.bot, ChatId(1), &attachments, &fetcher).await;
+
+    assert_eq!(report.sent, 0);
+    assert_eq!(report.failed, 1);
+    assert!(report.permanent_failure);
+}
+
+/// # Panics
+///
 /// Panics when a fixture cannot be created or an assertion fails.
 #[tokio::test]
 async fn a_large_prepared_photo_is_uploaded_as_a_document() {
