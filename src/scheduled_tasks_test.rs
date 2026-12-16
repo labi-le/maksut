@@ -1088,6 +1088,52 @@ async fn execute_run_rechecks_chat_and_task_state_after_queue() {
 
 /// # Panics
 ///
+/// Panics when an empty scheduled reply is reported as a delivery failure.
+#[tokio::test]
+async fn scheduled_empty_reply_is_recorded_as_empty() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut cfg = fake_settings(dir.path(), "#!/bin/sh\n").await;
+    let api = FeatureApi::new().await;
+    cfg.chat = Some(offline_chat());
+    let task = create(&cfg.database, input(42, "сводка", "0 10 * * *", true))
+        .await
+        .unwrap();
+    let now = unix_now();
+    for reply in [
+        ChatReply::default(),
+        ChatReply {
+            pass: true,
+            ..ChatReply::default()
+        },
+    ] {
+        let run_id =
+            scheduled_runs::insert_run(&cfg.database, task.id, "manual", "running", now, None)
+                .await
+                .unwrap();
+        scheduled_exec::finish_success(
+            &cfg,
+            &api.bot,
+            cfg.chat.as_ref().unwrap(),
+            &task,
+            reply,
+            "проверка",
+            scheduled_exec::RunFinish {
+                run_id,
+                cost: 0,
+                finished_at: now,
+            },
+        )
+        .await;
+        let runs = runs_for_task(&cfg.database, task.id, 10).await.unwrap();
+        assert_eq!(runs[0].id, run_id);
+        assert_eq!(runs[0].status, "error");
+        assert_eq!(runs[0].error_code, "empty");
+        assert_eq!(runs[0].preview, "");
+    }
+}
+
+/// # Panics
+///
 /// Panics when a manual run blocks the request instead of queueing asynchronously.
 #[tokio::test]
 async fn manual_run_queues_without_blocking_for_a_slot() {

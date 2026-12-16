@@ -230,19 +230,6 @@ pub(crate) async fn finish_success(
         cost,
         finished_at,
     } = finish;
-    if reply.pass && reply.text.trim().is_empty() && reply.attachments.is_empty() {
-        let _finished: Result<(), TaskError> = finish_run(
-            &cfg.database,
-            run_id,
-            RUN_ERROR,
-            "empty",
-            "",
-            cost,
-            finished_at,
-        )
-        .await;
-        return;
-    }
     let skip_text = reply.text.trim().is_empty() || is_pass_reply(&reply.text);
     let delivery = if skip_text && reply.attachments.is_empty() {
         rich_message::PlainDelivery {
@@ -296,6 +283,10 @@ pub(crate) async fn finish_success(
     if attachments.failed > 0 {
         notify_attachment_failure(bot, task.chat_id, attachments.failed).await;
     }
+    if skip_text && attachments.sent == 0 && attachments.failed == 0 {
+        finish_empty_error(cfg, run_id, cost, finished_at).await;
+        return;
+    }
     let text_failed = !skip_text && (delivery.message_id.is_none() || !delivery.complete);
     if text_failed
         || attachments.failed > 0
@@ -347,6 +338,20 @@ async fn notify_attachment_failure(bot: &Bot, chat_id: i64, failed: usize) {
         bot,
         ChatId(chat_id),
         format!("не удалось приложить файлов: {failed}"),
+    )
+    .await;
+}
+
+/// Records a scheduled turn that produced no visible output.
+async fn finish_empty_error(cfg: &Settings, run_id: i64, cost: i64, finished_at: i64) {
+    let _finished: Result<(), TaskError> = finish_run(
+        &cfg.database,
+        run_id,
+        RUN_ERROR,
+        "empty",
+        "",
+        cost,
+        finished_at,
     )
     .await;
 }
