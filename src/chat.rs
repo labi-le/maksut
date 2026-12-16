@@ -4,6 +4,7 @@ use crate::*;
 use core::fmt::Write as _;
 use core::mem::take;
 use serde_json::json;
+use std::collections::HashSet;
 use teloxide::types::User;
 use tokio::task::spawn_blocking;
 
@@ -1040,25 +1041,55 @@ async fn complete_or_record(
 /// once the running total exceeds this budget.
 pub(crate) const PYTHON_TOOL_CONTEXT_CAP_BYTES: usize = 128 * 1024;
 
+/// Upper bound for a canonical compacted marker's `original_bytes` number;
+/// protects marker parsing from absurd numeric payloads.
+const PYTHON_COMPACTED_MARKER_MAX_BYTES: usize = PYTHON_TOOL_CONTEXT_CAP_BYTES.saturating_mul(32);
+
 /// Whether a model tool call targets the sandbox `python` tool.
 fn is_python_tool_call(call: &Value) -> bool {
     call.pointer("/function/name").and_then(Value::as_str) == Some(ToolKind::Python.name())
 }
 
-/// Returns whether stored Python arguments are an old compacted marker.
-fn compacted_python_call(arguments: &str) -> bool {
-    serde_json::from_str::<Value>(arguments).is_ok_and(|value| {
-        value.get("compacted").and_then(Value::as_bool) == Some(true)
-            && value
-                .get("original_bytes")
-                .and_then(Value::as_u64)
-                .is_some()
-    })
+/// Parses only canonical decimal `usize` values within the marker bound.
+fn canonical_marker_value(raw: &str) -> Option<usize> {
+    if raw.is_empty()
+        || raw.len() > 20
+        || (raw.len() > 1 && raw.starts_with('0'))
+        || !raw.bytes().all(|byte| byte.is_ascii_digit())
+    {
+        return None;
+    }
+    let value = raw.parse::<usize>().ok()?;
+    (value <= PYTHON_COMPACTED_MARKER_MAX_BYTES && value.to_string() == raw).then_some(value)
 }
 
-/// Returns whether a stored Python tool result is an old compacted marker.
-fn compacted_python_result(content: &str) -> bool {
-    content.starts_with("[python result compacted: ") && content.ends_with(" bytes]")
+/// Returns whether stored Python arguments are an exact canonical marker.
+pub(crate) fn compacted_python_call(arguments: &str) -> bool {
+    arguments
+        .strip_prefix(r#"{"compacted":true,"original_bytes":"#)
+        .and_then(|rest| rest.strip_suffix('}'))
+        .and_then(canonical_marker_value)
+        .is_some()
+}
+
+/// Returns whether a stored Python tool result is an exact canonical marker.
+pub(crate) fn compacted_python_result(content: &str) -> bool {
+    content
+        .strip_prefix("[python result compacted: ")
+        .and_then(|rest| rest.strip_suffix(" bytes]"))
+        .and_then(canonical_marker_value)
+        .is_some()
+}
+
+/// Whether an assistant message still carries visible content after tool
+/// call removal.
+fn message_has_content(message: &Value) -> bool {
+    match message.get("content") {
+        Some(Value::Null) | None => false,
+        Some(Value::String(text)) => !text.is_empty(),
+        Some(Value::Array(items)) => !items.is_empty(),
+        Some(_) => true,
+    }
 }
 
 /// One Python call paired with its tool result message.
@@ -1079,9 +1110,30 @@ struct PythonContextUnit {
     result_compacted: bool,
 }
 
-/// Deterministically compacts the oldest Python call/result pairs until the
-/// cumulative retained Python payload fits the explicit context byte cap.
-fn compact_python_context(messages: &mut [Value]) {
+/// Deterministically compacts the oldest Python call/result pairs to cap.
+///
+/// If marker overhead alone still exceeds the cap, the oldest complete pairs
+/// are removed from the provider history; execution count is not reduced.
+pub(crate) fn compact_python_context(messages: &mut Vec<Value>) {
+    let mut units = collect_python_units(messages);
+    let mut total = python_units_bytes(&units);
+    if total <= PYTHON_TOOL_CONTEXT_CAP_BYTES {
+        return;
+    }
+    compact_python_markers(messages, &mut units, &mut total);
+    if total <= PYTHON_TOOL_CONTEXT_CAP_BYTES {
+        return;
+    }
+    let remove_units = select_python_units_to_remove(&units, &mut total);
+    if remove_units.is_empty() {
+        return;
+    }
+    let (remove_calls, remove_results) = python_removal_maps(&units, &remove_units);
+    rebuild_python_messages(messages, &remove_calls, &remove_results);
+}
+
+/// Collects Python call units and their matching tool result indices.
+fn collect_python_units(messages: &[Value]) -> Vec<PythonContextUnit> {
     let mut result_indices: HashMap<String, Vec<usize>> = HashMap::new();
     for (index, message) in messages.iter().enumerate() {
         if message.get("role").and_then(Value::as_str) != Some("tool") {
@@ -1129,22 +1181,30 @@ fn compact_python_context(messages: &mut [Value]) {
             });
         }
     }
-    let mut total: usize = units
+    units
+}
+
+/// Sums retained Python call and result bytes for all units.
+fn python_units_bytes(units: &[PythonContextUnit]) -> usize {
+    units
         .iter()
         .map(|unit| unit.call_bytes.saturating_add(unit.result_bytes))
-        .sum();
-    if total <= PYTHON_TOOL_CONTEXT_CAP_BYTES {
-        return;
-    }
-    for unit in &units {
-        if total <= PYTHON_TOOL_CONTEXT_CAP_BYTES {
+        .sum()
+}
+
+/// Replaces legacy Python payloads with canonical markers until under cap.
+fn compact_python_markers(
+    messages: &mut [Value],
+    units: &mut [PythonContextUnit],
+    total: &mut usize,
+) {
+    for unit in units {
+        if *total <= PYTHON_TOOL_CONTEXT_CAP_BYTES {
             break;
         }
         if !unit.call_compacted {
-            let compacted = format!(
-                "{{\"compacted\":true,\"original_bytes\":{}}}",
-                unit.call_bytes
-            );
+            let previous = unit.call_bytes;
+            let compacted = format!("{{\"compacted\":true,\"original_bytes\":{previous}}}");
             if let Some(arguments) = messages
                 .get_mut(unit.assistant_idx)
                 .and_then(|message| message.get_mut("tool_calls"))
@@ -1152,26 +1212,127 @@ fn compact_python_context(messages: &mut [Value]) {
                 .and_then(|calls| calls.get_mut(unit.call_idx))
                 .and_then(|call| call.pointer_mut("/function/arguments"))
             {
-                total = total
-                    .saturating_sub(unit.call_bytes)
+                *total = (*total)
+                    .saturating_sub(previous)
                     .saturating_add(compacted.len());
+                unit.call_bytes = compacted.len();
+                unit.call_compacted = true;
                 *arguments = Value::String(compacted);
             }
         }
         if !unit.result_compacted {
-            let compacted = format!("[python result compacted: {} bytes]", unit.result_bytes);
+            let previous = unit.result_bytes;
+            let compacted = format!("[python result compacted: {previous} bytes]");
             if let Some(content) = unit
                 .result_idx
                 .and_then(|index| messages.get_mut(index))
                 .and_then(|result| result.get_mut("content"))
             {
-                total = total
-                    .saturating_sub(unit.result_bytes)
+                *total = (*total)
+                    .saturating_sub(previous)
                     .saturating_add(compacted.len());
+                unit.result_bytes = compacted.len();
+                unit.result_compacted = true;
                 *content = Value::String(compacted);
             }
         }
     }
+}
+
+/// Selects oldest Python units for context removal until under cap.
+fn select_python_units_to_remove(units: &[PythonContextUnit], total: &mut usize) -> Vec<usize> {
+    let mut remove_units: Vec<usize> = Vec::new();
+    let mut remove_set: HashSet<usize> = HashSet::new();
+    for (index, unit) in units.iter().enumerate() {
+        if *total <= PYTHON_TOOL_CONTEXT_CAP_BYTES {
+            break;
+        }
+        if unit.result_idx.is_none() {
+            continue;
+        }
+        *total = (*total).saturating_sub(unit.call_bytes.saturating_add(unit.result_bytes));
+        remove_units.push(index);
+        let _: bool = remove_set.insert(index);
+    }
+    if *total > PYTHON_TOOL_CONTEXT_CAP_BYTES {
+        for (index, unit) in units.iter().enumerate() {
+            if *total <= PYTHON_TOOL_CONTEXT_CAP_BYTES {
+                break;
+            }
+            if remove_set.contains(&index) || unit.result_idx.is_some() {
+                continue;
+            }
+            *total = (*total).saturating_sub(unit.call_bytes);
+            remove_units.push(index);
+            let _: bool = remove_set.insert(index);
+        }
+    }
+    remove_units
+}
+
+/// Maps removed units to assistant call slots and tool result messages.
+fn python_removal_maps(
+    units: &[PythonContextUnit],
+    remove_units: &[usize],
+) -> (HashMap<usize, HashSet<usize>>, HashSet<usize>) {
+    let mut remove_calls: HashMap<usize, HashSet<usize>> = HashMap::new();
+    let mut remove_results: HashSet<usize> = HashSet::new();
+    for &index in remove_units {
+        let Some(unit) = units.get(index) else {
+            continue;
+        };
+        let _: bool = remove_calls
+            .entry(unit.assistant_idx)
+            .or_default()
+            .insert(unit.call_idx);
+        if let Some(result_idx) = unit.result_idx {
+            let _: bool = remove_results.insert(result_idx);
+        }
+    }
+    (remove_calls, remove_results)
+}
+
+/// Removes selected tool calls, retaining the message only if content remains.
+fn apply_python_call_removal(message: &mut Value, remaining: Vec<Value>) -> bool {
+    if remaining.is_empty() {
+        if let Some(object) = message.as_object_mut() {
+            drop(object.remove("tool_calls"));
+        }
+        return message_has_content(message);
+    }
+    if let Some(object) = message.as_object_mut() {
+        drop(object.insert("tool_calls".to_owned(), Value::Array(remaining)));
+    }
+    true
+}
+
+/// Removes marked Python call slots and matched tool result messages.
+fn rebuild_python_messages(
+    messages: &mut Vec<Value>,
+    remove_calls: &HashMap<usize, HashSet<usize>>,
+    remove_results: &HashSet<usize>,
+) {
+    let mut rebuilt = Vec::with_capacity(messages.len());
+    for (message_index, mut message) in take(messages).into_iter().enumerate() {
+        if remove_results.contains(&message_index) {
+            continue;
+        }
+        if let Some(calls_to_remove) = remove_calls.get(&message_index)
+            && let Some(calls) = message.get("tool_calls").and_then(Value::as_array)
+        {
+            let remaining: Vec<Value> = calls
+                .iter()
+                .enumerate()
+                .filter(|(call_idx, _)| !calls_to_remove.contains(call_idx))
+                .map(|(_call_idx, call)| call.clone())
+                .collect();
+            if !apply_python_call_removal(&mut message, remaining) {
+                continue;
+            }
+        }
+        rebuilt.push(message);
+    }
+    *messages = rebuilt;
 }
 
 /// Tool calls reported by the model, suppressed on the synthesis round where

@@ -64,6 +64,7 @@ class Supervisor:
         self.healthy = False
         self.busy = 0
         self.connections = 0
+        self.recovery_generation = 0
         self.orphans: set[str] = set()
         self.slot_orphans: set[str] = set()
         self.active: set[str] = set()
@@ -199,12 +200,23 @@ class Supervisor:
         """Guard, sweep stale containers and probe within one shared deadline."""
         budget = timeout if timeout is not None else self.config.probe_timeout_secs
         deadline = time.monotonic() + budget
+        with self.state_lock:
+            observed_generation = self.recovery_generation
         if not await self._acquire_lock(self.recovery_lock, deadline):
             with self.state_lock:
+                if self.recovery_generation != observed_generation:
+                    return self.healthy
+                if self.recovery_lock.locked():
+                    return False
                 self.healthy = False
                 self.last_probe = time.monotonic()
             return False
+        ran = False
         try:
+            with self.state_lock:
+                if self.recovery_generation != observed_generation:
+                    return self.healthy
+            ran = True
             guard_ok = True
             if self.config.public_egress:
                 guard_ok = await self._bounded(deadline, self._ensure_egress)
@@ -241,6 +253,9 @@ class Supervisor:
                 self.last_probe = time.monotonic()
                 return self.healthy
         finally:
+            if ran:
+                with self.state_lock:
+                    self.recovery_generation += 1
             self.recovery_lock.release()
 
     async def _reaper_loop(self) -> None:

@@ -1115,6 +1115,124 @@ fn python_context_usage(messages: &[Value]) -> (usize, usize, usize) {
 
 /// # Panics
 ///
+/// Panics when compacted Python markers accept noncanonical or oversized shapes.
+#[test]
+fn compacted_python_markers_require_exact_canonical_shape() {
+    assert!(chat::compacted_python_call(
+        r#"{"compacted":true,"original_bytes":123}"#
+    ));
+    assert!(chat::compacted_python_call(
+        r#"{"compacted":true,"original_bytes":0}"#
+    ));
+    assert!(chat::compacted_python_result(
+        "[python result compacted: 123 bytes]"
+    ));
+    for bad in [
+        r#"{"compacted":true,"original_bytes":123,"extra":"big"}"#,
+        r#"{"compacted":true,"original_bytes":18446744073709551615}"#,
+        r#"{"compacted":true,"original_bytes":999999999999999999999999}"#,
+        r#"{"compacted":true,"original_bytes":1.0}"#,
+        r#"{"original_bytes":123,"compacted":true}"#,
+        r#"{"compacted":true, "original_bytes":123}"#,
+        r#"{"compacted":true,"original_bytes":"123"}"#,
+        r#"{"compacted":true,"original_bytes":0123}"#,
+        r#"{"compacted":true,"original_bytes":-1}"#,
+    ] {
+        assert!(!chat::compacted_python_call(bad), "{bad}");
+    }
+    for bad in [
+        "[python result compacted: 123 bytes] extra",
+        "[python result compacted: 0123 bytes]",
+        "[python result compacted: 18446744073709551615 bytes]",
+        "[python result compacted: 123 bytes ]",
+        "[python result compacted: 1.0 bytes]",
+    ] {
+        assert!(!chat::compacted_python_result(bad), "{bad}");
+    }
+}
+
+/// # Panics
+///
+/// Panics when a pre-marked adversarial argument payload is trusted verbatim.
+#[test]
+fn compacted_python_context_compacts_adversarial_premarked_arguments() {
+    let payload = format!(
+        r#"{{"compacted":true,"original_bytes":1,"padding":"{}"}}"#,
+        "x".repeat(chat::PYTHON_TOOL_CONTEXT_CAP_BYTES + 512)
+    );
+    let payload_len = payload.len();
+    let mut messages = vec![
+        json!({"role": "assistant", "content": null, "tool_calls": [{
+            "id": "c1",
+            "type": "function",
+            "function": {"name": "python", "arguments": payload}
+        }]}),
+        json!({"role": "tool", "tool_call_id": "c1", "content": "ok"}),
+    ];
+    chat::compact_python_context(&mut messages);
+    let arguments = messages[0]
+        .pointer("/tool_calls/0/function/arguments")
+        .and_then(Value::as_str)
+        .expect("python arguments");
+    assert_eq!(
+        arguments,
+        format!(r#"{{"compacted":true,"original_bytes":{payload_len}}}"#)
+    );
+    assert!(chat::compacted_python_call(arguments));
+    assert_eq!(messages.len(), 2);
+}
+
+/// # Panics
+///
+/// Panics when marker overhead alone exceeds the context cap after compaction.
+#[test]
+fn compacted_python_context_enforces_final_cap_after_marker_overhead() {
+    let pairs = 3000_usize;
+    let mut messages = Vec::with_capacity(pairs * 2);
+    for index in 0..pairs {
+        let id = format!("c{index}");
+        messages.push(json!({
+            "role": "assistant",
+            "content": null,
+            "tool_calls": [{
+                "id": id,
+                "type": "function",
+                "function": {
+                    "name": "python",
+                    "arguments": r#"{"compacted":true,"original_bytes":1}"#
+                }
+            }]
+        }));
+        messages.push(json!({
+            "role": "tool",
+            "tool_call_id": id,
+            "content": "[python result compacted: 1 bytes]"
+        }));
+    }
+    chat::compact_python_context(&mut messages);
+    let (python_bytes, _compacted, _full) = python_context_usage(&messages);
+    assert!(
+        python_bytes <= chat::PYTHON_TOOL_CONTEXT_CAP_BYTES,
+        "retained marker bytes {python_bytes}"
+    );
+    assert!(messages.len() < pairs * 2);
+    assert!(messages.len() > 2);
+    let last_tool = messages
+        .iter()
+        .rev()
+        .find(|message| message.get("role").and_then(Value::as_str) == Some("tool"))
+        .expect("newest tool result");
+    assert_eq!(
+        last_tool
+            .get("tool_call_id")
+            .and_then(Value::as_str)
+            .expect("tool call id"),
+        format!("c{}", pairs - 1)
+    );
+}
+
+/// # Panics
+///
 /// Panics when 32 large Python outputs are not bounded by the deterministic
 /// Python context compaction cap or the last result is lost.
 #[tokio::test]

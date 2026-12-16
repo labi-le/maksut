@@ -1687,6 +1687,85 @@ class SchedulingTests(SupervisorHarness):
         self.assertEqual(events, ["ensure"])
         self.assertFalse(supervisor.healthy)
 
+    async def test_concurrent_recovery_waiter_does_not_redo_completed_recovery(self):
+        config = supervisor_module.Config(
+            socket_path=self.root / "concurrent.sock",
+            docker_bin=str(self.fake),
+            image="maksut-python-sandbox@sha256:" + "a" * 64,
+            wall_deadline_secs=2.0,
+            probe_timeout_secs=2.0,
+            nft_bin=str(self.nft),
+        )
+        supervisor = supervisor_module.Supervisor(config)
+        self.config = config
+        self.supervisor = supervisor
+        events: list[str] = []
+        started = asyncio.Event()
+
+        async def slow_sweep(timeout=None):
+            events.append("sweep")
+            started.set()
+            await asyncio.sleep(0.15)
+            return True
+
+        async def probe_runtime(timeout):
+            events.append("probe")
+            return True
+
+        supervisor.sweep_orphans = slow_sweep
+        supervisor._probe_runtime = probe_runtime
+        first = asyncio.create_task(supervisor.recover(timeout=2.0))
+        await asyncio.wait_for(started.wait(), timeout=1.0)
+        second = asyncio.create_task(supervisor.recover(timeout=2.0))
+        await asyncio.sleep(0.02)
+        self.assertTrue(await first)
+        self.assertTrue(supervisor.healthy)
+        last_probe = supervisor.last_probe
+        self.assertTrue(await second)
+        self.assertTrue(supervisor.healthy)
+        self.assertEqual(supervisor.last_probe, last_probe)
+        self.assertEqual(events, ["sweep", "probe"])
+        self.assertTrue(await supervisor.recover(timeout=2.0))
+        self.assertEqual(events, ["sweep", "probe", "sweep", "probe"])
+
+    async def test_recovery_wait_timeout_does_not_clobber_active_recovery(self):
+        config = supervisor_module.Config(
+            socket_path=self.root / "waittimeout.sock",
+            docker_bin=str(self.fake),
+            image="maksut-python-sandbox@sha256:" + "a" * 64,
+            wall_deadline_secs=2.0,
+            probe_timeout_secs=2.0,
+            nft_bin=str(self.nft),
+        )
+        supervisor = supervisor_module.Supervisor(config)
+        self.config = config
+        self.supervisor = supervisor
+        supervisor.healthy = True
+        events: list[str] = []
+        started = asyncio.Event()
+
+        async def slow_sweep(timeout=None):
+            events.append("sweep")
+            started.set()
+            await asyncio.sleep(0.15)
+            return True
+
+        async def probe_runtime(timeout):
+            events.append("probe")
+            return True
+
+        supervisor.sweep_orphans = slow_sweep
+        supervisor._probe_runtime = probe_runtime
+        first = asyncio.create_task(supervisor.recover(timeout=2.0))
+        await asyncio.wait_for(started.wait(), timeout=1.0)
+        last_probe = supervisor.last_probe
+        self.assertFalse(await supervisor.recover(timeout=0.05))
+        self.assertTrue(supervisor.healthy)
+        self.assertEqual(supervisor.last_probe, last_probe)
+        self.assertTrue(await first)
+        self.assertTrue(supervisor.healthy)
+        self.assertEqual(events, ["sweep", "probe"])
+
 
 class ContainerListingTests(SupervisorHarness):
     async def test_container_listing_accepts_exact_limit(self):
