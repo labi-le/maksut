@@ -353,6 +353,18 @@ class BoundedCommandTests(unittest.TestCase):
         self.assertEqual(stderr, b"y" * 512)
 
 
+class RequestValidationTests(unittest.TestCase):
+    def test_lone_surrogate_code_returns_none(self):
+        value = {
+            "version": 1,
+            "request_id": "r",
+            "chat_id": 1,
+            "user_id": 2,
+            "code": "\ud800",
+        }
+        self.assertIsNone(runtime_module.validate_request(value, 1024))
+
+
 class DestroyConfirmationTests(unittest.TestCase):
     def _fake(self, tmp: str, message: str) -> str:
         path = pathlib.Path(tmp) / "docker"
@@ -443,6 +455,18 @@ class ProtocolAndSchemaTests(SupervisorHarness):
         self.assertNotIn("--privileged", call)
         self.assertFalse(any(str(arg).startswith("--volume") or str(arg).startswith("-v") for arg in call))
         self.assertFalse(any(str(arg).startswith("--env") or str(arg).startswith("-e") for arg in call))
+
+    async def test_lone_surrogate_code_is_rejected_without_crashing(self):
+        await self.start()
+        payload = (
+            b'{"version":1,"request_id":"surrogate","chat_id":-100,'
+            b'"user_id":7,"code":"\\ud800"}\n'
+        )
+        closed = await self.send_raw(payload)
+        self.assertEqual(closed, b"")
+        self.assertEqual(self.run_calls(), [])
+        after = await self.send(self.request("echo after"))
+        self.assertEqual(after["category"], "ok")
 
     async def test_schema_violations_never_execute(self):
         await self.start()

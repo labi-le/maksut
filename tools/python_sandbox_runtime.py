@@ -195,7 +195,11 @@ def validate_request(value: Any, max_code_bytes: int) -> dict[str, Any] | None:
     code = value.get("code")
     if not isinstance(code, str):
         return None
-    if len(code.encode("utf-8")) > max_code_bytes:
+    try:
+        code_size = len(code.encode("utf-8"))
+    except UnicodeEncodeError:
+        return None
+    if code_size > max_code_bytes:
         return None
     return value
 
