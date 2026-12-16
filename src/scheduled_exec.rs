@@ -214,7 +214,7 @@ async fn skip_spend_cap(
 ///
 /// # Errors
 ///
-/// Returns a static error code when the turn fails.
+/// Returns the raw turn failure reason; callers map it through [`error_code`] before storing or showing it.
 async fn run_turn(
     cfg: &Settings,
     bot: &Bot,
