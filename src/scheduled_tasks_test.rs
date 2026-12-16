@@ -441,6 +441,55 @@ fn prepared_document(dir: &Path) -> Vec<ResearchAttachment> {
 
 /// # Panics
 ///
+/// Panics when a permanent chunk failure loses the already delivered prefix.
+#[tokio::test]
+async fn scheduled_permanent_chunk_failure_records_delivered_prefix() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut cfg = fake_settings(dir.path(), "#!/bin/sh\n").await;
+    let api = FeatureApi::new().await;
+    api.fail_send_message_after_permanent(1).await;
+    cfg.chat = Some(offline_chat());
+    let task = create(&cfg.database, input(42, "сводка", "0 10 * * *", true))
+        .await
+        .unwrap();
+    let now = unix_now();
+    let run_id = scheduled_runs::insert_run(&cfg.database, task.id, "manual", "running", now, None)
+        .await
+        .unwrap();
+    let reply = ChatReply {
+        text: "б".repeat(17_000),
+        ..ChatReply::default()
+    };
+    scheduled_exec::finish_success(
+        &cfg,
+        &api.bot,
+        cfg.chat.as_ref().unwrap(),
+        &task,
+        reply,
+        "проверка",
+        scheduled_exec::RunFinish {
+            run_id,
+            cost: 0,
+            finished_at: now,
+        },
+    )
+    .await;
+    let runs = runs_for_task(&cfg.database, task.id, 10).await.unwrap();
+    assert_eq!(runs[0].status, "error");
+    assert_eq!(runs[0].error_code, "chat_unavailable");
+    let recorded: Option<String> = sqlx::query_scalar(
+        "SELECT text FROM chat_messages WHERE chat_id = ? AND role = 'assistant' LIMIT 1",
+    )
+    .bind(task.chat_id)
+    .fetch_optional(&cfg.database)
+    .await
+    .unwrap();
+    let stored = recorded.expect("delivered prefix must be recorded");
+    assert!(!stored.is_empty() && stored.chars().count() < 17_000);
+}
+
+/// # Panics
+///
 /// Panics when a partially delivered multi-chunk reply is recorded as success.
 #[tokio::test]
 async fn scheduled_partial_chunk_delivery_is_not_success() {

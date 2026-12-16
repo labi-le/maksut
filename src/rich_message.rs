@@ -373,7 +373,7 @@ pub(crate) async fn deliver_reply_text(
     markup: Option<InlineKeyboardMarkup>,
     reply: &ChatReply,
 ) -> Option<(i32, Option<String>)> {
-    deliver_reply_text_inner(
+    let delivery = deliver_reply_text_inner(
         bot,
         chat_id,
         ReplyDestination::Chat(reply_to),
@@ -382,8 +382,12 @@ pub(crate) async fn deliver_reply_text(
         markup,
         reply,
     )
-    .await
-    .first
+    .await;
+    if delivery.permanent {
+        None
+    } else {
+        delivery.first
+    }
 }
 
 /// Delivers one unattended scheduled reply without `reply_to` or `telegra.ph`.
@@ -477,7 +481,7 @@ async fn deliver_reply_text_inner(
             send_chunk_outcome(bot, chat_id, reply_to, chunk, index == 0, chunk_markup).await;
         if permanent {
             return TextDelivery {
-                first: None,
+                first: first_id.map(|id| (id, out)),
                 permanent: true,
                 complete: false,
                 delivered_text,

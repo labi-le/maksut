@@ -262,6 +262,7 @@ pub(crate) async fn finish_success(
         )
         .await
     };
+    record_delivered_text(cfg, task.chat_id, &delivery, skip_text, &reply.text).await;
     if delivery.permanent_failure {
         attachment_send::cleanup(&reply.attachments).await;
         finish_chat_unavailable(
@@ -277,7 +278,6 @@ pub(crate) async fn finish_success(
         .await;
         return;
     }
-    record_delivered_text(cfg, task.chat_id, &delivery, skip_text, &reply.text).await;
     let attachments = deliver_attachments(bot, chat, task, &reply).await;
     if attachments.permanent_failure {
         finish_chat_unavailable(

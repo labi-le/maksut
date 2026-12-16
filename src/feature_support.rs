@@ -119,6 +119,8 @@ pub(crate) struct FeatureApiState {
     pub send_message_fails: bool,
     /// Number of successful `sendMessage` calls before failures start.
     pub send_message_success_limit: Option<usize>,
+    /// Whether a limited `sendMessage` failure is a permanent chat rejection.
+    pub send_message_failure_permanent: bool,
     /// `sendMessage` calls observed while the limit is active.
     pub send_message_calls: usize,
 }
@@ -309,6 +311,14 @@ impl FeatureApi {
     pub(crate) async fn fail_send_message_after(&self, successes: usize) {
         let mut state = self.state.lock().await;
         state.send_message_success_limit = Some(successes);
+        state.send_message_failure_permanent = false;
+        state.send_message_calls = 0;
+    }
+    /// Lets `successes` `sendMessage` calls succeed, then fails permanently.
+    pub(crate) async fn fail_send_message_after_permanent(&self, successes: usize) {
+        let mut state = self.state.lock().await;
+        state.send_message_success_limit = Some(successes);
+        state.send_message_failure_permanent = true;
         state.send_message_calls = 0;
     }
 }
@@ -381,6 +391,7 @@ async fn serve_request(
         None
     };
     let delete_fails = api_state.delete_fails;
+    let send_message_failure_permanent = api_state.send_message_failure_permanent;
     let send_message_fails = if method == "sendmessage" {
         let limited = api_state
             .send_message_success_limit
@@ -401,11 +412,12 @@ async fn serve_request(
         .to_owned();
     records.lock().await.push(request);
     if send_message_fails {
-        return Some(reject_response(
-            400,
-            "Bad Request: message text is empty",
-            None,
-        ));
+        let description = if send_message_failure_permanent {
+            "Bad Request: not enough rights to send messages"
+        } else {
+            "Bad Request: message text is empty"
+        };
+        return Some(reject_response(400, description, None));
     }
     match reply {
         Some(FeatureReply::Disconnect) => None,
