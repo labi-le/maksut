@@ -355,12 +355,15 @@ def _verify_network(docker_bin: str, deadline: float) -> bool:
 
 
 def ensure_network(docker_bin: str, timeout: float) -> bool:
+    deadline = time.monotonic() + timeout
     with EGRESS_MUTATION_LOCK:
         try:
             validate_fixed_policy()
         except ValueError:
             return False
-        return _ensure_network(docker_bin, time.monotonic() + timeout)
+        if time.monotonic() >= deadline:
+            return False
+        return _ensure_network(docker_bin, deadline)
 
 
 def discover_local_public_ips(deadline: float) -> tuple[str, ...]:
@@ -446,12 +449,15 @@ def _collect_egress_scope(
 
 
 def verify_network(docker_bin: str, timeout: float) -> bool:
+    deadline = time.monotonic() + timeout
     with EGRESS_MUTATION_LOCK:
         try:
             validate_fixed_policy()
         except ValueError:
             return False
-        return _verify_network(docker_bin, time.monotonic() + timeout)
+        if time.monotonic() >= deadline:
+            return False
+        return _verify_network(docker_bin, deadline)
 
 
 def ensure_egress(
@@ -462,26 +468,38 @@ def ensure_egress(
     resolv_conf_path: str | None = None,
 ) -> bool:
     """Creates/verifies network, resolver and fail-closed firewall under lock."""
+    deadline = time.monotonic() + timeout
     with EGRESS_MUTATION_LOCK:
         try:
             validate_fixed_policy()
             validate_host_public_ips(host_public_ips)
+            if not host_public_ips:
+                raise ValueError(
+                    "public_egress requires explicit non-empty host_public_ips"
+                )
         except ValueError:
             return False
-        deadline = time.monotonic() + timeout
+        if time.monotonic() >= deadline:
+            return False
         if resolv_conf_path is not None:
             if not ensure_resolv_conf(Path(resolv_conf_path)):
                 return False
+        if time.monotonic() >= deadline:
+            return False
         if not _ensure_network(docker_bin, deadline):
             return False
+        if time.monotonic() >= deadline:
+            return False
         scope = _collect_egress_scope(docker_bin, deadline, host_public_ips)
-        if scope is None:
+        if scope is None or time.monotonic() >= deadline:
             return False
         if not ensure_firewall(
             nft_bin,
             max(0.0, deadline - time.monotonic()),
             scope,
         ):
+            return False
+        if time.monotonic() >= deadline:
             return False
         return _verify_network(docker_bin, deadline)
 
@@ -494,20 +512,30 @@ def verify_egress(
     resolv_conf_path: str | None = None,
 ) -> bool:
     """Read-only policy, resolver and network check used before each execution."""
+    deadline = time.monotonic() + timeout
     with EGRESS_MUTATION_LOCK:
         try:
             validate_fixed_policy()
             validate_host_public_ips(host_public_ips)
+            if not host_public_ips:
+                raise ValueError(
+                    "public_egress requires explicit non-empty host_public_ips"
+                )
         except ValueError:
             return False
-        deadline = time.monotonic() + timeout
+        if time.monotonic() >= deadline:
+            return False
         if resolv_conf_path is not None:
             if not verify_resolv_conf(Path(resolv_conf_path)):
                 return False
+        if time.monotonic() >= deadline:
+            return False
         if not _verify_network(docker_bin, deadline):
             return False
+        if time.monotonic() >= deadline:
+            return False
         scope = _collect_egress_scope(docker_bin, deadline, host_public_ips)
-        if scope is None:
+        if scope is None or time.monotonic() >= deadline:
             return False
         return verify_firewall(
             nft_bin,

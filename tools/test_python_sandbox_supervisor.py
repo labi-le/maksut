@@ -621,6 +621,8 @@ class SupervisorHarness(unittest.IsolatedAsyncioTestCase):
         self.tmp.cleanup()
 
     async def start(self, **overrides):
+        if overrides.get("public_egress") and "host_public_ips" not in overrides:
+            overrides["host_public_ips"] = ("93.100.194.40",)
         config = supervisor_module.Config(
             socket_path=self.root / "sandbox.sock",
             docker_bin=str(self.fake),
@@ -884,7 +886,23 @@ class ConfigDigestTests(unittest.TestCase):
         supervisor_module.Config(
             host_public_ips=("93.100.194.40",), **base
         ).validate()
+        with self.assertRaises(ValueError):
+            supervisor_module.Config(
+                public_egress=True, **base
+            ).validate()
+        with self.assertRaises(ValueError):
+            supervisor_module.Config(
+                public_egress=True, host_public_ips=(), **base
+            ).validate()
         argv = ["--socket", "/tmp/sock", "--image", "sha256:" + "a" * 64]
+        with mock.patch.dict(
+            os.environ,
+            {"MAKSUT_SANDBOX_HOST_PUBLIC_IPS": ""},
+        ):
+            with self.assertRaises(ValueError):
+                supervisor_module.Config.from_args(
+                    [*argv, "--public-egress"]
+                )
         with mock.patch.dict(
             os.environ,
             {"MAKSUT_SANDBOX_HOST_PUBLIC_IPS": "93.100.194.40, 8.8.8.8"},
@@ -1103,7 +1121,10 @@ class PublicEgressTests(SupervisorHarness):
 
         installed = self.installed_nft_policy()
         self.assertIsNotNone(installed)
-        self.assertEqual(installed, policy_module.nft_policy())
+        expected_scope = policy_module.normalize_scope(
+            policy_module.EgressScope(host_public_ips=("93.100.194.40",))
+        )
+        self.assertEqual(installed, policy_module.nft_policy(expected_scope))
         state = self.nft_state()
         self.assertEqual(
             len([entry for entry in state["nftables"] if "table" in entry]), 1
@@ -1330,7 +1351,12 @@ class PublicEgressTests(SupervisorHarness):
         self.assertFalse(create_script.startswith("delete table"))
         self.assertIn(f"chain {policy_module.NFT_FORWARD_CHAIN} {{", create_script)
         self.assertIn(f"chain {policy_module.NFT_INPUT_CHAIN} {{", create_script)
-        self.assertEqual(self.installed_nft_policy(), policy_module.nft_policy())
+        expected_scope = policy_module.normalize_scope(
+            policy_module.EgressScope(host_public_ips=("93.100.194.40",))
+        )
+        self.assertEqual(
+            self.installed_nft_policy(), policy_module.nft_policy(expected_scope)
+        )
 
         await self.supervisor.close()
         self.supervisor = None
@@ -1359,7 +1385,12 @@ class PublicEgressTests(SupervisorHarness):
         )
         self.assertIn(f"chain {policy_module.NFT_FORWARD_CHAIN} {{", replace_script)
         self.assertIn(f"chain {policy_module.NFT_INPUT_CHAIN} {{", replace_script)
-        self.assertEqual(self.installed_nft_policy(), policy_module.nft_policy())
+        expected_scope = policy_module.normalize_scope(
+            policy_module.EgressScope(host_public_ips=("93.100.194.40",))
+        )
+        self.assertEqual(
+            self.installed_nft_policy(), policy_module.nft_policy(expected_scope)
+        )
 
     async def test_host_public_ip_is_dropped_before_public_allow(self):
         host_ip = "93.100.194.40"
@@ -1450,6 +1481,7 @@ class PublicEgressTests(SupervisorHarness):
         self.assertEqual(self.installed_nft_policy(), policy_module.nft_policy(scope))
 
     async def test_concurrent_ensure_egress_mutations_are_serialized(self):
+        host_public_ips = ("93.100.194.40",)
         results = await asyncio.gather(
             *(
                 asyncio.to_thread(
@@ -1457,13 +1489,18 @@ class PublicEgressTests(SupervisorHarness):
                     str(self.fake),
                     str(self.nft),
                     10.0,
-                    (),
+                    host_public_ips,
                 )
                 for _ in range(4)
             )
         )
         self.assertTrue(all(results), results)
-        self.assertEqual(self.installed_nft_policy(), policy_module.nft_policy())
+        scope = policy_module.normalize_scope(
+            policy_module.EgressScope(host_public_ips=host_public_ips)
+        )
+        self.assertEqual(
+            self.installed_nft_policy(), policy_module.nft_policy(scope)
+        )
         state = self.nft_state()
         self.assertEqual(
             len([entry for entry in state["nftables"] if "table" in entry]), 1
@@ -1481,7 +1518,7 @@ class PublicEgressTests(SupervisorHarness):
                 str(self.fake),
                 str(self.nft),
                 5.0,
-                (),
+                host_public_ips,
             )
         )
 
@@ -1511,7 +1548,12 @@ class PublicEgressTests(SupervisorHarness):
         self.assertTrue(supervisor.healthy)
         restored = await self.send(self.request("echo restored", public_egress=True))
         self.assertEqual(restored["category"], "ok")
-        self.assertEqual(self.installed_nft_policy(), policy_module.nft_policy())
+        expected_scope = policy_module.normalize_scope(
+            policy_module.EgressScope(host_public_ips=("93.100.194.40",))
+        )
+        self.assertEqual(
+            self.installed_nft_policy(), policy_module.nft_policy(expected_scope)
+        )
 
 
 class SchedulingTests(SupervisorHarness):
@@ -1619,6 +1661,7 @@ class SchedulingTests(SupervisorHarness):
             wall_deadline_secs=2.0,
             probe_timeout_secs=2.0,
             public_egress=True,
+            host_public_ips=("93.100.194.40",),
             nft_bin=str(self.nft),
         )
         supervisor = supervisor_module.Supervisor(config)
@@ -1657,6 +1700,7 @@ class SchedulingTests(SupervisorHarness):
             wall_deadline_secs=2.0,
             probe_timeout_secs=2.0,
             public_egress=True,
+            host_public_ips=("93.100.194.40",),
             nft_bin=str(self.nft),
         )
         supervisor = supervisor_module.Supervisor(config)
@@ -1684,8 +1728,112 @@ class SchedulingTests(SupervisorHarness):
         self.assertFalse(await supervisor.recover(timeout=0.5))
         elapsed = time.monotonic() - started
         self.assertLess(elapsed, 1.2)
-        self.assertEqual(events, ["ensure"])
+        self.assertEqual(events, ["ensure", "sweep"])
         self.assertFalse(supervisor.healthy)
+
+    async def test_guard_failure_still_sweeps_stale_container(self):
+        supervisor = await self.start(public_egress=True)
+        self.assertTrue(supervisor.healthy)
+        stale = self.stale_name("f" * 24)
+        (self.state / "containers" / stale).write_text("x")
+
+        async def guard_fail(timeout=None):
+            return False
+
+        supervisor._ensure_egress = guard_fail
+        self.assertFalse(await supervisor.recover(timeout=2.0))
+        self.assertFalse(supervisor.healthy)
+        self.assertFalse((self.state / "containers" / stale).exists())
+
+    async def test_slow_guard_cannot_starve_stale_sweep(self):
+        supervisor = await self.start(public_egress=True)
+        self.assertTrue(supervisor.healthy)
+        stale = self.stale_name("9" * 24)
+        (self.state / "containers" / stale).write_text("x")
+        events: list[str] = []
+
+        async def slow_guard(timeout=None):
+            events.append("guard")
+            await asyncio.sleep(5.0)
+            return True
+
+        supervisor._ensure_egress = slow_guard
+        started = time.monotonic()
+        self.assertFalse(await supervisor.recover(timeout=0.6))
+        elapsed = time.monotonic() - started
+        self.assertLess(elapsed, 1.2)
+        self.assertFalse(supervisor.healthy)
+        self.assertFalse((self.state / "containers" / stale).exists())
+
+    async def test_start_guard_failure_still_sweeps_stale_container(self):
+        config = supervisor_module.Config(
+            socket_path=self.root / "startguard.sock",
+            docker_bin=str(self.fake),
+            image="maksut-python-sandbox@sha256:" + "a" * 64,
+            wall_deadline_secs=2.0,
+            probe_timeout_secs=2.0,
+            public_egress=True,
+            host_public_ips=("93.100.194.40",),
+            nft_bin=str(self.nft),
+        )
+        stale = self.stale_name("8" * 24)
+        (self.state / "containers" / stale).write_text("x")
+        supervisor = supervisor_module.Supervisor(config)
+        self.config = config
+        self.supervisor = supervisor
+
+        async def guard_fail(timeout=None):
+            return False
+
+        events: list[str] = []
+
+        async def probe_runtime(timeout):
+            events.append("probe")
+            return True
+
+        supervisor._ensure_egress = guard_fail
+        supervisor._probe_runtime = probe_runtime
+        await supervisor.start()
+        self.assertFalse(supervisor.healthy)
+        self.assertFalse((self.state / "containers" / stale).exists())
+        self.assertEqual(events, [])
+
+    async def test_start_slow_guard_cannot_starve_stale_sweep(self):
+        config = supervisor_module.Config(
+            socket_path=self.root / "startslow.sock",
+            docker_bin=str(self.fake),
+            image="maksut-python-sandbox@sha256:" + "a" * 64,
+            wall_deadline_secs=2.0,
+            probe_timeout_secs=0.6,
+            public_egress=True,
+            host_public_ips=("93.100.194.40",),
+            nft_bin=str(self.nft),
+        )
+        stale = self.stale_name("7" * 24)
+        (self.state / "containers" / stale).write_text("x")
+        supervisor = supervisor_module.Supervisor(config)
+        self.config = config
+        self.supervisor = supervisor
+        events: list[str] = []
+
+        async def slow_guard(timeout=None):
+            events.append("guard")
+            await asyncio.sleep(5.0)
+            return True
+
+        async def probe_runtime(timeout):
+            events.append("probe")
+            return True
+
+        supervisor._ensure_egress = slow_guard
+        supervisor._probe_runtime = probe_runtime
+        started = time.monotonic()
+        await supervisor.start()
+        elapsed = time.monotonic() - started
+        self.assertLess(elapsed, 1.2)
+        self.assertFalse(supervisor.healthy)
+        self.assertFalse((self.state / "containers" / stale).exists())
+        self.assertEqual(events, ["guard"])
 
     async def test_concurrent_recovery_waiter_does_not_redo_completed_recovery(self):
         config = supervisor_module.Config(

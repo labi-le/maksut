@@ -2,6 +2,8 @@ import ipaddress
 import json
 import pathlib
 import sys
+import threading
+import time
 import unittest
 from unittest import mock
 
@@ -364,6 +366,56 @@ class PolicyTests(unittest.TestCase):
         )
         self.assertTrue(network._route_table_conflicts(b"not a route table", expected))
         self.assertFalse(network._route_table_conflicts(header.encode("ascii"), expected))
+
+
+    def test_egress_operations_require_explicit_nonempty_host_public_ips(self):
+        with (
+            mock.patch.object(network, "run_bounded") as run_bounded,
+            mock.patch.object(network, "_ensure_network") as ensure_network,
+            mock.patch.object(network, "_verify_network") as verify_network,
+            mock.patch.object(network, "ensure_firewall") as ensure_firewall,
+            mock.patch.object(network, "verify_firewall") as verify_firewall,
+        ):
+            self.assertFalse(
+                network.ensure_egress("docker", "nft", 1.0, (), None)
+            )
+            self.assertFalse(
+                network.verify_egress("docker", "nft", 1.0, (), None)
+            )
+            run_bounded.assert_not_called()
+            ensure_network.assert_not_called()
+            verify_network.assert_not_called()
+            ensure_firewall.assert_not_called()
+            verify_firewall.assert_not_called()
+
+    def test_egress_deadline_is_absolute_before_lock_wait(self):
+        for operation in (network.ensure_egress, network.verify_egress):
+            acquired = threading.Event()
+
+            def hold_lock() -> None:
+                with firewall.EGRESS_MUTATION_LOCK:
+                    acquired.set()
+                    time.sleep(0.12)
+
+            holder = threading.Thread(target=hold_lock)
+            holder.start()
+            self.assertTrue(acquired.wait(1.0))
+            with (
+                mock.patch.object(network, "_ensure_network") as ensure_network,
+                mock.patch.object(network, "_verify_network") as verify_network,
+                mock.patch.object(network, "ensure_firewall") as ensure_firewall,
+                mock.patch.object(network, "verify_firewall") as verify_firewall,
+            ):
+                self.assertFalse(
+                    operation(
+                        "docker", "nft", 0.03, ("93.100.194.40",), None
+                    )
+                )
+                holder.join(1.0)
+                ensure_network.assert_not_called()
+                verify_network.assert_not_called()
+                ensure_firewall.assert_not_called()
+                verify_firewall.assert_not_called()
 
 
 class NftPolicyParserTests(unittest.TestCase):

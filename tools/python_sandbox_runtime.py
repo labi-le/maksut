@@ -115,6 +115,10 @@ class Config:
         if self.public_egress:
             try:
                 validate_fixed_policy()
+                if not self.host_public_ips:
+                    raise ValueError(
+                        "public_egress requires explicit non-empty host_public_ips"
+                    )
                 container_network_flags(True, str(self.resolv_conf_path))
             except ValueError as error:
                 raise ValueError(str(error)) from error

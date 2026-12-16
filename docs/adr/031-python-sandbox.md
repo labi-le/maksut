@@ -53,9 +53,12 @@
   `203.0.113.0/24`, `224.0.0.0/4`, `240.0.0.0/4`; DROP для подсетей и
   bridge-интерфейсов всех остальных Docker-сетей (включая globally routable
   подсети) и внешних публичных IPv4 хоста из bounded `host_public_ips`/
-  `--host-public-ip`/`MAKSUT_SANDBOX_HOST_PUBLIC_IPS`/Nix `hostPublicIPs`
-  (discovery локальных публичных адресов — только удобство: upstream-NAT
-  адрес `production 93.100.194.40` локально не виден и задаётся явно);
+  `--host-public-ip`/`MAKSUT_SANDBOX_HOST_PUBLIC_IPS`/Nix `hostPublicIPs`.
+  Список обязан быть явно non-empty при `public_egress=true` (иначе
+  config/startup отклоняется; NixOS default — `[]`, production задаёт
+  `93.100.194.40` явно в host config). Discovery локальных публичных адресов —
+  только additive convenience: upstream-NAT адрес `93.100.194.40` локально не
+  виден и сам по себе boundary не выполняет;
   единственное исключение — DNS UDP/TCP destination port 53 к роутеру
   `192.168.1.1` (правило accept стоит до общего DROP для `192.168.0.0/16`;
   любой другой порт `192.168.1.1` и любой другой порт 53 DROP), затем TCP/UDP
@@ -132,9 +135,15 @@
   `maksut-python-*` (новые контейнеры также несут метку `maksut.python_sandbox=1`)
   все контейнеры, не входящие в
   `active`, удаляют их с тем же подтверждением `docker inspect` и повторяют
-  recovery без нового запроса; `start()` и `recover()` соблюдают порядок
-  guard/firewall → sweep stale → отдельный runtime probe, `recover()` получает
-  один deadline с начала и передаёт остаток во все шаги без повторного ensure.
+  recovery без нового запроса; `start()` и `recover()` сначала пытаются
+  установить guard/firewall с зарезервированной половиной общего deadline под
+  cleanup, затем независимо от результата guard удаляют tracked orphans и
+  sweep stale по оставшемуся deadline, и только при успехе guard и sweep
+  запускают отдельный runtime probe; `healthy=True` требует всех трёх условий.
+  `recover()` получает один deadline с начала и передаёт остаток во все шаги
+  без повторного ensure; ensure/verify egress вычисляют absolute deadline до
+  ожидания `EGRESS_MUTATION_LOCK`, проверяют remaining после acquire и
+  передают его дальше в Docker/nft шаги.
   Recovery не открывает backend,
   пока список stale-контейнеров не получен, все они не подтверждённо удалены и
   probe не прошёл; список ограничен `MAX_SWEEP_CONTAINERS` (32), и превышение
@@ -220,8 +229,10 @@
   `nft` задаёт `--nft-bin` (в NixOS/service — explicit
   `${pkgs.nftables}/bin/nft`); внешние
   публичные адреса хоста задаёт `host_public_ips`/`--host-public-ip`/
-  `MAKSUT_SANDBOX_HOST_PUBLIC_IPS` или `services.maksut-python-sandbox.hostPublicIPs`
-  (production default/обязательное значение `93.100.194.40`). NixOS-модуль
+  `MAKSUT_SANDBOX_HOST_PUBLIC_IPS` или `services.maksut-python-sandbox.hostPublicIPs`;
+  при `public_egress=true` список обязан быть явно non-empty (иначе
+  config/startup отклоняется), NixOS default — `[]`, production явно задаёт
+  `93.100.194.40` в host config. NixOS-модуль
   требует `services.maksut-python-sandbox.image`,
   а внешний юнит читает `MAKSUT_SANDBOX_IMAGE` из
   `/etc/maksut-python-sandbox/image.env`; оба обязаны передать digest, а не

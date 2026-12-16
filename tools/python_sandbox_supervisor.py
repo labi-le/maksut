@@ -79,6 +79,15 @@ class Supervisor:
     def _remaining(deadline: float) -> float:
         return max(0.0, deadline - time.monotonic())
 
+    @staticmethod
+    def _guard_deadline(deadline: float) -> float:
+        """Reserves half of the remaining budget for cleanup after guard."""
+        now = time.monotonic()
+        remaining = deadline - now
+        if remaining <= 0:
+            return deadline
+        return now + remaining / 2.0
+
     async def _acquire_lock(self, lock: asyncio.Lock, deadline: float) -> bool:
         remaining = self._remaining(deadline)
         if remaining <= 0:
@@ -219,12 +228,9 @@ class Supervisor:
             ran = True
             guard_ok = True
             if self.config.public_egress:
-                guard_ok = await self._bounded(deadline, self._ensure_egress)
-            if not guard_ok:
-                with self.state_lock:
-                    self.healthy = False
-                    self.last_probe = time.monotonic()
-                return False
+                guard_ok = await self._bounded(
+                    self._guard_deadline(deadline), self._ensure_egress
+                )
             with self.state_lock:
                 orphans = list(self.orphans)
             for name in orphans:
@@ -243,9 +249,11 @@ class Supervisor:
                 deadline,
                 lambda timeout: self.sweep_orphans(timeout=timeout),
             )
-            probe_ok = sweep_ok and await self._bounded(
-                deadline, self._probe_runtime
-            )
+            probe_ok = False
+            if guard_ok and sweep_ok:
+                probe_ok = await self._bounded(
+                    deadline, self._probe_runtime
+                )
             with self.state_lock:
                 self.healthy = (
                     guard_ok and sweep_ok and probe_ok and not self.orphans
@@ -634,14 +642,14 @@ class Supervisor:
         deadline = time.monotonic() + self.config.probe_timeout_secs
         guard_ok = True
         if self.config.public_egress:
-            guard_ok = await self._bounded(deadline, self._ensure_egress)
-        swept = False
-        probed = False
-        if guard_ok:
-            swept = await self._bounded(
-                deadline,
-                lambda timeout: self.sweep_orphans(timeout=timeout),
+            guard_ok = await self._bounded(
+                self._guard_deadline(deadline), self._ensure_egress
             )
+        swept = await self._bounded(
+            deadline,
+            lambda timeout: self.sweep_orphans(timeout=timeout),
+        )
+        probed = False
         if guard_ok and swept:
             probed = await self._bounded(deadline, self._probe_runtime)
         with self.state_lock:

@@ -31,11 +31,17 @@
   };
   options.services.maksut-python-sandbox.hostPublicIPs = lib.mkOption {
     type = lib.types.listOf lib.types.str;
-    default = [ "93.100.194.40" ];
-    description = "External/public IPv4 addresses of this host denied in nftables forward before public egress allow (upstream-NAT hairpin addresses cannot be autodetected; production uses 93.100.194.40).";
+    default = [ ];
+    description = "Explicit external/public IPv4 addresses of this host denied in nftables forward before public egress allow. Must be non-empty when publicEgress is enabled; upstream-NAT hairpin addresses cannot be autodetected (production sets 93.100.194.40 in its host config).";
   };
 
   config = {
+    assertions = [
+      {
+        assertion = !config.services.maksut-python-sandbox.publicEgress || config.services.maksut-python-sandbox.hostPublicIPs != [ ];
+        message = "services.maksut-python-sandbox.hostPublicIPs must be explicitly non-empty when publicEgress is enabled";
+      }
+    ];
     virtualisation.docker.enable = true;
 
     virtualisation.docker.daemon.settings.runtimes.runsc = {
