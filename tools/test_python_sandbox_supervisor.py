@@ -72,18 +72,23 @@ def main():
             return 1
         fmt = args[args.index("--format") + 1] if "--format" in args else ""
         has_runsc = not (STATE / "no_runsc").exists()
+        runtimes = {
+            "runc": {
+                "path": "/usr/bin/runc",
+                "features": {"mountOptions": "m" * 5000},
+            }
+        }
+        if has_runsc:
+            runtimes["runsc"] = {"path": "/runsc"}
+        if fmt == '{{range $name, $runtime := .Runtimes}}{{if eq $name "runsc"}}yes{{end}}{{end}}':
+            if has_runsc:
+                print("yes")
+            return 0
         if fmt == '{{if index .Runtimes "runsc"}}yes{{else}}no{{end}}':
-            print("yes" if has_runsc else "no")
+            # Go templates treat the zero struct returned for a missing map key as truthy.
+            print("yes")
             return 0
         if fmt == "{{json .Runtimes}}":
-            runtimes = {
-                "runc": {
-                    "path": "/usr/bin/runc",
-                    "features": {"mountOptions": "m" * 5000},
-                }
-            }
-            if has_runsc:
-                runtimes["runsc"] = {"path": "/runsc"}
             print(json.dumps(runtimes))
             return 0
         return 1

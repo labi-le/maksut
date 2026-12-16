@@ -368,7 +368,7 @@ def probe_runtime(docker_bin: str, image: str, timeout: float) -> bool:
         [
             "info",
             "--format",
-            '{{if index .Runtimes "runsc"}}yes{{else}}no{{end}}',
+            '{{range $name, $runtime := .Runtimes}}{{if eq $name "runsc"}}yes{{end}}{{end}}',
         ],
         timeout=timeout,
         cap=DOCKER_VERIFY_CAP,
