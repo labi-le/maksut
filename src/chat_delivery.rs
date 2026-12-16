@@ -246,12 +246,13 @@ async fn deliver_text(bot: &Bot, message: &Message, cfg: &Settings, reply: &Chat
         reply,
     )
     .await;
-    let Some((message_id, output)) = delivered else {
+    let Some((message_id, output)) = delivered.first.as_ref() else {
         return false;
     };
     let record = match output.as_deref() {
         Some(published) => published,
         None if reply.text.trim().is_empty() => "жми кнопку",
+        None if !delivered.complete => delivered.delivered_text.as_str(),
         None => &reply.text,
     };
     let user_id = message.from.as_ref().map_or(UserId(0), |user| user.id);
@@ -260,7 +261,7 @@ async fn deliver_text(bot: &Bot, message: &Message, cfg: &Settings, reply: &Chat
         message.chat.id,
         user_id,
         record,
-        message_id,
+        *message_id,
         0,
     )
     .await;

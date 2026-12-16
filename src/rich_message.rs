@@ -260,15 +260,16 @@ pub(crate) struct PlainDelivery {
 }
 
 /// Outcome of one multi-chunk text delivery.
-struct TextDelivery {
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct TextDelivery {
     /// First delivered message and the telegraph teaser, when any.
-    first: Option<(i32, Option<String>)>,
+    pub first: Option<(i32, Option<String>)>,
     /// Telegram permanently rejected the chat.
-    permanent: bool,
+    pub permanent: bool,
     /// Whether every chunk reached the chat.
-    complete: bool,
-    /// Count of successfully sent chunks, used to rebuild a partial prefix.
-    delivered_chunks: usize,
+    pub complete: bool,
+    /// Text that actually reached the chat when `complete` is false.
+    pub delivered_text: String,
 }
 
 /// Outcome of one rich-message delivery attempt.
@@ -366,7 +367,8 @@ impl ReplyDestination {
 /// and line-aware chunking within `chat.reply_max_chars`.
 ///
 /// Returns the first message id plus the `telegra.ph` teaser when publishing
-/// happened, so the caller records exactly what the chat saw.
+/// happened, the completion flag, and the delivered prefix when incomplete, so
+/// the caller records exactly what the chat saw.
 pub(crate) async fn deliver_reply_text(
     bot: &Bot,
     chat_id: ChatId,
@@ -375,8 +377,8 @@ pub(crate) async fn deliver_reply_text(
     skip_text: bool,
     markup: Option<InlineKeyboardMarkup>,
     reply: &ChatReply,
-) -> Option<(i32, Option<String>)> {
-    let delivery = deliver_reply_text_inner(
+) -> TextDelivery {
+    deliver_reply_text_inner(
         bot,
         chat_id,
         ReplyDestination::Chat(reply_to),
@@ -385,12 +387,7 @@ pub(crate) async fn deliver_reply_text(
         markup,
         reply,
     )
-    .await;
-    if delivery.permanent {
-        None
-    } else {
-        delivery.first
-    }
+    .await
 }
 
 /// Delivers one unattended scheduled reply without `reply_to` or `telegra.ph`.
@@ -412,23 +409,11 @@ pub(crate) async fn deliver_plain_reply(
         reply,
     )
     .await;
-    let delivered_text = if delivery.complete {
-        String::new()
-    } else {
-        let mut text = String::new();
-        for chunk in split_message(&reply.text)
-            .into_iter()
-            .take(delivery.delivered_chunks)
-        {
-            text.push_str(&chunk);
-        }
-        text
-    };
     PlainDelivery {
         message_id: delivery.first.map(|(id, _)| id),
         permanent_failure: delivery.permanent,
         complete: delivery.complete,
-        delivered_text,
+        delivered_text: delivery.delivered_text,
     }
 }
 
@@ -452,7 +437,7 @@ async fn deliver_reply_text_inner(
                     first: Some((id, None)),
                     permanent: false,
                     complete: true,
-                    delivered_chunks: 0,
+                    delivered_text: String::new(),
                 };
             }
             RichOutcome::Ambiguous => {
@@ -460,7 +445,7 @@ async fn deliver_reply_text_inner(
                     first: None,
                     permanent: false,
                     complete: false,
-                    delivered_chunks: 0,
+                    delivered_text: String::new(),
                 };
             }
             RichOutcome::Failed if permanent => {
@@ -468,7 +453,7 @@ async fn deliver_reply_text_inner(
                     first: None,
                     permanent: true,
                     complete: false,
-                    delivered_chunks: 0,
+                    delivered_text: String::new(),
                 };
             }
             RichOutcome::Failed => {}
@@ -499,7 +484,7 @@ async fn deliver_reply_text_inner(
                 first: first_id.map(|id| (id, out)),
                 permanent: true,
                 complete: false,
-                delivered_chunks,
+                delivered_text: delivered_prefix(&chunks, delivered_chunks),
             };
         }
         let Some(id) = chunk_id else {
@@ -515,8 +500,21 @@ async fn deliver_reply_text_inner(
         first: first_id.map(|id| (id, out)),
         permanent: false,
         complete,
-        delivered_chunks,
+        delivered_text: if complete {
+            String::new()
+        } else {
+            delivered_prefix(&chunks, delivered_chunks)
+        },
     }
+}
+
+/// Concatenates the chunks that were successfully delivered.
+fn delivered_prefix(chunks: &[String], count: usize) -> String {
+    let mut prefix = String::new();
+    for chunk in chunks.iter().take(count) {
+        prefix.push_str(chunk);
+    }
+    prefix
 }
 
 /// One `sendMessage` attempt with optional HTML parsing and reply markup.

@@ -3235,7 +3235,7 @@ async fn rich_reply_sends_one_send_rich_message_instead_of_chunking() {
         text: text.clone(),
         ..Default::default()
     };
-    let id = rich_message::deliver_reply_text(
+    let delivery = rich_message::deliver_reply_text(
         &bot,
         ChatId(1),
         MessageId(7),
@@ -3245,7 +3245,8 @@ async fn rich_reply_sends_one_send_rich_message_instead_of_chunking() {
         &reply,
     )
     .await;
-    assert_eq!(id, Some((99_i32, None)));
+    assert_eq!(delivery.first, Some((99_i32, None)));
+    assert!(delivery.complete);
     let locked_calls = calls.lock().await;
     assert_eq!(locked_calls.len(), 1, "{locked_calls:?}");
     assert!(
@@ -3276,7 +3277,7 @@ async fn rich_reply_falls_back_to_send_message_when_bot_api_rejects_it() {
         proposed_feature: true,
         ..Default::default()
     };
-    let id = rich_message::deliver_reply_text(
+    let delivery = rich_message::deliver_reply_text(
         &bot,
         ChatId(1),
         MessageId(7),
@@ -3286,7 +3287,8 @@ async fn rich_reply_falls_back_to_send_message_when_bot_api_rejects_it() {
         &reply,
     )
     .await;
-    assert_eq!(id, Some((99_i32, None)));
+    assert_eq!(delivery.first, Some((99_i32, None)));
+    assert!(delivery.complete);
     let locked_calls = calls.lock().await;
     let paths: Vec<_> = locked_calls.iter().map(|(path, _)| path.as_str()).collect();
     assert_eq!(paths.len(), 3, "{paths:?}");
@@ -3346,7 +3348,7 @@ async fn rich_reply_retries_transient_disconnect_before_falling_back() {
         text: "а".repeat(4000),
         ..Default::default()
     };
-    let id = rich_message::deliver_reply_text(
+    let delivery = rich_message::deliver_reply_text(
         &bot,
         ChatId(1),
         MessageId(7),
@@ -3356,7 +3358,8 @@ async fn rich_reply_retries_transient_disconnect_before_falling_back() {
         &reply,
     )
     .await;
-    assert_eq!(id, Some((99_i32, None)));
+    assert_eq!(delivery.first, Some((99_i32, None)));
+    assert!(delivery.complete);
     let calls = requests.lock().await;
     assert_eq!(calls.len(), 2, "{calls:?}");
     assert!(api_method_is(&calls[0].0, "sendRichMessage"));

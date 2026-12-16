@@ -772,6 +772,54 @@ async fn ordinary_chat_skips_thought_cloud() {
 #[tokio::test]
 /// # Panics
 ///
+/// Panics when fixture setup, delivery, or assertion fails.
+async fn chat_delivery_records_prefix_and_keeps_followup_on_permanent_chunk_failure() {
+    let root = tempfile::tempdir().unwrap();
+    let mut settings = fake_settings(root.path(), "#!/bin/sh\n").await;
+    let api = FeatureApi::new().await;
+    api.fail_send_message_after_permanent(1).await;
+    settings.chat = Some(offline_chat());
+    let cfg = Arc::new(settings);
+    let chat = cfg.chat.as_ref().unwrap();
+    let message = handler_message(1, 1, "привет");
+    let full_text = "а".repeat(17_000);
+    deliver_chat_reply(
+        &api.bot,
+        &message,
+        &cfg,
+        chat,
+        false,
+        ChatReply {
+            text: full_text.clone(),
+            proposed_feature: true,
+            ..Default::default()
+        },
+        None,
+    )
+    .await;
+    let recorded: Option<String> = sqlx::query_scalar(
+        "SELECT text FROM chat_messages WHERE chat_id = ? AND role = 'assistant' LIMIT 1",
+    )
+    .bind(1_i64)
+    .fetch_optional(&cfg.database)
+    .await
+    .unwrap();
+    let stored = recorded.expect("delivered prefix must be recorded");
+    assert!(!stored.is_empty() && stored.chars().count() < full_text.chars().count());
+    assert!(chat.followup_active(ChatId(1)).await);
+    let sends = api
+        .snapshot()
+        .await
+        .into_iter()
+        .filter(|request| request.method == "sendmessage")
+        .count();
+    assert_eq!(sends, 2, "must stop after the permanently rejected chunk");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+/// # Panics
+///
 /// Panics when fixture setup, dispatch, or assertion fails.
 async fn research_turn_reuses_one_thought_cloud_for_the_answer() {
     let root = tempfile::tempdir().unwrap();

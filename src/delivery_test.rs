@@ -1319,7 +1319,8 @@ async fn rich_response_loss_does_not_fall_back_to_plain_text() {
         &reply,
     )
     .await;
-    assert_eq!(delivered, None);
+    assert_eq!(delivered.first, None);
+    assert!(!delivered.complete);
     assert_eq!(
         methods.lock().await.as_slice(),
         ["sendrichmessage"],
