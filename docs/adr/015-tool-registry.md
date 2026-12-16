@@ -15,9 +15,13 @@ the lists could drift.
 - `ToolVisibility::All` means the tool is safe for every chat participant.
   `ToolVisibility::Owner` means owner-only. `ToolVisibility::allows` is the
   visibility predicate; `ToolRegistry::allowed_for` combines it with the
-  per-turn `ToolMode` profile (`scheduled_run` narrows tools to read-only web
-  tools; `python` gates the optional Python sandbox), and `visible_in_mode`,
-  `find`, `names_in_mode`, `names_gated`, and `payload_for_mode` all use it.
+  `scheduled_run` profile flag, which narrows tools to read-only web tools.
+  `visible_in_mode`, `find`, `names_in_mode`, `names_gated`, and
+  `payload_for_mode` all start from `allowed_for` (directly or through
+  `visible_in_mode`), then apply their own per-turn filters: `python` gates the
+  optional Python sandbox, `names_in_mode`/`names_gated` apply only that
+  Python gate, and `payload_for_mode` additionally filters by `feature_tools`,
+  `research_mode`, `allow_sticker`, and `allow_feature`.
 - `ToolRegistry::find(name, mode: ToolMode)` is the single authorization point
   for a tool call. An unknown name and a hidden tool both return `None`, and the
   dispatcher replies `"Инструмент недоступен."`. Dispatch matches on the
@@ -37,7 +41,9 @@ the lists could drift.
   hidden tools.
 - Visibility remains binary (`ToolVisibility::All` vs `Owner`, with `owner`
   derived from `OWNER_ID`); `ToolMode` carries the owner bit and per-turn
-  profile flags, and `allowed_for` is the single predicate combining them.
+  profile flags. `allowed_for` is the base authorization predicate for
+  visibility and `scheduled_run`, while the remaining per-turn flags gate tool
+  names and payloads in `names_in_mode`, `names_gated`, and `payload_for_mode`.
 
 ## Current registry
 
