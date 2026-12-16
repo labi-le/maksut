@@ -462,12 +462,14 @@ async fn build_system_prompt(
             );
         }
     }
-    let explicit_sticker = explicit_sticker_request(prompt);
-    if explicit_sticker {
-        _ = write!(system_prompt, "\n\n{EXPLICIT_STICKER_PROMPT}");
-    }
-    if turn.mode.is_sticker() && !explicit_sticker {
-        _ = write!(system_prompt, "\n\n{STICKER_MODE_PROMPT}");
+    if !turn.mode.is_scheduled() {
+        let explicit_sticker = explicit_sticker_request(prompt);
+        if explicit_sticker {
+            _ = write!(system_prompt, "\n\n{EXPLICIT_STICKER_PROMPT}");
+        }
+        if turn.mode.is_sticker() && !explicit_sticker {
+            _ = write!(system_prompt, "\n\n{STICKER_MODE_PROMPT}");
+        }
     }
     if turn.followup {
         _ = write!(system_prompt, "\n\n{FOLLOWUP_PROMPT}");
@@ -574,7 +576,11 @@ fn build_user_text(
         turn.owner,
         prompt,
     );
-    let hint = chat_urls::sticker_turn_hint(prompt);
+    let hint = if turn.mode.is_scheduled() {
+        ""
+    } else {
+        chat_urls::sticker_turn_hint(prompt)
+    };
     _ = write!(
         user_text,
         "{hint}актуальная реплика, отвечай только на неё — говорит {speaker}"

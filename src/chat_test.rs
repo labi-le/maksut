@@ -4825,6 +4825,66 @@ async fn research_turn_ends_with_processing_and_answer_phases() {
 
 /// # Panics
 ///
+/// Panics when a scheduled prompt asks the model to call the hidden sticker tool.
+#[tokio::test]
+async fn scheduled_turn_skips_sticker_prompt_and_hint() {
+    let (_dir, pool) = test_pool().await;
+    let llm = mock_server(vec![reply_response("готово")]).await;
+    let config = ChatConfig::new(
+        llm.url.clone(),
+        "key".into(),
+        "deepseek-v4.1-flash".into(),
+        llm.url.clone(),
+        SearchProvider::DuckDuckGo,
+        None,
+    );
+    let turn = ChatTurn {
+        mode: TurnMode::Scheduled,
+        chat_id: ChatId(1),
+        user_id: UserId(2),
+        sender_name: "плановый запуск",
+        username: None,
+        message_id: 0,
+        reply_user_id: None,
+        owner: false,
+        prompt: "покажи котиков",
+        image: None,
+        effort: None,
+        followup: false,
+        router_mode: RouterMode::Off,
+        reply_context: None,
+        bot: None,
+    };
+    let reply = chat_reply_with_proposal(
+        &config,
+        &pool,
+        &StickerReplies::for_tests(),
+        &StickerCatalog::default(),
+        &turn,
+        None,
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(reply.text, "готово");
+    let requests = llm.requests.lock().unwrap();
+    let body = body_of(&requests[0]);
+    let messages = body["messages"].as_array().unwrap();
+    for message in messages {
+        let content = message["content"].as_str().unwrap_or_default();
+        assert!(!content.contains(EXPLICIT_STICKER_PROMPT), "{content}");
+        assert!(!content.contains(STICKER_MODE_PROMPT), "{content}");
+        assert!(
+            !content.contains("обязательно вызови send_sticker"),
+            "{content}"
+        );
+    }
+    drop(requests);
+    llm.task.abort();
+}
+
+/// # Panics
+///
 /// Panics when the scheduled non-owner notice advertises unavailable tools.
 #[test]
 fn scheduled_notice_matches_restricted_tool_profile() {
