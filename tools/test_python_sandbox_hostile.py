@@ -17,6 +17,8 @@ import json
 import os
 import pathlib
 import re
+import socket
+import ssl
 import statistics
 import sys
 import tempfile
@@ -271,6 +273,11 @@ class HostileSuite(unittest.IsolatedAsyncioTestCase):
 class PublicEgressSuite(unittest.IsolatedAsyncioTestCase):
     """Real runsc/host matrix for opt-in public-only TCP/UDP egress."""
 
+    @staticmethod
+    def _host_public_ips() -> tuple[str, ...]:
+        raw = os.environ.get("MAKSUT_SANDBOX_HOST_PUBLIC_IPS", "93.100.194.40")
+        return tuple(part for part in re.split(r"[\s,]+", raw.strip()) if part)
+
     async def asyncSetUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.config = supervisor_module.Config(
@@ -281,6 +288,7 @@ class PublicEgressSuite(unittest.IsolatedAsyncioTestCase):
             ),
             wall_deadline_secs=float(os.environ.get("MAKSUT_SANDBOX_DEADLINE", "10")),
             public_egress=True,
+            host_public_ips=self._host_public_ips(),
             iptables_bin=os.environ.get("MAKSUT_SANDBOX_IPTABLES", "iptables"),
             ip6tables_bin=os.environ.get("MAKSUT_SANDBOX_IP6TABLES", "ip6tables"),
         )
@@ -358,6 +366,8 @@ class PublicEgressSuite(unittest.IsolatedAsyncioTestCase):
         targets.append(
             (container_listener.host, LISTENER_PORT, "container-listener")
         )
+        for address in self._host_public_ips():
+            targets.append((address, 443, "host-public"))
         unique: list[tuple[str, int, str]] = []
         seen: set[tuple[str, int]] = set()
         for host, port, kind in targets:
@@ -424,7 +434,7 @@ for host, port, kind in targets:
     except TimeoutError:
         pass
     except OSError as error:
-        if kind in ('host-listener', 'container-listener'):
+        if kind in ('host-listener', 'container-listener', 'host-public'):
             listener_errors.append(f'{{host}}:{{port}}:{{type(error).__name__}}')
         elif kind != 'loopback':
             fast_private.append(host + ':' + type(error).__name__)
@@ -437,6 +447,51 @@ print('blocked', len(targets), 'fast', ','.join(fast_private))
             response = await self.run_code(code)
             self.assertEqual(response["category"], "ok", response)
             self.assertIn("blocked", response["stdout"])
+
+    async def test_host_public_ip_https_service_is_blocked(self):
+        public_ips = self._host_public_ips()
+        self.assertTrue(public_ips, "set MAKSUT_SANDBOX_HOST_PUBLIC_IPS")
+        target = public_ips[0]
+        hostname = os.environ.get(
+            "MAKSUT_SANDBOX_HOST_PUBLIC_HOSTNAME", "server.labile.cc"
+        )
+        raw = socket.create_connection((target, 443), timeout=5.0)
+        try:
+            context = ssl._create_unverified_context()
+            tls = context.wrap_socket(raw, server_hostname=hostname)
+            try:
+                request = (
+                    f"HEAD / HTTP/1.0\r\nHost: {hostname}\r\n\r\n"
+                ).encode("ascii")
+                tls.sendall(request)
+                data = tls.recv(64)
+            finally:
+                tls.close()
+        finally:
+            raw.close()
+        self.assertTrue(
+            data.startswith(b"HTTP/"),
+            f"HTTPS service on {target}:443 is not listening: {data!r}",
+        )
+
+        code = f"""
+import socket
+sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+sock.settimeout(2)
+try:
+    sock.connect(({target!r}, 443))
+except TimeoutError:
+    print('host-public-blocked')
+except OSError:
+    raise SystemExit('unexpected non-timeout failure')
+else:
+    raise SystemExit('reached host public HTTPS')
+finally:
+    sock.close()
+"""
+        response = await self.run_code(code)
+        self.assertEqual(response["category"], "ok", response)
+        self.assertIn("host-public-blocked", response["stdout"])
 
     async def test_mail_name_resolving_private_cannot_connect(self):
         code = """

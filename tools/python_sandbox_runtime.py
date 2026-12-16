@@ -18,7 +18,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from python_sandbox_policy import validate_fixed_policy
+from python_sandbox_policy import validate_fixed_policy, validate_host_public_ips
 
 PROTOCOL_VERSION = 1
 MAX_REQUEST_LINE_BYTES = 512 * 1024
@@ -87,6 +87,7 @@ class Config:
     reaper_interval_secs: float = 5.0
     socket_mode: int = 0o660
     public_egress: bool = False
+    host_public_ips: tuple[str, ...] = ()
     iptables_bin: str = "iptables"
     ip6tables_bin: str = "ip6tables"
 
@@ -111,6 +112,10 @@ class Config:
                 validate_fixed_policy()
             except ValueError as error:
                 raise ValueError(str(error)) from error
+        try:
+            validate_host_public_ips(self.host_public_ips)
+        except ValueError as error:
+            raise ValueError(str(error)) from error
         if not 1 <= self.max_slots <= 8:
             raise ValueError("max_slots must be between 1 and 8")
         if not 1 <= self.wall_deadline_secs <= 30:
@@ -149,9 +154,28 @@ class Config:
             default=default_public,
             help="Enable the dedicated public-only TCP/UDP egress network and firewall policy.",
         )
+        parser.add_argument(
+            "--host-public-ip",
+            action="append",
+            default=None,
+            help="Public IPv4 address of this host to deny before public egress allow.",
+        )
         parser.add_argument("--iptables-bin", default="iptables")
         parser.add_argument("--ip6tables-bin", default="ip6tables")
         args = parser.parse_args(argv)
+        env_host_ips = [
+            part
+            for part in re.split(
+                r"[\s,]+",
+                os.environ.get("MAKSUT_SANDBOX_HOST_PUBLIC_IPS", "").strip(),
+            )
+            if part
+        ]
+        host_public_ips = tuple(
+            args.host_public_ip
+            if args.host_public_ip is not None
+            else env_host_ips
+        )
         config = cls(
             socket_path=Path(args.socket),
             docker_bin=args.docker_bin,
@@ -165,6 +189,7 @@ class Config:
             reaper_interval_secs=args.reaper_interval_secs,
             socket_mode=args.socket_mode,
             public_egress=args.public_egress,
+            host_public_ips=host_public_ips,
             iptables_bin=args.iptables_bin,
             ip6tables_bin=args.ip6tables_bin,
         )

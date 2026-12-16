@@ -14,27 +14,38 @@ import time
 from dataclasses import dataclass
 from typing import Any
 
-from python_sandbox_firewall import ensure_firewall, verify_firewall
+from python_sandbox_firewall import (
+    EGRESS_MUTATION_LOCK,
+    ensure_firewall,
+    verify_firewall,
+)
 from python_sandbox_policy import (
+    BRIDGE_NAME_RE,
     EGRESS_BRIDGE,
     EGRESS_GATEWAY,
     EGRESS_NETWORK,
     EGRESS_NETWORK_LABEL,
     EGRESS_SUBNET,
     MAX_DOCKER_NETWORKS,
+    MAX_SCOPE_NETWORKS,
     NETWORK_NAME_RE,
+    EgressScope,
+    normalize_scope,
     validate_fixed_policy,
+    validate_host_public_ips,
 )
 from python_sandbox_runtime import run_bounded
 
 NETWORK_LIST_CAP = 64 * 1024
 NETWORK_INSPECT_CAP = 128 * 1024
 CREATE_OUTPUT_CAP = 4096
+LOCAL_ADDR_CAP = 64 * 1024
 HOST_ROUTE_PATH = "/proc/net/route"
 HOST_ROUTE_READ_CAP = 64 * 1024
 MISSING_NETWORK_RE = re.compile(
     r"(?im)^\s*(?:error response from daemon:\s*)?no such network:\s*\S"
 )
+LOCAL_IPV4_RE = re.compile(r"\binet\s+(\d{1,3}(?:\.\d{1,3}){3})/")
 
 
 @dataclass(frozen=True)
@@ -42,6 +53,7 @@ class NetworkInfo:
     """Validated subset of one `docker network inspect` document."""
 
     name: str
+    id: str
     driver: str
     internal: bool
     labels: dict[str, str]
@@ -60,8 +72,13 @@ def _parse_network_info(value: Any) -> NetworkInfo | None:
     if not isinstance(value, dict):
         return None
     name = value.get("Name")
+    network_id = value.get("Id", "")
     driver = value.get("Driver")
-    if not isinstance(name, str) or not isinstance(driver, str):
+    if (
+        not isinstance(name, str)
+        or not isinstance(network_id, str)
+        or not isinstance(driver, str)
+    ):
         return None
     internal = value.get("Internal", False)
     enable_ipv6 = value.get("EnableIPv6", False)
@@ -129,6 +146,7 @@ def _parse_network_info(value: Any) -> NetworkInfo | None:
                     return None
     return NetworkInfo(
         name=name,
+        id=network_id,
         driver=driver,
         internal=internal,
         labels=dict(labels),
@@ -335,19 +353,103 @@ def _verify_network(docker_bin: str, deadline: float) -> bool:
 
 
 def ensure_network(docker_bin: str, timeout: float) -> bool:
+    with EGRESS_MUTATION_LOCK:
+        try:
+            validate_fixed_policy()
+        except ValueError:
+            return False
+        return _ensure_network(docker_bin, time.monotonic() + timeout)
+
+
+def discover_local_public_ips(deadline: float) -> tuple[str, ...]:
+    """Best-effort discovery of public IPv4 addresses assigned to host links."""
+    result = run_bounded(
+        "ip", ["-4", "-o", "addr", "show"], deadline, LOCAL_ADDR_CAP
+    )
+    if result is None:
+        return ()
+    code, output, _stderr = result
+    if code != 0 or len(output) >= LOCAL_ADDR_CAP:
+        return ()
     try:
-        validate_fixed_policy()
+        text = output.decode("utf-8")
+    except UnicodeDecodeError:
+        return ()
+    addresses: set[str] = set()
+    for match in LOCAL_IPV4_RE.finditer(text):
+        raw = match.group(1)
+        try:
+            validate_host_public_ips((raw,))
+        except ValueError:
+            continue
+        addresses.add(raw)
+        if len(addresses) > MAX_SCOPE_NETWORKS:
+            return ()
+    return tuple(sorted(addresses, key=ipaddress.IPv4Address))
+
+
+def _network_bridge_interface(info: NetworkInfo) -> str | None:
+    if info.driver != "bridge":
+        return ""
+    custom = info.options.get("com.docker.network.bridge.name")
+    if custom is not None:
+        return custom if BRIDGE_NAME_RE.fullmatch(custom) else None
+    if info.name == "bridge":
+        return "docker0"
+    if re.fullmatch(r"[0-9a-f]{64}", info.id):
+        return f"br-{info.id[:12]}"
+    return None
+
+
+def _collect_egress_scope(
+    docker_bin: str, deadline: float, host_public_ips: tuple[str, ...]
+) -> EgressScope | None:
+    try:
+        explicit_ips = validate_host_public_ips(host_public_ips)
     except ValueError:
-        return False
-    return _ensure_network(docker_bin, time.monotonic() + timeout)
+        return None
+    names = list_network_names(docker_bin, deadline)
+    if names is None:
+        return None
+    cidrs: set[str] = set()
+    interfaces: set[str] = set()
+    for name in names:
+        status, info = inspect_network(docker_bin, name, deadline)
+        if status != "ok" or info is None:
+            return None
+        if name == EGRESS_NETWORK:
+            if not _verify_network_info(info):
+                return None
+            continue
+        for network in info.ipv4:
+            cidrs.add(str(network))
+        interface = _network_bridge_interface(info)
+        if interface is None:
+            return None
+        if interface:
+            interfaces.add(interface)
+        if len(cidrs) > MAX_SCOPE_NETWORKS or len(interfaces) > MAX_SCOPE_NETWORKS:
+            return None
+    discovered = discover_local_public_ips(deadline)
+    try:
+        return normalize_scope(
+            EgressScope(
+                host_public_ips=tuple(sorted(set(explicit_ips) | set(discovered), key=ipaddress.IPv4Address)),
+                other_network_cidrs=tuple(cidrs),
+                other_network_interfaces=tuple(interfaces),
+            )
+        )
+    except ValueError:
+        return None
 
 
 def verify_network(docker_bin: str, timeout: float) -> bool:
-    try:
-        validate_fixed_policy()
-    except ValueError:
-        return False
-    return _verify_network(docker_bin, time.monotonic() + timeout)
+    with EGRESS_MUTATION_LOCK:
+        try:
+            validate_fixed_policy()
+        except ValueError:
+            return False
+        return _verify_network(docker_bin, time.monotonic() + timeout)
 
 
 def ensure_egress(
@@ -355,20 +457,29 @@ def ensure_egress(
     iptables_bin: str,
     ip6tables_bin: str,
     timeout: float,
+    host_public_ips: tuple[str, ...] = (),
 ) -> bool:
     """Creates/verifies the dedicated network and fail-closed firewall."""
-    try:
-        validate_fixed_policy()
-    except ValueError:
-        return False
-    deadline = time.monotonic() + timeout
-    if not _ensure_network(docker_bin, deadline):
-        return False
-    if not ensure_firewall(
-        iptables_bin, ip6tables_bin, max(0.0, deadline - time.monotonic())
-    ):
-        return False
-    return _verify_network(docker_bin, deadline)
+    with EGRESS_MUTATION_LOCK:
+        try:
+            validate_fixed_policy()
+            validate_host_public_ips(host_public_ips)
+        except ValueError:
+            return False
+        deadline = time.monotonic() + timeout
+        if not _ensure_network(docker_bin, deadline):
+            return False
+        scope = _collect_egress_scope(docker_bin, deadline, host_public_ips)
+        if scope is None:
+            return False
+        if not ensure_firewall(
+            iptables_bin,
+            ip6tables_bin,
+            max(0.0, deadline - time.monotonic()),
+            scope,
+        ):
+            return False
+        return _verify_network(docker_bin, deadline)
 
 
 def verify_egress(
@@ -376,15 +487,24 @@ def verify_egress(
     iptables_bin: str,
     ip6tables_bin: str,
     timeout: float,
+    host_public_ips: tuple[str, ...] = (),
 ) -> bool:
     """Read-only policy and network check used before each execution."""
-    try:
-        validate_fixed_policy()
-    except ValueError:
-        return False
-    deadline = time.monotonic() + timeout
-    if not _verify_network(docker_bin, deadline):
-        return False
-    return verify_firewall(
-        iptables_bin, ip6tables_bin, max(0.0, deadline - time.monotonic())
-    )
+    with EGRESS_MUTATION_LOCK:
+        try:
+            validate_fixed_policy()
+            validate_host_public_ips(host_public_ips)
+        except ValueError:
+            return False
+        deadline = time.monotonic() + timeout
+        if not _verify_network(docker_bin, deadline):
+            return False
+        scope = _collect_egress_scope(docker_bin, deadline, host_public_ips)
+        if scope is None:
+            return False
+        return verify_firewall(
+            iptables_bin,
+            ip6tables_bin,
+            max(0.0, deadline - time.monotonic()),
+            scope,
+        )

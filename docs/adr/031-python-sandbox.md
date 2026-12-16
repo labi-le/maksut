@@ -49,15 +49,26 @@
   `192.88.99.0/24`, `192.168.0.0/16`, `198.18.0.0/15`, `198.51.100.0/24`,
   `203.0.113.0/24`, `224.0.0.0/4`, `240.0.0.0/4`; DNS UDP/TCP 53 разрешён
   только к явно заданным публичным `1.1.1.1`/`8.8.8.8` (остальной 53 DROP),
-  затем TCP/UDP к оставшимся публичным адресам и финальный `DROP`. ICMP и
-  прочие протоколы не разрешены; IPv6 целиком уходит в DROP. Весь `INPUT` от
-  интерфейса песочницы безусловно DROP, поэтому host private/public адреса,
-  шлюз, опубликованные порты (в том числе через DNAT/hairpin) и внутренние
-  контейнеры недоступны; DNS использует Docker embedded resolver только с
-  явными публичными upstream-серверами, а решение принимается по destination
-  IP, поэтому DNS rebinding и `mail.labile.cc -> 192.168.1.2` не дают
-  соединения. Супервизор сверяет снимки правил перед каждым public-вызовом и
-  в reaper, пересобирает только свои цепочки под fail-closed guard-DROP,
+  затем TCP/UDP к оставшимся публичным адресам и финальный `DROP`. До allow
+  также стоят DROP для всех остальных Docker-сетей (их IPv4-подсети и
+  bridge-интерфейсы, включая globally routable подсети) и для внешних публичных
+  IPv4 хоста из bounded `host_public_ips`/`--host-public-ip`/
+  `MAKSUT_SANDBOX_HOST_PUBLIC_IPS`/Nix `hostPublicIPs`; discovery публичных
+  адресов локальных интерфейсов — только удобство, потому что upstream-NAT
+  адрес (production `93.100.194.40`) локально не виден и задаётся явно.
+  ICMP и прочие протоколы не разрешены; IPv6 целиком уходит в DROP. Весь
+  `INPUT` от интерфейса песочницы безусловно DROP, поэтому host private/public
+  адреса, шлюз, опубликованные порты (в том числе через DNAT/hairpin) и
+  внутренние контейнеры недоступны; DNS использует Docker embedded resolver
+  только с явными публичными upstream-серверами, а решение принимается по
+  destination IP, поэтому DNS rebinding и `mail.labile.cc -> 192.168.1.2` не
+  дают соединения. Снимок Docker-сетей пересчитывается перед каждым
+  public-вызовом и в reaper: появление/изменение посторонней сети (включая
+  публичную подсеть) не проходит verify и даёт `unhealthy` до пересборки.
+  Все ensure/recovery-мутации фильтра и сети сериализованы общим
+  `EGRESS_MUTATION_LOCK`, guard-DROP в parent-цепочке ставится и
+  подтверждается до любого `-N`/`-F`/`-A` своей цепочки, а после пересборки
+  выполняется final reread; супервизор пересобирает только свои цепочки,
   идемпотентен при рестарте (без дублирования правил и без потери bind-mount
   сокета) и при любой ошибке сети/DNS/firewall остаётся `unhealthy`.
 - **Bot не видит Docker.** Контейнер `maksut` монтирует только каталог
@@ -155,8 +166,12 @@
   connect/HTTPS/UDP DNS, запрет loopback/RFC1918/CGNAT/link-local/benchmark/
   multicast/reserved, gateway/host IPs, `mail.labile.cc` и других container
   networks; default-off по-прежнему проверяет `--network=none`. Negative suite
-  доказывает listening-host listener и labeled container-listener в отдельной
-  Docker-сети снаружи песочницы, затем требует отказа из песочницы. Rust-тесты
+  доказывает listening-host listener, labeled container-listener в отдельной
+  Docker-сети и реальный listening HTTPS на public IP хоста (`93.100.194.40`)
+  снаружи песочницы, затем требует отказа из песочницы; fake-docker тесты
+  дополнительно проверяют missing-chain guard до create/flush, конкурентные
+  recovery, внешний public-IP drop и появление Docker-сети с globally routable
+  подсетью до allow. Rust-тесты
   доказывают 32 последовательных Python-вызова + финальный synthesis, отказ
   33-го для owner и обычного участника, cooldown только на первом вызове turn,
   неизменный mixed budget и отсутствие taint от Python stdout/stderr.
@@ -170,7 +185,10 @@
   `[python_sandbox]` конфига бота и `--public-egress` (или
   `MAKSUT_SANDBOX_PUBLIC_EGRESS=true` / NixOS
   `services.maksut-python-sandbox.publicEgress = true`) на хосте; путь к
-  `iptables`/`ip6tables` задают `--iptables-bin`/`--ip6tables-bin`. NixOS-модуль
+  `iptables`/`ip6tables` задают `--iptables-bin`/`--ip6tables-bin`; внешние
+  публичные адреса хоста задаёт `host_public_ips`/`--host-public-ip`/
+  `MAKSUT_SANDBOX_HOST_PUBLIC_IPS` или `services.maksut-python-sandbox.hostPublicIPs`
+  (production default/обязательное значение `93.100.194.40`). NixOS-модуль
   требует `services.maksut-python-sandbox.image`,
   а внешний юнит читает `MAKSUT_SANDBOX_IMAGE` из
   `/etc/maksut-python-sandbox/image.env`; оба обязаны передать digest, а не

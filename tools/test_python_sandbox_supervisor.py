@@ -8,6 +8,7 @@ import tempfile
 import threading
 import time
 import unittest
+from unittest import mock
 
 MODULE_PATH = pathlib.Path(__file__).with_name("python_sandbox_supervisor.py")
 spec = importlib.util.spec_from_file_location("python_sandbox_supervisor", MODULE_PATH)
@@ -16,6 +17,7 @@ sys.modules["python_sandbox_supervisor"] = supervisor_module
 spec.loader.exec_module(supervisor_module)
 runtime_module = sys.modules["python_sandbox_runtime"]
 policy_module = sys.modules["python_sandbox_policy"]
+network_module = sys.modules["python_sandbox_network"]
 
 FAKE_DOCKER = r'''#!/usr/bin/env python3
 import json
@@ -200,6 +202,7 @@ def main():
                 return 1
             info = {
                 "Name": name,
+                "Id": "b" * 64,
                 "Driver": "bridge",
                 "Internal": False,
                 "EnableIPv6": False,
@@ -581,6 +584,20 @@ class SupervisorHarness(unittest.IsolatedAsyncioTestCase):
             return []
         return [line.split("\t") for line in log.read_text().splitlines() if line]
 
+    def iptables_actions(self, family="v4"):
+        actions = []
+        for call in self.iptables_calls(family):
+            args = list(call)
+            while args and args[0] == "-w":
+                args = args[1:]
+                if args and args[0].isdigit():
+                    args = args[1:]
+            if len(args) >= 2 and args[0] == "-t":
+                args = args[2:]
+            if args:
+                actions.append(args)
+        return actions
+
     def iptables_state(self, family="v4"):
         directory = self.iptables_dir if family == "v4" else self.ip6tables_dir
         state_file = directory / "state.txt"
@@ -609,9 +626,18 @@ class SupervisorHarness(unittest.IsolatedAsyncioTestCase):
                 lines.append("R\t" + name + "\t" + "\t".join(rule))
         (directory / "state.txt").write_text("\n".join(lines) + "\n")
 
-    def seed_network(self, name, subnet=None, driver="bridge", labels=None, options=None):
+    def seed_network(
+        self,
+        name,
+        subnet=None,
+        driver="bridge",
+        labels=None,
+        options=None,
+        network_id=None,
+    ):
         info = {
             "Name": name,
+            "Id": network_id if network_id is not None else "c" * 64,
             "Driver": driver,
             "Internal": False,
             "EnableIPv6": False,
@@ -782,6 +808,42 @@ class ConfigDigestTests(unittest.TestCase):
             "registry:5000/ns/maksut@sha256:" + "a" * 64,
         ):
             supervisor_module.Config(image=good, **base).validate()
+
+    def test_host_public_ips_validation_and_arg_sources(self):
+        base = {
+            "socket_path": pathlib.Path("/tmp/sandbox.sock"),
+            "docker_bin": "/usr/bin/docker",
+            "image": "sha256:" + "a" * 64,
+        }
+        for bad in (
+            ("192.168.1.2",),
+            ("93.100.194.40", "93.100.194.40"),
+            ("server.labile.cc",),
+            tuple(f"93.100.194.{index}" for index in range(65)),
+        ):
+            with self.assertRaises(ValueError, msg=bad):
+                supervisor_module.Config(host_public_ips=bad, **base).validate()
+        supervisor_module.Config(
+            host_public_ips=("93.100.194.40",), **base
+        ).validate()
+        argv = ["--socket", "/tmp/sock", "--image", "sha256:" + "a" * 64]
+        with mock.patch.dict(
+            os.environ,
+            {"MAKSUT_SANDBOX_HOST_PUBLIC_IPS": "93.100.194.40, 8.8.8.8"},
+        ):
+            parsed = supervisor_module.Config.from_args(argv)
+            self.assertEqual(parsed.host_public_ips, ("93.100.194.40", "8.8.8.8"))
+        with mock.patch.dict(
+            os.environ, {"MAKSUT_SANDBOX_HOST_PUBLIC_IPS": "1.1.1.1"}
+        ):
+            parsed = supervisor_module.Config.from_args(
+                [*argv, "--host-public-ip", "93.100.194.40"]
+            )
+            self.assertEqual(parsed.host_public_ips, ("93.100.194.40",))
+        with self.assertRaises(ValueError):
+            supervisor_module.Config.from_args(
+                [*argv, "--host-public-ip", "192.168.1.2"]
+            )
 
 
 class ProtocolAndSchemaTests(SupervisorHarness):
@@ -1108,6 +1170,161 @@ class PublicEgressTests(SupervisorHarness):
         self.assertEqual(response["category"], "unhealthy")
         self.assertEqual(self.run_calls(), [])
         self.assertEqual(self.iptables_calls("v4"), [])
+
+    async def test_missing_chains_install_guard_before_create_and_sweep_stale(self):
+        stale = self.stale_name()
+        (self.state / "containers" / stale).write_text("x")
+        (self.state / "states" / f"{stale}.json").write_text(
+            json.dumps(
+                {
+                    "Status": "running",
+                    "ExitCode": 0,
+                    "OOMKilled": False,
+                    "Error": "",
+                    "StartedAt": "2026-12-15T00:00:00Z",
+                }
+            )
+        )
+        supervisor = await self.start(public_egress=True)
+        self.assertTrue(supervisor.healthy)
+        self.assertFalse((self.state / "containers" / stale).exists())
+        bridge = policy_module.EGRESS_BRIDGE
+        guard = ["-i", bridge, "-j", "DROP"]
+
+        def first(actions, predicate):
+            for index, action in enumerate(actions):
+                if predicate(action):
+                    return index
+            return None
+
+        for family, parent, target in (
+            ("v4", "DOCKER-USER", policy_module.FORWARD_CHAIN),
+            ("v4", "INPUT", policy_module.INPUT_CHAIN),
+            ("v6", "FORWARD", policy_module.FORWARD_CHAIN6),
+            ("v6", "INPUT", policy_module.INPUT_CHAIN6),
+        ):
+            actions = self.iptables_actions(family)
+            guard_index = first(
+                actions,
+                lambda action, parent=parent: action
+                == ["-I", parent, "1", *guard],
+            )
+            target_index = first(
+                actions,
+                lambda action, target=target: action
+                in (["-N", target], ["-F", target]),
+            )
+            append_index = first(
+                actions,
+                lambda action, target=target: action[:2]
+                == ["-A", target],
+            )
+            self.assertIsNotNone(guard_index, (family, parent))
+            self.assertIsNotNone(target_index, (family, parent, target))
+            self.assertIsNotNone(append_index, (family, parent, target))
+            self.assertLess(guard_index, target_index)
+            self.assertLess(guard_index, append_index)
+
+    async def test_host_public_ip_is_dropped_before_public_allow(self):
+        host_ip = "93.100.194.40"
+        supervisor = await self.start(
+            public_egress=True, host_public_ips=(host_ip,)
+        )
+        self.assertTrue(supervisor.healthy)
+        chain = self.iptables_state("v4")["chains"][policy_module.FORWARD_CHAIN]
+        drop = ["-d", f"{host_ip}/32", "-j", "DROP"]
+        allow = ["-p", "tcp", "-j", "ACCEPT"]
+        self.assertIn(drop, chain)
+        self.assertLess(chain.index(drop), chain.index(allow))
+
+    async def test_public_docker_network_is_denied_and_snapshot_drift_fails_closed(self):
+        self.seed_network(
+            "public-net",
+            subnet="93.184.216.0/24",
+            options={"com.docker.network.bridge.name": "br-pubnet"},
+            network_id="d" * 64,
+        )
+        supervisor = await self.start(
+            public_egress=True, host_public_ips=("93.100.194.40",)
+        )
+        self.assertTrue(supervisor.healthy)
+        scope = policy_module.normalize_scope(
+            policy_module.EgressScope(
+                host_public_ips=("93.100.194.40",),
+                other_network_cidrs=("93.184.216.0/24",),
+                other_network_interfaces=("br-pubnet",),
+            )
+        )
+        chain = self.iptables_state("v4")["chains"][policy_module.FORWARD_CHAIN]
+        self.assertEqual(
+            chain, [list(rule) for rule in policy_module.forward_rules(scope)]
+        )
+        drop = ["-d", "93.184.216.0/24", "-j", "DROP"]
+        interface = ["-o", "br-pubnet", "-j", "DROP"]
+        allow = ["-p", "tcp", "-j", "ACCEPT"]
+        self.assertIn(drop, chain)
+        self.assertIn(interface, chain)
+        self.assertLess(chain.index(drop), chain.index(allow))
+        self.assertLess(chain.index(interface), chain.index(allow))
+
+        self.seed_network(
+            "public-net-2",
+            subnet="93.184.217.0/24",
+            options={"com.docker.network.bridge.name": "br-pubnet2"},
+            network_id="e" * 64,
+        )
+        response = await self.send(self.request("echo blocked", public_egress=True))
+        self.assertEqual(response["category"], "unhealthy")
+        self.assertFalse(supervisor.healthy)
+        self.assertEqual(self.run_calls(), [])
+        self.assertTrue(await supervisor.recover(timeout=10.0))
+        scope = policy_module.normalize_scope(
+            policy_module.EgressScope(
+                host_public_ips=("93.100.194.40",),
+                other_network_cidrs=(
+                    "93.184.216.0/24",
+                    "93.184.217.0/24",
+                ),
+                other_network_interfaces=("br-pubnet", "br-pubnet2"),
+            )
+        )
+        chain = self.iptables_state("v4")["chains"][policy_module.FORWARD_CHAIN]
+        self.assertEqual(
+            chain, [list(rule) for rule in policy_module.forward_rules(scope)]
+        )
+
+    async def test_concurrent_ensure_egress_mutations_are_serialized(self):
+        results = await asyncio.gather(
+            *(
+                asyncio.to_thread(
+                    network_module.ensure_egress,
+                    str(self.fake),
+                    str(self.iptables),
+                    str(self.ip6tables),
+                    10.0,
+                    (),
+                )
+                for _ in range(4)
+            )
+        )
+        self.assertTrue(all(results), results)
+        state = self.iptables_state("v4")
+        self.assertEqual(
+            state["chains"][policy_module.FORWARD_CHAIN],
+            [list(rule) for rule in policy_module.forward_rules()],
+        )
+        guard = ["-i", policy_module.EGRESS_BRIDGE, "-j", "DROP"]
+        for chain in ("DOCKER-USER", "INPUT", "FORWARD"):
+            self.assertNotIn(guard, state["chains"][chain])
+        self.assertTrue(
+            network_module.verify_egress(
+                str(self.fake),
+                str(self.iptables),
+                str(self.ip6tables),
+                5.0,
+                (),
+            )
+        )
 
     async def test_public_egress_policy_drift_refuses_and_recovers(self):
         supervisor = await self.start(public_egress=True)

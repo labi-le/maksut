@@ -2,6 +2,7 @@ import ipaddress
 import pathlib
 import sys
 import unittest
+from unittest import mock
 
 TOOLS_DIR = pathlib.Path(__file__).resolve().parent
 if str(TOOLS_DIR) not in sys.path:
@@ -59,6 +60,8 @@ class PolicyTests(unittest.TestCase):
         address = ipaddress.IPv4Address(destination)
         for rule in rules:
             tokens = list(rule)
+            if "-o" in tokens:
+                continue
             if "--dport" in tokens and tokens[tokens.index("--dport") + 1] != str(dport):
                 continue
             if "-p" in tokens and tokens[tokens.index("-p") + 1] != protocol:
@@ -116,6 +119,74 @@ class PolicyTests(unittest.TestCase):
         self.assertEqual(self._action(rules, "9.9.9.9", "tcp", 53), "DROP")
         self.assertEqual(self._action(rules, "9.9.9.9", "tcp", 443), "ACCEPT")
 
+    def test_scope_host_public_and_other_docker_networks_deny_before_allow(self):
+        scope = policy.normalize_scope(
+            policy.EgressScope(
+                host_public_ips=("93.100.194.40",),
+                other_network_cidrs=("93.184.216.0/24",),
+                other_network_interfaces=("br-pubnet",),
+            )
+        )
+        rules = policy.forward_rules(scope)
+        self.assertEqual(
+            self._action(rules, "93.184.216.20", "tcp", 443), "DROP"
+        )
+        self.assertEqual(self._action(rules, "93.100.194.40", "tcp", 443), "DROP")
+        self.assertEqual(self._action(rules, "93.100.194.40", "udp", 53), "DROP")
+        self.assertEqual(self._action(rules, "93.184.217.34", "tcp", 443), "ACCEPT")
+        self.assertIn(
+            ("-o", "br-pubnet", "-j", "DROP"),
+            rules,
+        )
+        self.assertIn(
+            ("-d", "93.184.216.0/24", "-j", "DROP"),
+            rules,
+        )
+        self.assertIn(("-d", "93.100.194.40/32", "-j", "DROP"), rules)
+        tcp_allow = rules.index(("-p", "tcp", "-j", "ACCEPT"))
+        udp_allow = rules.index(("-p", "udp", "-j", "ACCEPT"))
+        for rule in (
+            ("-o", "br-pubnet", "-j", "DROP"),
+            ("-d", "93.184.216.0/24", "-j", "DROP"),
+            ("-d", "93.100.194.40/32", "-j", "DROP"),
+        ):
+            self.assertLess(rules.index(rule), tcp_allow)
+            self.assertLess(rules.index(rule), udp_allow)
+        self.assertEqual(policy.forward_rules(), policy.forward_rules(None))
+        self.assertNotIn(
+            ("-d", "93.100.194.40/32", "-j", "DROP"),
+            policy.forward_rules(),
+        )
+
+    def test_host_public_ip_validation_and_scope_bounds(self):
+        self.assertEqual(
+            policy.validate_host_public_ips(("93.100.194.40",)),
+            ("93.100.194.40",),
+        )
+        for bad in (
+            ("192.168.1.2",),
+            ("127.0.0.1",),
+            ("100.64.0.1",),
+            ("93.100.194.40", "93.100.194.40"),
+            ("server.labile.cc",),
+        ):
+            with self.assertRaises(ValueError, msg=bad):
+                policy.validate_host_public_ips(bad)
+        with self.assertRaises(ValueError):
+            policy.validate_host_public_ips("93.100.194.40")
+        with self.assertRaises(ValueError):
+            policy.validate_host_public_ips(
+                tuple(f"93.100.194.{index}" for index in range(65))
+            )
+        with self.assertRaises(ValueError):
+            policy.forward_rules(
+                policy.EgressScope(other_network_interfaces=("bad/name",))
+            )
+        with self.assertRaises(ValueError):
+            policy.forward_rules(
+                policy.EgressScope(other_network_cidrs=("2001:db8::/32",))
+            )
+
     def test_dns_validation_rejects_private_and_duplicates(self):
         self.assertEqual(
             policy.validate_dns_servers(("1.1.1.1", "8.8.8.8")),
@@ -143,6 +214,26 @@ class PolicyTests(unittest.TestCase):
             policy.jump_spec(policy.EGRESS_BRIDGE, policy.FORWARD_CHAIN),
             ("-i", policy.EGRESS_BRIDGE, "-j", policy.FORWARD_CHAIN),
         )
+
+    def test_local_public_ip_discovery_is_bounded_and_filters_private(self):
+        output = (
+            b"2: enp42s0    inet 10.0.0.5/24 brd 10.0.0.255 scope global enp42s0\n"
+            b"2: enp42s0    inet 93.100.194.40/32 scope global enp42s0\n"
+            b"3: docker0    inet 172.17.0.1/16 scope global docker0\n"
+        )
+        with mock.patch.object(
+            network, "run_bounded", return_value=(0, output, b"")
+        ):
+            self.assertEqual(
+                network.discover_local_public_ips(1.0),
+                ("93.100.194.40",),
+            )
+        with mock.patch.object(network, "run_bounded", return_value=None):
+            self.assertEqual(network.discover_local_public_ips(1.0), ())
+        with mock.patch.object(
+            network, "run_bounded", return_value=(0, b"x" * (64 * 1024), b"")
+        ):
+            self.assertEqual(network.discover_local_public_ips(1.0), ())
 
     def test_host_route_conflict_check_fails_closed(self):
         expected = ipaddress.IPv4Network(policy.EGRESS_SUBNET)

@@ -27,6 +27,11 @@
     default = false;
     description = "Enable the fail-closed public-only IPv4 TCP/UDP egress network and firewall policy.";
   };
+  options.services.maksut-python-sandbox.hostPublicIPs = lib.mkOption {
+    type = lib.types.listOf lib.types.str;
+    default = [ "93.100.194.40" ];
+    description = "External/public IPv4 addresses of this host denied in FORWARD before public egress allow (upstream-NAT hairpin addresses cannot be autodetected; production uses 93.100.194.40).";
+  };
 
   config = {
     virtualisation.docker.enable = true;
@@ -43,7 +48,10 @@
 
       serviceConfig = {
         Type = "simple";
-        Environment = "MAKSUT_SANDBOX_PUBLIC_EGRESS=${lib.boolToString config.services.maksut-python-sandbox.publicEgress}";
+        Environment = [
+          "MAKSUT_SANDBOX_PUBLIC_EGRESS=${lib.boolToString config.services.maksut-python-sandbox.publicEgress}"
+          "MAKSUT_SANDBOX_HOST_PUBLIC_IPS=${lib.concatStringsSep "," config.services.maksut-python-sandbox.hostPublicIPs}"
+        ];
         ExecStart = lib.concatStringsSep " " [
           "${pkgs.python3}/bin/python3"
           "/home/labile/projects/maksut/tools/python_sandbox_supervisor.py"

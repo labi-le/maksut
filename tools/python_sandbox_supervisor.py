@@ -90,6 +90,7 @@ class Supervisor:
             self.config.iptables_bin,
             self.config.ip6tables_bin,
             self.config.probe_timeout_secs,
+            self.config.host_public_ips,
         )
 
     async def _verify_egress(self) -> bool:
@@ -101,6 +102,7 @@ class Supervisor:
             self.config.iptables_bin,
             self.config.ip6tables_bin,
             self.config.probe_timeout_secs,
+            self.config.host_public_ips,
         )
 
     async def _destroy(self, name: str, timeout: float) -> bool:
