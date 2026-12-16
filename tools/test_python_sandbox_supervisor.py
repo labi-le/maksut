@@ -134,10 +134,17 @@ def main():
     if cmd != "run":
         return 1
     name = args[args.index("--name") + 1] if "--name" in args else "unknown"
+    code = sys.stdin.buffer.read().decode("utf-8", errors="replace")
+    if "hang_pull" in code:
+        time.sleep(60)
+        return 0
     marker = container_path(name)
     marker.write_text("x")
     pid_path(name).write_text(str(os.getpid()))
-    code = sys.stdin.buffer.read().decode("utf-8", errors="replace")
+    if "hang_created" in code:
+        finish(name, 0, status="created")
+        time.sleep(60)
+        return 0
     if "startup_fail" in code:
         marker.unlink(missing_ok=True)
         state_path(name).unlink(missing_ok=True)
@@ -154,6 +161,7 @@ def main():
         print("docker: Error: host path /var/lib/docker/overlay2 failed", file=sys.stderr)
         return 1
     if "sleep_long" in code:
+        finish(name, 0, status="running")
         time.sleep(60)
         finish(name, 0)
         return 0
@@ -448,6 +456,35 @@ class LifecycleTests(SupervisorHarness):
         self.assertEqual(list((self.state / "containers").iterdir()), [])
         second = await self.send(self.request("echo after", request_id="after"))
         self.assertEqual(second["category"], "ok")
+
+    async def test_timeout_before_container_start_is_startup_failed_and_unhealthy(self):
+        await self.start(wall_deadline_secs=1.0, recovery_interval_secs=5.0)
+        response = await self.send(self.request("hang_pull"), timeout=4.0)
+        self.assertEqual(response["category"], "startup_failed")
+        self.assertEqual(response["stdout"], "")
+        self.assertEqual(response["stderr"], "")
+        self.assertFalse(self.supervisor.healthy)
+        self.assertEqual(self.supervisor.busy, 0)
+        self.assertEqual(len(self.supervisor.orphans), 0)
+        runs_before = len(self.run_calls())
+        blocked = await self.send(self.request("echo blocked"))
+        self.assertEqual(blocked["category"], "unhealthy")
+        self.assertEqual(len(self.run_calls()), runs_before)
+
+    async def test_timeout_in_created_state_is_startup_failed_and_unhealthy(self):
+        await self.start(wall_deadline_secs=1.0, recovery_interval_secs=5.0)
+        response = await self.send(self.request("hang_created"), timeout=4.0)
+        self.assertEqual(response["category"], "startup_failed")
+        self.assertEqual(response["stdout"], "")
+        self.assertEqual(response["stderr"], "")
+        self.assertFalse(self.supervisor.healthy)
+        self.assertEqual(self.supervisor.busy, 0)
+        self.assertEqual(list((self.state / "containers").iterdir()), [])
+        self.assertEqual(len(self.supervisor.orphans), 0)
+        runs_before = len(self.run_calls())
+        blocked = await self.send(self.request("echo blocked"))
+        self.assertEqual(blocked["category"], "unhealthy")
+        self.assertEqual(len(self.run_calls()), runs_before)
 
     async def test_output_limit_destroys_container_and_bounds_combined(self):
         await self.start(max_output_bytes=1024)

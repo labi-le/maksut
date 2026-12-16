@@ -178,7 +178,7 @@ class Supervisor:
         loop_start = time.monotonic()
         wall = self.config.wall_deadline_secs
         deadline = loop_start + wall
-        cleanup_budget = min(1.5, max(0.3, wall * 0.2))
+        cleanup_budget = min(1.5, max(0.5, wall * 0.2))
         exec_deadline = deadline - cleanup_budget
         started = False
         proc: subprocess.Popen[bytes] | None = None
@@ -255,6 +255,12 @@ class Supervisor:
             state_status: str | None = None
             state: dict[str, Any] | None = None
             if timed_out or capture.limit_hit:
+                inspect_budget = min(
+                    0.5, max(0.05, (deadline - time.monotonic()) - 0.1)
+                )
+                state_status, state = inspect_container_state(
+                    self.config.docker_bin, name, inspect_budget
+                )
                 cleanup_confirmed = self._destroy_sync(
                     name, max(0.1, deadline - time.monotonic())
                 )
@@ -289,41 +295,46 @@ class Supervisor:
                 with self.state_lock:
                     self.healthy = False
                 return response_frame(request_id, "unhealthy"), False, started
+            if state_status != "ok" or state is None:
+                with self.state_lock:
+                    self.healthy = False
+                return response_frame(request_id, "startup_failed"), True, started
+            runtime_error = state.get("Error")
+            status = state.get("Status")
+            started_at = state.get("StartedAt")
+            oom_killed = state.get("OOMKilled") is True
             exit_code: int | None = None
+            if timed_out or limit_hit:
+                allowed_status = status in ("running", "exited")
+                valid_exit = True
+            else:
+                allowed_status = status == "exited"
+                state_exit = state.get("ExitCode")
+                if isinstance(state_exit, int) and not isinstance(state_exit, bool):
+                    exit_code = state_exit
+                valid_exit = exit_code is not None
+            not_started = (
+                (isinstance(runtime_error, str) and bool(runtime_error.strip()))
+                or not allowed_status
+                or not isinstance(started_at, str)
+                or not started_at.strip()
+                or started_at.startswith("0001-01-01")
+                or not valid_exit
+            )
+            if not_started:
+                with self.state_lock:
+                    self.healthy = False
+                return response_frame(request_id, "startup_failed"), True, started
             if timed_out:
                 category = "timeout"
             elif limit_hit:
                 category = "output_limit"
+            elif oom_killed:
+                category = "memory_limit"
+            elif exit_code == 0:
+                category = "ok"
             else:
-                if state_status != "ok" or state is None:
-                    with self.state_lock:
-                        self.healthy = False
-                    return response_frame(request_id, "startup_failed"), True, started
-                runtime_error = state.get("Error")
-                status = state.get("Status")
-                started_at = state.get("StartedAt")
-                oom_killed = state.get("OOMKilled") is True
-                state_exit = state.get("ExitCode")
-                not_started = (
-                    (isinstance(runtime_error, str) and bool(runtime_error.strip()))
-                    or status != "exited"
-                    or not isinstance(started_at, str)
-                    or not started_at.strip()
-                    or started_at.startswith("0001-01-01")
-                    or isinstance(state_exit, bool)
-                    or not isinstance(state_exit, int)
-                )
-                if not_started:
-                    with self.state_lock:
-                        self.healthy = False
-                    return response_frame(request_id, "startup_failed"), True, started
-                exit_code = state_exit
-                if oom_killed:
-                    category = "memory_limit"
-                elif exit_code == 0:
-                    category = "ok"
-                else:
-                    category = "nonzero_exit"
+                category = "nonzero_exit"
             return (
                 response_frame(
                     request_id,
