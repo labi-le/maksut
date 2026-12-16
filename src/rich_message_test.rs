@@ -3,7 +3,7 @@ use crate::rich_message::{
     DeliveryFault, delivery_action, delivery_failure_with, permanent_chat_error,
 };
 use core::time::Duration;
-use teloxide::types::Seconds;
+use teloxide::types::{ChatId, Seconds};
 
 fn policy(retry_transport: bool, retry_statuses: Vec<u16>) -> RetryPolicy {
     RetryPolicy {
@@ -130,10 +130,15 @@ fn permanent_chat_error_ignores_media_specific_rights() {
         "Bad Request: CHAT_WRITE_FORBIDDEN",
         "Bad Request: not enough rights to send messages to the chat",
         "Bad Request: have no rights to send a message",
+        "Forbidden: user is deactivated",
+        "Forbidden: bot can't initiate conversation with a user",
     ] {
         let error = teloxide::RequestError::Api(teloxide::ApiError::Unknown(description.into()));
         assert!(permanent_chat_error(&error), "{description}");
     }
+    assert!(permanent_chat_error(
+        &teloxide::RequestError::MigrateToChatId(ChatId(123))
+    ));
     for description in [
         "Bad Request: not enough rights to send photos to the chat",
         "Bad Request: not enough rights to send documents to the chat",

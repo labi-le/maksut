@@ -195,6 +195,8 @@ pub(crate) fn permanent_chat_error(error: &teloxide::RequestError) -> bool {
                 || lowered.contains("rights to send message")
                 || lowered.contains("rights to send a message")
                 || lowered.contains("rights to send text message")
+                || lowered.contains("user is deactivated")
+                || lowered.contains("initiate conversation")
         }
         teloxide::RequestError::Api(api) => matches!(
             api,
@@ -205,8 +207,8 @@ pub(crate) fn permanent_chat_error(error: &teloxide::RequestError) -> bool {
                 | teloxide::ApiError::BotKickedFromChannel
                 | teloxide::ApiError::NotEnoughRightsToPostMessages
         ),
-        teloxide::RequestError::MigrateToChatId(_)
-        | teloxide::RequestError::Network(_)
+        teloxide::RequestError::MigrateToChatId(_) => true,
+        teloxide::RequestError::Network(_)
         | teloxide::RequestError::InvalidJson { source: _, raw: _ }
         | teloxide::RequestError::RetryAfter(_)
         | teloxide::RequestError::Io(_) => false,
