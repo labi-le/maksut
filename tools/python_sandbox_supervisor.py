@@ -184,7 +184,9 @@ class Supervisor:
         proc: subprocess.Popen[bytes] | None = None
         capture = Capture(cap=self.config.max_output_bytes)
         reader_done = [threading.Event(), threading.Event()]
-        readers: list[threading.Thread] = []
+        reader_stop = threading.Event()
+        readers: list[tuple[threading.Thread, Any]] = []
+        writer: threading.Thread | None = None
         exit_event = threading.Event()
         try:
             try:
@@ -218,11 +220,13 @@ class Supervisor:
                 ((proc.stdout, capture.buffer_out), (proc.stderr, capture.buffer_err))
             ):
                 def reader(stream: Any = stream, sink: bytearray = sink, index: int = index) -> None:
-                    read_bounded_pipe(stream, capture, sink, reader_done[index])
+                    read_bounded_pipe(
+                        stream, capture, sink, reader_done[index], reader_stop
+                    )
 
                 thread = threading.Thread(target=reader, daemon=True)
                 thread.start()
-                readers.append(thread)
+                readers.append((thread, stream))
             code_bytes = code.encode("utf-8")
 
             def feed() -> None:
@@ -232,7 +236,8 @@ class Supervisor:
                 except (BrokenPipeError, OSError, ValueError):
                     pass
 
-            threading.Thread(target=feed, daemon=True).start()
+            writer = threading.Thread(target=feed, daemon=True)
+            writer.start()
 
             def wait_exit() -> None:
                 try:
@@ -350,9 +355,20 @@ class Supervisor:
         finally:
             if proc is not None and proc.poll() is None:
                 proc.kill()
+            reader_stop.set()
+            for thread, _stream in readers:
+                thread.join(timeout=0.2)
+            if writer is not None:
+                writer.join(timeout=0.2)
             if proc is not None:
+                in_use: set[int] = set()
+                if proc.stdin is not None and writer is not None and writer.is_alive():
+                    in_use.add(id(proc.stdin))
+                for thread, stream in readers:
+                    if stream is not None and thread.is_alive():
+                        in_use.add(id(stream))
                 for stream in (proc.stdin, proc.stdout, proc.stderr):
-                    if stream is not None:
+                    if stream is not None and id(stream) not in in_use:
                         try:
                             stream.close()
                         except OSError:

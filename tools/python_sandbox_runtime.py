@@ -10,6 +10,7 @@ import argparse
 import json
 import os
 import re
+import select
 import subprocess
 import threading
 import time
@@ -246,11 +247,26 @@ def read_bounded_pipe(
     capture: Capture,
     sink: bytearray,
     done: threading.Event,
+    stop: threading.Event | None = None,
 ) -> None:
-    """Drains one child pipe into the shared cap; stops at the cap."""
+    """Drains one child pipe into the shared cap; stops at the cap or on stop.
+
+    With a stop event the reader polls the descriptor in short slices so the
+    supervisor can join it before closing the stream, even when a descendant
+    still holds the pipe open.
+    """
     try:
         fd = stream.fileno()
-        while not capture.limit_hit:
+        while not capture.limit_hit and not (stop is not None and stop.is_set()):
+            if stop is not None:
+                try:
+                    ready, _, _ = select.select([fd], [], [], 0.05)
+                except (OSError, ValueError):
+                    break
+                if not ready:
+                    continue
+                if stop.is_set():
+                    break
             try:
                 chunk = os.read(fd, 4096)
             except OSError:

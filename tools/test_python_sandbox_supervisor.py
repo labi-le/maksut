@@ -5,6 +5,7 @@ import os
 import pathlib
 import sys
 import tempfile
+import threading
 import time
 import unittest
 
@@ -357,6 +358,33 @@ class BoundedCommandTests(unittest.TestCase):
         self.assertEqual(stderr, b"y" * 512)
 
 
+class BoundedPipeTests(unittest.TestCase):
+    def test_read_bounded_pipe_stops_without_eof(self):
+        read_fd, write_fd = os.pipe()
+        reader = os.fdopen(read_fd, "rb", buffering=0)
+        stop = threading.Event()
+        done = threading.Event()
+        capture = runtime_module.Capture(cap=64)
+        sink = bytearray()
+        thread = threading.Thread(
+            target=runtime_module.read_bounded_pipe,
+            args=(reader, capture, sink, done, stop),
+            daemon=True,
+        )
+        thread.start()
+        try:
+            time.sleep(0.1)
+            self.assertTrue(thread.is_alive())
+            stop.set()
+            thread.join(timeout=1.0)
+            self.assertFalse(thread.is_alive())
+            self.assertTrue(done.is_set())
+        finally:
+            stop.set()
+            reader.close()
+            os.close(write_fd)
+
+
 class RequestValidationTests(unittest.TestCase):
     def test_lone_surrogate_code_returns_none(self):
         value = {
@@ -609,6 +637,7 @@ class LifecycleTests(SupervisorHarness):
 
     async def test_descendant_holding_stdout_does_not_hang_response(self):
         await self.start(wall_deadline_secs=2.0)
+        baseline = {thread.ident for thread in threading.enumerate() if thread.daemon}
         started = time.monotonic()
         response = await self.send(self.request("linger"), timeout=3.0)
         elapsed = time.monotonic() - started
@@ -617,6 +646,14 @@ class LifecycleTests(SupervisorHarness):
         self.assertLess(elapsed, 1.5)
         self.assertEqual(list((self.state / "containers").iterdir()), [])
         self.assertEqual(self.supervisor.busy, 0)
+        await self.wait_until(
+            lambda: not [
+                thread
+                for thread in threading.enumerate()
+                if thread.daemon and thread.ident not in baseline
+            ],
+            timeout=1.0,
+        )
 
     async def test_user_stderr_and_exit_125_cannot_mark_backend_unhealthy(self):
         await self.start()
