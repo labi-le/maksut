@@ -66,6 +66,8 @@ let chatFilter = "";
 let searchQuery = "";
 let activeHistoryTaskId = null;
 let pollTimer = 0;
+const drafts = new Map();
+const MAX_TASK_DRAFTS = 100;
 
 export function stopTaskPolling() {
   if (pollTimer) {
@@ -214,6 +216,36 @@ function pollRun(task) {
   pollTimer = window.setTimeout(tick, 1500);
 }
 
+function storeDraft(taskId, draft) {
+  drafts.delete(taskId);
+  drafts.set(taskId, draft);
+  while (drafts.size > MAX_TASK_DRAFTS) {
+    const oldest = drafts.keys().next().value;
+    if (oldest === undefined) {
+      break;
+    }
+    drafts.delete(oldest);
+  }
+}
+
+function draftSnapshot(promptEl, cronInput, spendInput, enabledInput) {
+  return {
+    prompt: promptEl.value,
+    cron_expr: cronInput.value,
+    spend: spendInput.value,
+    enabled: enabledInput.checked
+  };
+}
+
+function sameDraft(left, right) {
+  return (
+    left.prompt === right.prompt &&
+    left.cron_expr === right.cron_expr &&
+    left.spend === right.spend &&
+    left.enabled === right.enabled
+  );
+}
+
 function taskRow(task) {
   const item = element("li");
   const heading = element("h2", null, "#" + task.id + " · " + chatName(task.chat_id));
@@ -240,26 +272,27 @@ function taskRow(task) {
   if (lastRun && lastRun.preview) {
     item.append(element("p", "hint", lastRun.preview));
   }
+  const draft = drafts.get(task.id);
   const promptLabel = document.createElement("label");
   promptLabel.textContent = "Промпт";
   const promptEl = document.createElement("textarea");
   promptEl.rows = 2;
-  promptEl.value = task.prompt;
+  promptEl.value = draft ? draft.prompt : task.prompt;
   promptLabel.append(promptEl);
   item.append(promptLabel);
   const fields = element("div", "fields");
   const cronInput = document.createElement("input");
   cronInput.type = "text";
-  cronInput.value = task.cron_expr;
+  cronInput.value = draft ? draft.cron_expr : task.cron_expr;
   cronInput.autocomplete = "off";
   const spendInput = document.createElement("input");
   spendInput.type = "number";
   spendInput.step = "0.01";
   spendInput.min = "0";
-  spendInput.value = String(task.spend_cap_usd);
+  spendInput.value = draft ? draft.spend : String(task.spend_cap_usd);
   const enabledInput = document.createElement("input");
   enabledInput.type = "checkbox";
-  enabledInput.checked = task.enabled;
+  enabledInput.checked = draft ? draft.enabled : task.enabled;
   const enabledLabel = document.createElement("label");
   enabledLabel.append(enabledInput, document.createTextNode(" включена"));
   fields.append(
@@ -268,21 +301,31 @@ function taskRow(task) {
     enabledLabel
   );
   item.append(fields);
+  const captureDraft = () => {
+    storeDraft(task.id, draftSnapshot(promptEl, cronInput, spendInput, enabledInput));
+  };
+  item.addEventListener("input", captureDraft);
+  item.addEventListener("change", captureDraft);
   const actions = element("div", "actions");
   const saveBtn = element("button", null, "Сохранить");
   saveBtn.type = "button";
   saveBtn.addEventListener("click", async () => {
     saveBtn.disabled = true;
     try {
+      const savedDraft = draftSnapshot(promptEl, cronInput, spendInput, enabledInput);
       const body = {
-        prompt: promptEl.value,
-        cron_expr: cronInput.value,
-        enabled: enabledInput.checked
+        prompt: savedDraft.prompt,
+        cron_expr: savedDraft.cron_expr,
+        enabled: savedDraft.enabled
       };
-      if (spendInput.value.trim() !== "") {
-        body.spend_cap_usd = Number(spendInput.value);
+      if (savedDraft.spend.trim() !== "") {
+        body.spend_cap_usd = Number(savedDraft.spend);
       }
       await send("/api/scheduled-tasks/" + encodeURIComponent(task.id), "PUT", body);
+      const currentDraft = drafts.get(task.id);
+      if (!currentDraft || sameDraft(currentDraft, savedDraft)) {
+        drafts.delete(task.id);
+      }
       if (await refresh(true)) {
         setStatus("Сохранено: задача #" + task.id, false);
       }
@@ -331,6 +374,7 @@ function taskRow(task) {
         activeHistoryTaskId = null;
         runsPanel.hidden = true;
       }
+      drafts.delete(task.id);
       if (await refresh(true)) {
         setStatus("Задача #" + task.id + " удалена", false);
       }
@@ -365,6 +409,12 @@ async function refresh(force) {
     filterChatOptions();
     const data = await api("/api/scheduled-tasks");
     tasks = data.tasks || [];
+    const taskIds = new Set(tasks.map((task) => task.id));
+    for (const id of drafts.keys()) {
+      if (!taskIds.has(id)) {
+        drafts.delete(id);
+      }
+    }
     defaults = data.defaults;
     defaultsEl.textContent =
       "Минимальный интервал " + defaults.min_interval_minutes + " мин · до " +
