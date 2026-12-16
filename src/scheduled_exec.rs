@@ -449,12 +449,23 @@ pub(crate) fn build_run_prompt(task: &ScheduledTask, previews: &[String]) -> Str
         prompt.push_str("\n\n<previous_runs type=\"data\">\n");
         for preview in previews {
             prompt.push_str("- ");
-            prompt.push_str(preview);
+            push_escaped_data(&mut prompt, preview);
             prompt.push('\n');
         }
         prompt.push_str("</previous_runs>");
     }
     prompt
+}
+
+/// Escapes angle brackets so a preview cannot close the data wrapper.
+fn push_escaped_data(out: &mut String, text: &str) {
+    for ch in text.chars() {
+        match ch {
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            _ => out.push(ch),
+        }
+    }
 }
 
 /// Maps a turn failure to a static code safe for SQLite and the panel.
