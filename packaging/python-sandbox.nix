@@ -25,12 +25,12 @@
   options.services.maksut-python-sandbox.publicEgress = lib.mkOption {
     type = lib.types.bool;
     default = false;
-    description = "Enable the fail-closed public-only IPv4 TCP/UDP egress network and firewall policy.";
+    description = "Enable the fail-closed public-only IPv4 TCP/UDP egress network and nftables firewall policy.";
   };
   options.services.maksut-python-sandbox.hostPublicIPs = lib.mkOption {
     type = lib.types.listOf lib.types.str;
     default = [ "93.100.194.40" ];
-    description = "External/public IPv4 addresses of this host denied in FORWARD before public egress allow (upstream-NAT hairpin addresses cannot be autodetected; production uses 93.100.194.40).";
+    description = "External/public IPv4 addresses of this host denied in nftables forward before public egress allow (upstream-NAT hairpin addresses cannot be autodetected; production uses 93.100.194.40).";
   };
 
   config = {
@@ -58,8 +58,7 @@
           "--socket /run/maksut-python-sandbox/sandbox.sock"
           "--image ${config.services.maksut-python-sandbox.image}"
           "--docker-bin ${config.virtualisation.docker.package}/bin/docker"
-          "--iptables-bin ${pkgs.iptables}/bin/iptables"
-          "--ip6tables-bin ${pkgs.iptables}/bin/ip6tables"
+          "--nft-bin ${pkgs.nftables}/bin/nft"
           "--socket-mode 0666"
         ];
         RuntimeDirectory = "maksut-python-sandbox";

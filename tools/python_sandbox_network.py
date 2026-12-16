@@ -454,8 +454,7 @@ def verify_network(docker_bin: str, timeout: float) -> bool:
 
 def ensure_egress(
     docker_bin: str,
-    iptables_bin: str,
-    ip6tables_bin: str,
+    nft_bin: str,
     timeout: float,
     host_public_ips: tuple[str, ...] = (),
 ) -> bool:
@@ -473,8 +472,7 @@ def ensure_egress(
         if scope is None:
             return False
         if not ensure_firewall(
-            iptables_bin,
-            ip6tables_bin,
+            nft_bin,
             max(0.0, deadline - time.monotonic()),
             scope,
         ):
@@ -484,8 +482,7 @@ def ensure_egress(
 
 def verify_egress(
     docker_bin: str,
-    iptables_bin: str,
-    ip6tables_bin: str,
+    nft_bin: str,
     timeout: float,
     host_public_ips: tuple[str, ...] = (),
 ) -> bool:
@@ -503,8 +500,7 @@ def verify_egress(
         if scope is None:
             return False
         return verify_firewall(
-            iptables_bin,
-            ip6tables_bin,
+            nft_bin,
             max(0.0, deadline - time.monotonic()),
             scope,
         )

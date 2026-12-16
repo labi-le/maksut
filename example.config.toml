@@ -433,7 +433,8 @@ enabled = false
 # rules. With true the bot asks the supervisor for the dedicated sandbox
 # network; the supervisor enables its own --public-egress /
 # MAKSUT_SANDBOX_PUBLIC_EGRESS switch and fails closed if network, DNS or
-# firewall setup cannot be verified. Private, loopback, link-local, reserved,
+# firewall setup cannot be verified. Firewall policy is an owned atomic inet
+# nftables table applied with `nft -f`; private, loopback, link-local, reserved,
 # host and IPv6 destinations stay blocked. The host supervisor also needs its
 # explicit public-IP denylist (--host-public-ip, MAKSUT_SANDBOX_HOST_PUBLIC_IPS
 # or Nix hostPublicIPs): production uses 93.100.194.40 because upstream NAT

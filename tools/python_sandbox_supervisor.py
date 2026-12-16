@@ -87,8 +87,7 @@ class Supervisor:
         return await asyncio.to_thread(
             ensure_egress,
             self.config.docker_bin,
-            self.config.iptables_bin,
-            self.config.ip6tables_bin,
+            self.config.nft_bin,
             self.config.probe_timeout_secs,
             self.config.host_public_ips,
         )
@@ -99,8 +98,7 @@ class Supervisor:
         return await asyncio.to_thread(
             verify_egress,
             self.config.docker_bin,
-            self.config.iptables_bin,
-            self.config.ip6tables_bin,
+            self.config.nft_bin,
             self.config.probe_timeout_secs,
             self.config.host_public_ips,
         )

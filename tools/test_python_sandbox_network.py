@@ -1,4 +1,5 @@
 import ipaddress
+import json
 import pathlib
 import sys
 import unittest
@@ -8,6 +9,7 @@ TOOLS_DIR = pathlib.Path(__file__).resolve().parent
 if str(TOOLS_DIR) not in sys.path:
     sys.path.insert(0, str(TOOLS_DIR))
 
+import python_sandbox_firewall as firewall
 import python_sandbox_network as network
 import python_sandbox_policy as policy
 
@@ -56,33 +58,39 @@ class PolicyTests(unittest.TestCase):
         for cidr in policy.BLOCKED_IPV4_CIDRS:
             ipaddress.IPv4Network(cidr, strict=True)
 
-    def _action(self, rules, destination, protocol, dport):
+    def _action(self, rules, destination, protocol, dport, oifname=None):
         address = ipaddress.IPv4Address(destination)
         for rule in rules:
-            tokens = list(rule)
-            if "-o" in tokens:
+            if rule.iifname != policy.EGRESS_BRIDGE:
                 continue
-            if "--dport" in tokens and tokens[tokens.index("--dport") + 1] != str(dport):
+            if rule.oifname is not None and rule.oifname != oifname:
                 continue
-            if "-p" in tokens and tokens[tokens.index("-p") + 1] != protocol:
+            if rule.ip_daddr is not None and address not in rule.ip_daddr:
                 continue
-            if "-d" in tokens:
-                network = ipaddress.IPv4Network(
-                    tokens[tokens.index("-d") + 1], strict=False
-                )
-                if address not in network:
+            if rule.l4proto is not None:
+                if rule.l4proto != protocol:
                     continue
-            return tokens[tokens.index("-j") + 1]
-        return "DROP"
+                if rule.dport is not None and rule.dport != dport:
+                    continue
+            elif rule.dport is not None:
+                continue
+            return rule.verdict
+        return "drop"
 
     def test_forward_rules_deny_private_host_and_special_before_allow(self):
         rules = policy.forward_rules()
-        self.assertEqual(rules[-1], ("-j", "DROP"))
         self.assertEqual(
-            self._action(rules, "93.184.216.34", "tcp", 443), "ACCEPT"
+            rules[-1],
+            policy.NftRule(
+                iifname=policy.EGRESS_BRIDGE,
+                verdict="drop",
+            ),
         )
         self.assertEqual(
-            self._action(rules, "93.184.216.34", "udp", 443), "ACCEPT"
+            self._action(rules, "93.184.216.34", "tcp", 443), "accept"
+        )
+        self.assertEqual(
+            self._action(rules, "93.184.216.34", "udp", 443), "accept"
         )
         for blocked in (
             "127.0.0.1",
@@ -99,25 +107,25 @@ class PolicyTests(unittest.TestCase):
             "255.255.255.255",
         ):
             self.assertEqual(
-                self._action(rules, blocked, "tcp", 443), "DROP", blocked
+                self._action(rules, blocked, "tcp", 443), "drop", blocked
             )
             self.assertEqual(
-                self._action(rules, blocked, "udp", 53), "DROP", blocked
+                self._action(rules, blocked, "udp", 53), "drop", blocked
             )
         self.assertEqual(
-            self._action(rules, "93.184.216.34", "icmp", 0), "DROP"
+            self._action(rules, "93.184.216.34", "icmp", 0), "drop"
         )
 
     def test_dns_allowlist_is_exact_and_public_only(self):
         rules = policy.forward_rules()
         for server in policy.DEFAULT_DNS_SERVERS:
-            self.assertEqual(self._action(rules, server, "udp", 53), "ACCEPT")
-            self.assertEqual(self._action(rules, server, "tcp", 53), "ACCEPT")
-            self.assertEqual(self._action(rules, server, "udp", 443), "ACCEPT")
+            self.assertEqual(self._action(rules, server, "udp", 53), "accept")
+            self.assertEqual(self._action(rules, server, "tcp", 53), "accept")
+            self.assertEqual(self._action(rules, server, "udp", 443), "accept")
         # Port 53 to any other public IPv4 is dropped even though other ports work.
-        self.assertEqual(self._action(rules, "9.9.9.9", "udp", 53), "DROP")
-        self.assertEqual(self._action(rules, "9.9.9.9", "tcp", 53), "DROP")
-        self.assertEqual(self._action(rules, "9.9.9.9", "tcp", 443), "ACCEPT")
+        self.assertEqual(self._action(rules, "9.9.9.9", "udp", 53), "drop")
+        self.assertEqual(self._action(rules, "9.9.9.9", "tcp", 53), "drop")
+        self.assertEqual(self._action(rules, "9.9.9.9", "tcp", 443), "accept")
 
     def test_scope_host_public_and_other_docker_networks_deny_before_allow(self):
         scope = policy.normalize_scope(
@@ -129,34 +137,56 @@ class PolicyTests(unittest.TestCase):
         )
         rules = policy.forward_rules(scope)
         self.assertEqual(
-            self._action(rules, "93.184.216.20", "tcp", 443), "DROP"
+            self._action(rules, "93.184.216.20", "tcp", 443), "drop"
         )
-        self.assertEqual(self._action(rules, "93.100.194.40", "tcp", 443), "DROP")
-        self.assertEqual(self._action(rules, "93.100.194.40", "udp", 53), "DROP")
-        self.assertEqual(self._action(rules, "93.184.217.34", "tcp", 443), "ACCEPT")
-        self.assertIn(
-            ("-o", "br-pubnet", "-j", "DROP"),
-            rules,
+        self.assertEqual(
+            self._action(
+                rules, "93.184.216.34", "tcp", 443, oifname="br-pubnet"
+            ),
+            "drop",
         )
-        self.assertIn(
-            ("-d", "93.184.216.0/24", "-j", "DROP"),
-            rules,
+        self.assertEqual(
+            self._action(rules, "93.100.194.40", "tcp", 443), "drop"
         )
-        self.assertIn(("-d", "93.100.194.40/32", "-j", "DROP"), rules)
-        tcp_allow = rules.index(("-p", "tcp", "-j", "ACCEPT"))
-        udp_allow = rules.index(("-p", "udp", "-j", "ACCEPT"))
-        for rule in (
-            ("-o", "br-pubnet", "-j", "DROP"),
-            ("-d", "93.184.216.0/24", "-j", "DROP"),
-            ("-d", "93.100.194.40/32", "-j", "DROP"),
-        ):
-            self.assertLess(rules.index(rule), tcp_allow)
-            self.assertLess(rules.index(rule), udp_allow)
+        self.assertEqual(
+            self._action(rules, "93.100.194.40", "udp", 53), "drop"
+        )
+        self.assertEqual(
+            self._action(rules, "93.184.217.34", "tcp", 443), "accept"
+        )
+        interface = policy.NftRule(
+            iifname=policy.EGRESS_BRIDGE,
+            verdict="drop",
+            oifname="br-pubnet",
+        )
+        drop = policy.NftRule(
+            iifname=policy.EGRESS_BRIDGE,
+            verdict="drop",
+            ip_daddr=ipaddress.IPv4Network("93.184.216.0/24"),
+        )
+        host_drop = policy.NftRule(
+            iifname=policy.EGRESS_BRIDGE,
+            verdict="drop",
+            ip_daddr=ipaddress.IPv4Network("93.100.194.40/32"),
+        )
+        self.assertIn(interface, rules)
+        self.assertIn(drop, rules)
+        self.assertIn(host_drop, rules)
+        tcp_allow = policy.NftRule(
+            iifname=policy.EGRESS_BRIDGE,
+            verdict="accept",
+            l4proto="tcp",
+        )
+        udp_allow = policy.NftRule(
+            iifname=policy.EGRESS_BRIDGE,
+            verdict="accept",
+            l4proto="udp",
+        )
+        for rule in (interface, drop, host_drop):
+            self.assertLess(rules.index(rule), rules.index(tcp_allow))
+            self.assertLess(rules.index(rule), rules.index(udp_allow))
         self.assertEqual(policy.forward_rules(), policy.forward_rules(None))
-        self.assertNotIn(
-            ("-d", "93.100.194.40/32", "-j", "DROP"),
-            policy.forward_rules(),
-        )
+        self.assertNotIn(host_drop, policy.forward_rules())
 
     def test_host_public_ip_validation_and_scope_bounds(self):
         self.assertEqual(
@@ -206,14 +236,38 @@ class PolicyTests(unittest.TestCase):
             with self.assertRaises(ValueError, msg=bad):
                 policy.validate_dns_servers(bad)
 
-    def test_fixed_policy_and_input_denies(self):
+    def test_fixed_policy_and_nft_table_and_script(self):
         policy.validate_fixed_policy()
-        self.assertEqual(policy.input_rules(), (("-j", "DROP"),))
-        self.assertEqual(policy.deny_rules(), (("-j", "DROP"),))
         self.assertEqual(
-            policy.jump_spec(policy.EGRESS_BRIDGE, policy.FORWARD_CHAIN),
-            ("-i", policy.EGRESS_BRIDGE, "-j", policy.FORWARD_CHAIN),
+            policy.input_rules(),
+            (
+                policy.NftRule(
+                    iifname=policy.EGRESS_BRIDGE,
+                    verdict="drop",
+                ),
+            ),
         )
+        nft = policy.nft_policy()
+        self.assertEqual(nft.forward, policy.forward_rules())
+        self.assertEqual(nft.input, policy.input_rules())
+        script = policy.nft_script()
+        self.assertTrue(script.startswith(f"table inet {policy.NFT_TABLE} {{\n"))
+        self.assertIn(
+            f"chain {policy.NFT_FORWARD_CHAIN} {{\n",
+            script,
+        )
+        self.assertIn(
+            f"chain {policy.NFT_INPUT_CHAIN} {{\n",
+            script,
+        )
+        self.assertIn("type filter hook forward priority 0; policy accept;", script)
+        self.assertIn("type filter hook input priority 0; policy accept;", script)
+        self.assertIn(f'iifname "{policy.EGRESS_BRIDGE}" drop', script)
+        replace = policy.nft_script(replace=True)
+        self.assertTrue(
+            replace.startswith(f"delete table inet {policy.NFT_TABLE}\n")
+        )
+        self.assertIn(f"table inet {policy.NFT_TABLE} {{", replace)
 
     def test_local_public_ip_discovery_is_bounded_and_filters_private(self):
         output = (
@@ -278,6 +332,162 @@ class PolicyTests(unittest.TestCase):
         )
         self.assertTrue(network._route_table_conflicts(b"not a route table", expected))
         self.assertFalse(network._route_table_conflicts(header.encode("ascii"), expected))
+
+
+class NftPolicyParserTests(unittest.TestCase):
+    def _document(self, forward_expr, input_expr=None, extra=None):
+        if input_expr is None:
+            input_expr = [
+                {
+                    "match": {
+                        "op": "==",
+                        "left": {"meta": {"key": "iifname"}},
+                        "right": policy.EGRESS_BRIDGE,
+                    }
+                },
+                {"drop": None},
+            ]
+        entries = [
+            {"metainfo": {"version": "1.0.9", "json_schema_version": 1}},
+            {"table": {"family": "inet", "name": policy.NFT_TABLE, "handle": 1}},
+            {
+                "chain": {
+                    "family": "inet",
+                    "table": policy.NFT_TABLE,
+                    "name": policy.NFT_FORWARD_CHAIN,
+                    "handle": 2,
+                    "type": "filter",
+                    "hook": "forward",
+                    "prio": 0,
+                    "policy": "accept",
+                }
+            },
+            {
+                "chain": {
+                    "family": "inet",
+                    "table": policy.NFT_TABLE,
+                    "name": policy.NFT_INPUT_CHAIN,
+                    "handle": 3,
+                    "type": "filter",
+                    "hook": "input",
+                    "prio": 0,
+                    "policy": "accept",
+                }
+            },
+            {
+                "rule": {
+                    "family": "inet",
+                    "table": policy.NFT_TABLE,
+                    "chain": policy.NFT_FORWARD_CHAIN,
+                    "handle": 4,
+                    "expr": forward_expr,
+                }
+            },
+            {
+                "rule": {
+                    "family": "inet",
+                    "table": policy.NFT_TABLE,
+                    "chain": policy.NFT_INPUT_CHAIN,
+                    "handle": 5,
+                    "expr": input_expr,
+                }
+            },
+        ]
+        if extra is not None:
+            entries.append(extra)
+        return json.dumps({"nftables": entries}).encode("utf-8")
+
+    def test_parse_policy_json_supports_nft_expression_variants(self):
+        forward_expr = [
+            {
+                "match": {
+                    "op": "==",
+                    "left": {"meta": {"key": "iifname"}},
+                    "right": policy.EGRESS_BRIDGE,
+                }
+            },
+            {
+                "match": {
+                    "op": "==",
+                    "left": {"payload": {"protocol": "ip", "field": "daddr"}},
+                    "right": {"prefix": {"addr": "93.100.194.40", "len": 32}},
+                }
+            },
+            {
+                "match": {
+                    "op": "==",
+                    "left": {"payload": {"protocol": "ip", "field": "protocol"}},
+                    "right": 6,
+                }
+            },
+            {
+                "match": {
+                    "op": "==",
+                    "left": {"payload": {"protocol": "tcp", "field": "dport"}},
+                    "right": "53",
+                }
+            },
+            {"accept": None},
+        ]
+        parsed = firewall.parse_policy_json(self._document(forward_expr))
+        self.assertEqual(
+            parsed,
+            policy.NftPolicy(
+                forward=(
+                    policy.NftRule(
+                        iifname=policy.EGRESS_BRIDGE,
+                        verdict="accept",
+                        ip_daddr=ipaddress.IPv4Network("93.100.194.40/32"),
+                        l4proto="tcp",
+                        dport=53,
+                    ),
+                ),
+                input=(
+                    policy.NftRule(
+                        iifname=policy.EGRESS_BRIDGE,
+                        verdict="drop",
+                    ),
+                ),
+            ),
+        )
+
+    def test_parse_policy_json_rejects_malformed_and_extra_chains(self):
+        self.assertIsNone(firewall.parse_policy_json(b"{not-json"))
+        self.assertIsNone(firewall.parse_policy_json(b'{"nftables": {}}'))
+        forward_expr = [
+            {
+                "match": {
+                    "op": "==",
+                    "left": {"meta": {"key": "iifname"}},
+                    "right": policy.EGRESS_BRIDGE,
+                }
+            },
+            {"drop": None},
+        ]
+        self.assertIsNotNone(
+            firewall.parse_policy_json(self._document(forward_expr))
+        )
+        self.assertIsNone(
+            firewall.parse_policy_json(
+                self._document(forward_expr, extra={"chain": {}})
+            )
+        )
+        self.assertIsNone(
+            firewall.parse_policy_json(
+                self._document(
+                    [
+                        {
+                            "match": {
+                                "op": "==",
+                                "left": {"meta": {"key": "iifname"}},
+                                "right": policy.EGRESS_BRIDGE,
+                            }
+                        },
+                        {"jump": "other"},
+                    ]
+                )
+            )
+        )
 
 
 if __name__ == "__main__":

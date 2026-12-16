@@ -29,7 +29,7 @@
   `python_sandbox.public_egress` (default `false`), а супервизор включает
   политику только своим `--public-egress`/`MAKSUT_SANDBOX_PUBLIC_EGRESS`
   (default `false`) и запросом с доверенным флагом из конфигурации бота. При
-  `false` супервизор не вызывает `docker network` и `iptables`/`ip6tables`,
+  `false` супервизор не вызывает `docker network` и `nft`,
   контейнеры работают с `--network=none`, ничего не меняется. При `true` до
   перехода в `healthy=True` (и при recovery) супервизор создаёт/проверяет
   выделенную user-defined bridge-сеть `maksut-python-egress` с фиксированной
@@ -39,38 +39,39 @@
   `maksut.python_sandbox.egress=1`. Другие Docker-сети не изменяются; любое
   пересечение подсети или имени интерфейса, чужая/изменённая сеть с тем же
   именем, недоступный inspect или ошибка create дают `healthy=False` и отказ
-  Python без fallback. В `filter` создаются только собственные цепочки
-  `MAKSUT-PY-FWD`/`MAKSUT-PY-IN` (и IPv6 `MAKSUT-PY-FWD6`/`MAKSUT-PY-IN6`):
-  `MAKSUT-PY-FWD` вызывается первой scoped-вставкой из `DOCKER-USER` для
-  `-i maksut-pyegr`, а `MAKSUT-PY-IN` — первой вставкой из `INPUT`. В
-  `MAKSUT-PY-FWD` до разрешающих правил перечислены DROP для
-  `0.0.0.0/8`, `10.0.0.0/8`, `100.64.0.0/10`, `127.0.0.0/8`,
+  Python без fallback. Firewall строится как собственная `inet` nftables
+  таблица `maksut_python_sandbox` с base chains `forward` и `input`
+  (priority 0, policy accept), каждая правила которой матчится только по
+  `iifname "maksut-pyegr"`: чужие `FORWARD`/`INPUT`/`DOCKER-USER` и
+  mailcow/native-nft правила не читаются и не меняются. В `forward` идут
+  DROP для `0.0.0.0/8`, `10.0.0.0/8`, `100.64.0.0/10`, `127.0.0.0/8`,
   `169.254.0.0/16`, `172.16.0.0/12`, `192.0.0.0/24`, `192.0.2.0/24`,
   `192.88.99.0/24`, `192.168.0.0/16`, `198.18.0.0/15`, `198.51.100.0/24`,
-  `203.0.113.0/24`, `224.0.0.0/4`, `240.0.0.0/4`; DNS UDP/TCP 53 разрешён
-  только к явно заданным публичным `1.1.1.1`/`8.8.8.8` (остальной 53 DROP),
-  затем TCP/UDP к оставшимся публичным адресам и финальный `DROP`. До allow
-  также стоят DROP для всех остальных Docker-сетей (их IPv4-подсети и
-  bridge-интерфейсы, включая globally routable подсети) и для внешних публичных
-  IPv4 хоста из bounded `host_public_ips`/`--host-public-ip`/
-  `MAKSUT_SANDBOX_HOST_PUBLIC_IPS`/Nix `hostPublicIPs`; discovery публичных
-  адресов локальных интерфейсов — только удобство, потому что upstream-NAT
-  адрес (production `93.100.194.40`) локально не виден и задаётся явно.
-  ICMP и прочие протоколы не разрешены; IPv6 целиком уходит в DROP. Весь
-  `INPUT` от интерфейса песочницы безусловно DROP, поэтому host private/public
-  адреса, шлюз, опубликованные порты (в том числе через DNAT/hairpin) и
-  внутренние контейнеры недоступны; DNS использует Docker embedded resolver
-  только с явными публичными upstream-серверами, а решение принимается по
-  destination IP, поэтому DNS rebinding и `mail.labile.cc -> 192.168.1.2` не
-  дают соединения. Снимок Docker-сетей пересчитывается перед каждым
-  public-вызовом и в reaper: появление/изменение посторонней сети (включая
-  публичную подсеть) не проходит verify и даёт `unhealthy` до пересборки.
-  Все ensure/recovery-мутации фильтра и сети сериализованы общим
-  `EGRESS_MUTATION_LOCK`, guard-DROP в parent-цепочке ставится и
-  подтверждается до любого `-N`/`-F`/`-A` своей цепочки, а после пересборки
-  выполняется final reread; супервизор пересобирает только свои цепочки,
-  идемпотентен при рестарте (без дублирования правил и без потери bind-mount
-  сокета) и при любой ошибке сети/DNS/firewall остаётся `unhealthy`.
+  `203.0.113.0/24`, `224.0.0.0/4`, `240.0.0.0/4`; DROP для подсетей и
+  bridge-интерфейсов всех остальных Docker-сетей (включая globally routable
+  подсети) и внешних публичных IPv4 хоста из bounded `host_public_ips`/
+  `--host-public-ip`/`MAKSUT_SANDBOX_HOST_PUBLIC_IPS`/Nix `hostPublicIPs`
+  (discovery локальных публичных адресов — только удобство: upstream-NAT
+  адрес `production 93.100.194.40` локально не виден и задаётся явно);
+  DNS UDP/TCP 53 разрешён только к явно заданным публичным `1.1.1.1`/`8.8.8.8`
+  (остальной 53 DROP), затем TCP/UDP к оставшимся публичным IPv4 и финальный
+  DROP. ICMP и прочие протоколы не разрешены; IPv6 целиком попадает под
+  финальный DROP. В `input` единственное правило DROP для `iifname
+  "maksut-pyegr"`, поэтому host private/public адреса, шлюз, опубликованные
+  порты (включая DNAT/hairpin) и внутренние контейнеры недоступны; DNS
+  использует Docker embedded resolver только с явными публичными upstream-
+  серверами, а решение принимается по destination IP, поэтому DNS rebinding и
+  `mail.labile.cc -> 192.168.1.2` не дают соединения. Вся таблица целиком
+  применяется одной bounded транзакцией `nft -f -` (create без delete, либо
+  `delete table` + полная таблица в одном batch), без промежуточной
+  unguarded chain; проверка идёт через bounded `nft --json list table inet
+  maksut_python_sandbox` со строгим semantic compare expression/chain/rule.
+  Снимок Docker-сетей пересчитывается перед каждым public-вызовом и в reaper:
+  появление/изменение посторонней сети (включая публичную подсеть) не проходит
+  verify и даёт `unhealthy` до пересборки. Все ensure/recovery-мутации таблицы
+  и сети сериализованы общим `EGRESS_MUTATION_LOCK`, malformed JSON и ошибки
+  nft/networks fail-closed, супервизор идемпотентен при рестарте (без
+  дублирования правил и без потери bind-mount сокета).
 - **Bot не видит Docker.** Контейнер `maksut` монтирует только каталог
   `/run/maksut-python-sandbox` с сокетом супервизора (`compose.yaml`), без
   Docker socket и `/dev/kvm`. Один NDJSON-запрос на соединение:
@@ -157,10 +158,11 @@
   `startup_failed`, `unhealthy`, `rate_limited`. Таймаут и отказ cleanup не
   маскируются пустым результатом; ненулевой exit возвращает bounded вывод.
 - **Проверки.** Детерминированные политики и setup проверяются
-  `tools/test_python_sandbox_network.py` и fake-docker/fake-iptables тестами
-  `tools/test_python_sandbox_supervisor.py` (default-off без network/iptables,
-  argv сети/DNS, fail-closed конфликт/ошибки, дрейф политики, идемпотентный
-  restart). Реальная матрица на `runsc` и production firewall лежит в
+  `tools/test_python_sandbox_network.py` и fake-docker/fake-nft тестами
+  `tools/test_python_sandbox_supervisor.py` (default-off без network/nft,
+  argv сети/DNS, fail-closed конфликт/ошибки, malformed JSON, drift,
+  атомарный create/replace одним `nft -f`, идемпотентный restart). Реальная
+  матрица на `runsc` и production firewall лежит в
   `tools/test_python_sandbox_hostile.py` за
   `MAKSUT_SANDBOX_RUNSC=1` и `MAKSUT_SANDBOX_PUBLIC_EGRESS=1`: публичные TCP
   connect/HTTPS/UDP DNS, запрет loopback/RFC1918/CGNAT/link-local/benchmark/
@@ -169,9 +171,9 @@
   доказывает listening-host listener, labeled container-listener в отдельной
   Docker-сети и реальный listening HTTPS на public IP хоста (`93.100.194.40`)
   снаружи песочницы, затем требует отказа из песочницы; fake-docker тесты
-  дополнительно проверяют missing-chain guard до create/flush, конкурентные
-  recovery, внешний public-IP drop и появление Docker-сети с globally routable
-  подсетью до allow. Rust-тесты
+  дополнительно проверяют атомарный create/replace одним `nft -f`,
+  malformed JSON, конкурентные recovery, внешний public-IP drop и появление
+  Docker-сети с globally routable подсетью до allow. Rust-тесты
   доказывают 32 последовательных Python-вызова + финальный synthesis, отказ
   33-го для owner и обычного участника, cooldown только на первом вызове turn,
   неизменный mixed budget и отсутствие taint от Python stdout/stderr.
@@ -185,7 +187,8 @@
   `[python_sandbox]` конфига бота и `--public-egress` (или
   `MAKSUT_SANDBOX_PUBLIC_EGRESS=true` / NixOS
   `services.maksut-python-sandbox.publicEgress = true`) на хосте; путь к
-  `iptables`/`ip6tables` задают `--iptables-bin`/`--ip6tables-bin`; внешние
+  `nft` задаёт `--nft-bin` (в NixOS/service — explicit
+  `${pkgs.nftables}/bin/nft`); внешние
   публичные адреса хоста задаёт `host_public_ips`/`--host-public-ip`/
   `MAKSUT_SANDBOX_HOST_PUBLIC_IPS` или `services.maksut-python-sandbox.hostPublicIPs`
   (production default/обязательное значение `93.100.194.40`). NixOS-модуль

@@ -1,5 +1,6 @@
 import asyncio
 import importlib.util
+import ipaddress
 import json
 import os
 import pathlib
@@ -350,156 +351,232 @@ if __name__ == "__main__":
     raise SystemExit(main())
 '''
 
-FAKE_IPTABLES = r'''#!/usr/bin/env -S python3 -S
+FAKE_NFT = r'''#!/usr/bin/env -S python3 -S
+import json
 import os
+import re
+import shlex
 import sys
 
 STATE_DIR = __STATE_DIR__
-LOG = STATE_DIR + "/calls.txt"
-STATE_FILE = STATE_DIR + "/state.txt"
-DEFAULT_LINES = [
-    "B\tINPUT,FORWARD,OUTPUT",
-    "C\tINPUT",
-    "C\tFORWARD",
-    "R\tFORWARD\t-j\tDOCKER-USER",
-    "C\tOUTPUT",
-    "C\tDOCKER-USER",
-]
+LOG = STATE_DIR + "/calls.jsonl"
+STATE_FILE = STATE_DIR + "/state.json"
+DEMO_ENTRIES = {"nftables": []}
 
 
 def record():
     with open(LOG, "a") as handle:
-        handle.write("\t".join(sys.argv[1:]) + "\n")
+        handle.write(json.dumps(sys.argv[1:]) + "\n")
 
 
-def load_state():
+def load_entries():
     if not os.path.exists(STATE_FILE):
-        lines = list(DEFAULT_LINES)
-    else:
-        with open(STATE_FILE) as handle:
-            lines = [line.rstrip("\n") for line in handle if line.strip()]
-    builtin = []
-    order = []
-    chains = {}
-    for line in lines:
-        parts = line.split("\t")
-        if parts[0] == "B":
-            builtin = parts[1].split(",") if len(parts) > 1 and parts[1] else []
-        elif parts[0] == "C":
-            order.append(parts[1])
-            chains[parts[1]] = []
-        elif parts[0] == "R" and parts[1] in chains:
-            chains[parts[1]].append(parts[2:])
-    return builtin, order, chains
+        return []
+    with open(STATE_FILE) as handle:
+        document = json.load(handle)
+    if not isinstance(document, dict) or not isinstance(document.get("nftables"), list):
+        raise ValueError("malformed state")
+    return list(document["nftables"])
 
 
-def save_state(builtin, order, chains):
-    lines = ["B\t" + ",".join(builtin)]
-    for name in order:
-        lines.append("C\t" + name)
-        for rule in chains[name]:
-            lines.append("R\t" + name + "\t" + "\t".join(rule))
+def save_entries(entries):
     with open(STATE_FILE, "w") as handle:
-        handle.write("\n".join(lines) + "\n")
+        json.dump({"nftables": entries}, handle)
+
+
+def next_handle(entries):
+    handles = [
+        value.get("handle", 0)
+        for entry in entries
+        for value in entry.values()
+        if isinstance(value, dict) and isinstance(value.get("handle"), int)
+    ]
+    return max(handles, default=0) + 1
+
+
+def table_entries(entries, name):
+    return [
+        entry
+        for entry in entries
+        if (
+            "table" in entry
+            and entry["table"].get("name") == name
+        )
+        or (
+            any(key in entry for key in ("chain", "rule"))
+            and next(iter(entry.values())).get("table") == name
+        )
+    ]
+
+
+def remove_table(entries, name):
+    return [entry for entry in entries if entry not in table_entries(entries, name)]
+
+
+def build_expr(tokens):
+    expr = []
+
+    def match(left, right):
+        expr.append({"match": {"op": "==", "left": left, "right": right}})
+
+    index = 0
+    while index < len(tokens):
+        token = tokens[index]
+        if token in ("iifname", "oifname"):
+            if index + 1 >= len(tokens):
+                raise ValueError("missing interface")
+            match({"meta": {"key": token}}, tokens[index + 1])
+            index += 2
+        elif token == "ip" and index + 2 < len(tokens) and tokens[index + 1] == "daddr":
+            match(
+                {"payload": {"protocol": "ip", "field": "daddr"}},
+                tokens[index + 2],
+            )
+            index += 3
+        elif token == "ip" and index + 2 < len(tokens) and tokens[index + 1] == "protocol":
+            match(
+                {"payload": {"protocol": "ip", "field": "protocol"}},
+                tokens[index + 2],
+            )
+            index += 3
+        elif token in ("tcp", "udp") and index + 2 < len(tokens) and tokens[index + 1] == "dport":
+            if not tokens[index + 2].isdigit():
+                raise ValueError("bad dport")
+            match(
+                {"payload": {"protocol": token, "field": "dport"}},
+                int(tokens[index + 2]),
+            )
+            index += 3
+        elif token in ("accept", "drop"):
+            expr.append({token: None})
+            index += 1
+        else:
+            raise ValueError("unsupported token " + token)
+    return expr
+
+
+def parse_script(script, entries):
+    lines = [line.strip() for line in script.splitlines() if line.strip()]
+    index = 0
+
+    def parse_table(i):
+        match = re.fullmatch(r"table inet ([a-z][a-z0-9_]*) \{", lines[i])
+        if not match:
+            raise ValueError("bad table line")
+        table_name = match.group(1)
+        if table_entries(entries, table_name):
+            raise ValueError("table already exists")
+        table_handle = next_handle(entries)
+        entries.append(
+            {"table": {"family": "inet", "name": table_name, "handle": table_handle}}
+        )
+        i += 1
+        while lines[i] != "}":
+            match = re.fullmatch(r"chain ([a-z][a-z0-9_]*) \{", lines[i])
+            if not match:
+                raise ValueError("bad chain line")
+            chain_name = match.group(1)
+            decl = re.fullmatch(
+                r"type filter hook (forward|input) priority 0; policy accept;",
+                lines[i + 1],
+            )
+            if not decl or decl.group(1) != chain_name:
+                raise ValueError("bad chain declaration")
+            chain_handle = next_handle(entries)
+            entries.append(
+                {
+                    "chain": {
+                        "family": "inet",
+                        "table": table_name,
+                        "name": chain_name,
+                        "handle": chain_handle,
+                        "type": "filter",
+                        "hook": decl.group(1),
+                        "prio": 0,
+                        "policy": "accept",
+                    }
+                }
+            )
+            i += 2
+            while lines[i] != "}":
+                tokens = shlex.split(lines[i])
+                expr = build_expr(tokens)
+                entries.append(
+                    {
+                        "rule": {
+                            "family": "inet",
+                            "table": table_name,
+                            "chain": chain_name,
+                            "handle": next_handle(entries),
+                            "expr": expr,
+                        }
+                    }
+                )
+                i += 1
+            i += 1
+        return i + 1
+
+    while index < len(lines):
+        line = lines[index]
+        if line.startswith("delete table "):
+            parts = line.split()
+            if len(parts) != 4 or parts[:3] != ["delete", "table", "inet"]:
+                raise ValueError("bad delete line")
+            entries[:] = remove_table(entries, parts[3])
+            index += 1
+            continue
+        index = parse_table(index)
+    return entries
 
 
 def main():
     record()
     args = sys.argv[1:]
-    while args and args[0] == "-w":
-        args = args[1:]
-        if args and args[0].isdigit():
-            args = args[1:]
-    if len(args) >= 2 and args[0] == "-t":
-        if args[1] != "filter":
+    state_dir = STATE_DIR
+    if os.path.exists(state_dir + "/fail"):
+        print("nft: simulated failure", file=sys.stderr)
+        return 1
+    if args == ["-f", "-"]:
+        if os.path.exists(state_dir + "/fail_apply"):
+            print("Error: simulated transaction failure", file=sys.stderr)
             return 1
-        args = args[2:]
-    if not args:
-        return 1
-    action = args[0]
-    if os.path.exists(STATE_DIR + "/fail"):
-        print("iptables: simulated failure", file=sys.stderr)
-        return 1
-    if os.path.exists(STATE_DIR + "/fail_action"):
-        with open(STATE_DIR + "/fail_action") as handle:
-            if handle.read().strip() == action:
-                print("iptables: simulated action failure", file=sys.stderr)
-                return 1
-    builtin, order, chains = load_state()
-    if action == "-S":
-        selected = args[1:] if len(args) > 1 else order
-        for name in selected:
-            if name not in chains:
-                print(
-                    "iptables: No chain/target/match by that name.",
-                    file=sys.stderr,
-                )
-                return 1
-            if name in builtin:
-                print(f"-P {name} ACCEPT")
-            else:
-                print(f"-N {name}")
-            for rule in chains[name]:
-                print("-A " + name + " " + " ".join(rule))
-        return 0
-    if action == "-N" and len(args) == 2:
-        name = args[1]
-        if name in chains:
-            print("iptables: Chain already exists.", file=sys.stderr)
-            return 1
-        order.append(name)
-        chains[name] = []
-        save_state(builtin, order, chains)
-        return 0
-    if len(args) < 2:
-        return 1
-    name = args[1]
-    if name not in chains:
-        print("iptables: No chain/target/match by that name.", file=sys.stderr)
-        return 1
-    if action == "-F":
-        chains[name] = []
-        save_state(builtin, order, chains)
-        return 0
-    if action == "-A":
-        chains[name].append(args[2:])
-        save_state(builtin, order, chains)
-        return 0
-    if action == "-I":
-        if len(args) < 4:
-            return 1
+        script = sys.stdin.read()
+        with open(state_dir + "/applies.txt", "a") as handle:
+            handle.write(json.dumps(script) + "\n")
         try:
-            position = int(args[2])
-        except ValueError:
+            entries = load_entries()
+            save_entries(parse_script(script, entries))
+        except Exception as error:
+            print(f"Error: {error}", file=sys.stderr)
             return 1
-        if position < 1 or position > len(chains[name]) + 1:
-            print("iptables: Index of insertion too big.", file=sys.stderr)
-            return 1
-        chains[name].insert(position - 1, args[3:])
-        save_state(builtin, order, chains)
         return 0
-    if action == "-D":
-        if len(args) == 3:
-            try:
-                position = int(args[2])
-            except ValueError:
-                return 1
-            if position < 1 or position > len(chains[name]):
-                print("iptables: Index of deletion too big.", file=sys.stderr)
-                return 1
-            del chains[name][position - 1]
-            save_state(builtin, order, chains)
+    if (
+        len(args) == 5
+        and args[0] in ("--json", "-j")
+        and args[1:4] == ["list", "table", "inet"]
+    ):
+        if os.path.exists(state_dir + "/malformed"):
+            print("{not-json", flush=True)
             return 0
-        target = args[2:]
-        if target in chains[name]:
-            chains[name].remove(target)
-            save_state(builtin, order, chains)
-            return 0
-        print("iptables: Bad rule (does a matching rule exist in that chain?).", file=sys.stderr)
-        return 1
-    if action == "-C":
-        target = args[2:]
-        return 0 if target in chains[name] else 1
+        try:
+            entries = load_entries()
+        except Exception as error:
+            print(f"Error: {error}", file=sys.stderr)
+            return 1
+        name = args[4]
+        selected = table_entries(entries, name)
+        if not selected:
+            print("Error: Could not process rule: No such file or directory", file=sys.stderr)
+            return 1
+        document = {
+            "nftables": [
+                {"metainfo": {"version": "1.0.9", "json_schema_version": 1}},
+                *selected,
+            ]
+        }
+        print(json.dumps(document), flush=True)
+        return 0
+    print("nft: unsupported invocation", file=sys.stderr)
     return 1
 
 
@@ -519,20 +596,13 @@ class SupervisorHarness(unittest.IsolatedAsyncioTestCase):
         self.fake = self.root / "docker"
         self.fake.write_text(FAKE_DOCKER.replace("__STATE__", json.dumps(str(self.state))))
         self.fake.chmod(0o755)
-        self.iptables_dir = self.state / "iptables"
-        self.ip6tables_dir = self.state / "ip6tables"
-        for directory in (self.iptables_dir, self.ip6tables_dir):
-            directory.mkdir(parents=True)
-        self.iptables = self.root / "iptables"
-        self.ip6tables = self.root / "ip6tables"
-        self.iptables.write_text(
-            FAKE_IPTABLES.replace("__STATE_DIR__", json.dumps(str(self.iptables_dir)))
+        self.nft_dir = self.state / "nft"
+        self.nft_dir.mkdir(parents=True)
+        self.nft = self.root / "nft"
+        self.nft.write_text(
+            FAKE_NFT.replace("__STATE_DIR__", json.dumps(str(self.nft_dir)))
         )
-        self.ip6tables.write_text(
-            FAKE_IPTABLES.replace("__STATE_DIR__", json.dumps(str(self.ip6tables_dir)))
-        )
-        self.iptables.chmod(0o755)
-        self.ip6tables.chmod(0o755)
+        self.nft.chmod(0o755)
         self.log = self.state / "calls.jsonl"
         self.supervisor = None
         self.config = None
@@ -552,8 +622,7 @@ class SupervisorHarness(unittest.IsolatedAsyncioTestCase):
             wall_deadline_secs=overrides.pop("wall_deadline_secs", 2.0),
             recovery_interval_secs=overrides.pop("recovery_interval_secs", 1.0),
             probe_timeout_secs=overrides.pop("probe_timeout_secs", 10.0),
-            iptables_bin=str(self.iptables),
-            ip6tables_bin=str(self.ip6tables),
+            nft_bin=str(self.nft),
             **overrides,
         )
         config.validate()
@@ -577,54 +646,35 @@ class SupervisorHarness(unittest.IsolatedAsyncioTestCase):
             if len(call) >= 2 and call[0] == "network"
         ]
 
-    def iptables_calls(self, family="v4"):
-        directory = self.iptables_dir if family == "v4" else self.ip6tables_dir
-        log = directory / "calls.txt"
+    def nft_calls(self):
+        log = self.nft_dir / "calls.jsonl"
         if not log.exists():
             return []
-        return [line.split("\t") for line in log.read_text().splitlines() if line]
+        return [json.loads(line) for line in log.read_text().splitlines() if line]
 
-    def iptables_actions(self, family="v4"):
-        actions = []
-        for call in self.iptables_calls(family):
-            args = list(call)
-            while args and args[0] == "-w":
-                args = args[1:]
-                if args and args[0].isdigit():
-                    args = args[1:]
-            if len(args) >= 2 and args[0] == "-t":
-                args = args[2:]
-            if args:
-                actions.append(args)
-        return actions
+    def nft_applies(self):
+        return [call for call in self.nft_calls() if call == ["-f", "-"]]
 
-    def iptables_state(self, family="v4"):
-        directory = self.iptables_dir if family == "v4" else self.ip6tables_dir
-        state_file = directory / "state.txt"
+    def nft_apply_scripts(self):
+        path = self.nft_dir / "applies.txt"
+        if not path.exists():
+            return []
+        return [json.loads(line) for line in path.read_text().splitlines() if line]
+
+    def nft_state(self):
+        state_file = self.nft_dir / "state.json"
         if not state_file.exists():
-            return None
-        builtin = []
-        order = []
-        chains = {}
-        for line in state_file.read_text().splitlines():
-            parts = line.split("\t")
-            if parts[0] == "B":
-                builtin = parts[1].split(",") if len(parts) > 1 and parts[1] else []
-            elif parts[0] == "C":
-                order.append(parts[1])
-                chains[parts[1]] = []
-            elif parts[0] == "R":
-                chains[parts[1]].append(parts[2:])
-        return {"builtin": builtin, "order": order, "chains": chains}
+            return {"nftables": []}
+        return json.loads(state_file.read_text())
 
-    def set_iptables_state(self, family, state):
-        directory = self.iptables_dir if family == "v4" else self.ip6tables_dir
-        lines = ["B\t" + ",".join(state.get("builtin", []))]
-        for name in state.get("order", list(state["chains"])):
-            lines.append("C\t" + name)
-            for rule in state["chains"][name]:
-                lines.append("R\t" + name + "\t" + "\t".join(rule))
-        (directory / "state.txt").write_text("\n".join(lines) + "\n")
+    def set_nft_state(self, state):
+        (self.nft_dir / "state.json").write_text(json.dumps(state))
+
+    def installed_nft_policy(self):
+        firewall_module = sys.modules["python_sandbox_firewall"]
+        return firewall_module.parse_policy_json(
+            json.dumps(self.nft_state()).encode("utf-8")
+        )
 
     def seed_network(
         self,
@@ -844,6 +894,12 @@ class ConfigDigestTests(unittest.TestCase):
             supervisor_module.Config.from_args(
                 [*argv, "--host-public-ip", "192.168.1.2"]
             )
+        with self.assertRaises(ValueError):
+            supervisor_module.Config(nft_bin="   ", **base).validate()
+        parsed = supervisor_module.Config.from_args(
+            [*argv, "--nft-bin", "/run/current-system/sw/bin/nft"]
+        )
+        self.assertEqual(parsed.nft_bin, "/run/current-system/sw/bin/nft")
 
 
 class ProtocolAndSchemaTests(SupervisorHarness):
@@ -942,8 +998,7 @@ class PublicEgressTests(SupervisorHarness):
         response = await self.send(self.request("echo ok"))
         self.assertEqual(response["category"], "ok")
         self.assertEqual(self.network_calls(), [])
-        self.assertEqual(self.iptables_calls("v4"), [])
-        self.assertEqual(self.iptables_calls("v6"), [])
+        self.assertEqual(self.nft_calls(), [])
         run = self.run_calls()[0]
         self.assertIn("--network=none", run)
         self.assertNotIn(f"--network={policy_module.EGRESS_NETWORK}", run)
@@ -956,8 +1011,9 @@ class PublicEgressTests(SupervisorHarness):
         self.assertFalse(supervisor.healthy)
         self.assertEqual(self.run_calls(), [])
         self.assertEqual(self.network_calls(), [])
+        self.assertEqual(self.nft_calls(), [])
 
-    async def test_public_egress_sets_up_network_and_firewall_before_healthy(self):
+    async def test_public_egress_sets_up_network_and_nft_table_before_healthy(self):
         supervisor = await self.start(public_egress=True)
         self.assertTrue(supervisor.healthy)
         creates = [call for call in self.network_calls() if call[1] == "create"]
@@ -1002,38 +1058,26 @@ class PublicEgressTests(SupervisorHarness):
         )
         self.assertFalse(network["EnableIPv6"])
 
-        bridge = policy_module.EGRESS_BRIDGE
-        forward_jump = ["-i", bridge, "-j", policy_module.FORWARD_CHAIN]
-        input_jump = ["-i", bridge, "-j", policy_module.INPUT_CHAIN]
-        v4 = self.iptables_state("v4")
-        self.assertEqual(v4["chains"]["FORWARD"][0], ["-j", "DOCKER-USER"])
-        self.assertEqual(v4["chains"]["DOCKER-USER"][0], forward_jump)
-        self.assertEqual(v4["chains"]["INPUT"][0], input_jump)
+        installed = self.installed_nft_policy()
+        self.assertIsNotNone(installed)
+        self.assertEqual(installed, policy_module.nft_policy())
+        state = self.nft_state()
         self.assertEqual(
-            v4["chains"][policy_module.FORWARD_CHAIN],
-            [list(rule) for rule in policy_module.forward_rules()],
+            len([entry for entry in state["nftables"] if "table" in entry]), 1
         )
         self.assertEqual(
-            v4["chains"][policy_module.INPUT_CHAIN],
-            [list(rule) for rule in policy_module.input_rules()],
+            sorted(
+                entry["chain"]["name"]
+                for entry in state["nftables"]
+                if "chain" in entry
+            ),
+            ["forward", "input"],
         )
-        v6 = self.iptables_state("v6")
-        self.assertEqual(
-            v6["chains"]["FORWARD"][0],
-            ["-i", bridge, "-j", policy_module.FORWARD_CHAIN6],
-        )
-        self.assertEqual(
-            v6["chains"]["INPUT"][0],
-            ["-i", bridge, "-j", policy_module.INPUT_CHAIN6],
-        )
-        self.assertEqual(
-            v6["chains"][policy_module.FORWARD_CHAIN6],
-            [list(rule) for rule in policy_module.deny_rules()],
-        )
-        self.assertEqual(
-            v6["chains"][policy_module.INPUT_CHAIN6],
-            [list(rule) for rule in policy_module.deny_rules()],
-        )
+        self.assertEqual(len(self.nft_applies()), 1)
+        script = self.nft_apply_scripts()[0]
+        self.assertTrue(script.startswith(f"table inet {policy_module.NFT_TABLE} {{"))
+        self.assertIn("type filter hook forward priority 0; policy accept;", script)
+        self.assertIn("type filter hook input priority 0; policy accept;", script)
 
         response = await self.send(self.request("echo egress", public_egress=True))
         self.assertEqual(response["category"], "ok")
@@ -1062,20 +1106,8 @@ class PublicEgressTests(SupervisorHarness):
         network_before = (
             self.state / "networks" / f"{policy_module.EGRESS_NETWORK}.json"
         ).read_text()
-        v4_before = self.iptables_state("v4")
-        v6_before = self.iptables_state("v6")
-        mutations_before = (
-            [
-                call
-                for call in self.iptables_calls("v4")
-                if call and call[0] in ("-A", "-I", "-D", "-N", "-F")
-            ],
-            [
-                call
-                for call in self.iptables_calls("v6")
-                if call and call[0] in ("-A", "-I", "-D", "-N", "-F")
-            ],
-        )
+        nft_before = self.nft_state()
+        applies_before = len(self.nft_applies())
         creates_before = len(
             [call for call in self.network_calls() if call[1] == "create"]
         )
@@ -1091,25 +1123,12 @@ class PublicEgressTests(SupervisorHarness):
             ).read_text(),
             network_before,
         )
-        self.assertEqual(self.iptables_state("v4"), v4_before)
-        self.assertEqual(self.iptables_state("v6"), v6_before)
+        self.assertEqual(self.nft_state(), nft_before)
+        self.assertEqual(len(self.nft_applies()), applies_before)
         self.assertEqual(
             len([call for call in self.network_calls() if call[1] == "create"]),
             creates_before,
         )
-        mutations_after = (
-            [
-                call
-                for call in self.iptables_calls("v4")
-                if call and call[0] in ("-A", "-I", "-D", "-N", "-F")
-            ],
-            [
-                call
-                for call in self.iptables_calls("v6")
-                if call and call[0] in ("-A", "-I", "-D", "-N", "-F")
-            ],
-        )
-        self.assertEqual(mutations_after, mutations_before)
         again = await self.send(self.request("echo second", public_egress=True))
         self.assertEqual(again["category"], "ok")
 
@@ -1130,7 +1149,7 @@ class PublicEgressTests(SupervisorHarness):
                 / f"{policy_module.EGRESS_NETWORK}.json"
             ).exists()
         )
-        self.assertEqual(self.iptables_calls("v4"), [])
+        self.assertEqual(self.nft_calls(), [])
 
     async def test_public_egress_wrong_existing_network_fails_closed(self):
         self.seed_network(
@@ -1152,14 +1171,45 @@ class PublicEgressTests(SupervisorHarness):
             ).read_text(),
             before,
         )
-        self.assertEqual(self.iptables_calls("v4"), [])
+        self.assertEqual(self.nft_calls(), [])
 
     async def test_public_egress_firewall_failure_fails_closed(self):
-        (self.iptables_dir / "fail").write_text("1")
+        (self.nft_dir / "fail").write_text("1")
         supervisor = await self.start(public_egress=True)
         self.assertFalse(supervisor.healthy)
         response = await self.send(self.request("echo blocked", public_egress=True))
         self.assertEqual(response["category"], "unhealthy")
+        self.assertEqual(self.run_calls(), [])
+        self.assertEqual(self.nft_applies(), [])
+        self.assertIsNone(self.installed_nft_policy())
+
+    async def test_public_egress_nft_apply_failure_fails_closed(self):
+        (self.nft_dir / "fail_apply").write_text("1")
+        supervisor = await self.start(public_egress=True)
+        self.assertFalse(supervisor.healthy)
+        response = await self.send(self.request("echo blocked", public_egress=True))
+        self.assertEqual(response["category"], "unhealthy")
+        self.assertEqual(self.run_calls(), [])
+        self.assertEqual(len(self.nft_applies()), 1)
+        self.assertIsNone(self.installed_nft_policy())
+
+    async def test_public_egress_nft_malformed_json_fails_closed(self):
+        (self.nft_dir / "malformed").write_text("1")
+        supervisor = await self.start(public_egress=True)
+        self.assertFalse(supervisor.healthy)
+        response = await self.send(self.request("echo blocked", public_egress=True))
+        self.assertEqual(response["category"], "unhealthy")
+        self.assertEqual(self.run_calls(), [])
+        self.assertEqual(self.nft_applies(), [])
+        (self.nft_dir / "malformed").unlink()
+        await self.supervisor.close()
+        self.supervisor = None
+        supervisor = await self.start(public_egress=True)
+        self.assertTrue(supervisor.healthy)
+        (self.nft_dir / "malformed").write_text("1")
+        response = await self.send(self.request("echo blocked again", public_egress=True))
+        self.assertEqual(response["category"], "unhealthy")
+        self.assertFalse(supervisor.healthy)
         self.assertEqual(self.run_calls(), [])
 
     async def test_public_egress_network_create_failure_fails_closed(self):
@@ -1169,9 +1219,9 @@ class PublicEgressTests(SupervisorHarness):
         response = await self.send(self.request("echo blocked", public_egress=True))
         self.assertEqual(response["category"], "unhealthy")
         self.assertEqual(self.run_calls(), [])
-        self.assertEqual(self.iptables_calls("v4"), [])
+        self.assertEqual(self.nft_calls(), [])
 
-    async def test_missing_chains_install_guard_before_create_and_sweep_stale(self):
+    async def test_atomic_nft_create_sweeps_stale_and_replace_is_one_batch(self):
         stale = self.stale_name()
         (self.state / "containers" / stale).write_text("x")
         (self.state / "states" / f"{stale}.json").write_text(
@@ -1188,42 +1238,41 @@ class PublicEgressTests(SupervisorHarness):
         supervisor = await self.start(public_egress=True)
         self.assertTrue(supervisor.healthy)
         self.assertFalse((self.state / "containers" / stale).exists())
-        bridge = policy_module.EGRESS_BRIDGE
-        guard = ["-i", bridge, "-j", "DROP"]
+        self.assertEqual(len(self.nft_applies()), 1)
+        create_script = self.nft_apply_scripts()[0]
+        self.assertFalse(create_script.startswith("delete table"))
+        self.assertIn(f"chain {policy_module.NFT_FORWARD_CHAIN} {{", create_script)
+        self.assertIn(f"chain {policy_module.NFT_INPUT_CHAIN} {{", create_script)
+        self.assertEqual(self.installed_nft_policy(), policy_module.nft_policy())
 
-        def first(actions, predicate):
-            for index, action in enumerate(actions):
-                if predicate(action):
-                    return index
-            return None
-
-        for family, parent, target in (
-            ("v4", "DOCKER-USER", policy_module.FORWARD_CHAIN),
-            ("v4", "INPUT", policy_module.INPUT_CHAIN),
-            ("v6", "FORWARD", policy_module.FORWARD_CHAIN6),
-            ("v6", "INPUT", policy_module.INPUT_CHAIN6),
-        ):
-            actions = self.iptables_actions(family)
-            guard_index = first(
-                actions,
-                lambda action, parent=parent: action
-                == ["-I", parent, "1", *guard],
+        await self.supervisor.close()
+        self.supervisor = None
+        drifted = self.nft_state()
+        drifted["nftables"] = [
+            entry
+            for entry in drifted["nftables"]
+            if not (
+                "chain" in entry
+                and entry["chain"].get("name") == policy_module.NFT_INPUT_CHAIN
             )
-            target_index = first(
-                actions,
-                lambda action, target=target: action
-                in (["-N", target], ["-F", target]),
+            and not (
+                "rule" in entry
+                and entry["rule"].get("chain") == policy_module.NFT_INPUT_CHAIN
             )
-            append_index = first(
-                actions,
-                lambda action, target=target: action[:2]
-                == ["-A", target],
-            )
-            self.assertIsNotNone(guard_index, (family, parent))
-            self.assertIsNotNone(target_index, (family, parent, target))
-            self.assertIsNotNone(append_index, (family, parent, target))
-            self.assertLess(guard_index, target_index)
-            self.assertLess(guard_index, append_index)
+        ]
+        self.set_nft_state(drifted)
+        (self.nft_dir / "calls.jsonl").unlink()
+        (self.nft_dir / "applies.txt").unlink()
+        supervisor = await self.start(public_egress=True)
+        self.assertTrue(supervisor.healthy)
+        self.assertEqual(len(self.nft_applies()), 1)
+        replace_script = self.nft_apply_scripts()[0]
+        self.assertTrue(
+            replace_script.startswith(f"delete table inet {policy_module.NFT_TABLE}\n")
+        )
+        self.assertIn(f"chain {policy_module.NFT_FORWARD_CHAIN} {{", replace_script)
+        self.assertIn(f"chain {policy_module.NFT_INPUT_CHAIN} {{", replace_script)
+        self.assertEqual(self.installed_nft_policy(), policy_module.nft_policy())
 
     async def test_host_public_ip_is_dropped_before_public_allow(self):
         host_ip = "93.100.194.40"
@@ -1231,11 +1280,22 @@ class PublicEgressTests(SupervisorHarness):
             public_egress=True, host_public_ips=(host_ip,)
         )
         self.assertTrue(supervisor.healthy)
-        chain = self.iptables_state("v4")["chains"][policy_module.FORWARD_CHAIN]
-        drop = ["-d", f"{host_ip}/32", "-j", "DROP"]
-        allow = ["-p", "tcp", "-j", "ACCEPT"]
-        self.assertIn(drop, chain)
-        self.assertLess(chain.index(drop), chain.index(allow))
+        installed = self.installed_nft_policy()
+        self.assertIsNotNone(installed)
+        forward = installed.forward
+        drop = policy_module.NftRule(
+            iifname=policy_module.EGRESS_BRIDGE,
+            verdict="drop",
+            ip_daddr=ipaddress.IPv4Network(f"{host_ip}/32"),
+        )
+        allow = policy_module.NftRule(
+            iifname=policy_module.EGRESS_BRIDGE,
+            verdict="accept",
+            l4proto="tcp",
+        )
+        self.assertIn(drop, forward)
+        self.assertIn(allow, forward)
+        self.assertLess(forward.index(drop), forward.index(allow))
 
     async def test_public_docker_network_is_denied_and_snapshot_drift_fails_closed(self):
         self.seed_network(
@@ -1255,17 +1315,29 @@ class PublicEgressTests(SupervisorHarness):
                 other_network_interfaces=("br-pubnet",),
             )
         )
-        chain = self.iptables_state("v4")["chains"][policy_module.FORWARD_CHAIN]
-        self.assertEqual(
-            chain, [list(rule) for rule in policy_module.forward_rules(scope)]
+        installed = self.installed_nft_policy()
+        self.assertIsNotNone(installed)
+        self.assertEqual(installed, policy_module.nft_policy(scope))
+        forward = installed.forward
+        drop = policy_module.NftRule(
+            iifname=policy_module.EGRESS_BRIDGE,
+            verdict="drop",
+            ip_daddr=ipaddress.IPv4Network("93.184.216.0/24"),
         )
-        drop = ["-d", "93.184.216.0/24", "-j", "DROP"]
-        interface = ["-o", "br-pubnet", "-j", "DROP"]
-        allow = ["-p", "tcp", "-j", "ACCEPT"]
-        self.assertIn(drop, chain)
-        self.assertIn(interface, chain)
-        self.assertLess(chain.index(drop), chain.index(allow))
-        self.assertLess(chain.index(interface), chain.index(allow))
+        interface = policy_module.NftRule(
+            iifname=policy_module.EGRESS_BRIDGE,
+            verdict="drop",
+            oifname="br-pubnet",
+        )
+        allow = policy_module.NftRule(
+            iifname=policy_module.EGRESS_BRIDGE,
+            verdict="accept",
+            l4proto="tcp",
+        )
+        self.assertIn(drop, forward)
+        self.assertIn(interface, forward)
+        self.assertLess(forward.index(drop), forward.index(allow))
+        self.assertLess(forward.index(interface), forward.index(allow))
 
         self.seed_network(
             "public-net-2",
@@ -1288,10 +1360,7 @@ class PublicEgressTests(SupervisorHarness):
                 other_network_interfaces=("br-pubnet", "br-pubnet2"),
             )
         )
-        chain = self.iptables_state("v4")["chains"][policy_module.FORWARD_CHAIN]
-        self.assertEqual(
-            chain, [list(rule) for rule in policy_module.forward_rules(scope)]
-        )
+        self.assertEqual(self.installed_nft_policy(), policy_module.nft_policy(scope))
 
     async def test_concurrent_ensure_egress_mutations_are_serialized(self):
         results = await asyncio.gather(
@@ -1299,8 +1368,7 @@ class PublicEgressTests(SupervisorHarness):
                 asyncio.to_thread(
                     network_module.ensure_egress,
                     str(self.fake),
-                    str(self.iptables),
-                    str(self.ip6tables),
+                    str(self.nft),
                     10.0,
                     (),
                 )
@@ -1308,19 +1376,23 @@ class PublicEgressTests(SupervisorHarness):
             )
         )
         self.assertTrue(all(results), results)
-        state = self.iptables_state("v4")
+        self.assertEqual(self.installed_nft_policy(), policy_module.nft_policy())
+        state = self.nft_state()
         self.assertEqual(
-            state["chains"][policy_module.FORWARD_CHAIN],
-            [list(rule) for rule in policy_module.forward_rules()],
+            len([entry for entry in state["nftables"] if "table" in entry]), 1
         )
-        guard = ["-i", policy_module.EGRESS_BRIDGE, "-j", "DROP"]
-        for chain in ("DOCKER-USER", "INPUT", "FORWARD"):
-            self.assertNotIn(guard, state["chains"][chain])
+        self.assertEqual(
+            sorted(
+                entry["chain"]["name"]
+                for entry in state["nftables"]
+                if "chain" in entry
+            ),
+            ["forward", "input"],
+        )
         self.assertTrue(
             network_module.verify_egress(
                 str(self.fake),
-                str(self.iptables),
-                str(self.ip6tables),
+                str(self.nft),
                 5.0,
                 (),
             )
@@ -1329,9 +1401,21 @@ class PublicEgressTests(SupervisorHarness):
     async def test_public_egress_policy_drift_refuses_and_recovers(self):
         supervisor = await self.start(public_egress=True)
         self.assertTrue(supervisor.healthy)
-        drifted = self.iptables_state("v4")
-        drifted["chains"]["DOCKER-USER"] = []
-        self.set_iptables_state("v4", drifted)
+        drifted = self.nft_state()
+        dropped = False
+        kept = []
+        for entry in drifted["nftables"]:
+            if (
+                not dropped
+                and "rule" in entry
+                and entry["rule"].get("chain") == policy_module.NFT_FORWARD_CHAIN
+            ):
+                dropped = True
+                continue
+            kept.append(entry)
+        self.assertTrue(dropped)
+        drifted["nftables"] = kept
+        self.set_nft_state(drifted)
         response = await self.send(self.request("echo blocked", public_egress=True))
         self.assertEqual(response["category"], "unhealthy")
         self.assertFalse(supervisor.healthy)
@@ -1340,11 +1424,7 @@ class PublicEgressTests(SupervisorHarness):
         self.assertTrue(supervisor.healthy)
         restored = await self.send(self.request("echo restored", public_egress=True))
         self.assertEqual(restored["category"], "ok")
-        v4 = self.iptables_state("v4")
-        self.assertEqual(
-            v4["chains"]["DOCKER-USER"][0],
-            ["-i", policy_module.EGRESS_BRIDGE, "-j", policy_module.FORWARD_CHAIN],
-        )
+        self.assertEqual(self.installed_nft_policy(), policy_module.nft_policy())
 
 
 class ContainerListingTests(SupervisorHarness):

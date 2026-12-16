@@ -289,8 +289,7 @@ class PublicEgressSuite(unittest.IsolatedAsyncioTestCase):
             wall_deadline_secs=float(os.environ.get("MAKSUT_SANDBOX_DEADLINE", "10")),
             public_egress=True,
             host_public_ips=self._host_public_ips(),
-            iptables_bin=os.environ.get("MAKSUT_SANDBOX_IPTABLES", "iptables"),
-            ip6tables_bin=os.environ.get("MAKSUT_SANDBOX_IP6TABLES", "ip6tables"),
+            nft_bin=os.environ.get("MAKSUT_SANDBOX_NFT", "nft"),
         )
         self.supervisor = supervisor_module.Supervisor(self.config)
         await self.supervisor.start()

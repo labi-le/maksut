@@ -3,6 +3,8 @@
 Constants and rule construction live here without subprocesses so tests can
 pin the destination policy and the fixed, conflict-checked Docker network
 shape. The supervisor only reads these values; a request cannot alter them.
+The firewall itself is an owned `inet` nftables table applied atomically via
+`nft -f`; no host FORWARD/INPUT/DOCKER-USER chain is read or changed.
 """
 from __future__ import annotations
 
@@ -17,6 +19,10 @@ EGRESS_GATEWAY = "172.31.254.1"
 EGRESS_BRIDGE = "maksut-pyegr"
 EGRESS_NETWORK_LABEL = "maksut.python_sandbox.egress"
 DEFAULT_DNS_SERVERS = ("1.1.1.1", "8.8.8.8")
+
+NFT_TABLE = "maksut_python_sandbox"
+NFT_FORWARD_CHAIN = "forward"
+NFT_INPUT_CHAIN = "input"
 
 # Destination IPv4 prefixes denied before the TCP/UDP allow rules. IPv6, ICMP
 # and every protocol other than TCP/UDP fall through to the final DROP.
@@ -38,16 +44,12 @@ BLOCKED_IPV4_CIDRS = (
     "240.0.0.0/4",
 )
 
-FORWARD_CHAIN = "MAKSUT-PY-FWD"
-INPUT_CHAIN = "MAKSUT-PY-IN"
-FORWARD_CHAIN6 = "MAKSUT-PY-FWD6"
-INPUT_CHAIN6 = "MAKSUT-PY-IN6"
-
 MAX_DOCKER_NETWORKS = 128
 MAX_HOST_PUBLIC_IPS = 64
 MAX_SCOPE_NETWORKS = 256
 NETWORK_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$")
 BRIDGE_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,14}$")
+Verdict = str
 
 
 @dataclass(frozen=True)
@@ -57,6 +59,26 @@ class EgressScope:
     host_public_ips: tuple[str, ...] = ()
     other_network_cidrs: tuple[str, ...] = ()
     other_network_interfaces: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class NftRule:
+    """Canonical nftables rule semantics for one sandbox-scoped claim."""
+
+    iifname: str
+    verdict: Verdict
+    oifname: str | None = None
+    ip_daddr: ipaddress.IPv4Network | None = None
+    l4proto: str | None = None
+    dport: int | None = None
+
+
+@dataclass(frozen=True)
+class NftPolicy:
+    """Complete expected contents of the owned inet table."""
+
+    forward: tuple[NftRule, ...]
+    input: tuple[NftRule, ...]
 
 
 def _blocked_networks() -> tuple[ipaddress.IPv4Network, ...]:
@@ -153,6 +175,12 @@ def validate_fixed_policy() -> None:
         raise ValueError("invalid egress network name")
     if not BRIDGE_NAME_RE.fullmatch(EGRESS_BRIDGE):
         raise ValueError("invalid egress bridge name")
+    if not re.fullmatch(r"[a-z][a-z0-9_]{0,63}", NFT_TABLE):
+        raise ValueError("invalid nft table name")
+    if not re.fullmatch(r"[a-z][a-z0-9_]{0,31}", NFT_FORWARD_CHAIN):
+        raise ValueError("invalid nft forward chain name")
+    if not re.fullmatch(r"[a-z][a-z0-9_]{0,31}", NFT_INPUT_CHAIN):
+        raise ValueError("invalid nft input chain name")
     subnet = ipaddress.IPv4Network(EGRESS_SUBNET, strict=True)
     if subnet.prefixlen != 24:
         raise ValueError("egress subnet must be a /24")
@@ -164,67 +192,128 @@ def validate_fixed_policy() -> None:
 
 def forward_rules(
     scope: EgressScope | None = None,
-) -> tuple[tuple[str, ...], ...]:
-    """Ordered iptables rules for sandbox egress to public IPv4 TCP/UDP."""
+) -> tuple[NftRule, ...]:
+    """Ordered nftables rules for sandbox egress to public IPv4 TCP/UDP."""
     scope = normalize_scope(scope)
-    rules: list[tuple[str, ...]] = [
-        ("-d", cidr, "-j", "DROP") for cidr in BLOCKED_IPV4_CIDRS
-    ]
-    for cidr in scope.other_network_cidrs:
-        rules.append(("-d", cidr, "-j", "DROP"))
-    for interface in scope.other_network_interfaces:
-        rules.append(("-o", interface, "-j", "DROP"))
-    for address in scope.host_public_ips:
-        rules.append(("-d", f"{address}/32", "-j", "DROP"))
-    for server in DEFAULT_DNS_SERVERS:
-        rules.append(
-            (
-                "-d",
-                f"{server}/32",
-                "-p",
-                "udp",
-                "-m",
-                "udp",
-                "--dport",
-                "53",
-                "-j",
-                "ACCEPT",
-            )
+    rules: list[NftRule] = [
+        NftRule(
+            iifname=EGRESS_BRIDGE,
+            verdict="drop",
+            ip_daddr=ipaddress.IPv4Network(cidr, strict=True),
         )
-        rules.append(
+        for cidr in BLOCKED_IPV4_CIDRS
+    ]
+    rules.extend(
+        NftRule(
+            iifname=EGRESS_BRIDGE,
+            verdict="drop",
+            ip_daddr=ipaddress.IPv4Network(cidr, strict=False),
+        )
+        for cidr in scope.other_network_cidrs
+    )
+    rules.extend(
+        NftRule(iifname=EGRESS_BRIDGE, verdict="drop", oifname=interface)
+        for interface in scope.other_network_interfaces
+    )
+    rules.extend(
+        NftRule(
+            iifname=EGRESS_BRIDGE,
+            verdict="drop",
+            ip_daddr=ipaddress.IPv4Network(f"{address}/32", strict=True),
+        )
+        for address in scope.host_public_ips
+    )
+    for server in DEFAULT_DNS_SERVERS:
+        address = ipaddress.IPv4Network(f"{server}/32", strict=True)
+        rules.extend(
             (
-                "-d",
-                f"{server}/32",
-                "-p",
-                "tcp",
-                "-m",
-                "tcp",
-                "--dport",
-                "53",
-                "-j",
-                "ACCEPT",
+                NftRule(
+                    iifname=EGRESS_BRIDGE,
+                    verdict="accept",
+                    ip_daddr=address,
+                    l4proto="udp",
+                    dport=53,
+                ),
+                NftRule(
+                    iifname=EGRESS_BRIDGE,
+                    verdict="accept",
+                    ip_daddr=address,
+                    l4proto="tcp",
+                    dport=53,
+                ),
             )
         )
     rules.extend(
         (
-            ("-p", "udp", "-m", "udp", "--dport", "53", "-j", "DROP"),
-            ("-p", "tcp", "-m", "tcp", "--dport", "53", "-j", "DROP"),
-            ("-p", "tcp", "-j", "ACCEPT"),
-            ("-p", "udp", "-j", "ACCEPT"),
-            ("-j", "DROP"),
+            NftRule(
+                iifname=EGRESS_BRIDGE,
+                verdict="drop",
+                l4proto="udp",
+                dport=53,
+            ),
+            NftRule(
+                iifname=EGRESS_BRIDGE,
+                verdict="drop",
+                l4proto="tcp",
+                dport=53,
+            ),
+            NftRule(iifname=EGRESS_BRIDGE, verdict="accept", l4proto="tcp"),
+            NftRule(iifname=EGRESS_BRIDGE, verdict="accept", l4proto="udp"),
+            NftRule(iifname=EGRESS_BRIDGE, verdict="drop"),
         )
     )
     return tuple(rules)
 
 
-def input_rules() -> tuple[tuple[str, ...], ...]:
+def input_rules() -> tuple[NftRule, ...]:
     """All sandbox traffic addressed to host-local sockets is dropped."""
-    return (("-j", "DROP"),)
+    return (NftRule(iifname=EGRESS_BRIDGE, verdict="drop"),)
 
 
-def deny_rules() -> tuple[tuple[str, ...], ...]:
-    """IPv6 and other denied families fall through to one unconditional drop."""
-    return (("-j", "DROP"),)
+def nft_policy(scope: EgressScope | None = None) -> NftPolicy:
+    """Returns the expected forward and input chain rules."""
+    return NftPolicy(forward=forward_rules(scope), input=input_rules())
+
+
+def nft_rule_line(rule: NftRule) -> str:
+    """Renders one canonical rule as a single nft script line."""
+    parts = [f'iifname "{rule.iifname}"']
+    if rule.oifname is not None:
+        parts.extend(("oifname", f'"{rule.oifname}"'))
+    if rule.ip_daddr is not None:
+        parts.extend(("ip", "daddr", str(rule.ip_daddr)))
+    if rule.l4proto is not None:
+        parts.extend(("ip", "protocol", rule.l4proto))
+        if rule.dport is not None:
+            parts.extend((rule.l4proto, "dport", str(rule.dport)))
+    parts.append(rule.verdict)
+    return " ".join(parts)
+
+
+def nft_script(scope: EgressScope | None = None, replace: bool = False) -> str:
+    """Builds the complete table script applied in one `nft -f` transaction."""
+    policy = nft_policy(scope)
+    lines: list[str] = []
+    if replace:
+        lines.append(f"delete table inet {NFT_TABLE}")
+    lines.extend(
+        (
+            f"table inet {NFT_TABLE} {{",
+            f"    chain {NFT_FORWARD_CHAIN} {{",
+            "        type filter hook forward priority 0; policy accept;",
+        )
+    )
+    lines.extend(f"        {nft_rule_line(rule)}" for rule in policy.forward)
+    lines.extend(
+        (
+            "    }",
+            f"    chain {NFT_INPUT_CHAIN} {{",
+            "        type filter hook input priority 0; policy accept;",
+        )
+    )
+    lines.extend(f"        {nft_rule_line(rule)}" for rule in policy.input)
+    lines.extend(("    }", "}"))
+    return "\n".join(lines) + "\n"
 
 
 def container_network_flags(public_egress: bool) -> tuple[str, ...]:
@@ -234,11 +323,3 @@ def container_network_flags(public_egress: bool) -> tuple[str, ...]:
     flags: list[str] = [f"--network={EGRESS_NETWORK}"]
     flags.extend(f"--dns={server}" for server in DEFAULT_DNS_SERVERS)
     return tuple(flags)
-
-
-def jump_spec(bridge: str, target_chain: str) -> tuple[str, ...]:
-    return ("-i", bridge, "-j", target_chain)
-
-
-def guard_spec(bridge: str) -> tuple[str, ...]:
-    return ("-i", bridge, "-j", "DROP")

@@ -88,8 +88,7 @@ class Config:
     socket_mode: int = 0o660
     public_egress: bool = False
     host_public_ips: tuple[str, ...] = ()
-    iptables_bin: str = "iptables"
-    ip6tables_bin: str = "ip6tables"
+    nft_bin: str = "nft"
 
     def validate(self) -> None:
         if not self.image.strip():
@@ -103,10 +102,8 @@ class Config:
             )
         if not self.docker_bin.strip():
             raise ValueError("docker binary must not be blank")
-        if not self.iptables_bin.strip():
-            raise ValueError("iptables binary must not be blank")
-        if not self.ip6tables_bin.strip():
-            raise ValueError("ip6tables binary must not be blank")
+        if not self.nft_bin.strip():
+            raise ValueError("nft binary must not be blank")
         if self.public_egress:
             try:
                 validate_fixed_policy()
@@ -160,8 +157,7 @@ class Config:
             default=None,
             help="Public IPv4 address of this host to deny before public egress allow.",
         )
-        parser.add_argument("--iptables-bin", default="iptables")
-        parser.add_argument("--ip6tables-bin", default="ip6tables")
+        parser.add_argument("--nft-bin", default="nft")
         args = parser.parse_args(argv)
         env_host_ips = [
             part
@@ -190,8 +186,7 @@ class Config:
             socket_mode=args.socket_mode,
             public_egress=args.public_egress,
             host_public_ips=host_public_ips,
-            iptables_bin=args.iptables_bin,
-            ip6tables_bin=args.ip6tables_bin,
+            nft_bin=args.nft_bin,
         )
         config.validate()
         return config
@@ -355,13 +350,23 @@ def _drain_raw(stream: Any, sink: bytearray, cap: int) -> None:
 
 
 def run_bounded(
-    binary: str, args: list[str], deadline: float, cap: int
+    binary: str,
+    args: list[str],
+    deadline: float,
+    cap: int,
+    stdin_bytes: bytes | None = None,
 ) -> tuple[int, bytes, bytes] | None:
     """Runs one command within the shared monotonic deadline and byte cap."""
     remaining = deadline - time.monotonic()
     if remaining <= 0:
         return None
-    return run_command(binary, args, remaining, cap=cap)
+    return run_command(
+        binary,
+        args,
+        remaining,
+        stdin_bytes=stdin_bytes,
+        cap=cap,
+    )
 
 
 def run_command(
