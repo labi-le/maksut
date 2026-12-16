@@ -351,6 +351,38 @@ async fn enabling_revalidates_stored_cron_against_current_limits() {
 
 /// # Panics
 ///
+/// Panics when enabling skips validation of the stored prompt.
+#[tokio::test]
+async fn enabling_revalidates_stored_prompt_against_current_limits() {
+    let (_dir, pool) = test_pool().await;
+    let task = create(&pool, input(42, "сводка", "0 10 * * *", false))
+        .await
+        .unwrap();
+    let long_prompt = "я".repeat(config().scheduled.max_prompt_chars.saturating_add(1));
+    let _: SqliteQueryResult = sqlx::query("UPDATE scheduled_tasks SET prompt = ? WHERE id = ?")
+        .bind(&long_prompt)
+        .bind(task.id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let error = scheduled_tasks::update(
+        &pool,
+        task.id,
+        ScheduledTaskEdit {
+            enabled: Some(true),
+            ..ScheduledTaskEdit::default()
+        },
+    )
+    .await
+    .unwrap_err();
+    assert!(matches!(error, TaskError::Rejected(_)));
+    let stored = scheduled_tasks::get(&pool, task.id).await.unwrap().unwrap();
+    assert!(!stored.enabled);
+    assert_eq!(stored.prompt, long_prompt);
+}
+
+/// # Panics
+///
 /// Panics when zero caps are treated as unlimited.
 #[test]
 fn zero_spend_caps_block_spending() {

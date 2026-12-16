@@ -292,12 +292,13 @@ pub(crate) async fn update(
     edit: ScheduledTaskEdit,
 ) -> Result<ScheduledTask, TaskError> {
     let current = get(pool, id).await?.ok_or(TaskError::NotFound)?;
-    let prompt = match edit.prompt {
-        Some(raw) => validate_prompt(&raw).map_err(TaskError::Rejected)?,
-        None => current.prompt,
-    };
     let enabled = edit.enabled.unwrap_or(current.enabled);
     let enabling = enabled && !current.enabled;
+    let prompt = match edit.prompt {
+        Some(raw) => validate_prompt(&raw).map_err(TaskError::Rejected)?,
+        None if enabling => validate_prompt(&current.prompt).map_err(TaskError::Rejected)?,
+        None => current.prompt,
+    };
     let cron_expr = match edit.cron_expr {
         Some(raw) => {
             let trimmed = raw.trim();
