@@ -165,7 +165,7 @@ pub(crate) async fn worker(cfg: Arc<Settings>) {
     let dispatch_gate = Arc::new(TokioMutex::new(()));
     loop {
         let now = unix_now();
-        prune_day = prune_daily(&cfg, now, prune_day).await;
+        prune_day = prune_daily(&cfg.database, now, prune_day).await;
         tick(&cfg, now, &dispatch_gate);
         time::sleep(Duration::from_secs(next_tick_secs(unix_now()))).await;
     }
@@ -182,16 +182,19 @@ async fn startup(cfg: &Settings) {
     }
 }
 
-/// Prunes old history at most once per display day.
-async fn prune_daily(cfg: &Settings, now: i64, last_day: String) -> String {
+/// Prunes old history once per display day; retries until a prune succeeds.
+pub(crate) async fn prune_daily(database: &SqlitePool, now: i64, last_day: String) -> String {
     let today = time_fmt::format_day(now);
     if today == last_day {
         return last_day;
     }
-    if let Err(error) = prune_runs(&cfg.database, now).await {
-        tracing::warn!(reason = %error.message(), "scheduled prune failed");
+    match prune_runs(database, now).await {
+        Ok(()) => today,
+        Err(error) => {
+            tracing::warn!(reason = %error.message(), "scheduled prune failed");
+            last_day
+        }
     }
-    today
 }
 
 /// Starts one due-task pass in the background so a busy slot cannot block the

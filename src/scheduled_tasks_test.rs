@@ -1337,3 +1337,42 @@ async fn recovery_pruning_and_reanchor() {
     let updated = scheduled_tasks::get(&pool, task.id).await.unwrap().unwrap();
     assert!(updated.next_run_at.unwrap() > now);
 }
+
+/// # Panics
+///
+/// Panics when a failed prune is not retried on the next call.
+#[tokio::test]
+async fn prune_daily_retries_after_storage_failure() {
+    let (_dir, pool) = test_pool().await;
+    let task = create(&pool, input(42, "сводка", "0 10 * * *", true))
+        .await
+        .unwrap();
+    let now = unix_now();
+    let old = scheduled_runs::insert_run(
+        &pool,
+        task.id,
+        "scheduled",
+        "success",
+        now - 40 * 86_400,
+        Some(now - 40 * 86_400),
+    )
+    .await
+    .unwrap();
+    let _: SqliteQueryResult = sqlx::query(
+        "CREATE TRIGGER prune_fail BEFORE DELETE ON scheduled_task_runs \
+         BEGIN SELECT RAISE(ABORT, 'injected prune failure'); END",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let day = scheduled_runner::prune_daily(&pool, now, String::new()).await;
+    assert_eq!(day, "");
+    let _: SqliteQueryResult = sqlx::query("DROP TRIGGER prune_fail")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let retried = scheduled_runner::prune_daily(&pool, now, day).await;
+    assert_eq!(retried, time_fmt::format_day(now));
+    let runs = runs_for_task(&pool, task.id, 100).await.unwrap();
+    assert!(runs.iter().all(|run| run.id != old));
+}
