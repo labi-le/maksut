@@ -18,7 +18,9 @@ EGRESS_SUBNET = "172.31.254.0/24"
 EGRESS_GATEWAY = "172.31.254.1"
 EGRESS_BRIDGE = "maksut-pyegr"
 EGRESS_NETWORK_LABEL = "maksut.python_sandbox.egress"
-DEFAULT_DNS_SERVERS = ("1.1.1.1", "8.8.8.8")
+DNS_SERVER = "192.168.1.1"
+DEFAULT_DNS_SERVERS = (DNS_SERVER,)
+RESOLV_CONF_PATH = "/run/maksut-python-sandbox/resolv.conf"
 
 NFT_TABLE = "maksut_python_sandbox"
 NFT_FORWARD_CHAIN = "forward"
@@ -88,13 +90,12 @@ def _blocked_networks() -> tuple[ipaddress.IPv4Network, ...]:
 
 
 def validate_dns_servers(servers: Iterable[str]) -> tuple[str, ...]:
-    """Accepts only unique globally routable public IPv4 DNS literals."""
+    """Accepts only the fixed router resolver (`192.168.1.1`)."""
     if isinstance(servers, str):
         raise ValueError("dns servers must be a sequence of IPv4 literals")
     values = tuple(servers)
     if not values:
         raise ValueError("dns servers must not be empty")
-    blocked = _blocked_networks()
     seen: list[ipaddress.IPv4Address] = []
     for raw in values:
         if not isinstance(raw, str) or not raw or raw != raw.strip():
@@ -103,8 +104,8 @@ def validate_dns_servers(servers: Iterable[str]) -> tuple[str, ...]:
             address = ipaddress.IPv4Address(raw)
         except ipaddress.AddressValueError as error:
             raise ValueError("dns server must be a bare IPv4 literal") from error
-        if not address.is_global or any(address in net for net in blocked):
-            raise ValueError("dns server must be a globally routable public IPv4")
+        if str(address) != DNS_SERVER:
+            raise ValueError("dns server must be the fixed router resolver 192.168.1.1")
         if address in seen:
             raise ValueError("dns servers must be unique")
         seen.append(address)
@@ -193,16 +194,27 @@ def validate_fixed_policy() -> None:
 def forward_rules(
     scope: EgressScope | None = None,
 ) -> tuple[NftRule, ...]:
-    """Ordered nftables rules for sandbox egress to public IPv4 TCP/UDP."""
+    """Ordered nftables rules for sandbox egress and the router DNS exception."""
     scope = normalize_scope(scope)
+    dns_address = ipaddress.IPv4Network(f"{DNS_SERVER}/32", strict=True)
     rules: list[NftRule] = [
+        NftRule(
+            iifname=EGRESS_BRIDGE,
+            verdict="accept",
+            ip_daddr=dns_address,
+            l4proto=protocol,
+            dport=53,
+        )
+        for protocol in ("udp", "tcp")
+    ]
+    rules.extend(
         NftRule(
             iifname=EGRESS_BRIDGE,
             verdict="drop",
             ip_daddr=ipaddress.IPv4Network(cidr, strict=True),
         )
         for cidr in BLOCKED_IPV4_CIDRS
-    ]
+    )
     rules.extend(
         NftRule(
             iifname=EGRESS_BRIDGE,
@@ -223,26 +235,6 @@ def forward_rules(
         )
         for address in scope.host_public_ips
     )
-    for server in DEFAULT_DNS_SERVERS:
-        address = ipaddress.IPv4Network(f"{server}/32", strict=True)
-        rules.extend(
-            (
-                NftRule(
-                    iifname=EGRESS_BRIDGE,
-                    verdict="accept",
-                    ip_daddr=address,
-                    l4proto="udp",
-                    dport=53,
-                ),
-                NftRule(
-                    iifname=EGRESS_BRIDGE,
-                    verdict="accept",
-                    ip_daddr=address,
-                    l4proto="tcp",
-                    dport=53,
-                ),
-            )
-        )
     rules.extend(
         (
             NftRule(
@@ -316,10 +308,23 @@ def nft_script(scope: EgressScope | None = None, replace: bool = False) -> str:
     return "\n".join(lines) + "\n"
 
 
-def container_network_flags(public_egress: bool) -> tuple[str, ...]:
-    """Docker run network/DNS flags for the selected egress mode."""
+def container_network_flags(
+    public_egress: bool,
+    resolv_conf_path: str = RESOLV_CONF_PATH,
+) -> tuple[str, ...]:
+    """Docker run network and resolver-mount flags for the selected mode."""
     if not public_egress:
         return ("--network=none",)
-    flags: list[str] = [f"--network={EGRESS_NETWORK}"]
-    flags.extend(f"--dns={server}" for server in DEFAULT_DNS_SERVERS)
-    return tuple(flags)
+    if (
+        not resolv_conf_path
+        or any(ch in resolv_conf_path for ch in ",\r\n")
+    ):
+        raise ValueError("invalid resolv.conf mount path")
+    return (
+        f"--network={EGRESS_NETWORK}",
+        "--mount",
+        (
+            f"type=bind,source={resolv_conf_path},"
+            "target=/etc/resolv.conf,readonly=true"
+        ),
+    )

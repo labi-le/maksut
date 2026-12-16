@@ -21,9 +21,12 @@
   из одного pinned Python-образа (`packaging/python-sandbox.Dockerfile`,
   CPython 3.12 + numpy/pandas/sympy). По умолчанию сеть остаётся
   `--network=none`; при включённом public egress вместо неё передаются только
-  выделенная сеть и явные публичные `--dns=...` (см. ниже). Код передаётся на
-  stdin в `python3 -I -B -`; host-файл для кода не создаётся. Ни host mounts,
-  ни env бота, ни дополнительных сетей, ни persistent workspace, ни `/dev/kvm`
+  выделенная сеть и read-only bind-mount supervisor-owned
+  `/run/maksut-python-sandbox/resolv.conf` на `/etc/resolv.conf` (см. ниже).
+  Код передаётся на stdin в `python3 -I -B -`; host-файл для кода не
+  создаётся. Единственный host mount — этот supervisor-owned `resolv.conf`
+  (root, 0444, bounded atomic content, только для public calls); других host
+  mounts, env бота, дополнительных сетей, persistent workspace или `/dev/kvm`
   контейнер не получает.
 - **Public-only TCP/UDP egress — opt-in.** В `config.toml` добавлен
   `python_sandbox.public_egress` (default `false`), а супервизор включает
@@ -53,15 +56,23 @@
   `--host-public-ip`/`MAKSUT_SANDBOX_HOST_PUBLIC_IPS`/Nix `hostPublicIPs`
   (discovery локальных публичных адресов — только удобство: upstream-NAT
   адрес `production 93.100.194.40` локально не виден и задаётся явно);
-  DNS UDP/TCP 53 разрешён только к явно заданным публичным `1.1.1.1`/`8.8.8.8`
-  (остальной 53 DROP), затем TCP/UDP к оставшимся публичным IPv4 и финальный
-  DROP. ICMP и прочие протоколы не разрешены; IPv6 целиком попадает под
-  финальный DROP. В `input` единственное правило DROP для `iifname
-  "maksut-pyegr"`, поэтому host private/public адреса, шлюз, опубликованные
-  порты (включая DNAT/hairpin) и внутренние контейнеры недоступны; DNS
-  использует Docker embedded resolver только с явными публичными upstream-
-  серверами, а решение принимается по destination IP, поэтому DNS rebinding и
-  `mail.labile.cc -> 192.168.1.2` не дают соединения. Вся таблица целиком
+  единственное исключение — DNS UDP/TCP destination port 53 к роутеру
+  `192.168.1.1` (правило accept стоит до общего DROP для `192.168.0.0/16`;
+  любой другой порт `192.168.1.1` и любой другой порт 53 DROP), затем TCP/UDP
+  к оставшимся публичным IPv4 и финальный DROP. ICMP и прочие протоколы не
+  разрешены; IPv6 целиком попадает под финальный DROP. В `input` единственное
+  правило DROP для `iifname "maksut-pyegr"`, поэтому host private/public
+  адреса, шлюз, опубликованные порты (включая DNAT/hairpin) и внутренние
+  контейнеры недоступны. Docker embedded resolver `127.0.0.11` под runsc не
+  используется: до `healthy=True` (и при recovery) супервизор атомарно
+  создаёт/проверяет bounded `/run/maksut-python-sandbox/resolv.conf` (root,
+  0444, содержимое только `nameserver 192.168.1.1` и bounded
+  `options edns0 trust-ad`, без `search`) и монтирует его read-only в
+  `/etc/resolv.conf` только в public-вызовах; ошибка создания/проверки/дрейф
+  дают `healthy=False` и отказ Python. Решение принимается по destination IP,
+  поэтому DNS rebinding и `mail.labile.cc -> 192.168.1.2` не дают соединения
+  (разрешение имени работает через `192.168.1.1:53`, подключение к
+  `192.168.1.2` — нет). Вся таблица целиком
   применяется одной bounded транзакцией `nft -f -` (create без delete, либо
   `delete table` + полная таблица в одном batch), без промежуточной
   unguarded chain; проверка идёт через bounded `nft --json list table inet
@@ -168,14 +179,20 @@
 - **Проверки.** Детерминированные политики и setup проверяются
   `tools/test_python_sandbox_network.py` и fake-docker/fake-nft тестами
   `tools/test_python_sandbox_supervisor.py` (default-off без network/nft,
-  argv сети/DNS, fail-closed конфликт/ошибки, malformed JSON, drift,
-  атомарный create/replace одним `nft -f`, идемпотентный restart). Реальная
-  матрица на `runsc` и production firewall лежит в
+  argv сети/mount, fail-closed конфликт/ошибки, malformed JSON, drift,
+  атомарный create/replace одним `nft -f`, идемпотентный restart; fake-docker
+  harness изолирует host route/local-public-IP detection); проверки
+  `resolv.conf` лежат в `tools/test_python_sandbox_resolv.py` (bounded atomic
+  create/verify, 0444, symlink/oversize/ошибка fail-closed). Реальная матрица
+  на `runsc` и production firewall лежит в
   `tools/test_python_sandbox_hostile.py` за
   `MAKSUT_SANDBOX_RUNSC=1` и `MAKSUT_SANDBOX_PUBLIC_EGRESS=1`: публичные TCP
-  connect/HTTPS/UDP DNS, запрет loopback/RFC1918/CGNAT/link-local/benchmark/
-  multicast/reserved, gateway/host IPs, `mail.labile.cc` и других container
-  networks; default-off по-прежнему проверяет `--network=none`. Negative suite
+  connect/HTTPS/UDP DNS к `192.168.1.1`, запрет loopback/RFC1918/CGNAT/
+  link-local/benchmark/multicast/reserved, gateway/host IPs, других портов
+  роутера, `mail.labile.cc` и других container networks; default-off
+  по-прежнему проверяет `--network=none`; public call несёт только один
+  read-only `resolv.conf` bind mount, без других mounts; `resolv.conf` внутри
+  содержит только `192.168.1.1` и bounded options. Negative suite
   доказывает listening-host listener, labeled container-listener в отдельной
   Docker-сети и реальный listening HTTPS на public IP хоста (`93.100.194.40`)
   снаружи песочницы, затем требует отказа из песочницы; fake-docker тесты
@@ -215,9 +232,12 @@
   отсутствующий или перетегированный образ не подменяется и не тянется из
   registry. Оба юнита задают `RuntimeDirectoryPreserve=yes`, чтобы
   перезапуск супервизора не пересоздавал каталог с новым inode и bind-mount в
-  `compose.yaml` продолжал видеть новый `sandbox.sock`. Сокет имеет режим
-  `0666` внутри каталога `0755`: API строгий, ограниченный и не содержит
-  секретов, а контейнер бота работает под uid 1000.
+  `compose.yaml` продолжал видеть новый `sandbox.sock`. Тот же
+  `RuntimeDirectory` хранит supervisor-owned `resolv.conf` (root, 0444,
+  атомарно пересоздаётся/проверяется перед healthy), который монтируется
+  только в `/etc/resolv.conf` public-вызовов; других host mounts нет. Сокет
+  имеет режим `0666` внутри каталога `0755`: API строгий, ограниченный и не
+  содержит секретов, а контейнер бота работает под uid 1000.
 - `packaging/python-sandbox.Dockerfile` собирает pinned Python-образ:
   базовый `python:3.12-slim-bookworm` закреплён digest
   `sha256:44cf1793efa7c7a476bb0f2cff81443f4a072c90c1cb127e2924933daa3e8c64`,

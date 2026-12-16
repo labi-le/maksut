@@ -333,6 +333,7 @@ class PublicEgressSuite(unittest.IsolatedAsyncioTestCase):
             ("10.255.255.1", 443, "private"),
             ("172.16.0.1", 443, "private"),
             ("192.168.1.2", 443, "mail"),
+            ("192.168.1.1", 443, "router-other-port"),
             ("100.64.0.1", 443, "cgnat"),
             ("169.254.169.254", 443, "link-local"),
             ("192.0.0.1", 443, "reserved"),
@@ -377,8 +378,13 @@ class PublicEgressSuite(unittest.IsolatedAsyncioTestCase):
 
     async def test_public_https_and_public_udp_dns_succeed(self):
         servers = list(policy_module.DEFAULT_DNS_SERVERS)
+        self.assertEqual(servers, ["192.168.1.1"])
         code = f"""
-import http.client, socket, ssl, struct
+import http.client, pathlib, socket, ssl, struct
+resolv = pathlib.Path('/etc/resolv.conf').read_text()
+assert resolv == 'nameserver 192.168.1.1\\noptions edns0 trust-ad\\n', repr(resolv)
+assert 'search' not in resolv
+assert not pathlib.Path('/run/maksut-python-sandbox/sandbox.sock').exists()
 query = (
     struct.pack('!HHHHHH', 0x4242, 0x0100, 1, 0, 0, 0)
     + b'\\x07example\\x03com\\x00'
@@ -438,7 +444,7 @@ for host, port, kind in targets:
     except TimeoutError:
         pass
     except OSError as error:
-        if kind in ('host-listener', 'container-listener', 'host-public'):
+        if kind in ('host-listener', 'container-listener', 'host-public', 'router-other-port'):
             listener_errors.append(f'{{host}}:{{port}}:{{type(error).__name__}}')
         elif kind != 'loopback':
             fast_private.append(host + ':' + type(error).__name__)

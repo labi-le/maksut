@@ -128,6 +128,7 @@ class Supervisor:
             self.config.nft_bin,
             budget,
             self.config.host_public_ips,
+            str(self.config.resolv_conf_path),
         )
 
     async def _verify_egress(self, timeout: float | None = None) -> bool:
@@ -142,6 +143,7 @@ class Supervisor:
             self.config.nft_bin,
             budget,
             self.config.host_public_ips,
+            str(self.config.resolv_conf_path),
         )
 
     async def _destroy(self, name: str, timeout: float) -> bool:
@@ -294,7 +296,10 @@ class Supervisor:
                         "--name",
                         name,
                         *CONTAINER_FLAGS,
-                        *container_network_flags(public_egress),
+                        *container_network_flags(
+                            public_egress,
+                            str(self.config.resolv_conf_path),
+                        ),
                         "-i",
                         self.config.image,
                         *PYTHON_COMMAND,

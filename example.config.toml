@@ -433,7 +433,9 @@ enabled = false
 # rules. With true the bot asks the supervisor for the dedicated sandbox
 # network; the supervisor enables its own --public-egress /
 # MAKSUT_SANDBOX_PUBLIC_EGRESS switch and fails closed if network, DNS or
-# firewall setup cannot be verified. Firewall policy is an owned atomic inet
+# firewall setup cannot be verified. DNS uses only router 192.168.1.1:53 via a
+# read-only supervisor-owned /etc/resolv.conf bind mount for public calls (no
+# Docker embedded resolver). Firewall policy is an owned atomic inet
 # nftables table applied with `nft -f`; private, loopback, link-local, reserved,
 # host and IPv6 destinations stay blocked. The host supervisor also needs its
 # explicit public-IP denylist (--host-public-ip, MAKSUT_SANDBOX_HOST_PUBLIC_IPS

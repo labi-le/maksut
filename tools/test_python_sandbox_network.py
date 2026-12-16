@@ -29,11 +29,22 @@ class PolicyTests(unittest.TestCase):
         self.assertNotIn("--network=none", flags)
         self.assertNotIn("--network=host", flags)
         self.assertNotIn("--network=bridge", flags)
+        self.assertEqual(flags[1], "--mount")
         self.assertEqual(
-            flags[1:],
-            tuple(f"--dns={server}" for server in policy.DEFAULT_DNS_SERVERS),
+            flags[2],
+            "type=bind,source=/run/maksut-python-sandbox/resolv.conf,"
+            "target=/etc/resolv.conf,readonly=true",
         )
-        self.assertTrue(all(f"--dns={server}" in flags for server in policy.DEFAULT_DNS_SERVERS))
+        self.assertFalse(any(str(flag).startswith("--dns=") for flag in flags))
+        custom = policy.container_network_flags(True, "/tmp/sandbox/resolv.conf")
+        self.assertEqual(
+            custom[2],
+            "type=bind,source=/tmp/sandbox/resolv.conf,"
+            "target=/etc/resolv.conf,readonly=true",
+        )
+        for bad in ("", "a,b", "a\nb"):
+            with self.assertRaises(ValueError):
+                policy.container_network_flags(True, bad)
 
     def test_blocked_cidrs_include_required_special_ranges(self):
         required = (
@@ -92,6 +103,16 @@ class PolicyTests(unittest.TestCase):
         self.assertEqual(
             self._action(rules, "93.184.216.34", "udp", 443), "accept"
         )
+        self.assertEqual(
+            self._action(rules, "192.168.1.1", "udp", 53), "accept"
+        )
+        self.assertEqual(
+            self._action(rules, "192.168.1.1", "tcp", 53), "accept"
+        )
+        for port, protocol in ((443, "tcp"), (443, "udp"), (80, "tcp")):
+            self.assertEqual(
+                self._action(rules, "192.168.1.1", protocol, port), "drop"
+            )
         for blocked in (
             "127.0.0.1",
             "10.0.0.1",
@@ -116,16 +137,20 @@ class PolicyTests(unittest.TestCase):
             self._action(rules, "93.184.216.34", "icmp", 0), "drop"
         )
 
-    def test_dns_allowlist_is_exact_and_public_only(self):
+    def test_dns_allowlist_is_exact_router_only(self):
         rules = policy.forward_rules()
+        self.assertEqual(policy.DEFAULT_DNS_SERVERS, ("192.168.1.1",))
         for server in policy.DEFAULT_DNS_SERVERS:
             self.assertEqual(self._action(rules, server, "udp", 53), "accept")
             self.assertEqual(self._action(rules, server, "tcp", 53), "accept")
-            self.assertEqual(self._action(rules, server, "udp", 443), "accept")
-        # Port 53 to any other public IPv4 is dropped even though other ports work.
-        self.assertEqual(self._action(rules, "9.9.9.9", "udp", 53), "drop")
-        self.assertEqual(self._action(rules, "9.9.9.9", "tcp", 53), "drop")
+            self.assertEqual(self._action(rules, server, "udp", 443), "drop")
+            self.assertEqual(self._action(rules, server, "tcp", 443), "drop")
+        # Port 53 to any other IPv4, public or private, is dropped.
+        for host in ("9.9.9.9", "1.1.1.1", "8.8.8.8", "192.168.1.2"):
+            self.assertEqual(self._action(rules, host, "udp", 53), "drop", host)
+            self.assertEqual(self._action(rules, host, "tcp", 53), "drop", host)
         self.assertEqual(self._action(rules, "9.9.9.9", "tcp", 443), "accept")
+        self.assertEqual(self._action(rules, "9.9.9.9", "udp", 443), "accept")
 
     def test_scope_host_public_and_other_docker_networks_deny_before_allow(self):
         scope = policy.normalize_scope(
@@ -217,21 +242,28 @@ class PolicyTests(unittest.TestCase):
                 policy.EgressScope(other_network_cidrs=("2001:db8::/32",))
             )
 
-    def test_dns_validation_rejects_private_and_duplicates(self):
+    def test_dns_validation_accepts_only_fixed_router(self):
         self.assertEqual(
-            policy.validate_dns_servers(("1.1.1.1", "8.8.8.8")),
-            ("1.1.1.1", "8.8.8.8"),
+            policy.validate_dns_servers(("192.168.1.1",)),
+            ("192.168.1.1",),
+        )
+        self.assertEqual(
+            policy.validate_dns_servers(policy.DEFAULT_DNS_SERVERS),
+            ("192.168.1.1",),
         )
         for bad in (
             (),
-            ("192.168.1.1",),
+            ("1.1.1.1",),
+            ("8.8.8.8",),
+            ("192.168.1.1", "8.8.8.8"),
+            ("192.168.1.2",),
             ("100.64.0.1",),
             ("127.0.0.1",),
             ("169.254.169.254",),
             ("224.0.0.1",),
-            ("1.1.1.1", "1.1.1.1"),
+            ("192.168.1.1", "192.168.1.1"),
             ("dns.example.com",),
-            ("1.1.1.1 ",),
+            ("192.168.1.1 ",),
         ):
             with self.assertRaises(ValueError, msg=bad):
                 policy.validate_dns_servers(bad)

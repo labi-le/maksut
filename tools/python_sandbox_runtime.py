@@ -18,7 +18,11 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from python_sandbox_policy import validate_fixed_policy, validate_host_public_ips
+from python_sandbox_policy import (
+    container_network_flags,
+    validate_fixed_policy,
+    validate_host_public_ips,
+)
 
 PROTOCOL_VERSION = 1
 MAX_REQUEST_LINE_BYTES = 512 * 1024
@@ -90,6 +94,10 @@ class Config:
     host_public_ips: tuple[str, ...] = ()
     nft_bin: str = "nft"
 
+    @property
+    def resolv_conf_path(self) -> Path:
+        return self.socket_path.parent / "resolv.conf"
+
     def validate(self) -> None:
         if not self.image.strip():
             raise ValueError("image must not be blank")
@@ -107,6 +115,7 @@ class Config:
         if self.public_egress:
             try:
                 validate_fixed_policy()
+                container_network_flags(True, str(self.resolv_conf_path))
             except ValueError as error:
                 raise ValueError(str(error)) from error
         try:

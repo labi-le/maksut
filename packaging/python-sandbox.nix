@@ -15,7 +15,9 @@
 # `services.maksut-python-sandbox.publicEgress = true` here and
 # `python_sandbox.public_egress = true` in config.toml only after the
 # `MAKSUT_SANDBOX_PUBLIC_EGRESS=1` hostile matrix passes on the host; both
-# sides must be enabled, otherwise Python refuses public calls.
+# sides must be enabled, otherwise Python refuses public calls. Public calls
+# receive only the supervisor-owned root 0444 resolv.conf (nameserver
+# 192.168.1.1) read-only at /etc/resolv.conf.
 { pkgs, config, lib, ... }:
 {
   options.services.maksut-python-sandbox.image = lib.mkOption {

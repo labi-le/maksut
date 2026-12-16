@@ -12,6 +12,7 @@ import json
 import re
 import time
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
 from python_sandbox_firewall import (
@@ -35,6 +36,7 @@ from python_sandbox_policy import (
     validate_host_public_ips,
 )
 from python_sandbox_runtime import run_bounded
+from python_sandbox_resolv import ensure_resolv_conf, verify_resolv_conf
 
 NETWORK_LIST_CAP = 64 * 1024
 NETWORK_INSPECT_CAP = 128 * 1024
@@ -457,8 +459,9 @@ def ensure_egress(
     nft_bin: str,
     timeout: float,
     host_public_ips: tuple[str, ...] = (),
+    resolv_conf_path: str | None = None,
 ) -> bool:
-    """Creates/verifies the dedicated network and fail-closed firewall."""
+    """Creates/verifies network, resolver and fail-closed firewall under lock."""
     with EGRESS_MUTATION_LOCK:
         try:
             validate_fixed_policy()
@@ -466,6 +469,9 @@ def ensure_egress(
         except ValueError:
             return False
         deadline = time.monotonic() + timeout
+        if resolv_conf_path is not None:
+            if not ensure_resolv_conf(Path(resolv_conf_path)):
+                return False
         if not _ensure_network(docker_bin, deadline):
             return False
         scope = _collect_egress_scope(docker_bin, deadline, host_public_ips)
@@ -485,8 +491,9 @@ def verify_egress(
     nft_bin: str,
     timeout: float,
     host_public_ips: tuple[str, ...] = (),
+    resolv_conf_path: str | None = None,
 ) -> bool:
-    """Read-only policy and network check used before each execution."""
+    """Read-only policy, resolver and network check used before each execution."""
     with EGRESS_MUTATION_LOCK:
         try:
             validate_fixed_policy()
@@ -494,6 +501,9 @@ def verify_egress(
         except ValueError:
             return False
         deadline = time.monotonic() + timeout
+        if resolv_conf_path is not None:
+            if not verify_resolv_conf(Path(resolv_conf_path)):
+                return False
         if not _verify_network(docker_bin, deadline):
             return False
         scope = _collect_egress_scope(docker_bin, deadline, host_public_ips)

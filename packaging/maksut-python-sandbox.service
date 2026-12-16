@@ -10,7 +10,9 @@ Type=simple
 # Public egress is opt-in: add MAKSUT_SANDBOX_PUBLIC_EGRESS=true there (and
 # python_sandbox.public_egress = true in config.toml) only after the
 # MAKSUT_SANDBOX_PUBLIC_EGRESS=1 hostile matrix passes; pass --nft-bin if nft
-# is not on the unit PATH.
+# is not on the unit PATH. The supervisor writes root-owned 0444
+# /run/maksut-python-sandbox/resolv.conf (nameserver 192.168.1.1) and mounts it
+# read-only only at /etc/resolv.conf in public-egress containers.
 # Upstream-NAT public addresses of this host must be named explicitly, e.g.
 # MAKSUT_SANDBOX_HOST_PUBLIC_IPS=93.100.194.40 (or --host-public-ip for each);
 # local public-interface discovery is only a convenience and cannot detect

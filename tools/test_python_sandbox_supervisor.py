@@ -606,6 +606,14 @@ class SupervisorHarness(unittest.IsolatedAsyncioTestCase):
         self.log = self.state / "calls.jsonl"
         self.supervisor = None
         self.config = None
+        for patch in (
+            mock.patch.object(network_module, "_host_route_conflicts", return_value=False),
+            mock.patch.object(
+                network_module, "discover_local_public_ips", return_value=()
+            ),
+        ):
+            patch.start()
+            self.addCleanup(patch.stop)
 
     async def asyncTearDown(self):
         if self.supervisor is not None:
@@ -999,10 +1007,15 @@ class PublicEgressTests(SupervisorHarness):
         self.assertEqual(response["category"], "ok")
         self.assertEqual(self.network_calls(), [])
         self.assertEqual(self.nft_calls(), [])
+        self.assertFalse(self.config.resolv_conf_path.exists())
         run = self.run_calls()[0]
         self.assertIn("--network=none", run)
         self.assertNotIn(f"--network={policy_module.EGRESS_NETWORK}", run)
         self.assertFalse(any(str(arg).startswith("--dns=") for arg in run))
+        self.assertNotIn("--mount", run)
+        self.assertFalse(
+            any(str(arg).startswith("type=") for arg in run)
+        )
 
     async def test_public_request_refused_when_config_off(self):
         supervisor = await self.start()
@@ -1012,6 +1025,36 @@ class PublicEgressTests(SupervisorHarness):
         self.assertEqual(self.run_calls(), [])
         self.assertEqual(self.network_calls(), [])
         self.assertEqual(self.nft_calls(), [])
+
+    async def test_public_egress_mounts_only_resolv_conf_read_only(self):
+        await self.start(public_egress=True)
+        response = await self.send(
+            self.request("echo mount-check", public_egress=True)
+        )
+        self.assertEqual(response["category"], "ok")
+        run = self.run_calls()[0]
+        mounts = [
+            run[index + 1]
+            for index, arg in enumerate(run)
+            if arg == "--mount"
+        ]
+        self.assertEqual(
+            mounts,
+            [
+                (
+                    f"type=bind,source={self.config.resolv_conf_path},"
+                    "target=/etc/resolv.conf,readonly=true"
+                )
+            ],
+        )
+        self.assertFalse(
+            any(
+                arg in ("-v", "--volume")
+                or str(arg).startswith("--volume=")
+                or str(arg).startswith("--mount=")
+                for arg in run
+            )
+        )
 
     async def test_public_egress_sets_up_network_and_nft_table_before_healthy(self):
         supervisor = await self.start(public_egress=True)
@@ -1081,11 +1124,26 @@ class PublicEgressTests(SupervisorHarness):
 
         response = await self.send(self.request("echo egress", public_egress=True))
         self.assertEqual(response["category"], "ok")
+        resolv_path = self.config.resolv_conf_path
+        self.assertEqual(resolv_path, self.root / "resolv.conf")
+        self.assertEqual(
+            resolv_path.read_bytes(),
+            b"nameserver 192.168.1.1\noptions edns0 trust-ad\n",
+        )
+        self.assertEqual(resolv_path.stat().st_mode & 0o777, 0o444)
         run = self.run_calls()[0]
         self.assertIn(f"--network={policy_module.EGRESS_NETWORK}", run)
         self.assertNotIn("--network=none", run)
-        for server in policy_module.DEFAULT_DNS_SERVERS:
-            self.assertIn(f"--dns={server}", run)
+        self.assertFalse(any(str(arg).startswith("--dns=") for arg in run))
+        expected_mount = (
+            f"type=bind,source={resolv_path},"
+            "target=/etc/resolv.conf,readonly=true"
+        )
+        self.assertEqual(
+            [run[index + 1] for index, arg in enumerate(run) if arg == "--mount"],
+            [expected_mount],
+        )
+        self.assertFalse(any(arg in ("-v", "--volume") for arg in run))
         self.assertEqual(
             sum(1 for arg in run if str(arg).startswith("--network")), 1
         )
@@ -1097,6 +1155,35 @@ class PublicEgressTests(SupervisorHarness):
         self.assertFalse(
             any(str(arg).startswith("--dns=") for arg in none_run)
         )
+        self.assertNotIn("--mount", none_run)
+        self.assertEqual(
+            [arg for arg in none_run if arg in ("-v", "--volume")],
+            [],
+        )
+
+    async def test_public_egress_resolv_conf_drift_fails_closed_and_repairs(self):
+        supervisor = await self.start(public_egress=True)
+        self.assertTrue(supervisor.healthy)
+        resolv_path = self.config.resolv_conf_path
+        resolv_path.chmod(0o644)
+        resolv_path.write_text("nameserver 1.1.1.1\nsearch lan\n")
+        response = await self.send(
+            self.request("echo blocked", public_egress=True)
+        )
+        self.assertEqual(response["category"], "unhealthy")
+        self.assertFalse(supervisor.healthy)
+        self.assertEqual(self.run_calls(), [])
+        self.assertTrue(await supervisor.recover(timeout=2.0))
+        self.assertTrue(supervisor.healthy)
+        self.assertEqual(
+            resolv_path.read_bytes(),
+            b"nameserver 192.168.1.1\noptions edns0 trust-ad\n",
+        )
+        self.assertEqual(resolv_path.stat().st_mode & 0o777, 0o444)
+        response = await self.send(
+            self.request("echo repaired", public_egress=True)
+        )
+        self.assertEqual(response["category"], "ok")
 
     async def test_public_egress_restart_is_idempotent(self):
         await self.start(public_egress=True)
