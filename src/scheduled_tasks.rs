@@ -400,12 +400,12 @@ pub(crate) async fn update(
         None => current.prompt,
     };
     let enabled = edit.enabled.unwrap_or(current.enabled);
-    let cron_changed = edit.cron_expr.is_some();
     let cron_expr = match edit.cron_expr {
         Some(raw) => validate_cron(&raw).map_err(TaskError::Rejected)?,
         None if enabled => validate_cron(&current.cron_expr).map_err(TaskError::Rejected)?,
-        None => current.cron_expr,
+        None => current.cron_expr.clone(),
     };
+    let cron_changed = cron_expr != current.cron_expr;
     let spend_cap = match edit.spend_cap_microdollars {
         Some(cap) => {
             validate_spend_cap(cap).map_err(TaskError::Rejected)?;

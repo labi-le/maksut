@@ -219,6 +219,38 @@ async fn list_includes_latest_run_and_today_spend() {
 
 /// # Panics
 ///
+/// Panics when saving an unchanged cron resets the pending slot.
+#[tokio::test]
+async fn saving_same_cron_preserves_next_run_at() {
+    let (_dir, pool) = test_pool().await;
+    let task = create(&pool, input(42, "сводка", "0 10 * * *", true))
+        .await
+        .unwrap();
+    let overdue = unix_now() - 60;
+    let _: SqliteQueryResult =
+        sqlx::query("UPDATE scheduled_tasks SET next_run_at = ? WHERE id = ?")
+            .bind(overdue)
+            .bind(task.id)
+            .execute(&pool)
+            .await
+            .unwrap();
+    let updated = scheduled_tasks::update(
+        &pool,
+        task.id,
+        ScheduledTaskEdit {
+            prompt: Some("новый промпт".into()),
+            cron_expr: Some(" 0 10 * * * ".into()),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(updated.prompt, "новый промпт");
+    assert_eq!(updated.next_run_at, Some(overdue));
+}
+
+/// # Panics
+///
 /// Panics when enabling skips validation of the stored cron expression.
 #[tokio::test]
 async fn enabling_revalidates_stored_cron_against_current_limits() {
