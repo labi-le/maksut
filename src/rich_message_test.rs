@@ -132,6 +132,10 @@ fn permanent_chat_error_ignores_media_specific_rights() {
         "Bad Request: have no rights to send a message",
         "Forbidden: user is deactivated",
         "Forbidden: bot can't initiate conversation with a user",
+        "Bad Request: need administrator rights in the channel chat",
+        "Forbidden: bot is not a member of the group chat",
+        "Forbidden: bot is not a member of the channel chat",
+        "Bad Request: group chat was deactivated",
     ] {
         let error = teloxide::RequestError::Api(teloxide::ApiError::Unknown(description.into()));
         assert!(permanent_chat_error(&error), "{description}");
@@ -139,6 +143,19 @@ fn permanent_chat_error_ignores_media_specific_rights() {
     assert!(permanent_chat_error(
         &teloxide::RequestError::MigrateToChatId(ChatId(123))
     ));
+    for api in [
+        teloxide::ApiError::GroupDeactivated,
+        teloxide::ApiError::NotEnoughRightsToPostMessages,
+        teloxide::ApiError::UserDeactivated,
+        teloxide::ApiError::CantInitiateConversation,
+        teloxide::ApiError::CantTalkWithBots,
+    ] {
+        let debug = format!("{api:?}");
+        assert!(
+            permanent_chat_error(&teloxide::RequestError::Api(api)),
+            "{debug}"
+        );
+    }
     for description in [
         "Bad Request: not enough rights to send photos to the chat",
         "Bad Request: not enough rights to send documents to the chat",

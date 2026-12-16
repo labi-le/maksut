@@ -195,17 +195,25 @@ pub(crate) fn permanent_chat_error(error: &teloxide::RequestError) -> bool {
                 || lowered.contains("rights to send message")
                 || lowered.contains("rights to send a message")
                 || lowered.contains("rights to send text message")
+                || lowered.contains("need administrator rights in the channel chat")
                 || lowered.contains("user is deactivated")
                 || lowered.contains("initiate conversation")
+                || lowered.contains("bot is not a member")
+                || lowered.contains("group chat was deactivated")
+                || lowered.contains("group is deactivated")
         }
         teloxide::RequestError::Api(api) => matches!(
             api,
             teloxide::ApiError::ChatNotFound
+                | teloxide::ApiError::GroupDeactivated
                 | teloxide::ApiError::BotBlocked
                 | teloxide::ApiError::BotKicked
                 | teloxide::ApiError::BotKickedFromSupergroup
                 | teloxide::ApiError::BotKickedFromChannel
                 | teloxide::ApiError::NotEnoughRightsToPostMessages
+                | teloxide::ApiError::UserDeactivated
+                | teloxide::ApiError::CantInitiateConversation
+                | teloxide::ApiError::CantTalkWithBots
         ),
         teloxide::RequestError::MigrateToChatId(_) => true,
         teloxide::RequestError::Network(_)
