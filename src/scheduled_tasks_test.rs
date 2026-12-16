@@ -1287,6 +1287,77 @@ async fn recovery_attributes_interrupted_usage_spend() {
 
 /// # Panics
 ///
+/// Panics when recovery attributes usage from earlier or later runs.
+#[tokio::test]
+async fn recovery_attributes_only_usage_between_run_baselines() {
+    let (_dir, pool) = test_pool().await;
+    let task = create(&pool, input(42, "сводка", "0 10 * * *", true))
+        .await
+        .unwrap();
+    let now = unix_now();
+    let actor = i64::try_from(scheduled_tasks::scheduled_user_id(task.id).0).unwrap();
+    let insert_usage = |cost: i64| {
+        let db = pool.clone();
+        let chat_id = task.chat_id;
+        async move {
+            let _: SqliteQueryResult = sqlx::query(
+                "INSERT INTO llm_usage (chat_id, user_id, author_name, model, kind, input_tokens, \
+                 output_tokens, cached_tokens, reasoning_tokens, cost_microdollars, created_at) \
+                 VALUES (?, ?, 'плановый запуск', 'test', ?, 10, 5, 0, 0, ?, ?)",
+            )
+            .bind(chat_id)
+            .bind(actor)
+            .bind(KIND_SCHEDULED_TASK)
+            .bind(cost)
+            .bind(now)
+            .execute(&db)
+            .await
+            .unwrap();
+        }
+    };
+
+    let earlier =
+        scheduled_runs::insert_run(&pool, task.id, "scheduled", "success", now, Some(now))
+            .await
+            .unwrap();
+    insert_usage(100_000).await;
+    scheduled_runs::finish_run(&pool, earlier, "success", "", "ok", 100_000, now)
+        .await
+        .unwrap();
+
+    let interrupted = scheduled_runs::insert_run(&pool, task.id, "scheduled", "running", now, None)
+        .await
+        .unwrap();
+    insert_usage(250_000).await;
+
+    let later = scheduled_runs::insert_run(&pool, task.id, "manual", "success", now, Some(now))
+        .await
+        .unwrap();
+    insert_usage(400_000).await;
+    scheduled_runs::finish_run(&pool, later, "success", "", "ok", 400_000, now)
+        .await
+        .unwrap();
+
+    assert_eq!(
+        scheduled_runs::recover_interrupted(&pool, now)
+            .await
+            .unwrap(),
+        1
+    );
+    let runs = runs_for_task(&pool, task.id, 10).await.unwrap();
+    let recovered = runs.iter().find(|run| run.id == interrupted).unwrap();
+    assert_eq!(recovered.cost_microdollars, 250_000);
+    let (day_start, day_end) = scheduled_tasks::today_bounds(now);
+    let (task_spent, chat_spent) =
+        scheduled_runs::spend_today(&pool, task.id, task.chat_id, day_start, day_end)
+            .await
+            .unwrap();
+    assert_eq!(task_spent, 750_000);
+    assert_eq!(chat_spent, 750_000);
+}
+
+/// # Panics
+///
 /// Panics when recovery, pruning, or reanchoring leave stale state.
 #[tokio::test]
 async fn recovery_pruning_and_reanchor() {

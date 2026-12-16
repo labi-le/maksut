@@ -65,7 +65,7 @@ const SCHEMA: &[&str] = &[
     "CREATE INDEX IF NOT EXISTS chat_incidents_kind_time ON chat_incidents(kind, created_at)",
     "CREATE TABLE IF NOT EXISTS scheduled_tasks (id INTEGER PRIMARY KEY AUTOINCREMENT, chat_id INTEGER NOT NULL, author_id INTEGER NOT NULL, prompt TEXT NOT NULL, cron_expr TEXT NOT NULL, enabled INTEGER NOT NULL DEFAULT 1 CHECK(enabled IN (0, 1)), approval_status TEXT NOT NULL DEFAULT 'approved' CHECK(approval_status IN ('pending', 'approved', 'rejected', 'expired')), spend_cap_microdollars INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL, approved_at INTEGER, last_run_at INTEGER, next_run_at INTEGER)",
     "CREATE INDEX IF NOT EXISTS scheduled_tasks_due ON scheduled_tasks(enabled, approval_status, next_run_at)",
-    "CREATE TABLE IF NOT EXISTS scheduled_task_runs (id INTEGER PRIMARY KEY AUTOINCREMENT, task_id INTEGER NOT NULL, \"trigger\" TEXT NOT NULL CHECK(\"trigger\" IN ('scheduled', 'manual')), status TEXT NOT NULL, error_code TEXT NOT NULL DEFAULT '', preview TEXT NOT NULL DEFAULT '', cost_microdollars INTEGER NOT NULL DEFAULT 0, started_at INTEGER NOT NULL, finished_at INTEGER)",
+    "CREATE TABLE IF NOT EXISTS scheduled_task_runs (id INTEGER PRIMARY KEY AUTOINCREMENT, task_id INTEGER NOT NULL, \"trigger\" TEXT NOT NULL CHECK(\"trigger\" IN ('scheduled', 'manual')), status TEXT NOT NULL, error_code TEXT NOT NULL DEFAULT '', preview TEXT NOT NULL DEFAULT '', cost_microdollars INTEGER NOT NULL DEFAULT 0, started_at INTEGER NOT NULL, finished_at INTEGER, usage_baseline_id INTEGER NOT NULL DEFAULT 0)",
     "CREATE INDEX IF NOT EXISTS scheduled_task_runs_task_time ON scheduled_task_runs(task_id, started_at DESC)",
     "CREATE INDEX IF NOT EXISTS scheduled_task_runs_time ON scheduled_task_runs(started_at)",
 ];
@@ -80,6 +80,7 @@ async fn ensure_schema(pool: &SqlitePool) -> Result<(), sqlx::Error> {
         let _: SqliteQueryResult = sqlx::query(statement).execute(pool).await?;
     }
     migrate_chat_turns(pool).await?;
+    migrate_scheduled_run_baseline(pool).await?;
     init_cache(pool).await?;
     media_store::init_media_store(pool).await?;
     Ok(())
@@ -199,6 +200,27 @@ pub(crate) async fn delete_chat_router_row(
         .execute(pool)
         .await?;
     Ok(rows.rows_affected() > 0)
+}
+
+/// Adds the scheduled-run usage baseline column to databases created before it.
+///
+/// # Errors
+///
+/// Returns the SQLite error when the schema lookup or migration fails.
+async fn migrate_scheduled_run_baseline(pool: &SqlitePool) -> Result<(), sqlx::Error> {
+    let present: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM pragma_table_info('scheduled_task_runs') WHERE name = 'usage_baseline_id'",
+    )
+    .fetch_one(pool)
+    .await?;
+    if present == 0 {
+        let _: SqliteQueryResult = sqlx::query(
+            "ALTER TABLE scheduled_task_runs ADD COLUMN usage_baseline_id INTEGER NOT NULL DEFAULT 0",
+        )
+        .execute(pool)
+        .await?;
+    }
+    Ok(())
 }
 
 /// Migrates legacy `chat_turns` rows once and records the marker.

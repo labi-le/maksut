@@ -248,8 +248,9 @@ pub(crate) async fn insert_run(
     finished_at: Option<i64>,
 ) -> Result<i64, TaskError> {
     let result: SqliteQueryResult = sqlx::query(
-        "INSERT INTO scheduled_task_runs (task_id, \"trigger\", status, error_code, preview, cost_microdollars, started_at, finished_at) \
-         VALUES (?, ?, ?, '', '', 0, ?, ?)",
+        "INSERT INTO scheduled_task_runs (task_id, \"trigger\", status, error_code, preview, \
+                cost_microdollars, started_at, finished_at, usage_baseline_id) \
+         VALUES (?, ?, ?, '', '', 0, ?, ?, COALESCE((SELECT MAX(id) FROM llm_usage), 0))",
     )
     .bind(task_id)
     .bind(trigger)
@@ -322,7 +323,7 @@ pub(crate) async fn record_skip(
 /// Returns a storage error when the read or update fails.
 pub(crate) async fn recover_interrupted(pool: &SqlitePool, now: i64) -> Result<u64, TaskError> {
     let rows = sqlx::query(
-        "SELECT r.id, r.task_id, r.started_at, t.chat_id \
+        "SELECT r.id, r.task_id, r.usage_baseline_id, t.chat_id \
          FROM scheduled_task_runs r \
          LEFT JOIN scheduled_tasks t ON t.id = r.task_id \
          WHERE r.status = ?",
@@ -340,14 +341,14 @@ pub(crate) async fn recover_interrupted(pool: &SqlitePool, now: i64) -> Result<u
         let task_id: i64 = row
             .try_get("task_id")
             .map_err(|error| storage_run(&error))?;
-        let started_at: i64 = row
-            .try_get("started_at")
+        let baseline_id: i64 = row
+            .try_get("usage_baseline_id")
             .map_err(|error| storage_run(&error))?;
         let chat_id: Option<i64> = row
             .try_get("chat_id")
             .map_err(|error| storage_run(&error))?;
         let cost = match chat_id {
-            Some(chat) => recovered_cost(pool, task_id, chat, started_at).await?,
+            Some(chat) => recovered_cost(pool, task_id, id, chat, baseline_id).await?,
             None => 0,
         };
         let result: SqliteQueryResult = sqlx::query(
@@ -370,7 +371,7 @@ pub(crate) async fn recover_interrupted(pool: &SqlitePool, now: i64) -> Result<u
     Ok(recovered)
 }
 
-/// Sums scheduled-task usage attributed to an interrupted task run.
+/// Sums usage rows written after a run's baseline and before the next run starts.
 ///
 /// # Errors
 ///
@@ -378,18 +379,27 @@ pub(crate) async fn recover_interrupted(pool: &SqlitePool, now: i64) -> Result<u
 async fn recovered_cost(
     pool: &SqlitePool,
     task_id: i64,
+    run_id: i64,
     chat_id: i64,
-    started_at: i64,
+    baseline_id: i64,
 ) -> Result<i64, TaskError> {
     let actor = i64::try_from(scheduled_user_id(task_id).0).unwrap_or(i64::MAX);
     sqlx::query_scalar(
-        "SELECT COALESCE(SUM(cost_microdollars), 0) FROM llm_usage \
-         WHERE chat_id = ? AND user_id = ? AND kind = ? AND created_at >= ?",
+        "SELECT COALESCE(SUM(u.cost_microdollars), 0) FROM llm_usage u \
+         WHERE u.chat_id = ? AND u.user_id = ? AND u.kind = ? AND u.id > ? \
+           AND u.id <= COALESCE(( \
+               SELECT MIN(r.usage_baseline_id) FROM scheduled_task_runs r \
+               WHERE r.task_id = ? AND r.id > ? AND r.usage_baseline_id >= ? \
+           ), ?)",
     )
     .bind(chat_id)
     .bind(actor)
     .bind(KIND_SCHEDULED_TASK)
-    .bind(started_at)
+    .bind(baseline_id)
+    .bind(task_id)
+    .bind(run_id)
+    .bind(baseline_id)
+    .bind(i64::MAX)
     .fetch_one(pool)
     .await
     .map_err(|error| {
