@@ -254,6 +254,58 @@ async fn saving_same_cron_preserves_next_run_at() {
 
 /// # Panics
 ///
+/// Panics when editing an unchanged cron revalidates it against current limits.
+#[tokio::test]
+async fn editing_unchanged_cron_skips_interval_revalidation() {
+    let (_dir, pool) = test_pool().await;
+    let task = create(&pool, input(42, "сводка", "*/30 * * * *", true))
+        .await
+        .unwrap();
+    let _: SqliteQueryResult =
+        sqlx::query("UPDATE scheduled_tasks SET cron_expr = '*/15 * * * *' WHERE id = ?")
+            .bind(task.id)
+            .execute(&pool)
+            .await
+            .unwrap();
+    let updated = scheduled_tasks::update(
+        &pool,
+        task.id,
+        ScheduledTaskEdit {
+            prompt: Some("новый промпт".into()),
+            cron_expr: Some(" */15 * * * * ".into()),
+            ..ScheduledTaskEdit::default()
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(updated.prompt, "новый промпт");
+    assert_eq!(updated.cron_expr, "*/15 * * * *");
+    let cap = scheduled_tasks::update(
+        &pool,
+        task.id,
+        ScheduledTaskEdit {
+            spend_cap_microdollars: Some(100_000),
+            ..ScheduledTaskEdit::default()
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(cap.spend_cap_microdollars, 100_000);
+    let still_enabled = scheduled_tasks::update(
+        &pool,
+        task.id,
+        ScheduledTaskEdit {
+            enabled: Some(true),
+            ..ScheduledTaskEdit::default()
+        },
+    )
+    .await
+    .unwrap();
+    assert!(still_enabled.enabled);
+}
+
+/// # Panics
+///
 /// Panics when enabling skips validation of the stored cron expression.
 #[tokio::test]
 async fn enabling_revalidates_stored_cron_against_current_limits() {

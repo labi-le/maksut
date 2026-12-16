@@ -409,9 +409,17 @@ pub(crate) async fn update(
         None => current.prompt,
     };
     let enabled = edit.enabled.unwrap_or(current.enabled);
+    let enabling = enabled && !current.enabled;
     let cron_expr = match edit.cron_expr {
-        Some(raw) => validate_cron(&raw).map_err(TaskError::Rejected)?,
-        None if enabled => validate_cron(&current.cron_expr).map_err(TaskError::Rejected)?,
+        Some(raw) => {
+            let trimmed = raw.trim();
+            if trimmed == current.cron_expr && !enabling {
+                current.cron_expr.clone()
+            } else {
+                validate_cron(trimmed).map_err(TaskError::Rejected)?
+            }
+        }
+        None if enabling => validate_cron(&current.cron_expr).map_err(TaskError::Rejected)?,
         None => current.cron_expr.clone(),
     };
     let cron_changed = cron_expr != current.cron_expr;
