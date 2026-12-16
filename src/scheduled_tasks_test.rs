@@ -868,6 +868,66 @@ async fn execute_run_rechecks_chat_and_task_state_after_queue() {
 
 /// # Panics
 ///
+/// Panics when interrupted run spend is not recovered into daily totals.
+#[tokio::test]
+async fn recovery_attributes_interrupted_usage_spend() {
+    let (_dir, pool) = test_pool().await;
+    let task = create(&pool, input(42, "сводка", "0 10 * * *", true))
+        .await
+        .unwrap();
+    let now = unix_now();
+    let started_at = now.saturating_sub(10);
+    let run_id = scheduled_runs::insert_run(&pool, task.id, "manual", "running", started_at, None)
+        .await
+        .unwrap();
+    let actor = i64::try_from(scheduled_tasks::scheduled_user_id(task.id).0).unwrap();
+    let _: SqliteQueryResult = sqlx::query(
+        "INSERT INTO llm_usage (chat_id, user_id, author_name, model, kind, input_tokens, \
+         output_tokens, cached_tokens, reasoning_tokens, cost_microdollars, created_at) \
+         VALUES (?, ?, 'плановый запуск', 'test', ?, 10, 5, 0, 0, ?, ?)",
+    )
+    .bind(task.chat_id)
+    .bind(actor)
+    .bind(KIND_SCHEDULED_TASK)
+    .bind(250_000_i64)
+    .bind(now.saturating_sub(5))
+    .execute(&pool)
+    .await
+    .unwrap();
+    let _: SqliteQueryResult = sqlx::query(
+        "INSERT INTO llm_usage (chat_id, user_id, author_name, model, kind, input_tokens, \
+         output_tokens, cached_tokens, reasoning_tokens, cost_microdollars, created_at) \
+         VALUES (?, ?, 'tester', 'test', ?, 10, 5, 0, 0, ?, ?)",
+    )
+    .bind(task.chat_id)
+    .bind(1_i64)
+    .bind(KIND_CHAT)
+    .bind(999_i64)
+    .bind(now.saturating_sub(5))
+    .execute(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        scheduled_runs::recover_interrupted(&pool, now)
+            .await
+            .unwrap(),
+        1
+    );
+    let runs = runs_for_task(&pool, task.id, 10).await.unwrap();
+    assert_eq!(runs[0].id, run_id);
+    assert_eq!(runs[0].error_code, "interrupted");
+    assert_eq!(runs[0].cost_microdollars, 250_000);
+    let (day_start, day_end) = scheduled_tasks::today_bounds(now);
+    let (task_spent, chat_spent) =
+        scheduled_runs::spend_today(&pool, task.id, task.chat_id, day_start, day_end)
+            .await
+            .unwrap();
+    assert_eq!(task_spent, 250_000);
+    assert_eq!(chat_spent, 250_000);
+}
+
+/// # Panics
+///
 /// Panics when recovery, pruning, or reanchoring leave stale state.
 #[tokio::test]
 async fn recovery_pruning_and_reanchor() {

@@ -1,8 +1,8 @@
 //! Run history, spend attribution, and joined task views for scheduled tasks.
 
 use crate::scheduled_tasks::{
-    RUN_ERROR, RUN_RUNNING, RUN_SKIPPED, RUN_SUCCESS, ScheduledTask, TaskError, storage_run,
-    task_from_row, today_bounds,
+    RUN_ERROR, RUN_RUNNING, RUN_SKIPPED, RUN_SUCCESS, SCHEDULED_USER_ID_BASE, ScheduledTask,
+    TaskError, scheduled_user_id, storage_run, task_from_row, today_bounds,
 };
 use crate::*;
 use sqlx::Row as _;
@@ -312,26 +312,106 @@ pub(crate) async fn record_skip(
     Ok(id)
 }
 
-/// Reclaims runs left `running` by a killed process.
+/// Reclaims runs left `running` by a killed process and attributes their spend.
 ///
 /// # Errors
 ///
-/// Returns a storage error when the update fails.
+/// Returns a storage error when the read or update fails.
 pub(crate) async fn recover_interrupted(pool: &SqlitePool, now: i64) -> Result<u64, TaskError> {
-    let result = sqlx::query(
-        "UPDATE scheduled_task_runs SET status = ?, error_code = 'interrupted', finished_at = ? \
-         WHERE status = ?",
+    let rows = sqlx::query(
+        "SELECT r.id, r.task_id, r.started_at, t.chat_id \
+         FROM scheduled_task_runs r \
+         LEFT JOIN scheduled_tasks t ON t.id = r.task_id \
+         WHERE r.status = ?",
     )
-    .bind(RUN_ERROR)
-    .bind(now)
     .bind(RUN_RUNNING)
-    .execute(pool)
+    .fetch_all(pool)
     .await
     .map_err(|error| {
-        tracing::warn!(%error, "scheduled run recovery failed");
+        tracing::warn!(%error, "scheduled run recovery read failed");
         TaskError::Storage("не удалось восстановить запуски")
     })?;
-    Ok(result.rows_affected())
+    let mut recovered: u64 = 0;
+    for row in rows {
+        let id: i64 = row.try_get("id").map_err(|error| storage_run(&error))?;
+        let task_id: i64 = row
+            .try_get("task_id")
+            .map_err(|error| storage_run(&error))?;
+        let started_at: i64 = row
+            .try_get("started_at")
+            .map_err(|error| storage_run(&error))?;
+        let chat_id: Option<i64> = row
+            .try_get("chat_id")
+            .map_err(|error| storage_run(&error))?;
+        let cost = match chat_id {
+            Some(chat) => recovered_cost(pool, task_id, chat, started_at).await?,
+            None => 0,
+        };
+        let result: SqliteQueryResult = sqlx::query(
+            "UPDATE scheduled_task_runs SET status = ?, error_code = 'interrupted', \
+             finished_at = ?, cost_microdollars = ? WHERE id = ? AND status = ?",
+        )
+        .bind(RUN_ERROR)
+        .bind(now)
+        .bind(cost)
+        .bind(id)
+        .bind(RUN_RUNNING)
+        .execute(pool)
+        .await
+        .map_err(|error| {
+            tracing::warn!(%error, "scheduled run recovery update failed");
+            TaskError::Storage("не удалось восстановить запуски")
+        })?;
+        recovered = recovered.saturating_add(result.rows_affected());
+    }
+    Ok(recovered)
+}
+
+/// Sums scheduled-task usage attributed to an interrupted task run.
+///
+/// # Errors
+///
+/// Returns a storage error when the usage query fails.
+async fn recovered_cost(
+    pool: &SqlitePool,
+    task_id: i64,
+    chat_id: i64,
+    started_at: i64,
+) -> Result<i64, TaskError> {
+    let actor = i64::try_from(scheduled_user_id(task_id).0).unwrap_or(i64::MAX);
+    let (exact_count, exact_cost): (i64, i64) = sqlx::query_as(
+        "SELECT COUNT(*), COALESCE(SUM(cost_microdollars), 0) FROM llm_usage \
+         WHERE chat_id = ? AND user_id = ? AND kind = ? AND created_at >= ?",
+    )
+    .bind(chat_id)
+    .bind(actor)
+    .bind(KIND_SCHEDULED_TASK)
+    .bind(started_at)
+    .fetch_one(pool)
+    .await
+    .map_err(|error| {
+        tracing::warn!(%error, "scheduled recovered usage query failed");
+        TaskError::Storage("не удалось восстановить расход")
+    })?;
+    if exact_count > 0 {
+        return Ok(exact_cost);
+    }
+    let base = i64::try_from(SCHEDULED_USER_ID_BASE).unwrap_or(i64::MAX);
+    let fallback: i64 = sqlx::query_scalar(
+        "SELECT COALESCE(SUM(cost_microdollars), 0) FROM llm_usage \
+         WHERE chat_id = ? AND kind = ? AND created_at >= ? AND user_id < ?",
+    )
+    .bind(chat_id)
+    .bind(KIND_SCHEDULED_TASK)
+    .bind(started_at)
+    .bind(base)
+    .fetch_one(pool)
+    .await
+    .map_err(|error| {
+        tracing::warn!(%error, "scheduled recovered fallback usage query failed");
+        TaskError::Storage("не удалось восстановить расход")
+    })?;
+    Ok(fallback)
 }
 
 /// Deletes runs older than retention and keeps only the newest per task.
