@@ -987,9 +987,9 @@ async fn execute_run_rechecks_chat_and_task_state_after_queue() {
 
 /// # Panics
 ///
-/// Panics when a manual run queues state before a concurrency slot is available.
+/// Panics when a manual run blocks the request instead of queueing asynchronously.
 #[tokio::test]
-async fn manual_run_waits_for_a_concurrency_slot_before_queueing() {
+async fn manual_run_queues_without_blocking_for_a_slot() {
     let dir = tempfile::tempdir().unwrap();
     let mut cfg = fake_settings(dir.path(), "#!/bin/sh\n").await;
     cfg.chat = Some(offline_chat());
@@ -999,24 +999,53 @@ async fn manual_run_waits_for_a_concurrency_slot_before_queueing() {
     let state = Arc::new(cfg);
     let (bot, _calls, server) = recording_bot(true, true).await;
     let slots = Arc::new(Semaphore::new(0));
-    let blocked = time::timeout(
-        Duration::ZERO,
-        scheduled_runner::spawn_manual_with_slots(Arc::clone(&state), bot, task.id, &slots),
-    )
-    .await;
-    assert!(blocked.is_err(), "manual run must wait for a slot");
-    assert!(
-        runs_for_task(&state.database, task.id, 10)
+    let second_bot = bot.clone();
+    let run_id =
+        scheduled_runner::spawn_manual_with_slots(Arc::clone(&state), bot, task.id, &slots)
             .await
-            .unwrap()
-            .is_empty()
+            .unwrap();
+    let runs = runs_for_task(&state.database, task.id, 10).await.unwrap();
+    assert_eq!(runs[0].id, run_id);
+    assert_eq!(runs[0].status, "running");
+    assert!(state.scheduled_in_flight.lock().await.contains(&task.id));
+    let duplicate =
+        scheduled_runner::spawn_manual_with_slots(Arc::clone(&state), second_bot, task.id, &slots)
+            .await
+            .unwrap_err();
+    assert!(
+        matches!(&duplicate, scheduled_runner::ManualError::Rejected(reason) if reason == "задача уже выполняется"),
+        "{duplicate:?}"
     );
+    let prior = scheduled_runs::insert_run(
+        &state.database,
+        task.id,
+        "scheduled",
+        "success",
+        unix_now(),
+        Some(unix_now()),
+    )
+    .await
+    .unwrap();
+    scheduled_runs::finish_run(
+        &state.database,
+        prior,
+        "success",
+        "",
+        "ok",
+        200_000,
+        unix_now(),
+    )
+    .await
+    .unwrap();
+    slots.add_permits(1);
+    let _skipped = wait_for_skip(&state.database, task.id, 2, "spend_cap").await;
+    for _ in 0..100_usize {
+        if state.scheduled_in_flight.lock().await.is_empty() {
+            break;
+        }
+        time::sleep(Duration::from_millis(10)).await;
+    }
     assert!(state.scheduled_in_flight.lock().await.is_empty());
-    let stored = scheduled_tasks::get(&state.database, task.id)
-        .await
-        .unwrap()
-        .unwrap();
-    assert!(stored.last_run_at.is_none());
     server.abort();
 }
 

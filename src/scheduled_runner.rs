@@ -24,6 +24,12 @@ pub(crate) static SLOTS: LazyLock<Arc<Semaphore>> = LazyLock::new(|| {
         config().scheduled.max_concurrency.clamp(1, 16),
     ))
 });
+/// One manual run holds this permit from queueing until completion, bounding
+/// queued manual tasks together with their in-flight entries and running rows.
+const MANUAL_QUEUE_LIMIT: usize = 16;
+/// Admission gate for background manual runs.
+static MANUAL_QUEUE: LazyLock<Arc<Semaphore>> =
+    LazyLock::new(|| Arc::new(Semaphore::new(MANUAL_QUEUE_LIMIT)));
 /// Failure of a manual run request, mapped by the web layer.
 #[derive(Debug)]
 pub(crate) enum ManualError {
@@ -92,14 +98,15 @@ pub(crate) async fn spawn_manual_with_slots(
             "дневной лимит расходов исчерпан".to_owned(),
         ));
     }
-    // Wait for capacity before touching in-flight state or inserting a run row:
-    // a busy executor must not leave queued manual requests marked as running.
-    let Ok(permit) = Arc::clone(slots).acquire_owned().await else {
-        return Err(ManualError::Rejected("запуск недоступен".to_owned()));
-    };
     if !begin_in_flight(&cfg, task.id).await {
         return Err(ManualError::Rejected("задача уже выполняется".to_owned()));
     }
+    let Ok(queue_permit) = Arc::clone(&MANUAL_QUEUE).try_acquire_owned() else {
+        end_in_flight(&cfg, task.id).await;
+        return Err(ManualError::Rejected(
+            "слишком много ручных запусков в очереди".to_owned(),
+        ));
+    };
     let now = unix_now();
     if let Err(error) = scheduled_tasks::touch_last_run(&cfg.database, task.id, now).await {
         end_in_flight(&cfg, task.id).await;
@@ -123,9 +130,26 @@ pub(crate) async fn spawn_manual_with_slots(
     };
     let run_task_id = task.id;
     let task_for_run = task;
+    let queue_slots = Arc::clone(slots);
     drop(tokio::spawn(async move {
+        let Ok(permit) = queue_slots.acquire_owned().await else {
+            let _finished: Result<(), TaskError> = finish_run(
+                &cfg.database,
+                run_id,
+                RUN_ERROR,
+                "cancelled",
+                "",
+                0,
+                unix_now(),
+            )
+            .await;
+            end_in_flight(&cfg, run_task_id).await;
+            drop(queue_permit);
+            return;
+        };
         execute_run_with_permit(&cfg, &bot, &task_for_run, run_id, TRIGGER_MANUAL, permit).await;
         end_in_flight(&cfg, run_task_id).await;
+        drop(queue_permit);
     }));
     Ok(run_id)
 }
