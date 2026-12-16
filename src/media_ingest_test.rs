@@ -674,7 +674,7 @@ async fn send_chat_media_marks_archive_description_untrusted() {
             "arguments": "{\"message_id\":42}"
         }
     });
-    let output = chat_tools::run_tool_call(&call, &ctx, &mut state).await;
+    let output = run_tool_call(&call, &ctx, &mut state).await;
     assert!(output.contains("описание кота"), "{output}");
     assert!(
         state.untrusted_sources,
@@ -686,7 +686,7 @@ async fn send_chat_media_marks_archive_description_untrusted() {
             "arguments": "{\"code\":\"print(1)\"}"
         }
     });
-    let denied = chat_tools::run_tool_call(&python_call, &ctx, &mut state).await;
+    let denied = run_tool_call(&python_call, &ctx, &mut state).await;
     assert!(denied.contains("недоверенных"), "{denied}");
     assert_eq!(state.python_calls, 0);
 }
