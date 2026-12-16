@@ -9,7 +9,8 @@
 # the digest, and containers run with `--pull=never`.
 # Then enable `python_sandbox.enabled = true` in config.toml only after
 # `docker info --format '{{json .Runtimes}}'` lists runsc and the hostile
-# suite passes (`MAKSUT_SANDBOX_RUNSC=1`, `MAKSUT_SANDBOX_IMAGE=sha256:<id>`).
+# suite passes (`MAKSUT_SANDBOX_RUNSC=1`, `MAKSUT_SANDBOX_IMAGE=sha256:<id>`,
+# with `maksut-python-sandbox.service` stopped; restart it after testing).
 { pkgs, config, lib, ... }:
 {
   options.services.maksut-python-sandbox.image = lib.mkOption {

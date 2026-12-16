@@ -136,5 +136,8 @@
   config по умолчанию выключен.
 - Тесты на реальном `runsc` (network/fs/secrets/fork bomb/timeout/output flood/
   tmpfs fill/isolation) лежат в `tools/test_python_sandbox_hostile.py` и
-  запускаются только с `MAKSUT_SANDBOX_RUNSC=1`; lifecycle и протокол покрыты
+  запускаются только с `MAKSUT_SANDBOX_RUNSC=1` при остановленном
+  `maksut-python-sandbox.service`: живой reaper удаляет неотслеживаемые
+  контейнеры hostile-тестов и искажает результаты. После прогона сервис нужно
+  запустить снова; lifecycle и протокол покрыты
   `tools/test_python_sandbox_supervisor.py` на fake docker.

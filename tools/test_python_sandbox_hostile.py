@@ -4,6 +4,10 @@ These tests need Docker with the runsc runtime registered, the pinned sandbox
 image, `MAKSUT_SANDBOX_IMAGE` set to a digest reference (`sha256:<id>` or
 `name@sha256:<digest>`), and `MAKSUT_SANDBOX_RUNSC=1` in the environment. Without that flag they
 skip so ordinary unit runs stay green on hosts without gVisor.
+
+Stop `maksut-python-sandbox.service` before running the real suite: the live
+reaper removes unowned containers and contaminates results. Restart it after
+testing.
 """
 from __future__ import annotations
 
