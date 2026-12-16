@@ -377,3 +377,71 @@ fn every_new_retry_plan_is_validated() {
             .contains("retry.delivery.attempts")
     );
 }
+
+/// # Panics
+///
+/// Panics when sandbox config defaults or validation drift.
+#[test]
+fn python_sandbox_defaults_and_bounds() {
+    let defaults = Config::default().python_sandbox;
+    assert!(!defaults.enabled);
+    assert_eq!(defaults.max_code_bytes, 32 * 1024);
+    assert_eq!(defaults.max_output_bytes, 32 * 1024);
+    assert_eq!(Config::default().chat.python_calls_per_reply, 1);
+    let parsed = Config::parse(
+        "[python_sandbox]\nenabled = true\nsocket_path = \"/tmp/sock\"\nmax_output_bytes = 1024\n[chat]\npython_calls_per_reply = 2\n",
+    )
+    .unwrap();
+    parsed.validate().unwrap();
+    assert!(parsed.python_sandbox.enabled);
+    assert_eq!(parsed.chat.python_calls_per_reply, 2);
+
+    let mut code_cfg = Config::default();
+    code_cfg.python_sandbox.max_code_bytes = 32 * 1024 + 1;
+    assert!(
+        code_cfg
+            .validate()
+            .unwrap_err()
+            .contains("python_sandbox.max_code_bytes")
+    );
+    let mut output_cfg = Config::default();
+    output_cfg.python_sandbox.max_output_bytes = 1024 * 1024;
+    assert!(
+        output_cfg
+            .validate()
+            .unwrap_err()
+            .contains("python_sandbox.max_output_bytes")
+    );
+    let mut timeout_cfg = Config::default();
+    timeout_cfg.python_sandbox.request_timeout_secs = 1;
+    assert!(
+        timeout_cfg
+            .validate()
+            .unwrap_err()
+            .contains("python_sandbox.request_timeout_secs")
+    );
+    let mut path_cfg = Config::default();
+    path_cfg.python_sandbox.socket_path = "   ".into();
+    assert!(
+        path_cfg
+            .validate()
+            .unwrap_err()
+            .contains("python_sandbox.socket_path")
+    );
+    let mut cooldown_cfg = Config::default();
+    cooldown_cfg.python_sandbox.user_cooldown_secs = 3601;
+    assert!(
+        cooldown_cfg
+            .validate()
+            .unwrap_err()
+            .contains("python_sandbox.user_cooldown_secs")
+    );
+    let mut reply_cfg = Config::default();
+    reply_cfg.chat.python_calls_per_reply = 0;
+    assert!(
+        reply_cfg
+            .validate()
+            .unwrap_err()
+            .contains("chat.python_calls_per_reply")
+    );
+}

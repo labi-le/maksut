@@ -40,7 +40,8 @@ impl Config {
         self.cleanup.validate()?;
         self.usage.validate()?;
         self.web.validate()?;
-        self.retry.validate()
+        self.retry.validate()?;
+        self.python_sandbox.validate()
     }
 }
 
@@ -369,6 +370,7 @@ impl ChatSettings {
                 "chat.transcribe_image_calls_per_reply",
                 self.transcribe_image_calls_per_reply,
             ),
+            ("chat.python_calls_per_reply", self.python_calls_per_reply),
         ] {
             usize_count(key, value, 1, 64)?;
         }

@@ -47,6 +47,7 @@ fn builtin_visibility_matches_current_roles() {
         "chat_search",
         "send_chat_media",
         "transcribe_image",
+        "python",
     ] {
         assert!(
             registry.find(name, false).is_some(),
@@ -344,6 +345,7 @@ fn builtin_names_match_their_kinds_and_visibility() {
             "inline_access",
             ToolVisibility::Owner,
         ),
+        (ToolKind::Python, "python", ToolVisibility::All),
     ];
     let specs: Vec<_> = registry.visible(true).collect();
     assert_eq!(specs.len(), expected.len());
@@ -406,8 +408,11 @@ fn empty_registry_omits_tools_payload() {
     let registry = ToolRegistry::default();
     assert!(registry.payload(false).is_none());
     assert!(registry.payload(true).is_none());
-    assert_eq!(registry.names(false), Vec::<&'static str>::new());
-    assert_eq!(registry.names(true), Vec::<&'static str>::new());
+    assert_eq!(
+        registry.names_gated(false, true),
+        Vec::<&'static str>::new()
+    );
+    assert_eq!(registry.names_gated(true, true), Vec::<&'static str>::new());
 }
 
 /// # Panics
@@ -430,4 +435,72 @@ fn duplicate_tool_name_replaces_previous_spec() {
             .iter()
             .any(|name| name == "visibility_probe")
     );
+}
+
+/// # Panics
+///
+/// Panics when the disabled gate or research exclusion drifts.
+#[test]
+fn python_payload_is_gated_by_mode_and_hidden_in_research() {
+    let registry = ToolRegistry::builtin();
+    assert!(
+        registry
+            .find("python", false)
+            .is_some_and(|spec| spec.visibility == ToolVisibility::All)
+    );
+    assert!(
+        !payload_names(registry.payload(false))
+            .iter()
+            .any(|n| n == "python")
+    );
+    for owner in [false, true] {
+        assert!(
+            payload_names(registry.payload_for_mode(ToolMode {
+                owner,
+                python: true,
+                ..ToolMode::default()
+            }))
+            .iter()
+            .any(|n| n == "python")
+        );
+    }
+    assert!(
+        !payload_names(registry.payload_for_mode(ToolMode {
+            owner: true,
+            feature_tools: true,
+            research_mode: true,
+            python: true,
+            ..ToolMode::default()
+        }))
+        .iter()
+        .any(|n| n == "python")
+    );
+    assert!(!ToolKind::Python.allowed_in_research(true, true));
+    let schema = (registry.find("python", true).unwrap().parameters)();
+    assert_eq!(schema["additionalProperties"], false);
+    assert_eq!(schema["required"], serde_json::json!(["code"]));
+    assert_eq!(schema["properties"].as_object().unwrap().len(), 1);
+    assert!(!registry.names_gated(false, false).contains(&"python"));
+    assert!(registry.names_gated(false, true).contains(&"python"));
+}
+
+/// # Panics
+///
+/// Panics when the advertised source limit ignores the configured cap.
+#[test]
+fn python_schema_advertises_configured_code_limit() {
+    let schema = tool_registry::python_parameters_for(4096);
+    let code = schema["properties"]["code"]
+        .as_object()
+        .expect("code schema is an object");
+    assert!(
+        !code.contains_key("maxLength"),
+        "JSON Schema maxLength counts characters, not UTF-8 bytes"
+    );
+    let description = code
+        .get("description")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    assert!(description.contains("4096 bytes"), "{description}");
+    assert!(!description.contains("32 KiB"), "{description}");
 }
