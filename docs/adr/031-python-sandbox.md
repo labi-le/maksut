@@ -76,8 +76,9 @@
   timeout, env, mount или command. Гейт `python_sandbox.enabled` по умолчанию
   `false`; при нём инструмент не попадает в payload модели и системные
   списки. `allowed_in_research` возвращает `false`, а после `web_search`,
-  `research`, `read_url`, `github_issue`/`github_search`, `chat_search` или
-  `transcribe_image` выставляется `ToolState.untrusted_sources`: инструмент не
+  `research`, `read_url`, `github_issue`/`github_search`, `chat_search`,
+  `send_chat_media` или `transcribe_image` выставляется
+  `ToolState.untrusted_sources`: инструмент не
   попадает в payload и отклоняется диспетчером до нового пользовательского
   запроса.
   stdout/stderr возвращаются как bounded untrusted data. Текст «You have no
@@ -135,5 +136,8 @@
   config по умолчанию выключен.
 - Тесты на реальном `runsc` (network/fs/secrets/fork bomb/timeout/output flood/
   tmpfs fill/isolation) лежат в `tools/test_python_sandbox_hostile.py` и
-  запускаются только с `MAKSUT_SANDBOX_RUNSC=1`; lifecycle и протокол покрыты
+  запускаются только с `MAKSUT_SANDBOX_RUNSC=1` при остановленном
+  `maksut-python-sandbox.service`: живой reaper удаляет неотслеживаемые
+  контейнеры hostile-тестов и искажает результаты. После прогона сервис нужно
+  запустить снова; lifecycle и протокол покрыты
   `tools/test_python_sandbox_supervisor.py` на fake docker.

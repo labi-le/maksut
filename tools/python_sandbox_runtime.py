@@ -55,7 +55,8 @@ IMAGE_DIGEST_RE = re.compile(
     r"^(?:[A-Za-z0-9.-]+(?::[0-9]+)?/)?[A-Za-z0-9._/-]+@sha256:[0-9a-f]{64}$"
 )
 NO_SUCH_OBJECT_RE = re.compile(
-    r"(?im)^\s*(?:error(?: response from daemon)?:\s*)?no such object:\s*\S"
+    r"(?im)^\s*(?:error(?: response from daemon)?:\s*)?"
+    r"no such (?:object|container):\s*\S"
 )
 MAX_SWEEP_CONTAINERS = 32
 STATIC_CATEGORIES = (
@@ -365,17 +366,15 @@ def probe_runtime(docker_bin: str, image: str, timeout: float) -> bool:
     start = time.monotonic()
     info = run_command(
         docker_bin,
-        ["info", "--format", "{{json .Runtimes}}"],
+        [
+            "info",
+            "--format",
+            '{{range $name, $runtime := .Runtimes}}{{if eq $name "runsc"}}yes{{end}}{{end}}',
+        ],
         timeout=timeout,
         cap=DOCKER_VERIFY_CAP,
     )
-    if info is None or info[0] != 0:
-        return False
-    try:
-        runtimes = json.loads(info[1].decode("utf-8", errors="replace") or "{}")
-    except ValueError:
-        return False
-    if not isinstance(runtimes, dict) or "runsc" not in runtimes:
+    if info is None or info[0] != 0 or info[1].strip() != b"yes":
         return False
     remaining = timeout - (time.monotonic() - start)
     if remaining <= 0:
@@ -451,7 +450,7 @@ def list_containers(docker_bin: str, timeout: float) -> list[str] | None:
 
 
 def is_no_such_object(stderr: bytes) -> bool:
-    """True only for Docker's `No such object` answer, never for socket errors."""
+    """True only for Docker's missing-container answers, never socket errors."""
     return bool(
         NO_SUCH_OBJECT_RE.search(stderr.decode("utf-8", errors="replace"))
     )

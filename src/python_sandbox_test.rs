@@ -329,6 +329,7 @@ fn tool_ctx<'ctx>(
         message_id: 0,
         reply_user_id: None,
         bot: None,
+        progress: None,
         read_url_targets: &[],
     }
 }
