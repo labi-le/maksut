@@ -610,6 +610,89 @@ async fn send_chat_media_uses_cached_file_id_and_falls_back_to_garage() {
 
 /// # Panics
 ///
+/// Panics when the archived description reaches the model without blocking
+/// python for the rest of the turn.
+#[cfg(unix)]
+#[tokio::test]
+async fn send_chat_media_marks_archive_description_untrusted() {
+    let (_dir, pool) = test_support::test_pool().await;
+    let api = feature_support::FeatureApi::new().await;
+    let key = "cd".repeat(32);
+    media_store::insert_blob(
+        &pool,
+        &media_store::BlobRecord {
+            sha256: &key,
+            kind: "photo",
+            bytes: 7,
+            created_at: 20,
+            mime: "image/jpeg",
+        },
+    )
+    .await
+    .unwrap();
+    media_store::set_blob_description(&pool, &key, "описание кота", 20)
+        .await
+        .unwrap();
+    media_store::insert_binding(
+        &pool,
+        &media_store::MediaBinding {
+            chat_id: 5,
+            message_id: 42,
+            kind: "photo",
+            file_unique_id: "u-42",
+            file_id: "cached-file-42",
+            storage_key: &key,
+        },
+        20,
+    )
+    .await
+    .unwrap();
+    let chat = test_support::offline_chat();
+    let stickers = StickerReplies::for_tests();
+    let catalog = StickerCatalog::for_tests(&[]);
+    let ctx = ToolContext {
+        chat: &chat,
+        pool: &pool,
+        stickers: &stickers,
+        catalog: &catalog,
+        proposal: None,
+        owner: false,
+        chat_id: ChatId(5),
+        user_id: UserId(7),
+        sender_name: "тестер",
+        username: None,
+        message_id: 0,
+        reply_user_id: None,
+        bot: Some(&api.bot),
+        progress: None,
+        read_url_targets: &[],
+    };
+    let mut state = ToolState::new(false, false);
+    let call = serde_json::json!({
+        "function": {
+            "name": "send_chat_media",
+            "arguments": "{\"message_id\":42}"
+        }
+    });
+    let output = chat_tools::run_tool_call(&call, &ctx, &mut state).await;
+    assert!(output.contains("описание кота"), "{output}");
+    assert!(
+        state.untrusted_sources,
+        "send_chat_media must mark the archived description untrusted"
+    );
+    let python_call = serde_json::json!({
+        "function": {
+            "name": "python",
+            "arguments": "{\"code\":\"print(1)\"}"
+        }
+    });
+    let denied = chat_tools::run_tool_call(&python_call, &ctx, &mut state).await;
+    assert!(denied.contains("недоверенных"), "{denied}");
+    assert_eq!(state.python_calls, 0);
+}
+
+/// # Panics
+///
 /// Panics when the mock model server or database is unavailable.
 #[tokio::test]
 async fn backfill_describes_stored_photo_blobs_from_garage() {

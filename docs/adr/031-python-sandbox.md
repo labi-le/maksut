@@ -76,8 +76,9 @@
   timeout, env, mount или command. Гейт `python_sandbox.enabled` по умолчанию
   `false`; при нём инструмент не попадает в payload модели и системные
   списки. `allowed_in_research` возвращает `false`, а после `web_search`,
-  `research`, `read_url`, `github_issue`/`github_search`, `chat_search` или
-  `transcribe_image` выставляется `ToolState.untrusted_sources`: инструмент не
+  `research`, `read_url`, `github_issue`/`github_search`, `chat_search`,
+  `send_chat_media` или `transcribe_image` выставляется
+  `ToolState.untrusted_sources`: инструмент не
   попадает в payload и отклоняется диспетчером до нового пользовательского
   запроса.
   stdout/stderr возвращаются как bounded untrusted data. Текст «You have no

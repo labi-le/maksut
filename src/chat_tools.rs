@@ -91,9 +91,10 @@ pub(crate) struct ToolState {
     pub github_comment_calls: usize,
     /// Python sandbox executions spent this turn.
     pub python_calls: usize,
-    /// A web search, research pass, page read, GitHub lookup, chat search or
-    /// image transcription brought untrusted content into this turn; the python
-    /// tool stays hidden and refused until a new user request.
+    /// A web search, research pass, page read, GitHub lookup, chat search,
+    /// archive media send or image transcription brought untrusted content into
+    /// this turn; the python tool stays hidden and refused until a new user
+    /// request.
     pub untrusted_sources: bool,
     /// Whether the model was told which files were inspected.
     pub inspect_announced: bool,
@@ -351,7 +352,13 @@ async fn send_chat_media_tool(
     }
     state.send_chat_media_calls = state.send_chat_media_calls.saturating_add(1);
     ack_lookup(ctx, state);
-    media_send::run_tool(args, ctx).await
+    match media_send::run_tool(args, ctx).await {
+        Ok(output) => {
+            state.untrusted_sources = true;
+            output
+        }
+        Err(reason) => reason,
+    }
 }
 
 /// Transcribes the visible text of one archived image on demand.

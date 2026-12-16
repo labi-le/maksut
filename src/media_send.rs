@@ -51,68 +51,65 @@ pub(crate) fn parse_send_args(args: &Value) -> Result<(Option<i64>, Option<Strin
 }
 
 /// Sends one archived media item back to the chat.
-pub(crate) async fn run_tool(args: &Value, ctx: &ToolContext<'_>) -> String {
-    let (message_id, storage_key) = match parse_send_args(args) {
-        Ok(parsed) => parsed,
-        Err(reason) => return reason,
-    };
+///
+/// # Errors
+///
+/// Returns a user-facing refusal when the selector is invalid, the binding is
+/// absent, or Telegram delivery fails.
+pub(crate) async fn run_tool(args: &Value, ctx: &ToolContext<'_>) -> Result<String, String> {
+    let (message_id, storage_key) = parse_send_args(args)?;
     let Some(bot) = ctx.bot else {
-        return "отправка медиа недоступна в этом контексте".into();
+        return Err("отправка медиа недоступна в этом контексте".into());
     };
     let stored =
         match lookup_binding(ctx.pool, ctx.chat_id.0, message_id, storage_key.as_deref()).await {
             Ok(Some(row)) => row,
-            Ok(None) => return "медиа для этого сообщения не найдено в архиве чата".into(),
-            Err(_) => return "ошибка чтения архива медиа".into(),
+            Ok(None) => return Err("медиа для этого сообщения не найдено в архиве чата".into()),
+            Err(_) => return Err("ошибка чтения архива медиа".into()),
         };
     let garage = GarageClient::from_config();
-    match deliver_stored_media(bot, ctx.pool, ctx.chat_id, &stored, garage.as_ref()).await {
-        Ok((sent_message_id, _)) => {
-            let kind = &stored.kind;
-            let archived_message_id = stored.message_id;
-            let log_text = match stored.description.as_deref() {
-                Some(desc) if !desc.trim().is_empty() => {
-                    format!(
-                        "[отправил {kind} из архива (message_id={archived_message_id}): {desc}]"
-                    )
-                }
-                _ => format!("[отправил {kind} из архива (message_id={archived_message_id})]"),
-            };
-            drop(
-                record_message(
-                    ctx.pool,
-                    RecordMessage::new(
-                        ctx.chat_id,
-                        i64::try_from(ctx.user_id.0).unwrap_or_default(),
-                        "максут",
-                        "assistant",
-                        &log_text,
-                    )
-                    .with_message_id(Some(sent_message_id))
-                    .with_flags(0),
-                )
-                .await,
-            );
-            let archived_storage_key = &stored.storage_key;
-            stored
-                .description
-                .as_deref()
-                .filter(|description| !description.trim().is_empty())
-                .map_or_else(
-                    || {
-                        format!(
-                            "отправлено {kind} из архива чата (message_id={archived_message_id}, storage_key={archived_storage_key})"
-                        )
-                    },
-                    |desc| {
-                        format!(
-                            "отправлено {kind} из архива чата (message_id={archived_message_id}, storage_key={archived_storage_key}, описание: {desc})"
-                        )
-                    },
-                )
+    let (sent_message_id, _) =
+        deliver_stored_media(bot, ctx.pool, ctx.chat_id, &stored, garage.as_ref()).await?;
+    let kind = &stored.kind;
+    let archived_message_id = stored.message_id;
+    let log_text = match stored.description.as_deref() {
+        Some(desc) if !desc.trim().is_empty() => {
+            format!("[отправил {kind} из архива (message_id={archived_message_id}): {desc}]")
         }
-        Err(reason) => reason,
-    }
+        _ => format!("[отправил {kind} из архива (message_id={archived_message_id})]"),
+    };
+    drop(
+        record_message(
+            ctx.pool,
+            RecordMessage::new(
+                ctx.chat_id,
+                i64::try_from(ctx.user_id.0).unwrap_or_default(),
+                "максут",
+                "assistant",
+                &log_text,
+            )
+            .with_message_id(Some(sent_message_id))
+            .with_flags(0),
+        )
+        .await,
+    );
+    let archived_storage_key = &stored.storage_key;
+    Ok(stored
+        .description
+        .as_deref()
+        .filter(|description| !description.trim().is_empty())
+        .map_or_else(
+            || {
+                format!(
+                    "отправлено {kind} из архива чата (message_id={archived_message_id}, storage_key={archived_storage_key})"
+                )
+            },
+            |desc| {
+                format!(
+                    "отправлено {kind} из архива чата (message_id={archived_message_id}, storage_key={archived_storage_key}, описание: {desc})"
+                )
+            },
+        ))
 }
 
 /// Sends stored media, falling back to Garage when the file identifier expired.
