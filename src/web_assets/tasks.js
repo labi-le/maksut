@@ -319,7 +319,7 @@ function taskRow(task) {
   const deleteBtn = element("button", "secondary", "Удалить");
   deleteBtn.type = "button";
   deleteBtn.addEventListener("click", async () => {
-    if (!window.confirm("Удалить задачу #" + task.id + " и её историю?")) {
+    if (!window.confirm("Удалить задачу #" + task.id + "? История запусков сохранится до истечения срока хранения.")) {
       return;
     }
     deleteBtn.disabled = true;

@@ -333,7 +333,7 @@ pub(crate) async fn update_task(
     }
 }
 
-/// Deletes one task and its run history.
+/// Deletes one task while keeping its run rows until retention pruning.
 pub(crate) async fn delete_task(State(state): State<WebState>, Path(id): Path<i64>) -> Response {
     match scheduled_tasks::delete(&state.settings.database, id).await {
         Ok(true) => Json(serde_json::json!({ "task_id": id, "deleted": true })).into_response(),
