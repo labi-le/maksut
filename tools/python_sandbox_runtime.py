@@ -403,10 +403,11 @@ def image_digest_matches(docker_bin: str, image: str, timeout: float) -> bool:
 
 
 def list_containers(docker_bin: str, timeout: float) -> list[str] | None:
-    """Lists `maksut-python-*` containers, bounded by name validation and count.
+    """Lists `maksut-python-*` containers, failing closed when the bound is exceeded.
 
     The name filter also finds containers left by an earlier supervisor build
-    that did not yet carry the label.
+    that did not yet carry the label. More than MAX_SWEEP_CONTAINERS distinct
+    names returns None so callers never treat a truncated listing as complete.
     """
     result = run_command(
         docker_bin,
@@ -428,8 +429,8 @@ def list_containers(docker_bin: str, timeout: float) -> list[str] | None:
         name = line.strip()
         if CONTAINER_NAME_RE.match(name) and name not in names:
             names.append(name)
-        if len(names) >= MAX_SWEEP_CONTAINERS:
-            break
+            if len(names) > MAX_SWEEP_CONTAINERS:
+                return None
     return names
 
 

@@ -100,6 +100,10 @@ def main():
         for path in sorted((STATE / "containers").iterdir()):
             if path.name.startswith("maksut-python-"):
                 print(path.name)
+        extra = STATE / "ps_extra"
+        if extra.exists():
+            for index in range(int(extra.read_text())):
+                print(f"maksut-python-{index:024x}")
         return 0
     if cmd == "inspect":
         name = args[-1]
@@ -503,6 +507,26 @@ class ProtocolAndSchemaTests(SupervisorHarness):
         closed = await self.send_raw((json.dumps(self.request(over)) + "\n").encode("utf-8"))
         self.assertEqual(closed, b"")
         self.assertEqual(len(self.run_calls()), 1)
+
+
+class ContainerListingTests(SupervisorHarness):
+    async def test_container_listing_accepts_exact_limit(self):
+        (self.state / "ps_extra").write_text("32")
+        names = runtime_module.list_containers(str(self.fake), 1.0)
+        self.assertIsNotNone(names)
+        self.assertEqual(len(names), 32)
+
+    async def test_container_listing_overflow_fails_closed(self):
+        (self.state / "ps_extra").write_text("33")
+        self.assertIsNone(runtime_module.list_containers(str(self.fake), 1.0))
+
+    async def test_container_listing_overflow_keeps_backend_unhealthy(self):
+        (self.state / "ps_extra").write_text("33")
+        supervisor = await self.start(recovery_interval_secs=5.0)
+        self.assertFalse(supervisor.healthy)
+        response = await self.send(self.request("echo blocked"))
+        self.assertEqual(response["category"], "unhealthy")
+        self.assertEqual(self.run_calls(), [])
 
 
 class LifecycleTests(SupervisorHarness):
