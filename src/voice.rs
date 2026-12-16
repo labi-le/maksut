@@ -409,7 +409,7 @@ async fn download(bot: &Bot, attachment: &VoiceAttachment) -> Result<Vec<u8>, Vo
 
 #[retryable(plan = TelegramFile, at_least_once)]
 async fn voice_once(
-    ctx: AttemptCtx,
+    ctx: AttemptCtx<'_>,
     deadline: time::Instant,
     bot: &Bot,
     attachment: &VoiceAttachment,

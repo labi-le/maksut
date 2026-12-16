@@ -1,9 +1,10 @@
 use crate::bounded_fetch::{ClientSource, fetch_until, fetch_until_with};
 use crate::fetch_error::{FetchCategory, FetchError};
 use crate::prelude::*;
-use crate::retry::{AttemptFailure, Category, RetryPolicy, run};
+use crate::retry::{AttemptFailure, Category, RetryPolicy, run_with_extension};
 use crate::test_support::{mock_server_with_headers, mock_server_with_statuses};
 use core::cell::Cell;
+use core::sync::atomic::AtomicU64;
 
 fn error(category: FetchCategory, status: Option<u16>) -> FetchError {
     FetchError {
@@ -168,11 +169,18 @@ async fn fetch_stops_after_the_policy_budget() {
     let calls = Cell::new(0_u32);
     let deadline = time::Instant::now() + Duration::from_secs(1);
     let policy = retry_policy();
-    let result: Result<u8, _> = run(&policy, Category::AtLeastOnce, deadline, |_ctx| {
-        calls.set(calls.get() + 1);
-        let error = error(FetchCategory::Http, Some(429));
-        async move { Err(AttemptFailure::retry(error, "fetch retry")) }
-    })
+    let extension = AtomicU64::new(0);
+    let result: Result<u8, _> = run_with_extension(
+        &policy,
+        Category::AtLeastOnce,
+        deadline,
+        &extension,
+        |_ctx| {
+            calls.set(calls.get() + 1);
+            let error = error(FetchCategory::Http, Some(429));
+            async move { Err(AttemptFailure::retry(error, "fetch retry")) }
+        },
+    )
     .await;
     assert_eq!(
         result.expect_err("both attempts must fail").error.status,
@@ -189,11 +197,18 @@ async fn fetch_does_not_retry_a_404() {
     let calls = Cell::new(0_u32);
     let deadline = time::Instant::now() + Duration::from_secs(1);
     let policy = retry_policy();
-    let result: Result<u8, _> = run(&policy, Category::AtLeastOnce, deadline, |_ctx| {
-        calls.set(calls.get() + 1);
-        let error = error(FetchCategory::Http, Some(404));
-        async move { Err(AttemptFailure::stop(error, "fetch failed")) }
-    })
+    let extension = AtomicU64::new(0);
+    let result: Result<u8, _> = run_with_extension(
+        &policy,
+        Category::AtLeastOnce,
+        deadline,
+        &extension,
+        |_ctx| {
+            calls.set(calls.get() + 1);
+            let error = error(FetchCategory::Http, Some(404));
+            async move { Err(AttemptFailure::stop(error, "fetch failed")) }
+        },
+    )
     .await;
     assert_eq!(result.expect_err("404 must fail").error.status, Some(404));
     assert_eq!(calls.get(), 1);

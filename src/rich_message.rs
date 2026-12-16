@@ -231,7 +231,7 @@ pub(crate) enum RichOutcome {
     reason = "the retry wrapper forwards these parameters; the body never reads them"
 )]
 async fn rich_once(
-    _ctx: AttemptCtx,
+    _ctx: AttemptCtx<'_>,
     _deadline: time::Instant,
     bot: &Bot,
     chat_id: ChatId,
@@ -353,7 +353,7 @@ struct ChunkRequest<'msg> {
     reason = "the retry wrapper forwards these parameters; the body never reads them"
 )]
 async fn chunk_once(
-    _ctx: AttemptCtx,
+    _ctx: AttemptCtx<'_>,
     _deadline: time::Instant,
     request: &ChunkRequest<'_>,
 ) -> Result<Message, AttemptFailure<teloxide::RequestError>> {
@@ -434,7 +434,7 @@ pub(crate) async fn send_chat_chunk(
     reason = "the retry wrapper forwards these parameters; the body never reads them"
 )]
 async fn quiet_once(
-    _ctx: AttemptCtx,
+    _ctx: AttemptCtx<'_>,
     _deadline: time::Instant,
     bot: &Bot,
     chat_id: ChatId,

@@ -10,7 +10,7 @@ use crate::*;
     reason = "the retry wrapper forwards these parameters; the body never reads them"
 )]
 async fn edit_once(
-    _ctx: AttemptCtx,
+    _ctx: AttemptCtx<'_>,
     _deadline: time::Instant,
     bot: &Bot,
     chat_id: ChatId,
@@ -36,7 +36,7 @@ async fn edit_once(
     reason = "the retry wrapper forwards these parameters; the body never reads them"
 )]
 async fn edit_inline_once(
-    _ctx: AttemptCtx,
+    _ctx: AttemptCtx<'_>,
     _deadline: time::Instant,
     bot: &Bot,
     inline_message_id: &str,

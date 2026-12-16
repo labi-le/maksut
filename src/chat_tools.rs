@@ -331,12 +331,13 @@ async fn inspect_code_tool(ctx: &ToolContext<'_>, state: &mut ToolState, args: &
     ack_lookup(ctx, state);
     let inspect_query = args.get("query").and_then(Value::as_str).unwrap_or("");
     let inspect_path = args.get("path").and_then(Value::as_str);
-    let base = ctx.chat.code_dir.clone();
-    let owned_query = inspect_query.to_owned();
-    let owned_path = inspect_path.map(str::to_owned);
-    spawn_blocking(move || code_inspect::inspect(&base, &owned_query, owned_path.as_deref()))
-        .await
-        .unwrap_or_else(|_| "Снимок кода недоступен.".to_owned())
+    code_inspect_stage::inspect_with_progress(
+        &ctx.chat.code_dir,
+        inspect_query,
+        inspect_path,
+        ctx.progress,
+    )
+    .await
 }
 
 /// Sends archived media back to the chat through the archive tool.
@@ -531,7 +532,7 @@ async fn read_url_tool(ctx: &ToolContext<'_>, state: &mut ToolState, args: &Valu
     }
     state.read_url_calls = state.read_url_calls.saturating_add(1);
     ack_lookup(ctx, state);
-    match read_url::read(target).await {
+    match read_url::read(target, ctx.progress).await {
         Ok(page) => {
             for url in page.links {
                 if state.discovered_urls.len() < 64 && !state.discovered_urls.contains(&url) {
@@ -766,7 +767,10 @@ async fn web_search_tool(ctx: &ToolContext<'_>, state: &mut ToolState, args: &Va
             .clamp(1, 10),
     )
     .unwrap_or(10);
-    let output = ctx.chat.web_search_with(query, recency, search_limit).await;
+    let output = ctx
+        .chat
+        .web_search_with(query, recency, search_limit, ctx.progress)
+        .await;
     state.untrusted_sources = true;
     for url in read_url::prompt_urls(&output) {
         if state.discovered_urls.len() < 64 && !state.discovered_urls.contains(&url) {

@@ -1,10 +1,13 @@
-use crate::attachment_image::{AttachmentError, AttachmentOrigin, prepare};
+use crate::attachment_image::{
+    AttachmentError, AttachmentOrigin, prepare, validate_attachment_url,
+};
 use crate::attachment_vision::describe;
 use crate::chat_incidents;
 use crate::chat_tools::{ToolContext, ToolState, ack_lookup};
 use crate::media::MediaKind;
 use crate::prelude::*;
 use crate::research_attachments::{ResearchAttachment, push_bounded};
+use crate::tool_progress::{self, ProgressDelay};
 
 /// Resolves one `read_url` attachment for the reply.
 ///
@@ -61,33 +64,47 @@ pub(crate) async fn queue(
     let allowed = *state
         .attachment_budget
         .get_or_insert_with(|| Duration::from_secs(settings.read_url.total_timeout_secs));
-    if allowed.is_zero() {
-        tracing::warn!(
-            host = url.host_str(),
-            path = url.path(),
-            "attachment budget exhausted"
-        );
-        return "не отправлено: лимит времени на вложения; попробуй другую ссылку из поиска"
-            .to_owned();
+    if let Some(rejection) = attachment_rejection(ctx, state, &url, allowed).await {
+        return rejection;
     }
+    if let Some(writer) = ctx.progress {
+        writer
+            .begin(&format!(
+                "🖼 Скачиваю изображение с {}",
+                tool_progress::host_label(&url)
+            ))
+            .await;
+    }
+    let progress_delay = ProgressDelay::default();
     let started = time::Instant::now();
-    let deadline = started.checked_add(allowed).unwrap_or(started);
+    let base_deadline = started.checked_add(allowed).unwrap_or(started);
     let result = prepare(
         ctx.chat.attachment_fetcher.as_ref(),
         url,
         cap,
         &dir,
-        deadline,
+        base_deadline,
+        ctx.progress,
+        Some(&progress_delay),
     )
     .await;
     match result {
         Ok(prepared) => {
             let origin = prepared.origin;
             let filename = prepared.display_name(&attachment.filename);
-            let description = describe(ctx, &prepared, deadline).await;
+            let description = describe(
+                ctx,
+                &prepared,
+                progress_delay.extend(base_deadline),
+                ctx.progress,
+                Some(&progress_delay),
+            )
+            .await;
             // Description time counts too: the turn budget bounds every
             // attachment step that holds the chat turn, not only the download.
-            state.attachment_budget = Some(allowed.saturating_sub(started.elapsed()));
+            state.attachment_budget = Some(
+                allowed.saturating_sub(started.elapsed().saturating_sub(progress_delay.spent())),
+            );
             attachment.prepared = Some(prepared);
             state.research.attachments.push(attachment);
             let mut message = match origin {
@@ -103,24 +120,60 @@ pub(crate) async fn queue(
             message
         }
         Err(error) => {
-            state.attachment_budget = Some(allowed.saturating_sub(started.elapsed()));
-            record_attachment_failure(ctx, &error).await;
-            tracing::warn!(
-                category = error.category(),
-                reason = %error.user_reason(),
-                host = error.host.as_deref(),
-                path = error.path.as_deref(),
-                status = error.status,
-                content_kind = error.content_kind,
-                retry_after = ?error.retry_after,
-                "attachment rejected"
-            );
-            format!(
-                "не отправлено: {}; попробуй другую ссылку из поиска",
-                error.user_reason()
-            )
+            failed_attachment(ctx, state, &error, allowed, started, &progress_delay).await
         }
     }
+}
+
+/// Checks the turn budget and URL guards before any progress or download starts.
+async fn attachment_rejection(
+    ctx: &ToolContext<'_>,
+    state: &mut ToolState,
+    url: &Url,
+    allowed: Duration,
+) -> Option<String> {
+    if allowed.is_zero() {
+        tracing::warn!(
+            host = url.host_str(),
+            path = url.path(),
+            "attachment budget exhausted"
+        );
+        return Some(
+            "не отправлено: лимит времени на вложения; попробуй другую ссылку из поиска".to_owned(),
+        );
+    }
+    let error = validate_attachment_url(url).err()?;
+    let started = time::Instant::now();
+    let progress_delay = ProgressDelay::default();
+    Some(failed_attachment(ctx, state, &error, allowed, started, &progress_delay).await)
+}
+
+/// Accounts one failed attachment download and returns the model-facing reason.
+async fn failed_attachment(
+    ctx: &ToolContext<'_>,
+    state: &mut ToolState,
+    error: &AttachmentError,
+    allowed: Duration,
+    started: time::Instant,
+    progress_delay: &ProgressDelay,
+) -> String {
+    state.attachment_budget =
+        Some(allowed.saturating_sub(started.elapsed().saturating_sub(progress_delay.spent())));
+    record_attachment_failure(ctx, error).await;
+    tracing::warn!(
+        category = error.category(),
+        reason = %error.user_reason(),
+        host = error.host.as_deref(),
+        path = error.path.as_deref(),
+        status = error.status,
+        content_kind = error.content_kind,
+        retry_after = ?error.retry_after,
+        "attachment rejected"
+    );
+    format!(
+        "не отправлено: {}; попробуй другую ссылку из поиска",
+        error.user_reason()
+    )
 }
 
 /// Records one rejected attachment without the URL or its path.

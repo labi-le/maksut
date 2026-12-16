@@ -332,7 +332,7 @@ async fn prepare_photo(
     let deadline = time::Instant::now()
         .checked_add(budget)
         .unwrap_or_else(time::Instant::now);
-    let prepared = prepare(fetcher, url, cap, dir, deadline)
+    let prepared = prepare(fetcher, url, cap, dir, deadline, None, None)
         .await
         .map_err(|error| {
             Box::new(AttachmentFailure {

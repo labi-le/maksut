@@ -142,7 +142,7 @@ pub(crate) async fn download_selected_attempt(
 
 #[retryable(plan = Download, at_least_once)]
 pub(crate) async fn download_selected(
-    ctx: AttemptCtx,
+    ctx: AttemptCtx<'_>,
     deadline: time::Instant,
     url: &Url,
     cfg: &Settings,
@@ -174,7 +174,7 @@ pub(crate) const fn attempt_deadline(
 
 #[retryable(plan = DownloadFallback, at_least_once)]
 pub(crate) async fn download_bounded(
-    ctx: AttemptCtx,
+    ctx: AttemptCtx<'_>,
     deadline: time::Instant,
     url: &Url,
     cfg: &Settings,
@@ -200,7 +200,7 @@ pub(crate) async fn download_bounded(
 
 #[retryable(plan = DownloadFallback, at_least_once)]
 pub(crate) async fn download_default(
-    ctx: AttemptCtx,
+    ctx: AttemptCtx<'_>,
     deadline: time::Instant,
     url: &Url,
     cfg: &Settings,

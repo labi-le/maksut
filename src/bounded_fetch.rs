@@ -203,7 +203,7 @@ struct FetchHop<'fetch> {
 
 #[retryable(plan = ReadUrl, at_least_once)]
 async fn fetch_hop(
-    ctx: AttemptCtx,
+    ctx: AttemptCtx<'_>,
     deadline: time::Instant,
     hop: FetchHop<'_>,
 ) -> Result<Hop, AttemptFailure<FetchError>> {
@@ -315,9 +315,7 @@ async fn attempt_once(
     let response = time::timeout(remaining(deadline, url)?, request.send())
         .await
         .map_err(|error| elapsed_error(url, error))?
-        .map_err(|_error| {
-            FetchError::new(FetchCategory::Transport, "хост недоступен").at(url)
-        })?;
+        .map_err(|_error| FetchError::new(FetchCategory::Transport, "хост недоступен").at(url))?;
     let status = response.status();
     if status.is_redirection() {
         let location = response

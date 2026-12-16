@@ -1,10 +1,12 @@
 use crate::bounded_fetch::{Fetched, fetch_until};
+use crate::chat_stub::TurnProgress;
 use crate::fetch_error::{FetchCategory, FetchError};
 use crate::log_fields::content_kind;
 use crate::media::MediaKind;
 use crate::prelude::*;
 use crate::read_url::validate_url;
 use crate::read_url_html::html_is_too_complex;
+use crate::tool_progress::ProgressDelay;
 use core::pin::Pin;
 use core::sync::atomic::{AtomicU64, Ordering};
 use std::io::Error;
@@ -434,6 +436,20 @@ impl AttachmentFetcher for HttpAttachmentFetcher {
     }
 }
 
+/// Validates an attachment URL before any progress phase or fetch starts.
+///
+/// # Errors
+///
+/// Returns the mapped fetch error for an unsupported scheme, credentials,
+/// forbidden port, or local host.
+pub(crate) fn validate_attachment_url(url: &Url) -> Result<(), AttachmentError> {
+    validate_url(url).map_err(|error| {
+        AttachmentError::from_fetch(
+            FetchError::new(FetchCategory::InvalidUrl, error.message()).at(url),
+        )
+    })
+}
+
 /// Fetches an image, following one HTML preview when the URL itself is a page.
 ///
 /// # Errors
@@ -446,11 +462,17 @@ pub(crate) async fn prepare(
     cap: usize,
     dir: &Path,
     deadline: time::Instant,
+    progress: Option<&TurnProgress>,
+    progress_delay: Option<&ProgressDelay>,
 ) -> Result<PreparedAttachment, AttachmentError> {
     let page = fetcher
         .fetch(url.clone(), ACCEPT_ANY, cap, deadline)
         .await
         .map_err(AttachmentError::from_fetch)?;
+    let mut progress_spent = Duration::ZERO;
+    let initial_elapsed = format_check_phase(progress, progress_delay).await;
+    progress_spent = progress_spent.saturating_add(initial_elapsed);
+    let mut effective_deadline = deadline.checked_add(progress_spent).unwrap_or(deadline);
     if let Some(format) = sniff_image(&page.body) {
         return save(&page, format, cap, dir, AttachmentOrigin::Direct).await;
     }
@@ -495,24 +517,32 @@ pub(crate) async fn prepare(
     }
     let mut last = None;
     for candidate in candidates {
-        if time::Instant::now() >= deadline {
+        if time::Instant::now() >= effective_deadline {
             last = Some(AttachmentError::timeout());
             break;
         }
-        match fetcher.fetch(candidate, ACCEPT_ANY, cap, deadline).await {
-            Ok(preview) => match sniff_image(&preview.body) {
-                Some(format) => {
-                    return save(&preview, format, cap, dir, AttachmentOrigin::Page).await;
+        match fetcher
+            .fetch(candidate, ACCEPT_ANY, cap, effective_deadline)
+            .await
+        {
+            Ok(preview) => {
+                let preview_elapsed = format_check_phase(progress, progress_delay).await;
+                progress_spent = progress_spent.saturating_add(preview_elapsed);
+                effective_deadline = deadline.checked_add(progress_spent).unwrap_or(deadline);
+                match sniff_image(&preview.body) {
+                    Some(format) => {
+                        return save(&preview, format, cap, dir, AttachmentOrigin::Page).await;
+                    }
+                    None => {
+                        last = Some(AttachmentError::not_image(
+                            preview.host,
+                            preview.path,
+                            None,
+                            &preview.content_type,
+                        ));
+                    }
                 }
-                None => {
-                    last = Some(AttachmentError::not_image(
-                        preview.host,
-                        preview.path,
-                        None,
-                        &preview.content_type,
-                    ));
-                }
-            },
+            }
             Err(error) => last = Some(AttachmentError::from_fetch(error)),
         }
     }
@@ -525,6 +555,23 @@ pub(crate) async fn prepare(
         retry_after: None,
         message: String::new(),
     }))
+}
+
+/// Publishes the format-check phase and returns its elapsed time.
+async fn format_check_phase(
+    progress: Option<&TurnProgress>,
+    progress_delay: Option<&ProgressDelay>,
+) -> Duration {
+    let Some(writer) = progress else {
+        return Duration::ZERO;
+    };
+    let started = time::Instant::now();
+    writer.show("🔎 Проверяю формат").await;
+    let elapsed = started.elapsed();
+    if let Some(delay) = progress_delay {
+        delay.add(elapsed);
+    }
+    elapsed
 }
 
 /// Stores an accepted image under a generated name.

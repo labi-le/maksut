@@ -249,7 +249,7 @@ fn document_fallback(
 
 #[retryable(plan = Delivery, at_most_once)]
 async fn send_kind_once(
-    ctx: AttemptCtx,
+    ctx: AttemptCtx<'_>,
     deadline: time::Instant,
     bot: &Bot,
     chat_id: ChatId,

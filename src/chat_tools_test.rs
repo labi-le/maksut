@@ -1,3 +1,5 @@
+use crate::chat_stub::TurnProgress;
+use crate::feature_support::FeatureApi;
 use crate::test_support::*;
 use crate::*;
 use serde_json::json;
@@ -422,4 +424,125 @@ async fn list_self_memory_hides_owner_directives_in_a_group() {
         output.contains("\"topic\":\"память чата\""),
         "code fact missing: {output}"
     );
+}
+
+/// Web search publishes its query and result-processing phases on one stub.
+///
+/// # Panics
+///
+/// Panics when the tool output, phase texts or message id differ.
+#[tokio::test]
+async fn web_search_publishes_search_and_processing_phases_on_one_stub() {
+    let (_dir, pool) = test_pool().await;
+    let llm_url = Url::parse("http://127.0.0.1:1/").unwrap();
+    let body = json!({
+        "success": true,
+        "data": [{
+            "title": "Rust",
+            "url": "https://example.com/rust",
+            "description": "language"
+        }]
+    })
+    .to_string();
+    let search = timed_mock_server(vec![(Duration::from_millis(1_300), body)]).await;
+    let chat = ChatConfig::new(
+        llm_url.clone(),
+        "key".into(),
+        "deepseek-v4.1-flash".into(),
+        search.url.clone(),
+        SearchProvider::Firecrawl,
+        None,
+    );
+    let stickers = StickerReplies::for_tests();
+    let catalog = StickerCatalog::for_tests(&[]);
+    let api = FeatureApi::new().await;
+    let progress = TurnProgress::new(api.bot.clone(), ChatId(-920_031), MessageId(101));
+    let mut ctx = tool_context(&chat, &pool, &stickers, &catalog, true);
+    ctx.progress = Some(&progress);
+    let mut state = ToolState::new(false, false);
+    let call = json!({
+        "function": {
+            "name": "web_search",
+            "arguments": "{\"query\":\"rust telegram\"}"
+        }
+    });
+    let output = run_tool_call(&call, &ctx, &mut state).await;
+    assert!(output.contains("example.com/rust"), "{output}");
+    assert_eq!(state.search_calls, 1);
+    let stub = progress.message_id().await.expect("stub message id");
+    let requests = api.snapshot().await;
+    let sends = requests
+        .iter()
+        .filter(|request| request.method == "sendmessage")
+        .count();
+    assert_eq!(sends, 1, "{requests:?}");
+    let edits: Vec<_> = requests
+        .iter()
+        .filter(|request| request.method == "editmessagetext")
+        .collect();
+    let texts: Vec<&str> = edits
+        .iter()
+        .map(|request| request.fields["text"].as_str().unwrap_or_default())
+        .collect();
+    assert_eq!(
+        texts,
+        [
+            "🔎 Ищу: «rust telegram»",
+            "📚 Обрабатываю результаты поиска"
+        ]
+    );
+    for edit in edits {
+        assert_eq!(edit.fields["message_id"], json!(stub.0));
+    }
+    search.task.abort();
+}
+
+/// Validation failures for long tools never create a progress stub.
+///
+/// # Panics
+///
+/// Panics when a validation failure touches Telegram.
+#[tokio::test]
+async fn validation_failures_do_not_create_a_progress_stub() {
+    let (_dir, pool) = test_pool().await;
+    let url = Url::parse("http://127.0.0.1:1/v1").unwrap();
+    let chat = ChatConfig::new(
+        url.clone(),
+        "key".into(),
+        "deepseek-v4.1-flash".into(),
+        url,
+        SearchProvider::DuckDuckGo,
+        None,
+    );
+    let stickers = StickerReplies::for_tests();
+    let catalog = StickerCatalog::for_tests(&[]);
+    let api = FeatureApi::new().await;
+    let progress = TurnProgress::new(api.bot.clone(), ChatId(-920_032), MessageId(102));
+    let mut ctx = tool_context(&chat, &pool, &stickers, &catalog, true);
+    ctx.progress = Some(&progress);
+    let mut state = ToolState::new(false, false);
+    let calls = [
+        json!({"function": {"name": "web_search", "arguments": "{\"query\":\"   \"}"}}),
+        json!({
+            "function": {
+                "name": "read_url",
+                "arguments": "{\"url\":\"https://not-allowed.example/page?token=x\"}"
+            }
+        }),
+        json!({"function": {"name": "inspect_code", "arguments": "{}"}}),
+        json!({
+            "function": {
+                "name": "github_issue",
+                "arguments": "{\"number\":0}"
+            }
+        }),
+    ];
+    for call in &calls {
+        let output = run_tool_call(call, &ctx, &mut state).await;
+        assert!(!output.is_empty(), "{output}");
+    }
+    assert_eq!(state.read_url_calls, 0);
+    assert_eq!(state.github_calls, 0);
+    assert_eq!(progress.message_id().await, None);
+    assert!(api.snapshot().await.is_empty());
 }
