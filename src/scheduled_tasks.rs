@@ -1,18 +1,20 @@
-#![expect(
-    clippy::float_arithmetic,
-    reason = "the panel stores spend caps in USD and SQLite stores micro-dollars"
-)]
-
-//! Persistent scheduled chat tasks: validation, CRUD, and row mapping.
+//! Persistent scheduled chat tasks: CRUD, active caps, and row mapping.
 //!
 //! The owner web panel is the only writer in PR1. Every write validates the
 //! prompt, cron expression, per-chat active cap, and spend cap before touching
-//! SQLite. Run execution lives in `scheduled_runner`.
+//! SQLite. Run execution lives in `scheduled_runner`; pure validation, budget
+//! conversion, and cron slot helpers live in their focused modules.
 
-use crate::scheduled_cron::ScheduledCron;
 use crate::*;
 use sqlx::Row as _;
 use sqlx::sqlite::{SqliteQueryResult, SqliteRow};
+
+pub(crate) use crate::scheduled_budget::{
+    chat_spend_cap_microdollars, default_spend_cap_microdollars, microdollars_to_usd, today_bounds,
+    usd_to_microdollars, validate_spend_cap,
+};
+pub(crate) use crate::scheduled_cron::{next_slot, preview_slots};
+pub(crate) use crate::scheduled_validation::{validate_cron, validate_prompt};
 
 /// Maximum due tasks claimed by one worker tick.
 pub(crate) const DUE_LIMIT: i64 = 50;
@@ -25,8 +27,6 @@ pub(crate) fn scheduled_user_id(task_id: i64) -> UserId {
     UserId(SCHEDULED_USER_ID_BASE.saturating_add(offset))
 }
 
-/// Largest accepted spend cap: $1000 per day.
-const MAX_SPEND_CAP_MICRODOLLARS: i64 = 1_000_000_000;
 /// Trigger label for scheduled runs.
 pub(crate) const TRIGGER_SCHEDULED: &str = "scheduled";
 /// Trigger label for manual runs.
@@ -119,118 +119,6 @@ impl TaskError {
             Self::Storage(message) => (*message).to_owned(),
         }
     }
-}
-
-/// Converts a USD cap to micro-dollars, rejecting non-finite or negative values.
-///
-/// # Errors
-///
-/// Returns a Russian message when the value is negative, non-finite, or above
-/// the supported daily cap.
-pub(crate) fn usd_to_microdollars(usd: f64) -> Result<i64, String> {
-    if !usd.is_finite() || usd < 0.0_f64 {
-        return Err("лимит расходов должен быть неотрицательным числом".to_owned());
-    }
-    let micros = (usd * 1_000_000.0_f64).round();
-    if micros > f64_of_i64(MAX_SPEND_CAP_MICRODOLLARS) {
-        return Err("лимит расходов больше $1000 в день".to_owned());
-    }
-    format!("{micros:.0}")
-        .parse::<i64>()
-        .ok()
-        .ok_or_else(|| "лимит расходов вне диапазона".to_owned())
-}
-
-/// Exact conversion from micro-dollars to USD for the wire shape.
-pub(crate) fn microdollars_to_usd(micros: i64) -> f64 {
-    f64_of_i64(micros.max(0)) / 1_000_000.0_f64
-}
-
-/// `f64` conversion for the cap bound; caps are far below 2^53.
-fn f64_of_i64(value: i64) -> f64 {
-    let magnitude = u64::try_from(value).unwrap_or_default();
-    let high = u32::try_from(magnitude >> 32_i32).unwrap_or_default();
-    let low = u32::try_from(magnitude & 0xFFFF_FFFF).unwrap_or_default();
-    f64::from(high).mul_add(4_294_967_296.0_f64, f64::from(low))
-}
-
-/// Default per-task daily cap from configuration.
-pub(crate) fn default_spend_cap_microdollars() -> i64 {
-    usd_to_microdollars(config().scheduled.task_spend_cap_usd).unwrap_or(200_000)
-}
-
-/// Chat-wide daily cap from configuration.
-pub(crate) fn chat_spend_cap_microdollars() -> i64 {
-    usd_to_microdollars(config().scheduled.chat_spend_cap_usd).unwrap_or(500_000)
-}
-
-/// Display-day boundaries `[start, end)` for a timestamp and offset.
-pub(crate) const fn day_bounds(now: i64, offset_secs: i64) -> (i64, i64) {
-    let shifted = now.saturating_add(offset_secs);
-    let start_shifted = shifted.div_euclid(86_400).saturating_mul(86_400);
-    let start = start_shifted.saturating_sub(offset_secs);
-    (start, start.saturating_add(86_400))
-}
-
-/// Current display-day boundaries.
-pub(crate) fn today_bounds(now: i64) -> (i64, i64) {
-    day_bounds(now, time_fmt::offset_seconds_at(now))
-}
-
-/// Trims and validates a prompt against the configured character cap.
-///
-/// # Errors
-///
-/// Returns a Russian message when the prompt is blank or too long.
-pub(crate) fn validate_prompt(raw: &str) -> Result<String, String> {
-    let prompt = raw.trim();
-    if prompt.is_empty() {
-        return Err("промпт не должен быть пустым".to_owned());
-    }
-    let limit = config().scheduled.max_prompt_chars;
-    if prompt.chars().count() > limit {
-        return Err(format!("промпт длиннее {limit} символов"));
-    }
-    Ok(prompt.to_owned())
-}
-
-/// Trims and validates a cron expression.
-///
-/// # Errors
-///
-/// Returns a Russian message when the cron syntax, frequency, or horizon fails.
-pub(crate) fn validate_cron(raw: &str) -> Result<String, String> {
-    let expr = raw.trim();
-    if expr.len() > 128 {
-        return Err("cron слишком длинный".to_owned());
-    }
-    let cron = ScheduledCron::parse(expr)?;
-    cron.validate(config().scheduled.min_interval_minutes)?;
-    Ok(expr.to_owned())
-}
-
-/// Validates a spend cap.
-///
-/// # Errors
-///
-/// Returns a Russian message when the cap is outside the supported range.
-pub(crate) fn validate_spend_cap(micros: i64) -> Result<(), String> {
-    if !(0..=MAX_SPEND_CAP_MICRODOLLARS).contains(&micros) {
-        return Err("лимит расходов должен быть от 0 до $1000 в день".to_owned());
-    }
-    Ok(())
-}
-
-/// Next local slot for a cron expression after `from`.
-pub(crate) fn next_slot(expr: &str, from: i64) -> Option<i64> {
-    ScheduledCron::parse(expr).ok()?.next_after(from)
-}
-
-/// Upcoming slots for the panel preview.
-pub(crate) fn preview_slots(expr: &str, from: i64, count: usize) -> Vec<i64> {
-    ScheduledCron::parse(expr)
-        .map(|cron| cron.next_runs(from, count))
-        .unwrap_or_default()
 }
 
 /// Rejects creation/enabling when the chat already has the active cap.

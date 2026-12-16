@@ -48,11 +48,15 @@ The workspace has two members: the binary crate `maksut` (`src/`) and the `maksu
 - `src/message_edit.rs`: in-place message edits (`edit_chat_chunk`, `edit_inline_text`) with Telegram HTML and plain-text fallback under the `Delivery` retry plan, used by the thought-cloud stub and inline answers; text sending stays in `src/rich_message.rs`
 - `src/chat_incidents.rs`: runtime incident table (`chat_incidents`) write boundary, bounded per-kind summary (`summary`), and retention (`purge`, 30 days / 50k rows)
 - `src/scheduled_cron.rs`: strict five-field cron parser (`minute hour day month weekday`) with Vixie DOM/DOW OR semantics, semantic frequency floor, five-year horizon and display-zone next-slot calculation (`LocalResult::None`/`Ambiguous` handled without panics)
-- `src/scheduled_tasks.rs`: scheduled task persistence and validation (`scheduled_tasks`: prompt, cron, enabled, approval status, per-task spend cap, `next_run_at`), per-chat active limit, run previews and day bounds
+- `src/scheduled_budget.rs`: USD/micro-dollar spend-cap conversion and validation, configured default caps, display-day bounds
+- `src/scheduled_validation.rs`: prompt and cron validation for scheduled tasks
+- `src/scheduled_tasks.rs`: scheduled task persistence (`scheduled_tasks`: prompt, cron, enabled, approval status, per-task spend cap, `next_run_at`), per-chat active limit and row mapping
 - `src/scheduled_queue.rs`: due-task query, atomic slot claim, startup reanchor, defensive disable and spend-skip lookup
-- `src/scheduled_runs.rs`: run history and spend views (`scheduled_task_runs`: trigger, status, error code, bounded preview, cost; retention and per-task history cap)
+- `src/scheduled_spend.rs`: scheduled run spend totals, recent previews and usage cost queries
+- `src/scheduled_runs.rs`: run history and joined views (`scheduled_task_runs`: trigger, status, error code, bounded preview, cost; recovery, retention and per-task history cap)
 - `src/scheduled_runner.rs`: minute-aligned worker, disabled-chat and spend-cap skips, manual-run async executor, permanent Telegram-error auto-pause and owner notifications
-- `src/scheduled_exec.rs`: isolated scheduled turn execution (`owner = false`, `ToolMode::scheduled_run` allows only `web_search`/`research`/`research_status`/`research_cancel`/`read_url`), prompt wrapper, delivery and run finishing
+- `src/scheduled_delivery.rs`: scheduled reply/attachment delivery, assistant chat recording and terminal run error helpers
+- `src/scheduled_exec.rs`: isolated scheduled turn execution (`owner = false`, `ToolMode::scheduled_run` allows only `web_search`/`research`/`research_status`/`research_cancel`/`read_url`), prompt wrapper and run finishing
 - `src/chat_audit.rs`: daily chat-audit scheduler and `/audit [force]`: kill-switch/day gates, one model call, GitHub dedupe, queueing, usage accounting, and state in `self-improve/audit/state.json`
 - `src/chat_audit_digest.rs`: bounded `<chat_digest type="data">` builder over `chat_incidents`, recent chat messages, undescribed media, bot-addressed bursts, post-reply complaints, `download_failures` grouped by host/stage/detail, and `llm_usage`; exposes structured signal counts for the gate
 - `src/chat_audit_logs.rs`: reads the durable WARN/ERROR log for the audit window before the gate, reapplies `log_redact` and `chat_audit_render::redact`, masks `path=`/`url_path=`/`chat_id=`/`user_id=` fields, shortens URLs to origin, strips control/bidi characters, and caps the block at 40 lines / 6 000 characters / 300 characters per line

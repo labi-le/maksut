@@ -184,18 +184,26 @@ mod reaction;
 mod rich_message;
 /// Chat routing decisions.
 mod router;
+/// Spend-cap conversion, validation, and display-day boundaries for scheduled tasks.
+mod scheduled_budget;
 /// Strict cron parsing and next-slot calculation.
 mod scheduled_cron;
+/// Delivery, chat recording, and terminal error helpers for scheduled runs.
+mod scheduled_delivery;
 /// Scheduled task isolated execution and delivery.
 mod scheduled_exec;
 /// Due-task claims, startup reanchor, and defensive disable.
 mod scheduled_queue;
 /// Background scheduler and isolated scheduled turns.
 mod scheduled_runner;
-/// Scheduled task run history and spend views.
+/// Scheduled task run history and joined task views.
 mod scheduled_runs;
+/// Scheduled run spend totals, previews, and usage cost queries.
+mod scheduled_spend;
 /// Persistent scheduled chat tasks.
 mod scheduled_tasks;
+/// Prompt and cron validation for scheduled tasks.
+mod scheduled_validation;
 /// Wall-clock formatting for user-facing timestamps.
 mod time_fmt;
 /// Shared phase texts for the thought-cloud progress writer.

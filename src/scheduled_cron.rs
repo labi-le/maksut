@@ -417,3 +417,15 @@ fn resolve_local(zone: ScheduleZone, naive: NaiveDateTime) -> Vec<i64> {
         },
     }
 }
+
+/// Next local slot for a cron expression after `from`.
+pub(crate) fn next_slot(expr: &str, from: i64) -> Option<i64> {
+    ScheduledCron::parse(expr).ok()?.next_after(from)
+}
+
+/// Upcoming slots for the panel preview.
+pub(crate) fn preview_slots(expr: &str, from: i64, count: usize) -> Vec<i64> {
+    ScheduledCron::parse(expr)
+        .map(|cron| cron.next_runs(from, count))
+        .unwrap_or_default()
+}

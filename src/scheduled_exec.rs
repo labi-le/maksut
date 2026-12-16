@@ -1,6 +1,10 @@
 //! Isolated execution and delivery of one scheduled task run.
 
-use crate::scheduled_queue::{disable, spend_cap_skipped_today};
+use crate::scheduled_delivery::{
+    deliver_attachments, finish_chat_unavailable, finish_delivery_error, finish_empty_error,
+    notify_attachment_failure, record_delivered_text,
+};
+use crate::scheduled_queue::spend_cap_skipped_today;
 use crate::scheduled_runner::{chat_is_disabled, notify_owner, spend_cap_exceeded};
 use crate::scheduled_runs::{finish_run, recent_previews, usage_cost_since};
 use crate::scheduled_tasks::{
@@ -351,114 +355,6 @@ pub(crate) async fn finish_success(
     .await;
 }
 
-/// Records the portion of the reply text that actually reached the chat.
-async fn record_delivered_text(
-    cfg: &Settings,
-    chat_id: i64,
-    delivery: &rich_message::PlainDelivery,
-    skip_text: bool,
-    text: &str,
-) {
-    if let Some(message_id) = delivery.message_id
-        && !skip_text
-    {
-        let delivered = if delivery.complete {
-            text
-        } else {
-            delivery.delivered_text.as_str()
-        };
-        record_assistant(cfg, chat_id, message_id, delivered).await;
-    }
-}
-
-/// Tells the chat how many attachments could not be delivered.
-async fn notify_attachment_failure(bot: &Bot, chat_id: i64, failed: usize) {
-    let _sent: bool = rich_message::send_quiet_message(
-        bot,
-        ChatId(chat_id),
-        format!("не удалось приложить файлов: {failed}"),
-    )
-    .await;
-}
-
-/// Records a scheduled turn that produced no visible output.
-async fn finish_empty_error(cfg: &Settings, run_id: i64, cost: i64, finished_at: i64) {
-    let _finished: Result<(), TaskError> = finish_run(
-        &cfg.database,
-        run_id,
-        RUN_ERROR,
-        "empty",
-        "",
-        cost,
-        finished_at,
-    )
-    .await;
-}
-
-/// Records a run whose reply could not be fully delivered.
-async fn finish_delivery_error(cfg: &Settings, run_id: i64, cost: i64, finished_at: i64) {
-    let _finished: Result<(), TaskError> = finish_run(
-        &cfg.database,
-        run_id,
-        RUN_ERROR,
-        "delivery",
-        "",
-        cost,
-        finished_at,
-    )
-    .await;
-}
-
-/// Disables a task whose target chat permanently rejected Telegram delivery.
-async fn finish_chat_unavailable(
-    cfg: &Settings,
-    bot: &Bot,
-    task: &ScheduledTask,
-    finish: RunFinish,
-) {
-    let _disabled: Result<(), TaskError> = disable(&cfg.database, task.id).await;
-    notify_owner(
-        bot,
-        cfg,
-        format!(
-            "Задача #{} в чате {} остановлена: Telegram недоступен для чата",
-            task.id, task.chat_id
-        ),
-    )
-    .await;
-    let _finished: Result<(), TaskError> = finish_run(
-        &cfg.database,
-        finish.run_id,
-        RUN_ERROR,
-        "chat_unavailable",
-        "",
-        finish.cost,
-        finish.finished_at,
-    )
-    .await;
-}
-
-/// Sends any attachments queued by `read_url`/`research` in this turn.
-async fn deliver_attachments(
-    bot: &Bot,
-    chat: &ChatConfig,
-    task: &ScheduledTask,
-    reply: &ChatReply,
-) -> attachment_send::AttachmentReport {
-    if reply.attachments.is_empty() {
-        return attachment_send::AttachmentReport::default();
-    }
-    let report = attachment_send::send(
-        bot,
-        ChatId(task.chat_id),
-        &reply.attachments,
-        chat.attachment_fetcher.as_ref(),
-    )
-    .await;
-    attachment_send::cleanup(&reply.attachments).await;
-    report
-}
-
 /// Builds the explicit service wrapper around the stored instruction.
 pub(crate) fn build_run_prompt(task: &ScheduledTask, previews: &[String]) -> String {
     let mut prompt = format!(
@@ -509,14 +405,5 @@ pub(crate) fn error_code(reason: &str) -> &'static str {
         "provider"
     } else {
         "failed"
-    }
-}
-
-/// Records the delivered assistant message for later chat context.
-async fn record_assistant(cfg: &Settings, chat_id: i64, message_id: i32, text: &str) {
-    let record = RecordMessage::new(ChatId(chat_id), 0, "максут", "assistant", text)
-        .with_message_id(Some(message_id));
-    if let Err(error) = record_message(&cfg.database, record).await {
-        tracing::debug!(%error, "scheduled assistant message record failed");
     }
 }
