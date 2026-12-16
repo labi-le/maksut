@@ -272,6 +272,8 @@ pub(crate) async fn finish_success(
         rich_message::PlainDelivery {
             message_id: None,
             permanent_failure: false,
+            complete: true,
+            delivered_text: String::new(),
         }
     } else {
         rich_message::deliver_plain_reply(
@@ -299,11 +301,7 @@ pub(crate) async fn finish_success(
         .await;
         return;
     }
-    if let Some(message_id) = delivery.message_id
-        && !skip_text
-    {
-        record_assistant(cfg, task.chat_id, message_id, &reply.text).await;
-    }
+    record_delivered_text(cfg, task.chat_id, &delivery, skip_text, &reply.text).await;
     let attachments = deliver_attachments(bot, chat, task, &reply).await;
     if attachments.permanent_failure {
         finish_chat_unavailable(
@@ -322,7 +320,7 @@ pub(crate) async fn finish_success(
     if attachments.failed > 0 {
         notify_attachment_failure(bot, task.chat_id, attachments.failed).await;
     }
-    let text_failed = !skip_text && delivery.message_id.is_none();
+    let text_failed = !skip_text && (delivery.message_id.is_none() || !delivery.complete);
     if text_failed
         || attachments.failed > 0
         || (delivery.message_id.is_none() && attachments.sent == 0)
@@ -345,6 +343,26 @@ pub(crate) async fn finish_success(
         finished_at,
     )
     .await;
+}
+
+/// Records the portion of the reply text that actually reached the chat.
+async fn record_delivered_text(
+    cfg: &Settings,
+    chat_id: i64,
+    delivery: &rich_message::PlainDelivery,
+    skip_text: bool,
+    text: &str,
+) {
+    if let Some(message_id) = delivery.message_id
+        && !skip_text
+    {
+        let delivered = if delivery.complete {
+            text
+        } else {
+            delivery.delivered_text.as_str()
+        };
+        record_assistant(cfg, chat_id, message_id, delivered).await;
+    }
 }
 
 /// Tells the chat how many attachments could not be delivered.

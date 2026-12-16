@@ -433,6 +433,64 @@ fn prepared_document(dir: &Path) -> Vec<ResearchAttachment> {
 
 /// # Panics
 ///
+/// Panics when a partially delivered multi-chunk reply is recorded as success.
+#[tokio::test]
+async fn scheduled_partial_chunk_delivery_is_not_success() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut cfg = fake_settings(dir.path(), "#!/bin/sh\n").await;
+    let api = FeatureApi::new().await;
+    api.fail_send_message_after(1).await;
+    cfg.chat = Some(offline_chat());
+    let task = create(&cfg.database, input(42, "сводка", "0 10 * * *", true))
+        .await
+        .unwrap();
+    let now = unix_now();
+    let run_id = scheduled_runs::insert_run(&cfg.database, task.id, "manual", "running", now, None)
+        .await
+        .unwrap();
+    let full_text = "а".repeat(17_000);
+    let reply = ChatReply {
+        text: full_text.clone(),
+        ..ChatReply::default()
+    };
+    scheduled_exec::finish_success(
+        &cfg,
+        &api.bot,
+        cfg.chat.as_ref().unwrap(),
+        &task,
+        reply,
+        "проверка",
+        scheduled_exec::RunFinish {
+            run_id,
+            cost: 0,
+            finished_at: now,
+        },
+    )
+    .await;
+    let runs = runs_for_task(&cfg.database, task.id, 10).await.unwrap();
+    assert_eq!(runs[0].status, "error");
+    assert_eq!(runs[0].error_code, "delivery");
+    assert_eq!(runs[0].preview, "");
+    let recorded: Option<String> = sqlx::query_scalar(
+        "SELECT text FROM chat_messages WHERE chat_id = ? AND role = 'assistant' LIMIT 1",
+    )
+    .bind(task.chat_id)
+    .fetch_optional(&cfg.database)
+    .await
+    .unwrap();
+    let stored = recorded.expect("delivered prefix must be recorded");
+    assert!(!stored.is_empty() && stored.chars().count() < 17_000);
+    let sends = api
+        .snapshot()
+        .await
+        .into_iter()
+        .filter(|request| request.method == "sendmessage")
+        .count();
+    assert_eq!(sends, 2, "must stop after the failed chunk");
+}
+
+/// # Panics
+///
 /// Panics when text delivered before a permanent attachment failure is not recorded.
 #[tokio::test]
 async fn scheduled_permanent_attachment_failure_still_records_delivered_text() {

@@ -244,12 +244,28 @@ fn preserve_rich_linebreaks(html: &str) -> String {
 }
 
 /// Outcome of a non-reply scheduled delivery.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct PlainDelivery {
     /// First Telegram message id written to the chat.
     pub message_id: Option<i32>,
     /// Telegram permanently rejected the chat (kicked, blocked, not found).
     pub permanent_failure: bool,
+    /// Whether the whole text reached the chat.
+    pub complete: bool,
+    /// Text actually sent to the chat.
+    pub delivered_text: String,
+}
+
+/// Outcome of one multi-chunk text delivery.
+struct TextDelivery {
+    /// First delivered message and the telegraph teaser, when any.
+    first: Option<(i32, Option<String>)>,
+    /// Telegram permanently rejected the chat.
+    permanent: bool,
+    /// Whether every chunk reached the chat.
+    complete: bool,
+    /// Text actually sent in successful chunks.
+    delivered_text: String,
 }
 
 /// Outcome of one rich-message delivery attempt.
@@ -362,7 +378,7 @@ pub(crate) async fn deliver_reply_text(
         reply,
     )
     .await
-    .0
+    .first
 }
 
 /// Delivers one unattended scheduled reply without `reply_to` or `telegra.ph`.
@@ -374,7 +390,7 @@ pub(crate) async fn deliver_plain_reply(
     markup: Option<InlineKeyboardMarkup>,
     reply: &ChatReply,
 ) -> PlainDelivery {
-    let (delivered, permanent_failure) = deliver_reply_text_inner(
+    let delivery = deliver_reply_text_inner(
         bot,
         chat_id,
         ReplyDestination::Plain,
@@ -385,8 +401,10 @@ pub(crate) async fn deliver_plain_reply(
     )
     .await;
     PlainDelivery {
-        message_id: delivered.map(|(id, _)| id),
-        permanent_failure,
+        message_id: delivery.first.map(|(id, _)| id),
+        permanent_failure: delivery.permanent,
+        complete: delivery.complete,
+        delivered_text: delivery.delivered_text,
     }
 }
 
@@ -399,15 +417,36 @@ async fn deliver_reply_text_inner(
     skip_text: bool,
     markup: Option<InlineKeyboardMarkup>,
     reply: &ChatReply,
-) -> (Option<(i32, Option<String>)>, bool) {
+) -> TextDelivery {
     let (reply_to, publish) = destination.parts();
     if !skip_text && prefer_rich(prompt, &reply.text) {
         let (outcome, permanent) =
             send_rich_outcome(bot, chat_id, reply_to, &reply.text, markup.clone()).await;
         match outcome {
-            RichOutcome::Sent(id) => return (Some((id, None)), false),
-            RichOutcome::Ambiguous => return (None, false),
-            RichOutcome::Failed if permanent => return (None, true),
+            RichOutcome::Sent(id) => {
+                return TextDelivery {
+                    first: Some((id, None)),
+                    permanent: false,
+                    complete: true,
+                    delivered_text: reply.text.clone(),
+                };
+            }
+            RichOutcome::Ambiguous => {
+                return TextDelivery {
+                    first: None,
+                    permanent: false,
+                    complete: false,
+                    delivered_text: String::new(),
+                };
+            }
+            RichOutcome::Failed if permanent => {
+                return TextDelivery {
+                    first: None,
+                    permanent: true,
+                    complete: false,
+                    delivered_text: String::new(),
+                };
+            }
             RichOutcome::Failed => {}
         }
     }
@@ -425,20 +464,35 @@ async fn deliver_reply_text_inner(
         chunks.push("жми кнопку".to_owned());
     }
     let mut first_id = None;
+    let mut delivered_text = String::new();
+    let mut complete = true;
     for (index, chunk) in chunks.iter().enumerate() {
         let chunk_markup = (index == 0).then(|| markup.clone()).flatten();
         let (chunk_id, permanent) =
             send_chunk_outcome(bot, chat_id, reply_to, chunk, index == 0, chunk_markup).await;
         if permanent {
-            return (None, true);
+            return TextDelivery {
+                first: None,
+                permanent: true,
+                complete: false,
+                delivered_text,
+            };
         }
-        if let Some(first_chunk) = chunk_id
-            && first_id.is_none()
-        {
-            first_id = Some(first_chunk);
+        let Some(id) = chunk_id else {
+            complete = false;
+            break;
+        };
+        if first_id.is_none() {
+            first_id = Some(id);
         }
+        delivered_text.push_str(chunk);
     }
-    (first_id.map(|id| (id, out)), false)
+    TextDelivery {
+        first: first_id.map(|id| (id, out)),
+        permanent: false,
+        complete,
+        delivered_text,
+    }
 }
 
 /// One `sendMessage` attempt with optional HTML parsing and reply markup.
