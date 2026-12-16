@@ -440,6 +440,11 @@ async fn build_system_prompt(
     proposal: Option<&FeatureProposal>,
 ) -> String {
     let router_mode = turn.router_mode.as_str();
+    if turn.mode.is_scheduled() {
+        return format!(
+            "{COMMUNICATION_GUIDE}\n\nАктивный режим роутера (router.mode в рантайме): {router_mode}."
+        );
+    }
     let mut system_prompt = format!(
         "{}\n\n{}\nАктивный режим роутера (router.mode в рантайме): {router_mode}.",
         chat.system_prompt,
@@ -462,14 +467,12 @@ async fn build_system_prompt(
             );
         }
     }
-    if !turn.mode.is_scheduled() {
-        let explicit_sticker = explicit_sticker_request(prompt);
-        if explicit_sticker {
-            _ = write!(system_prompt, "\n\n{EXPLICIT_STICKER_PROMPT}");
-        }
-        if turn.mode.is_sticker() && !explicit_sticker {
-            _ = write!(system_prompt, "\n\n{STICKER_MODE_PROMPT}");
-        }
+    let explicit_sticker = explicit_sticker_request(prompt);
+    if explicit_sticker {
+        _ = write!(system_prompt, "\n\n{EXPLICIT_STICKER_PROMPT}");
+    }
+    if turn.mode.is_sticker() && !explicit_sticker {
+        _ = write!(system_prompt, "\n\n{STICKER_MODE_PROMPT}");
     }
     if turn.followup {
         _ = write!(system_prompt, "\n\n{FOLLOWUP_PROMPT}");

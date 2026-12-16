@@ -4830,7 +4830,7 @@ async fn research_turn_ends_with_processing_and_answer_phases() {
 async fn scheduled_turn_skips_sticker_prompt_and_hint() {
     let (_dir, pool) = test_pool().await;
     let llm = mock_server(vec![reply_response("готово")]).await;
-    let config = ChatConfig::new(
+    let mut config = ChatConfig::new(
         llm.url.clone(),
         "key".into(),
         "deepseek-v4.1-flash".into(),
@@ -4838,6 +4838,7 @@ async fn scheduled_turn_skips_sticker_prompt_and_hint() {
         SearchProvider::DuckDuckGo,
         None,
     );
+    config.system_prompt = Arc::from("CUSTOM_CHAT_SYSTEM_PROMPT");
     let turn = ChatTurn {
         mode: TurnMode::Scheduled,
         chat_id: ChatId(1),
@@ -4874,10 +4875,20 @@ async fn scheduled_turn_skips_sticker_prompt_and_hint() {
         let content = message["content"].as_str().unwrap_or_default();
         assert!(!content.contains(EXPLICIT_STICKER_PROMPT), "{content}");
         assert!(!content.contains(STICKER_MODE_PROMPT), "{content}");
+        assert!(!content.contains("CUSTOM_CHAT_SYSTEM_PROMPT"), "{content}");
         assert!(
             !content.contains("обязательно вызови send_sticker"),
             "{content}"
         );
+        for forbidden in [
+            "send_sticker",
+            "inspect_code",
+            "chat_search",
+            "propose_feature",
+            "telegra.ph",
+        ] {
+            assert!(!content.contains(forbidden), "{forbidden}: {content}");
+        }
     }
     drop(requests);
     llm.task.abort();
