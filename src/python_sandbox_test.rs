@@ -985,7 +985,7 @@ fn chat_turn_for_test(owner: bool) -> ChatTurn<'static> {
         image: None,
         effort: None,
         followup: false,
-        sticker_mode: false,
+        mode: TurnMode::Chat,
         router_mode: RouterMode::Off,
         reply_context: None,
         bot: None,
