@@ -49,8 +49,8 @@ fn manual_task_error(error: TaskError) -> ManualError {
 /// # Errors
 ///
 /// Returns a user-facing reason when the task is missing, unapproved, blocked
-/// by a disabled chat or spend cap, already running, or all concurrency slots
-/// are busy. Paused tasks may still be run manually.
+/// by a disabled chat or spend cap, or already running. Paused tasks may still
+/// be run manually.
 pub(crate) async fn spawn_manual(
     cfg: Arc<Settings>,
     bot: Bot,
@@ -92,15 +92,14 @@ pub(crate) async fn spawn_manual_with_slots(
             "дневной лимит расходов исчерпан".to_owned(),
         ));
     }
+    // Wait for capacity before touching in-flight state or inserting a run row:
+    // a busy executor must not leave queued manual requests marked as running.
+    let Ok(permit) = Arc::clone(slots).acquire_owned().await else {
+        return Err(ManualError::Rejected("запуск недоступен".to_owned()));
+    };
     if !begin_in_flight(&cfg, task.id).await {
         return Err(ManualError::Rejected("задача уже выполняется".to_owned()));
     }
-    let Ok(permit) = Arc::clone(slots).try_acquire_owned() else {
-        end_in_flight(&cfg, task.id).await;
-        return Err(ManualError::Rejected(
-            "слишком много одновременных запусков".to_owned(),
-        ));
-    };
     let now = unix_now();
     if let Err(error) = scheduled_tasks::touch_last_run(&cfg.database, task.id, now).await {
         end_in_flight(&cfg, task.id).await;

@@ -1,8 +1,6 @@
 //! Isolated execution and delivery of one scheduled task run.
 
 use crate::scheduled_queue::{disable, spend_cap_skipped_today};
-#[cfg(test)]
-use crate::scheduled_runner::SLOTS;
 use crate::scheduled_runner::{chat_is_disabled, notify_owner, spend_cap_exceeded};
 use crate::scheduled_runs::{finish_run, recent_previews, usage_cost_since};
 use crate::scheduled_tasks::{
@@ -19,31 +17,6 @@ pub(crate) struct RunFinish {
     pub cost: i64,
     /// Finish timestamp.
     pub finished_at: i64,
-}
-
-/// Executes one claimed run and writes its final status and cost.
-#[cfg(test)]
-pub(crate) async fn execute_run(
-    cfg: &Settings,
-    bot: &Bot,
-    task: &ScheduledTask,
-    run_id: i64,
-    trigger: &'static str,
-) {
-    let Ok(permit) = SLOTS.clone().acquire_owned().await else {
-        let _finished: Result<(), TaskError> = finish_run(
-            &cfg.database,
-            run_id,
-            RUN_ERROR,
-            "cancelled",
-            "",
-            0,
-            unix_now(),
-        )
-        .await;
-        return;
-    };
-    execute_run_with_permit(cfg, bot, task, run_id, trigger, permit).await;
 }
 
 /// Executes one claimed run that already owns a concurrency slot.

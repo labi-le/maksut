@@ -1,3 +1,4 @@
+use crate::scheduled_tasks::ScheduledTask;
 use crate::*;
 extern crate alloc;
 use core::str::from_utf8;
@@ -10,6 +11,30 @@ use std::sync::LazyLock;
 pub(crate) use tokio::io::AsyncWriteExt;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::Mutex as TokioMutex;
+
+/// Executes a claimed scheduled run while holding a scheduled concurrency slot.
+///
+/// # Panics
+///
+/// Panics when the scheduled slot semaphore is closed.
+pub(crate) async fn execute_scheduled_run(
+    cfg: &Settings,
+    bot: &Bot,
+    task: &ScheduledTask,
+    run_id: i64,
+    trigger: &'static str,
+) {
+    let slots = Arc::new(Semaphore::new(1));
+    scheduled_exec::execute_run_with_permit(
+        cfg,
+        bot,
+        task,
+        run_id,
+        trigger,
+        slots.acquire_owned().await.unwrap(),
+    )
+    .await;
+}
 
 pub(crate) fn av_fixture() -> &'static Path {
     static FILE: LazyLock<tempfile::NamedTempFile> = LazyLock::new(|| {

@@ -802,7 +802,7 @@ async fn inserted_manual_run_is_rechecked_against_spend_cap_before_execution() {
         .await
         .unwrap();
     let (bot, calls, server) = recording_bot(true, true).await;
-    scheduled_exec::execute_run(&cfg, &bot, &task, manual, TRIGGER_MANUAL).await;
+    execute_scheduled_run(&cfg, &bot, &task, manual, TRIGGER_MANUAL).await;
     let runs = runs_for_task(&cfg.database, task.id, 10).await.unwrap();
     assert_eq!(runs[0].id, manual);
     assert_eq!(runs[0].status, "skipped");
@@ -838,7 +838,7 @@ async fn scheduled_turn_requires_chat_request_permit() {
         .await
         .unwrap();
     let (bot, calls, server) = recording_bot(true, true).await;
-    scheduled_exec::execute_run(&cfg, &bot, &task, run_id, TRIGGER_MANUAL).await;
+    execute_scheduled_run(&cfg, &bot, &task, run_id, TRIGGER_MANUAL).await;
     let runs = runs_for_task(&cfg.database, task.id, 10).await.unwrap();
     assert_eq!(runs[0].status, "error");
     assert_eq!(runs[0].error_code, "cancelled");
@@ -884,7 +884,7 @@ async fn scheduled_turn_cannot_cancel_owner_research() {
         .await
         .unwrap();
     let (bot, calls, server) = recording_bot(true, true).await;
-    scheduled_exec::execute_run(&cfg, &bot, &task, run_id, TRIGGER_MANUAL).await;
+    execute_scheduled_run(&cfg, &bot, &task, run_id, TRIGGER_MANUAL).await;
     let requests = llm.requests.lock().unwrap().clone();
     assert!(
         tool_contents(&requests[1])
@@ -957,7 +957,7 @@ async fn execute_run_rechecks_chat_and_task_state_after_queue() {
         .await
         .unwrap();
     let (bot, calls, server) = recording_bot(true, true).await;
-    scheduled_exec::execute_run(
+    execute_scheduled_run(
         &cfg,
         &bot,
         &chat_task,
@@ -965,7 +965,7 @@ async fn execute_run_rechecks_chat_and_task_state_after_queue() {
         scheduled_tasks::TRIGGER_SCHEDULED,
     )
     .await;
-    scheduled_exec::execute_run(
+    execute_scheduled_run(
         &cfg,
         &bot,
         &task,
@@ -987,9 +987,9 @@ async fn execute_run_rechecks_chat_and_task_state_after_queue() {
 
 /// # Panics
 ///
-/// Panics when a manual run queues without a concurrency slot.
+/// Panics when a manual run queues state before a concurrency slot is available.
 #[tokio::test]
-async fn manual_run_requires_a_concurrency_slot() {
+async fn manual_run_waits_for_a_concurrency_slot_before_queueing() {
     let dir = tempfile::tempdir().unwrap();
     let mut cfg = fake_settings(dir.path(), "#!/bin/sh\n").await;
     cfg.chat = Some(offline_chat());
@@ -999,13 +999,12 @@ async fn manual_run_requires_a_concurrency_slot() {
     let state = Arc::new(cfg);
     let (bot, _calls, server) = recording_bot(true, true).await;
     let slots = Arc::new(Semaphore::new(0));
-    let error = scheduled_runner::spawn_manual_with_slots(Arc::clone(&state), bot, task.id, &slots)
-        .await
-        .unwrap_err();
-    assert!(
-        matches!(error, scheduled_runner::ManualError::Rejected(_)),
-        "{error:?}"
-    );
+    let blocked = time::timeout(
+        Duration::ZERO,
+        scheduled_runner::spawn_manual_with_slots(Arc::clone(&state), bot, task.id, &slots),
+    )
+    .await;
+    assert!(blocked.is_err(), "manual run must wait for a slot");
     assert!(
         runs_for_task(&state.database, task.id, 10)
             .await
