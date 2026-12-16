@@ -18,6 +18,12 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from python_sandbox_policy import (
+    container_network_flags,
+    validate_fixed_policy,
+    validate_host_public_ips,
+)
+
 PROTOCOL_VERSION = 1
 MAX_REQUEST_LINE_BYTES = 512 * 1024
 MAX_CONNECTIONS = 8
@@ -35,7 +41,6 @@ CONTAINER_FLAGS = (
     "--pull=never",
     "--label=maksut.python_sandbox=1",
     "--log-driver=none",
-    "--network=none",
     "--read-only",
     "--cap-drop=ALL",
     "--security-opt=no-new-privileges",
@@ -48,6 +53,7 @@ CONTAINER_FLAGS = (
 )
 PYTHON_COMMAND = ("python3", "-I", "-B", "-")
 REQUEST_KEYS = frozenset({"version", "request_id", "chat_id", "user_id", "code"})
+OPTIONAL_REQUEST_KEYS = frozenset({"public_egress"})
 REQUEST_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
 CONTAINER_NAME_RE = re.compile(r"^maksut-python-[0-9a-f]{24}$")
 IMAGE_ID_RE = re.compile(r"^sha256:[0-9a-f]{64}$")
@@ -84,6 +90,13 @@ class Config:
     recovery_interval_secs: float = 30.0
     reaper_interval_secs: float = 5.0
     socket_mode: int = 0o660
+    public_egress: bool = False
+    host_public_ips: tuple[str, ...] = ()
+    nft_bin: str = "nft"
+
+    @property
+    def resolv_conf_path(self) -> Path:
+        return self.socket_path.parent / "resolv.conf"
 
     def validate(self) -> None:
         if not self.image.strip():
@@ -97,6 +110,22 @@ class Config:
             )
         if not self.docker_bin.strip():
             raise ValueError("docker binary must not be blank")
+        if not self.nft_bin.strip():
+            raise ValueError("nft binary must not be blank")
+        if self.public_egress:
+            try:
+                validate_fixed_policy()
+                if not self.host_public_ips:
+                    raise ValueError(
+                        "public_egress requires explicit non-empty host_public_ips"
+                    )
+                container_network_flags(True, str(self.resolv_conf_path))
+            except ValueError as error:
+                raise ValueError(str(error)) from error
+        try:
+            validate_host_public_ips(self.host_public_ips)
+        except ValueError as error:
+            raise ValueError(str(error)) from error
         if not 1 <= self.max_slots <= 8:
             raise ValueError("max_slots must be between 1 and 8")
         if not 1 <= self.wall_deadline_secs <= 30:
@@ -126,7 +155,36 @@ class Config:
         parser.add_argument("--recovery-interval-secs", type=float, default=30.0)
         parser.add_argument("--reaper-interval-secs", type=float, default=5.0)
         parser.add_argument("--socket-mode", type=lambda raw: int(raw, 8), default=0o660)
+        default_public = os.environ.get(
+            "MAKSUT_SANDBOX_PUBLIC_EGRESS", ""
+        ).strip().lower() in ("1", "true", "yes", "on")
+        parser.add_argument(
+            "--public-egress",
+            action=argparse.BooleanOptionalAction,
+            default=default_public,
+            help="Enable the dedicated public-only TCP/UDP egress network and firewall policy.",
+        )
+        parser.add_argument(
+            "--host-public-ip",
+            action="append",
+            default=None,
+            help="Public IPv4 address of this host to deny before public egress allow.",
+        )
+        parser.add_argument("--nft-bin", default="nft")
         args = parser.parse_args(argv)
+        env_host_ips = [
+            part
+            for part in re.split(
+                r"[\s,]+",
+                os.environ.get("MAKSUT_SANDBOX_HOST_PUBLIC_IPS", "").strip(),
+            )
+            if part
+        ]
+        host_public_ips = tuple(
+            args.host_public_ip
+            if args.host_public_ip is not None
+            else env_host_ips
+        )
         config = cls(
             socket_path=Path(args.socket),
             docker_bin=args.docker_bin,
@@ -139,6 +197,9 @@ class Config:
             recovery_interval_secs=args.recovery_interval_secs,
             reaper_interval_secs=args.reaper_interval_secs,
             socket_mode=args.socket_mode,
+            public_egress=args.public_egress,
+            host_public_ips=host_public_ips,
+            nft_bin=args.nft_bin,
         )
         config.validate()
         return config
@@ -180,7 +241,10 @@ def validate_request(value: Any, max_code_bytes: int) -> dict[str, Any] | None:
     """Returns the request or None for any schema violation."""
     if not isinstance(value, dict):
         return None
-    if set(value.keys()) != REQUEST_KEYS:
+    keys = set(value.keys())
+    if not REQUEST_KEYS <= keys or not keys <= REQUEST_KEYS | OPTIONAL_REQUEST_KEYS:
+        return None
+    if "public_egress" in value and not isinstance(value.get("public_egress"), bool):
         return None
     version = value.get("version")
     if isinstance(version, bool) or not isinstance(version, int) or version != PROTOCOL_VERSION:
@@ -296,6 +360,26 @@ def _drain_raw(stream: Any, sink: bytearray, cap: int) -> None:
                 sink.extend(chunk[:room])
     except OSError:
         return
+
+
+def run_bounded(
+    binary: str,
+    args: list[str],
+    deadline: float,
+    cap: int,
+    stdin_bytes: bytes | None = None,
+) -> tuple[int, bytes, bytes] | None:
+    """Runs one command within the shared monotonic deadline and byte cap."""
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        return None
+    return run_command(
+        binary,
+        args,
+        remaining,
+        stdin_bytes=stdin_bytes,
+        cap=cap,
+    )
 
 
 def run_command(

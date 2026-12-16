@@ -4,6 +4,7 @@ use crate::*;
 use core::fmt::Write as _;
 use core::mem::take;
 use serde_json::json;
+use std::collections::HashSet;
 use teloxide::types::User;
 use tokio::task::spawn_blocking;
 
@@ -594,6 +595,175 @@ fn build_user_text(
     user_text
 }
 
+/// Tracks the normal and Python-only round budgets of one turn.
+struct RoundBudget {
+    /// Normal turn round limit, including forced synthesis.
+    normal_rounds: usize,
+    /// Total Python-only rounds, including the separate synthesis round.
+    python_only_rounds: usize,
+    /// Round limit currently in effect for this turn.
+    round_limit: usize,
+    /// Round limit before any one-shot markup-recovery extension.
+    base_limit: usize,
+    /// Whether every tool call so far is a `python` call.
+    python_only: bool,
+}
+
+impl RoundBudget {
+    /// Creates the round budget for a turn with the given normal limit and
+    /// whether Python is available in its tool profile.
+    fn from_scope(normal_rounds: usize, python_enabled: bool) -> Self {
+        let python_only_rounds = if python_enabled {
+            config()
+                .chat
+                .python_calls_per_reply
+                .saturating_add(1)
+                .max(normal_rounds)
+        } else {
+            normal_rounds
+        };
+        Self {
+            normal_rounds,
+            python_only_rounds,
+            round_limit: normal_rounds,
+            base_limit: normal_rounds,
+            python_only: python_enabled,
+        }
+    }
+
+    /// Current total round limit for the turn.
+    const fn limit(&self) -> usize {
+        self.round_limit
+    }
+
+    /// Whether this round is the final tool-free synthesis round.
+    const fn force_synthesis(&self, round: usize) -> bool {
+        self.round_limit > 1 && round.saturating_add(1) == self.round_limit
+    }
+
+    /// Whether a non-Python call would exceed the normal tool-round budget.
+    fn blocks_non_python(&self, round: usize, calls: &[Value]) -> bool {
+        self.python_only
+            && self.normal_rounds > 1
+            && round.saturating_add(1) >= self.normal_rounds
+            && !calls.iter().all(is_python_tool_call)
+    }
+
+    /// Extends the Python-only budget or reverts to the normal budget.
+    fn observe_calls(&mut self, calls: &[Value], python_enabled: bool, untrusted: bool) {
+        if !self.python_only {
+            return;
+        }
+        if calls.iter().all(is_python_tool_call) && python_enabled && !untrusted {
+            self.round_limit = self.round_limit.max(self.python_only_rounds);
+            self.base_limit = self.python_only_rounds;
+        } else {
+            self.python_only = false;
+            self.round_limit = self.normal_rounds;
+            self.base_limit = self.normal_rounds;
+        }
+    }
+
+    /// Grants the one-shot markup recovery round and extends the limit.
+    fn recover_markup(&mut self, raw_content: &str, force_synthesis: bool) -> bool {
+        if !recover_markup_synthesis(
+            raw_content,
+            force_synthesis,
+            self.round_limit,
+            self.base_limit,
+        ) {
+            return false;
+        }
+        self.round_limit = self.round_limit.saturating_add(2);
+        true
+    }
+}
+
+/// Rejects non-Python tool calls past the normal tool-round budget.
+///
+/// # Errors
+///
+/// Returns `"tools"` after recording the exhausted round budget.
+async fn ensure_normal_non_python_budget(
+    ctx: &ToolContext<'_>,
+    turn: &ChatTurn<'_>,
+    state: &mut ToolState,
+    budget: &RoundBudget,
+    round: usize,
+    calls: &[Value],
+) -> Result<(), String> {
+    if !budget.blocks_non_python(round, calls) {
+        return Ok(());
+    }
+    tracing::warn!(
+        round,
+        max_rounds = budget.normal_rounds,
+        "non-python tool requested beyond the normal round budget"
+    );
+    record_tool_rounds(ctx, turn, budget.normal_rounds).await;
+    state.cleanup_prepared().await;
+    Err("tools".into())
+}
+
+/// Input for the no-tool-calls branch of one round.
+struct NoCallInput<'reply> {
+    /// Model reply to inspect for final text.
+    reply: &'reply Value,
+    /// Whether tools were withheld for this round.
+    force_synthesis: bool,
+}
+
+/// Handles a round without tool calls: markup recovery or final answer.
+///
+/// # Errors
+///
+/// Returns the finalization failure reason from `finalize_round`.
+async fn handle_no_tool_calls(
+    ctx: &ToolContext<'_>,
+    turn: &ChatTurn<'_>,
+    prompt: &str,
+    messages: &mut Vec<Value>,
+    state: &mut ToolState,
+    budget: &mut RoundBudget,
+    input: NoCallInput<'_>,
+) -> Result<Option<ChatReply>, String> {
+    let raw_content = input
+        .reply
+        .get("content")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim();
+    if budget.recover_markup(raw_content, input.force_synthesis) {
+        return Ok(None);
+    }
+    if let Some(writer) = ctx.progress {
+        writer.finish(&tool_progress::answer_text()).await;
+    }
+    finalize_round(ctx, turn, prompt, raw_content, state, messages)
+        .await
+        .map(Some)
+}
+
+/// Transitions a chat progress stub to the processing phase, when present.
+async fn show_processing_progress(ctx: &ToolContext<'_>) {
+    if let Some(writer) = ctx.progress {
+        writer.transition(&tool_progress::processing_text()).await;
+    }
+}
+
+/// Handles a sticker-only tool round, recording discovered URLs first.
+async fn maybe_sticker_reply(
+    chat: &ChatConfig,
+    turn: &ChatTurn<'_>,
+    calls: &[Value],
+    raw: &str,
+    state: &mut ToolState,
+) -> Option<ChatReply> {
+    let reply = sticker_only_reply(turn, calls, raw, state)?;
+    remember_turn_urls(chat, turn, &state.discovered_urls).await;
+    Some(reply)
+}
+
 /// Executes the bounded model/tool rounds for one prepared turn.
 ///
 /// # Errors
@@ -622,11 +792,12 @@ async fn run_chat_rounds(
     // inherit a policy default above `low`.
     let turn_effort = turn.round_effort();
     let scope = turn_scope(turn);
-    let mut round_limit = scope.max_rounds;
+    let python_enabled = ctx.chat.python_enabled && !turn.mode.is_scheduled();
+    let mut budget = RoundBudget::from_scope(scope.max_rounds, python_enabled);
     let mut round = 0;
-    while round < round_limit {
+    while round < budget.limit() {
         let max_tokens = round_max_tokens(&state);
-        let force_synthesis = round_limit > 1 && round.saturating_add(1) == round_limit;
+        let force_synthesis = budget.force_synthesis(round);
         let mut request = round_request(
             ctx,
             &messages,
@@ -660,22 +831,27 @@ async fn run_chat_rounds(
         .await;
         let calls = tool_calls(&reply, force_synthesis);
         if calls.is_empty() {
-            let raw_content = reply
-                .get("content")
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .trim();
-            if recover_markup_synthesis(raw_content, force_synthesis, round_limit, scope.max_rounds)
-            {
-                round_limit = round_limit.saturating_add(2);
-                round = round.saturating_add(1);
-                continue;
+            let input = NoCallInput {
+                reply: &reply,
+                force_synthesis,
+            };
+            let no_call = handle_no_tool_calls(
+                ctx,
+                turn,
+                prompt,
+                &mut messages,
+                &mut state,
+                &mut budget,
+                input,
+            )
+            .await?;
+            if let Some(answer) = no_call {
+                return Ok(answer);
             }
-            if let Some(writer) = ctx.progress {
-                writer.finish(&tool_progress::answer_text()).await;
-            }
-            return finalize_round(ctx, turn, prompt, raw_content, &mut state, &mut messages).await;
+            round = round.saturating_add(1);
+            continue;
         }
+        ensure_normal_non_python_budget(ctx, turn, &mut state, &budget, round, &calls).await?;
         let raw = push_tool_round(
             &mut messages,
             &calls,
@@ -686,27 +862,31 @@ async fn run_chat_rounds(
             &reply,
         )
         .await;
-        if let Some(sticker_reply) = sticker_only_reply(turn, &calls, &raw, &mut state) {
-            remember_turn_urls(chat, turn, &state.discovered_urls).await;
+        budget.observe_calls(&calls, python_enabled, state.untrusted_sources);
+        if let Some(sticker_reply) = maybe_sticker_reply(chat, turn, &calls, &raw, &mut state).await
+        {
             return Ok(sticker_reply);
         }
-        if let Some(writer) = ctx.progress {
-            writer.transition(&tool_progress::processing_text()).await;
-        }
-        if state.inspect_calls > 0 && !state.inspect_announced {
-            state.inspect_announced = true;
-            messages.push(json!({"role": "system", "content": INSPECT_REMINDER_PROMPT}));
-        }
-        if state.research.used && !state.research.sources.is_empty() && !state.research.announced {
-            state.research.announced = true;
-            messages.push(json!({"role": "system", "content": RESEARCH_MODE_PROMPT}));
-        }
+        show_processing_progress(ctx).await;
+        push_tool_reminders(&mut messages, &mut state);
         round = round.saturating_add(1);
     }
-    tracing::warn!(rounds = scope.max_rounds, "tool rounds exhausted");
-    record_tool_rounds(ctx, turn, scope.max_rounds).await;
+    tracing::warn!(rounds = budget.normal_rounds, "tool rounds exhausted");
+    record_tool_rounds(ctx, turn, budget.normal_rounds).await;
     state.cleanup_prepared().await;
     Err("tools".into())
+}
+
+/// Appends the one-shot inspect/research reminders after a tool round.
+fn push_tool_reminders(messages: &mut Vec<Value>, state: &mut ToolState) {
+    if state.inspect_calls > 0 && !state.inspect_announced {
+        state.inspect_announced = true;
+        messages.push(json!({"role": "system", "content": INSPECT_REMINDER_PROMPT}));
+    }
+    if state.research.used && !state.research.sources.is_empty() && !state.research.announced {
+        state.research.announced = true;
+        messages.push(json!({"role": "system", "content": RESEARCH_MODE_PROMPT}));
+    }
 }
 
 /// Per-turn round budget and usage kinds chosen from the scheduled mode.
@@ -749,16 +929,16 @@ struct RetryUsage<'usage> {
 /// Grants one recovery round when a forced synthesis carried only tool markup.
 ///
 /// The model printed the call it wanted as text, so the tools come back and the
-/// loop re-synthesizes. The `max_rounds` comparison keeps this a one-shot
-/// recovery, and a fullwidth bar never occurs in prose, so the probe is free for
-/// an ordinary answer.
+/// loop re-synthesizes. The `base_round_limit` comparison keeps this a one-shot
+/// recovery, and a fullwidth bar never occurs in prose, so the probe is free
+/// for an ordinary answer.
 fn recover_markup_synthesis(
     raw_content: &str,
     force_synthesis: bool,
     round_limit: usize,
-    max_rounds: usize,
+    base_round_limit: usize,
 ) -> bool {
-    if !force_synthesis || round_limit != max_rounds {
+    if !force_synthesis || round_limit != base_round_limit {
         return false;
     }
     if !raw_content.contains('\u{FF5C}')
@@ -856,6 +1036,305 @@ async fn complete_or_record(
     }
 }
 
+/// Cumulative byte cap for Python call arguments and tool results retained in
+/// the provider message history. Old pairs are compacted deterministically
+/// once the running total exceeds this budget.
+pub(crate) const PYTHON_TOOL_CONTEXT_CAP_BYTES: usize = 128 * 1024;
+
+/// Upper bound for a canonical compacted marker's `original_bytes` number;
+/// protects marker parsing from absurd numeric payloads.
+const PYTHON_COMPACTED_MARKER_MAX_BYTES: usize = PYTHON_TOOL_CONTEXT_CAP_BYTES.saturating_mul(32);
+
+/// Whether a model tool call targets the sandbox `python` tool.
+fn is_python_tool_call(call: &Value) -> bool {
+    call.pointer("/function/name").and_then(Value::as_str) == Some(ToolKind::Python.name())
+}
+
+/// Parses only canonical decimal `usize` values within the marker bound.
+fn canonical_marker_value(raw: &str) -> Option<usize> {
+    if raw.is_empty()
+        || raw.len() > 20
+        || (raw.len() > 1 && raw.starts_with('0'))
+        || !raw.bytes().all(|byte| byte.is_ascii_digit())
+    {
+        return None;
+    }
+    let value = raw.parse::<usize>().ok()?;
+    (value <= PYTHON_COMPACTED_MARKER_MAX_BYTES && value.to_string() == raw).then_some(value)
+}
+
+/// Returns whether stored Python arguments are an exact canonical marker.
+pub(crate) fn compacted_python_call(arguments: &str) -> bool {
+    arguments
+        .strip_prefix(r#"{"compacted":true,"original_bytes":"#)
+        .and_then(|rest| rest.strip_suffix('}'))
+        .and_then(canonical_marker_value)
+        .is_some()
+}
+
+/// Returns whether a stored Python tool result is an exact canonical marker.
+pub(crate) fn compacted_python_result(content: &str) -> bool {
+    content
+        .strip_prefix("[python result compacted: ")
+        .and_then(|rest| rest.strip_suffix(" bytes]"))
+        .and_then(canonical_marker_value)
+        .is_some()
+}
+
+/// Whether an assistant message still carries visible content after tool
+/// call removal.
+fn message_has_content(message: &Value) -> bool {
+    match message.get("content") {
+        Some(Value::Null) | None => false,
+        Some(Value::String(text)) => !text.is_empty(),
+        Some(Value::Array(items)) => !items.is_empty(),
+        Some(_) => true,
+    }
+}
+
+/// One Python call paired with its tool result message.
+struct PythonContextUnit {
+    /// Index of the assistant message containing the Python tool call.
+    assistant_idx: usize,
+    /// Index of the Python call inside that assistant message's `tool_calls`.
+    call_idx: usize,
+    /// Serialized byte length of the stored Python call arguments.
+    call_bytes: usize,
+    /// Whether the stored Python call arguments are already compacted.
+    call_compacted: bool,
+    /// Index of the matching tool result message, when present.
+    result_idx: Option<usize>,
+    /// Byte length of the stored Python tool result content.
+    result_bytes: usize,
+    /// Whether the matching Python result is already compacted.
+    result_compacted: bool,
+}
+
+/// Deterministically compacts the oldest Python call/result pairs to cap.
+///
+/// If marker overhead alone still exceeds the cap, the oldest complete pairs
+/// are removed from the provider history; execution count is not reduced.
+pub(crate) fn compact_python_context(messages: &mut Vec<Value>) {
+    let mut units = collect_python_units(messages);
+    let mut total = python_units_bytes(&units);
+    if total <= PYTHON_TOOL_CONTEXT_CAP_BYTES {
+        return;
+    }
+    compact_python_markers(messages, &mut units, &mut total);
+    if total <= PYTHON_TOOL_CONTEXT_CAP_BYTES {
+        return;
+    }
+    let remove_units = select_python_units_to_remove(&units, &mut total);
+    if remove_units.is_empty() {
+        return;
+    }
+    let (remove_calls, remove_results) = python_removal_maps(&units, &remove_units);
+    rebuild_python_messages(messages, &remove_calls, &remove_results);
+}
+
+/// Collects Python call units and their matching tool result indices.
+fn collect_python_units(messages: &[Value]) -> Vec<PythonContextUnit> {
+    let mut result_indices: HashMap<String, Vec<usize>> = HashMap::new();
+    for (index, message) in messages.iter().enumerate() {
+        if message.get("role").and_then(Value::as_str) != Some("tool") {
+            continue;
+        }
+        let Some(id) = message.get("tool_call_id").and_then(Value::as_str) else {
+            continue;
+        };
+        result_indices.entry(id.to_owned()).or_default().push(index);
+    }
+    let mut units = Vec::new();
+    for (assistant_idx, message) in messages.iter().enumerate() {
+        let Some(calls) = message.get("tool_calls").and_then(Value::as_array) else {
+            continue;
+        };
+        for (call_idx, call) in calls.iter().enumerate() {
+            if !is_python_tool_call(call) {
+                continue;
+            }
+            let call_id = call
+                .get("id")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_owned();
+            let arguments = call
+                .pointer("/function/arguments")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            let result_idx = result_indices
+                .get_mut(&call_id)
+                .and_then(|entries| (!entries.is_empty()).then(|| entries.remove(0)));
+            let result_content = result_idx
+                .and_then(|index| messages.get(index))
+                .and_then(|result| result.get("content"))
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            units.push(PythonContextUnit {
+                assistant_idx,
+                call_idx,
+                call_bytes: arguments.len(),
+                call_compacted: compacted_python_call(arguments),
+                result_idx,
+                result_bytes: result_content.len(),
+                result_compacted: result_idx.is_none() || compacted_python_result(result_content),
+            });
+        }
+    }
+    units
+}
+
+/// Sums retained Python call and result bytes for all units.
+fn python_units_bytes(units: &[PythonContextUnit]) -> usize {
+    units
+        .iter()
+        .map(|unit| unit.call_bytes.saturating_add(unit.result_bytes))
+        .sum()
+}
+
+/// Replaces legacy Python payloads with canonical markers until under cap.
+fn compact_python_markers(
+    messages: &mut [Value],
+    units: &mut [PythonContextUnit],
+    total: &mut usize,
+) {
+    for unit in units {
+        if *total <= PYTHON_TOOL_CONTEXT_CAP_BYTES {
+            break;
+        }
+        if !unit.call_compacted {
+            let previous = unit.call_bytes;
+            let compacted = format!("{{\"compacted\":true,\"original_bytes\":{previous}}}");
+            if let Some(arguments) = messages
+                .get_mut(unit.assistant_idx)
+                .and_then(|message| message.get_mut("tool_calls"))
+                .and_then(Value::as_array_mut)
+                .and_then(|calls| calls.get_mut(unit.call_idx))
+                .and_then(|call| call.pointer_mut("/function/arguments"))
+            {
+                *total = (*total)
+                    .saturating_sub(previous)
+                    .saturating_add(compacted.len());
+                unit.call_bytes = compacted.len();
+                unit.call_compacted = true;
+                *arguments = Value::String(compacted);
+            }
+        }
+        if !unit.result_compacted {
+            let previous = unit.result_bytes;
+            let compacted = format!("[python result compacted: {previous} bytes]");
+            if let Some(content) = unit
+                .result_idx
+                .and_then(|index| messages.get_mut(index))
+                .and_then(|result| result.get_mut("content"))
+            {
+                *total = (*total)
+                    .saturating_sub(previous)
+                    .saturating_add(compacted.len());
+                unit.result_bytes = compacted.len();
+                unit.result_compacted = true;
+                *content = Value::String(compacted);
+            }
+        }
+    }
+}
+
+/// Selects oldest Python units for context removal until under cap.
+fn select_python_units_to_remove(units: &[PythonContextUnit], total: &mut usize) -> Vec<usize> {
+    let mut remove_units: Vec<usize> = Vec::new();
+    let mut remove_set: HashSet<usize> = HashSet::new();
+    for (index, unit) in units.iter().enumerate() {
+        if *total <= PYTHON_TOOL_CONTEXT_CAP_BYTES {
+            break;
+        }
+        if unit.result_idx.is_none() {
+            continue;
+        }
+        *total = (*total).saturating_sub(unit.call_bytes.saturating_add(unit.result_bytes));
+        remove_units.push(index);
+        let _: bool = remove_set.insert(index);
+    }
+    if *total > PYTHON_TOOL_CONTEXT_CAP_BYTES {
+        for (index, unit) in units.iter().enumerate() {
+            if *total <= PYTHON_TOOL_CONTEXT_CAP_BYTES {
+                break;
+            }
+            if remove_set.contains(&index) || unit.result_idx.is_some() {
+                continue;
+            }
+            *total = (*total).saturating_sub(unit.call_bytes);
+            remove_units.push(index);
+            let _: bool = remove_set.insert(index);
+        }
+    }
+    remove_units
+}
+
+/// Maps removed units to assistant call slots and tool result messages.
+fn python_removal_maps(
+    units: &[PythonContextUnit],
+    remove_units: &[usize],
+) -> (HashMap<usize, HashSet<usize>>, HashSet<usize>) {
+    let mut remove_calls: HashMap<usize, HashSet<usize>> = HashMap::new();
+    let mut remove_results: HashSet<usize> = HashSet::new();
+    for &index in remove_units {
+        let Some(unit) = units.get(index) else {
+            continue;
+        };
+        let _: bool = remove_calls
+            .entry(unit.assistant_idx)
+            .or_default()
+            .insert(unit.call_idx);
+        if let Some(result_idx) = unit.result_idx {
+            let _: bool = remove_results.insert(result_idx);
+        }
+    }
+    (remove_calls, remove_results)
+}
+
+/// Removes selected tool calls, retaining the message only if content remains.
+fn apply_python_call_removal(message: &mut Value, remaining: Vec<Value>) -> bool {
+    if remaining.is_empty() {
+        if let Some(object) = message.as_object_mut() {
+            drop(object.remove("tool_calls"));
+        }
+        return message_has_content(message);
+    }
+    if let Some(object) = message.as_object_mut() {
+        drop(object.insert("tool_calls".to_owned(), Value::Array(remaining)));
+    }
+    true
+}
+
+/// Removes marked Python call slots and matched tool result messages.
+fn rebuild_python_messages(
+    messages: &mut Vec<Value>,
+    remove_calls: &HashMap<usize, HashSet<usize>>,
+    remove_results: &HashSet<usize>,
+) {
+    let mut rebuilt = Vec::with_capacity(messages.len());
+    for (message_index, mut message) in take(messages).into_iter().enumerate() {
+        if remove_results.contains(&message_index) {
+            continue;
+        }
+        if let Some(calls_to_remove) = remove_calls.get(&message_index)
+            && let Some(calls) = message.get("tool_calls").and_then(Value::as_array)
+        {
+            let remaining: Vec<Value> = calls
+                .iter()
+                .enumerate()
+                .filter(|(call_idx, _)| !calls_to_remove.contains(call_idx))
+                .map(|(_call_idx, call)| call.clone())
+                .collect();
+            if !apply_python_call_removal(&mut message, remaining) {
+                continue;
+            }
+        }
+        rebuilt.push(message);
+    }
+    *messages = rebuilt;
+}
+
 /// Tool calls reported by the model, suppressed on the synthesis round where
 /// tools are no longer available.
 fn tool_calls(reply: &Value, force_synthesis: bool) -> Vec<Value> {
@@ -893,6 +1372,7 @@ async fn push_tool_round(
         let id = call.get("id").and_then(Value::as_str).unwrap_or_default();
         messages.push(json!({"role": "tool", "tool_call_id": id, "content": run_tool_call(call, ctx, state).await}));
     }
+    compact_python_context(messages);
     raw
 }
 

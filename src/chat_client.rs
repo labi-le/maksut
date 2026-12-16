@@ -4,8 +4,8 @@ use crate::retry::{AttemptCtx, AttemptFailure, Category};
 use crate::retryable;
 use crate::search::{SearchClient, SearchProvider};
 use crate::{
-    CompleteError, Completion, CompletionRequest, LlmSettings, PythonQuota, ReasoningJudge,
-    ReasoningMode, ResearchRegistry, TitleResult, ToolRegistry, Usage,
+    CompleteError, Completion, CompletionRequest, LlmSettings, PythonQuota, PythonSandboxSettings,
+    ReasoningJudge, ReasoningMode, ResearchRegistry, TitleResult, ToolRegistry, Usage,
 };
 use crate::{llm_request_built, llm_response};
 use serde_json::json;
@@ -71,6 +71,8 @@ pub(crate) struct ChatConfig {
     pub judge: Arc<ReasoningJudge>,
     /// Per-user and per-chat Python sandbox cooldowns.
     pub python_quota: Arc<Mutex<PythonQuota>>,
+    /// Sandbox client settings for this chat client (overridable in tests).
+    pub python_sandbox: PythonSandboxSettings,
     /// Whether the operator enabled the python sandbox for this client.
     pub python_enabled: bool,
 }
@@ -130,6 +132,7 @@ impl ChatConfig {
             attachment_fetcher: Arc::new(HttpAttachmentFetcher),
             judge,
             python_quota: Arc::new(Mutex::new(PythonQuota::default())),
+            python_sandbox: settings.python_sandbox.clone(),
             python_enabled: settings.python_sandbox.enabled,
         }
     }

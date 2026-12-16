@@ -22,12 +22,17 @@ import threading
 import time
 import uuid
 from pathlib import Path
-from typing import Any
+from typing import Any, Awaitable, Callable
 
 _TOOLS_DIR = str(Path(__file__).resolve().parent)
 if _TOOLS_DIR not in sys.path:
     sys.path.insert(0, _TOOLS_DIR)
 
+from python_sandbox_network import (  # noqa: E402
+    ensure_egress,
+    verify_egress,
+)
+from python_sandbox_policy import container_network_flags  # noqa: E402
 from python_sandbox_runtime import (  # noqa: E402
     CONTAINER_FLAGS,
     MAX_CONNECTIONS,
@@ -59,6 +64,7 @@ class Supervisor:
         self.healthy = False
         self.busy = 0
         self.connections = 0
+        self.recovery_generation = 0
         self.orphans: set[str] = set()
         self.slot_orphans: set[str] = set()
         self.active: set[str] = set()
@@ -66,14 +72,88 @@ class Supervisor:
         self.state_lock = threading.Lock()
         self.server: asyncio.AbstractServer | None = None
         self.slot_lock = asyncio.Lock()
+        self.recovery_lock = asyncio.Lock()
         self._reaper_task: asyncio.Task[Any] | None = None
+
+    @staticmethod
+    def _remaining(deadline: float) -> float:
+        return max(0.0, deadline - time.monotonic())
+
+    @staticmethod
+    def _guard_deadline(deadline: float) -> float:
+        """Reserves half of the remaining budget for cleanup after guard."""
+        now = time.monotonic()
+        remaining = deadline - now
+        if remaining <= 0:
+            return deadline
+        return now + remaining / 2.0
+
+    async def _acquire_lock(self, lock: asyncio.Lock, deadline: float) -> bool:
+        remaining = self._remaining(deadline)
+        if remaining <= 0:
+            return False
+        try:
+            await asyncio.wait_for(lock.acquire(), timeout=remaining)
+            return True
+        except TimeoutError:
+            return False
+
+    async def _bounded(
+        self,
+        deadline: float,
+        factory: Callable[[float], Awaitable[bool]],
+    ) -> bool:
+        remaining = self._remaining(deadline)
+        if remaining <= 0:
+            return False
+        try:
+            return await asyncio.wait_for(factory(remaining), timeout=remaining)
+        except TimeoutError:
+            return False
 
     # ---- health ---------------------------------------------------------
 
+    async def _probe_runtime(self, timeout: float) -> bool:
+        if timeout <= 0:
+            return False
+        return await asyncio.to_thread(
+            probe_runtime, self.config.docker_bin, self.config.image, timeout
+        )
+
     async def probe(self, timeout: float | None = None) -> bool:
         budget = timeout if timeout is not None else self.config.probe_timeout_secs
+        deadline = time.monotonic() + budget
+        if self.config.public_egress:
+            if not await self._bounded(deadline, self._ensure_egress):
+                return False
+        return await self._bounded(deadline, self._probe_runtime)
+
+    async def _ensure_egress(self, timeout: float | None = None) -> bool:
+        budget = timeout if timeout is not None else self.config.probe_timeout_secs
+        if budget <= 0:
+            return False
         return await asyncio.to_thread(
-            probe_runtime, self.config.docker_bin, self.config.image, budget
+            ensure_egress,
+            self.config.docker_bin,
+            self.config.nft_bin,
+            budget,
+            self.config.host_public_ips,
+            str(self.config.resolv_conf_path),
+        )
+
+    async def _verify_egress(self, timeout: float | None = None) -> bool:
+        if not self.config.public_egress:
+            return True
+        budget = timeout if timeout is not None else self.config.probe_timeout_secs
+        if budget <= 0:
+            return False
+        return await asyncio.to_thread(
+            verify_egress,
+            self.config.docker_bin,
+            self.config.nft_bin,
+            budget,
+            self.config.host_public_ips,
+            str(self.config.resolv_conf_path),
         )
 
     async def _destroy(self, name: str, timeout: float) -> bool:
@@ -126,37 +206,79 @@ class Supervisor:
         return True
 
     async def recover(self, timeout: float | None = None) -> bool:
-        """Removes tracked orphans, then probes; slots stay held until confirmed."""
+        """Guard, sweep stale containers and probe within one shared deadline."""
         budget = timeout if timeout is not None else self.config.probe_timeout_secs
-        with self.state_lock:
-            orphans = list(self.orphans)
         deadline = time.monotonic() + budget
-        for name in orphans:
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                break
-            if await self._destroy(name, remaining):
-                with self.state_lock:
-                    if name in self.orphans:
-                        self.orphans.discard(name)
-                        if name in self.slot_orphans:
-                            self.slot_orphans.discard(name)
-                            self.busy = max(0, self.busy - 1)
-                        self.active.discard(name)
-        remaining = deadline - time.monotonic()
-        sweep_ok = remaining > 0 and await self.sweep_orphans(timeout=remaining)
-        remaining = deadline - time.monotonic()
-        ok = remaining > 0 and await self.probe(remaining)
         with self.state_lock:
-            self.healthy = ok and sweep_ok and not self.orphans
-            self.last_probe = time.monotonic()
-            return self.healthy
+            observed_generation = self.recovery_generation
+        if not await self._acquire_lock(self.recovery_lock, deadline):
+            with self.state_lock:
+                if self.recovery_generation != observed_generation:
+                    return self.healthy
+                if self.recovery_lock.locked():
+                    return False
+                self.healthy = False
+                self.last_probe = time.monotonic()
+            return False
+        ran = False
+        try:
+            with self.state_lock:
+                if self.recovery_generation != observed_generation:
+                    return self.healthy
+            ran = True
+            guard_ok = True
+            if self.config.public_egress:
+                guard_ok = await self._bounded(
+                    self._guard_deadline(deadline), self._ensure_egress
+                )
+            with self.state_lock:
+                orphans = list(self.orphans)
+            for name in orphans:
+                if await self._bounded(
+                    deadline,
+                    lambda remaining, name=name: self._destroy(name, remaining),
+                ):
+                    with self.state_lock:
+                        if name in self.orphans:
+                            self.orphans.discard(name)
+                            if name in self.slot_orphans:
+                                self.slot_orphans.discard(name)
+                                self.busy = max(0, self.busy - 1)
+                            self.active.discard(name)
+            sweep_ok = await self._bounded(
+                deadline,
+                lambda timeout: self.sweep_orphans(timeout=timeout),
+            )
+            probe_ok = False
+            if guard_ok and sweep_ok:
+                probe_ok = await self._bounded(
+                    deadline, self._probe_runtime
+                )
+            with self.state_lock:
+                self.healthy = (
+                    guard_ok and sweep_ok and probe_ok and not self.orphans
+                )
+                self.last_probe = time.monotonic()
+                return self.healthy
+        finally:
+            if ran:
+                with self.state_lock:
+                    self.recovery_generation += 1
+            self.recovery_lock.release()
 
     async def _reaper_loop(self) -> None:
         try:
             while True:
                 await asyncio.sleep(self.config.reaper_interval_secs)
                 try:
+                    policy_ok = await self._verify_egress()
+                    if not policy_ok:
+                        with self.state_lock:
+                            self.healthy = False
+                        await self.recover(
+                            timeout=self.config.probe_timeout_secs
+                        )
+                        continue
                     swept = await self.sweep_orphans(
                         timeout=self.config.probe_timeout_secs
                     )
@@ -172,14 +294,14 @@ class Supervisor:
     # ---- execution ------------------------------------------------------
 
     def _job_sync(
-        self, request_id: str, code: str, name: str
+        self, request_id: str, code: str, name: str, public_egress: bool, deadline: float
     ) -> tuple[dict[str, Any], bool, bool]:
         """Runs one container and returns (response, cleanup_confirmed, started)."""
-        loop_start = time.monotonic()
         wall = self.config.wall_deadline_secs
-        deadline = loop_start + wall
         cleanup_budget = min(1.5, max(0.5, wall * 0.2))
         exec_deadline = deadline - cleanup_budget
+        if exec_deadline <= time.monotonic():
+            return response_frame(request_id, "timeout"), False, False
         started = False
         proc: subprocess.Popen[bytes] | None = None
         capture = Capture(cap=self.config.max_output_bytes)
@@ -197,6 +319,10 @@ class Supervisor:
                         "--name",
                         name,
                         *CONTAINER_FLAGS,
+                        *container_network_flags(
+                            public_egress,
+                            str(self.config.resolv_conf_path),
+                        ),
                         "-i",
                         self.config.image,
                         *PYTHON_COMMAND,
@@ -380,29 +506,70 @@ class Supervisor:
     async def execute(self, request: dict[str, Any]) -> dict[str, Any]:
         request_id = str(request["request_id"])
         code = str(request["code"])
-        loop = asyncio.get_running_loop()
-        async with self.slot_lock:
-            if not self.healthy:
-                if loop.time() - self.last_probe >= self.config.recovery_interval_secs:
-                    await self.recover(
-                        timeout=min(
-                            self.config.probe_timeout_secs,
-                            self.config.wall_deadline_secs * 0.5,
-                        )
-                    )
+        public_egress = request.get("public_egress", False) is True
+        deadline = time.monotonic() + self.config.wall_deadline_secs
+        if public_egress and not self.config.public_egress:
+            with self.state_lock:
+                self.healthy = False
+            return response_frame(request_id, "unhealthy")
+
+        if not await self._acquire_lock(self.slot_lock, deadline):
+            return response_frame(request_id, "unhealthy")
+        try:
+            with self.state_lock:
+                if self.busy >= self.config.max_slots:
+                    return response_frame(request_id, "rate_limited")
+                healthy = self.healthy
+                need_recover = (
+                    not healthy
+                    and time.monotonic() - self.last_probe
+                    >= self.config.recovery_interval_secs
+                )
+        finally:
+            self.slot_lock.release()
+
+        if not healthy:
+            if not need_recover:
+                return response_frame(request_id, "unhealthy")
+            if not await self.recover(timeout=self._remaining(deadline)):
+                return response_frame(request_id, "unhealthy")
+            if not await self._acquire_lock(self.slot_lock, deadline):
+                return response_frame(request_id, "unhealthy")
+            try:
+                with self.state_lock:
+                    if not self.healthy:
+                        return response_frame(request_id, "unhealthy")
+                    if self.busy >= self.config.max_slots:
+                        return response_frame(request_id, "rate_limited")
+            finally:
+                self.slot_lock.release()
+
+        if public_egress:
+            if not await self._bounded(deadline, self._verify_egress):
+                with self.state_lock:
+                    self.healthy = False
+                return response_frame(request_id, "unhealthy")
+
+        if not await self._acquire_lock(self.slot_lock, deadline):
+            return response_frame(request_id, "unhealthy")
+        try:
+            with self.state_lock:
                 if not self.healthy:
                     return response_frame(request_id, "unhealthy")
-            if self.busy >= self.config.max_slots:
-                return response_frame(request_id, "rate_limited")
-            self.busy += 1
-            name = f"maksut-python-{uuid.uuid4().hex[:24]}"
-            self.active.add(name)
+                if self.busy >= self.config.max_slots:
+                    return response_frame(request_id, "rate_limited")
+                self.busy += 1
+                name = f"maksut-python-{uuid.uuid4().hex[:24]}"
+                self.active.add(name)
+        finally:
+            self.slot_lock.release()
+
         response: dict[str, Any] = response_frame(request_id, "unhealthy")
         confirmed = False
         started = True
         try:
             response, confirmed, started = await asyncio.to_thread(
-                self._job_sync, request_id, code, name
+                self._job_sync, request_id, code, name, public_egress, deadline
             )
         except Exception as error:  # never leak internals or keep a slot hostage
             log(f"job error: {type(error).__name__}")
@@ -472,10 +639,21 @@ class Supervisor:
             path.unlink()
         except FileNotFoundError:
             pass
-        swept = await self.sweep_orphans(timeout=self.config.probe_timeout_secs)
-        probed = await self.probe()
+        deadline = time.monotonic() + self.config.probe_timeout_secs
+        guard_ok = True
+        if self.config.public_egress:
+            guard_ok = await self._bounded(
+                self._guard_deadline(deadline), self._ensure_egress
+            )
+        swept = await self._bounded(
+            deadline,
+            lambda timeout: self.sweep_orphans(timeout=timeout),
+        )
+        probed = False
+        if guard_ok and swept:
+            probed = await self._bounded(deadline, self._probe_runtime)
         with self.state_lock:
-            self.healthy = swept and probed and not self.orphans
+            self.healthy = guard_ok and swept and probed and not self.orphans
             self.last_probe = time.monotonic()
         self.server = await asyncio.start_unix_server(
             self.handle_connection,

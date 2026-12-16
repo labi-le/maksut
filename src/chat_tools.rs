@@ -804,7 +804,7 @@ async fn web_search_tool(ctx: &ToolContext<'_>, state: &mut ToolState, args: &Va
 async fn python_tool(ctx: &ToolContext<'_>, state: &mut ToolState, args: &Value) -> String {
     let cfg = config();
     python_tool_with(
-        &cfg.python_sandbox,
+        &ctx.chat.python_sandbox,
         cfg.chat.python_calls_per_reply,
         ctx,
         state,
@@ -824,6 +824,10 @@ pub(crate) async fn python_tool_with(
     if !settings.enabled {
         return "Инструмент недоступен.".to_owned();
     }
+    // The per-reply cap applies to everyone; the owner skips only the
+    // per-user/per-chat cooldowns. Global slots and execution bounds stay in
+    // the supervisor.
+    let owner = ctx.owner;
     if state.python_calls >= calls_per_reply {
         return "лимит запусков Python на ответ".to_owned();
     }
@@ -842,23 +846,25 @@ pub(crate) async fn python_tool_with(
             settings.max_code_bytes
         );
     }
-    let quota = {
-        let mut quota = ctx.chat.python_quota.lock().await;
-        quota.check_and_claim(
-            ctx.user_id,
-            ctx.chat_id,
-            Duration::from_secs(settings.user_cooldown_secs),
-            Duration::from_secs(settings.chat_cooldown_secs),
-            settings.max_rate_entries,
-        )
-    };
-    match quota {
-        Ok(()) => {}
-        Err(QuotaDenied::User) => {
-            return "лимит: Python для этого участника временно ограничен".to_owned();
-        }
-        Err(QuotaDenied::Chat) => {
-            return "лимит: Python для этого чата временно ограничен".to_owned();
+    if !owner && state.python_calls == 0 {
+        let quota = {
+            let mut quota = ctx.chat.python_quota.lock().await;
+            quota.check_and_claim(
+                ctx.user_id,
+                ctx.chat_id,
+                Duration::from_secs(settings.user_cooldown_secs),
+                Duration::from_secs(settings.chat_cooldown_secs),
+                settings.max_rate_entries,
+            )
+        };
+        match quota {
+            Ok(()) => {}
+            Err(QuotaDenied::User) => {
+                return "лимит: Python для этого участника временно ограничен".to_owned();
+            }
+            Err(QuotaDenied::Chat) => {
+                return "лимит: Python для этого чата временно ограничен".to_owned();
+            }
         }
     }
     state.python_calls = state.python_calls.saturating_add(1);

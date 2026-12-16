@@ -770,6 +770,13 @@ pub(crate) struct RetrySettings {
 pub(crate) struct PythonSandboxSettings {
     /// Whether the `python` tool is offered to the model and executable.
     pub enabled: bool,
+    /// Whether sandbox calls opt into the host's public-only TCP/UDP egress.
+    ///
+    /// The host supervisor owns the Docker network and firewall policy; this
+    /// flag only tells the supervisor which container network the bot expects.
+    /// With `false` calls keep `--network=none` and the supervisor changes
+    /// neither Docker networks nor firewall rules.
+    pub public_egress: bool,
     /// Host Unix socket of the sandbox supervisor mounted into the container.
     pub socket_path: String,
     /// Client-side deadline for one request, including supervisor cleanup.
@@ -873,7 +880,7 @@ defaults!(ChatSettings {
     github_comment_calls_per_reply: 1,
     send_chat_media_calls_per_reply: 3,
     transcribe_image_calls_per_reply: 2,
-    python_calls_per_reply: 1,
+    python_calls_per_reply: 32,
 });
 
 defaults!(ScheduledSettings {
@@ -1126,12 +1133,13 @@ defaults!(WebSettings {
 
 defaults!(PythonSandboxSettings {
     enabled: false,
+    public_egress: false,
     socket_path: "/run/maksut-python-sandbox/sandbox.sock".into(),
     request_timeout_secs: 15,
     max_code_bytes: 32 * 1024,
     max_output_bytes: 32 * 1024,
-    user_cooldown_secs: 30,
-    chat_cooldown_secs: 10,
+    user_cooldown_secs: 15,
+    chat_cooldown_secs: 5,
     max_rate_entries: 2048,
 });
 

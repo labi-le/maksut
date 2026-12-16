@@ -1,5 +1,6 @@
 import asyncio
 import importlib.util
+import ipaddress
 import json
 import os
 import pathlib
@@ -8,6 +9,7 @@ import tempfile
 import threading
 import time
 import unittest
+from unittest import mock
 
 MODULE_PATH = pathlib.Path(__file__).with_name("python_sandbox_supervisor.py")
 spec = importlib.util.spec_from_file_location("python_sandbox_supervisor", MODULE_PATH)
@@ -15,6 +17,8 @@ supervisor_module = importlib.util.module_from_spec(spec)
 sys.modules["python_sandbox_supervisor"] = supervisor_module
 spec.loader.exec_module(supervisor_module)
 runtime_module = sys.modules["python_sandbox_runtime"]
+policy_module = sys.modules["python_sandbox_policy"]
+network_module = sys.modules["python_sandbox_network"]
 
 FAKE_DOCKER = r'''#!/usr/bin/env python3
 import json
@@ -175,6 +179,81 @@ def main():
         path.unlink(missing_ok=True)
         state_path(name).unlink(missing_ok=True)
         return 0
+    if cmd == "network":
+        sub = args[1] if len(args) > 1 else ""
+        netdir = STATE / "networks"
+        netdir.mkdir(exist_ok=True)
+
+        def net_path(net_name):
+            return netdir / f"{net_name}.json"
+
+        if sub == "ls":
+            for path in sorted(netdir.iterdir()):
+                if path.suffix == ".json":
+                    print(path.stem)
+            return 0
+        if sub == "create":
+            if (STATE / "fail_network_create").exists():
+                print("Error response from daemon: network create failed", file=sys.stderr)
+                return 1
+            rest = args[2:]
+            name = rest[-1]
+            if net_path(name).exists():
+                print(f"Error response from daemon: network with name {name} already exists", file=sys.stderr)
+                return 1
+            info = {
+                "Name": name,
+                "Id": "b" * 64,
+                "Driver": "bridge",
+                "Internal": False,
+                "EnableIPv6": False,
+                "Labels": {},
+                "Options": {},
+                "IPAM": {"Config": []},
+            }
+            index = 0
+            config = {}
+            while index < len(rest) - 1:
+                flag = rest[index]
+                if flag == "--driver":
+                    info["Driver"] = rest[index + 1]
+                    index += 2
+                elif flag == "--subnet":
+                    config["Subnet"] = rest[index + 1]
+                    index += 2
+                elif flag == "--gateway":
+                    config["Gateway"] = rest[index + 1]
+                    index += 2
+                elif flag == "--opt":
+                    key, _, value = rest[index + 1].partition("=")
+                    info["Options"][key] = value
+                    index += 2
+                elif flag == "--label":
+                    key, _, value = rest[index + 1].partition("=")
+                    info["Labels"][key] = value
+                    index += 2
+                elif flag.startswith("--ipv6="):
+                    info["EnableIPv6"] = not flag.endswith("=false")
+                    index += 1
+                else:
+                    print(f"unsupported network create flag {flag}", file=sys.stderr)
+                    return 1
+            if config:
+                info["IPAM"]["Config"].append(config)
+            net_path(name).write_text(json.dumps(info))
+            return 0
+        if sub == "inspect":
+            if (STATE / "fail_network_inspect").exists():
+                print("Error response from daemon: inspect failed", file=sys.stderr)
+                return 1
+            name = args[-1]
+            path = net_path(name)
+            if not path.exists():
+                print(f"Error response from daemon: No such network: {name}", file=sys.stderr)
+                return 1
+            print(path.read_text())
+            return 0
+        return 1
     if cmd != "run":
         return 1
     name = args[args.index("--name") + 1] if "--name" in args else "unknown"
@@ -272,6 +351,239 @@ if __name__ == "__main__":
     raise SystemExit(main())
 '''
 
+FAKE_NFT = r'''#!/usr/bin/env -S python3 -S
+import json
+import os
+import re
+import shlex
+import sys
+
+STATE_DIR = __STATE_DIR__
+LOG = STATE_DIR + "/calls.jsonl"
+STATE_FILE = STATE_DIR + "/state.json"
+DEMO_ENTRIES = {"nftables": []}
+
+
+def record():
+    with open(LOG, "a") as handle:
+        handle.write(json.dumps(sys.argv[1:]) + "\n")
+
+
+def load_entries():
+    if not os.path.exists(STATE_FILE):
+        return []
+    with open(STATE_FILE) as handle:
+        document = json.load(handle)
+    if not isinstance(document, dict) or not isinstance(document.get("nftables"), list):
+        raise ValueError("malformed state")
+    return list(document["nftables"])
+
+
+def save_entries(entries):
+    with open(STATE_FILE, "w") as handle:
+        json.dump({"nftables": entries}, handle)
+
+
+def next_handle(entries):
+    handles = [
+        value.get("handle", 0)
+        for entry in entries
+        for value in entry.values()
+        if isinstance(value, dict) and isinstance(value.get("handle"), int)
+    ]
+    return max(handles, default=0) + 1
+
+
+def table_entries(entries, name):
+    return [
+        entry
+        for entry in entries
+        if (
+            "table" in entry
+            and entry["table"].get("name") == name
+        )
+        or (
+            any(key in entry for key in ("chain", "rule"))
+            and next(iter(entry.values())).get("table") == name
+        )
+    ]
+
+
+def remove_table(entries, name):
+    return [entry for entry in entries if entry not in table_entries(entries, name)]
+
+
+def build_expr(tokens):
+    expr = []
+
+    def match(left, right):
+        expr.append({"match": {"op": "==", "left": left, "right": right}})
+
+    index = 0
+    while index < len(tokens):
+        token = tokens[index]
+        if token in ("iifname", "oifname"):
+            if index + 1 >= len(tokens):
+                raise ValueError("missing interface")
+            match({"meta": {"key": token}}, tokens[index + 1])
+            index += 2
+        elif token == "ip" and index + 2 < len(tokens) and tokens[index + 1] == "daddr":
+            match(
+                {"payload": {"protocol": "ip", "field": "daddr"}},
+                tokens[index + 2],
+            )
+            index += 3
+        elif token == "ip" and index + 2 < len(tokens) and tokens[index + 1] == "protocol":
+            match(
+                {"payload": {"protocol": "ip", "field": "protocol"}},
+                tokens[index + 2],
+            )
+            index += 3
+        elif token in ("tcp", "udp") and index + 2 < len(tokens) and tokens[index + 1] == "dport":
+            if not tokens[index + 2].isdigit():
+                raise ValueError("bad dport")
+            match(
+                {"payload": {"protocol": token, "field": "dport"}},
+                int(tokens[index + 2]),
+            )
+            index += 3
+        elif token in ("accept", "drop"):
+            expr.append({token: None})
+            index += 1
+        else:
+            raise ValueError("unsupported token " + token)
+    return expr
+
+
+def parse_script(script, entries):
+    lines = [line.strip() for line in script.splitlines() if line.strip()]
+    index = 0
+
+    def parse_table(i):
+        match = re.fullmatch(r"table inet ([a-z][a-z0-9_]*) \{", lines[i])
+        if not match:
+            raise ValueError("bad table line")
+        table_name = match.group(1)
+        if table_entries(entries, table_name):
+            raise ValueError("table already exists")
+        table_handle = next_handle(entries)
+        entries.append(
+            {"table": {"family": "inet", "name": table_name, "handle": table_handle}}
+        )
+        i += 1
+        while lines[i] != "}":
+            match = re.fullmatch(r"chain ([a-z][a-z0-9_]*) \{", lines[i])
+            if not match:
+                raise ValueError("bad chain line")
+            chain_name = match.group(1)
+            decl = re.fullmatch(
+                r"type filter hook (forward|input) priority 0; policy accept;",
+                lines[i + 1],
+            )
+            if not decl or decl.group(1) != chain_name:
+                raise ValueError("bad chain declaration")
+            chain_handle = next_handle(entries)
+            entries.append(
+                {
+                    "chain": {
+                        "family": "inet",
+                        "table": table_name,
+                        "name": chain_name,
+                        "handle": chain_handle,
+                        "type": "filter",
+                        "hook": decl.group(1),
+                        "prio": 0,
+                        "policy": "accept",
+                    }
+                }
+            )
+            i += 2
+            while lines[i] != "}":
+                tokens = shlex.split(lines[i])
+                expr = build_expr(tokens)
+                entries.append(
+                    {
+                        "rule": {
+                            "family": "inet",
+                            "table": table_name,
+                            "chain": chain_name,
+                            "handle": next_handle(entries),
+                            "expr": expr,
+                        }
+                    }
+                )
+                i += 1
+            i += 1
+        return i + 1
+
+    while index < len(lines):
+        line = lines[index]
+        if line.startswith("delete table "):
+            parts = line.split()
+            if len(parts) != 4 or parts[:3] != ["delete", "table", "inet"]:
+                raise ValueError("bad delete line")
+            entries[:] = remove_table(entries, parts[3])
+            index += 1
+            continue
+        index = parse_table(index)
+    return entries
+
+
+def main():
+    record()
+    args = sys.argv[1:]
+    state_dir = STATE_DIR
+    if os.path.exists(state_dir + "/fail"):
+        print("nft: simulated failure", file=sys.stderr)
+        return 1
+    if args == ["-f", "-"]:
+        if os.path.exists(state_dir + "/fail_apply"):
+            print("Error: simulated transaction failure", file=sys.stderr)
+            return 1
+        script = sys.stdin.read()
+        with open(state_dir + "/applies.txt", "a") as handle:
+            handle.write(json.dumps(script) + "\n")
+        try:
+            entries = load_entries()
+            save_entries(parse_script(script, entries))
+        except Exception as error:
+            print(f"Error: {error}", file=sys.stderr)
+            return 1
+        return 0
+    if (
+        len(args) == 5
+        and args[0] in ("--json", "-j")
+        and args[1:4] == ["list", "table", "inet"]
+    ):
+        if os.path.exists(state_dir + "/malformed"):
+            print("{not-json", flush=True)
+            return 0
+        try:
+            entries = load_entries()
+        except Exception as error:
+            print(f"Error: {error}", file=sys.stderr)
+            return 1
+        name = args[4]
+        selected = table_entries(entries, name)
+        if not selected:
+            print("Error: Could not process rule: No such file or directory", file=sys.stderr)
+            return 1
+        document = {
+            "nftables": [
+                {"metainfo": {"version": "1.0.9", "json_schema_version": 1}},
+                *selected,
+            ]
+        }
+        print(json.dumps(document), flush=True)
+        return 0
+    print("nft: unsupported invocation", file=sys.stderr)
+    return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
+'''
+
 class SupervisorHarness(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -280,12 +592,28 @@ class SupervisorHarness(unittest.IsolatedAsyncioTestCase):
         (self.state / "containers").mkdir(parents=True)
         (self.state / "pids").mkdir(parents=True)
         (self.state / "states").mkdir(parents=True)
+        (self.state / "networks").mkdir(parents=True)
         self.fake = self.root / "docker"
         self.fake.write_text(FAKE_DOCKER.replace("__STATE__", json.dumps(str(self.state))))
         self.fake.chmod(0o755)
+        self.nft_dir = self.state / "nft"
+        self.nft_dir.mkdir(parents=True)
+        self.nft = self.root / "nft"
+        self.nft.write_text(
+            FAKE_NFT.replace("__STATE_DIR__", json.dumps(str(self.nft_dir)))
+        )
+        self.nft.chmod(0o755)
         self.log = self.state / "calls.jsonl"
         self.supervisor = None
         self.config = None
+        for patch in (
+            mock.patch.object(network_module, "_host_route_conflicts", return_value=False),
+            mock.patch.object(
+                network_module, "discover_local_public_ips", return_value=()
+            ),
+        ):
+            patch.start()
+            self.addCleanup(patch.stop)
 
     async def asyncTearDown(self):
         if self.supervisor is not None:
@@ -293,6 +621,8 @@ class SupervisorHarness(unittest.IsolatedAsyncioTestCase):
         self.tmp.cleanup()
 
     async def start(self, **overrides):
+        if overrides.get("public_egress") and "host_public_ips" not in overrides:
+            overrides["host_public_ips"] = ("93.100.194.40",)
         config = supervisor_module.Config(
             socket_path=self.root / "sandbox.sock",
             docker_bin=str(self.fake),
@@ -301,6 +631,8 @@ class SupervisorHarness(unittest.IsolatedAsyncioTestCase):
             ),
             wall_deadline_secs=overrides.pop("wall_deadline_secs", 2.0),
             recovery_interval_secs=overrides.pop("recovery_interval_secs", 1.0),
+            probe_timeout_secs=overrides.pop("probe_timeout_secs", 10.0),
+            nft_bin=str(self.nft),
             **overrides,
         )
         config.validate()
@@ -316,6 +648,66 @@ class SupervisorHarness(unittest.IsolatedAsyncioTestCase):
 
     def run_calls(self):
         return [call for call in self.calls() if call and call[0] == "run"]
+
+    def network_calls(self):
+        return [
+            call
+            for call in self.calls()
+            if len(call) >= 2 and call[0] == "network"
+        ]
+
+    def nft_calls(self):
+        log = self.nft_dir / "calls.jsonl"
+        if not log.exists():
+            return []
+        return [json.loads(line) for line in log.read_text().splitlines() if line]
+
+    def nft_applies(self):
+        return [call for call in self.nft_calls() if call == ["-f", "-"]]
+
+    def nft_apply_scripts(self):
+        path = self.nft_dir / "applies.txt"
+        if not path.exists():
+            return []
+        return [json.loads(line) for line in path.read_text().splitlines() if line]
+
+    def nft_state(self):
+        state_file = self.nft_dir / "state.json"
+        if not state_file.exists():
+            return {"nftables": []}
+        return json.loads(state_file.read_text())
+
+    def set_nft_state(self, state):
+        (self.nft_dir / "state.json").write_text(json.dumps(state))
+
+    def installed_nft_policy(self):
+        firewall_module = sys.modules["python_sandbox_firewall"]
+        return firewall_module.parse_policy_json(
+            json.dumps(self.nft_state()).encode("utf-8")
+        )
+
+    def seed_network(
+        self,
+        name,
+        subnet=None,
+        driver="bridge",
+        labels=None,
+        options=None,
+        network_id=None,
+    ):
+        info = {
+            "Name": name,
+            "Id": network_id if network_id is not None else "c" * 64,
+            "Driver": driver,
+            "Internal": False,
+            "EnableIPv6": False,
+            "Labels": labels or {},
+            "Options": options or {},
+            "IPAM": {"Config": []},
+        }
+        if subnet is not None:
+            info["IPAM"]["Config"].append({"Subnet": subnet})
+        (self.state / "networks" / f"{name}.json").write_text(json.dumps(info))
 
     async def send_raw(self, payload: bytes, timeout: float = 3.0):
         reader, writer = await asyncio.open_unix_connection(str(self.config.socket_path))
@@ -477,6 +869,64 @@ class ConfigDigestTests(unittest.TestCase):
         ):
             supervisor_module.Config(image=good, **base).validate()
 
+    def test_host_public_ips_validation_and_arg_sources(self):
+        base = {
+            "socket_path": pathlib.Path("/tmp/sandbox.sock"),
+            "docker_bin": "/usr/bin/docker",
+            "image": "sha256:" + "a" * 64,
+        }
+        for bad in (
+            ("192.168.1.2",),
+            ("93.100.194.40", "93.100.194.40"),
+            ("server.labile.cc",),
+            tuple(f"93.100.194.{index}" for index in range(65)),
+        ):
+            with self.assertRaises(ValueError, msg=bad):
+                supervisor_module.Config(host_public_ips=bad, **base).validate()
+        supervisor_module.Config(
+            host_public_ips=("93.100.194.40",), **base
+        ).validate()
+        with self.assertRaises(ValueError):
+            supervisor_module.Config(
+                public_egress=True, **base
+            ).validate()
+        with self.assertRaises(ValueError):
+            supervisor_module.Config(
+                public_egress=True, host_public_ips=(), **base
+            ).validate()
+        argv = ["--socket", "/tmp/sock", "--image", "sha256:" + "a" * 64]
+        with mock.patch.dict(
+            os.environ,
+            {"MAKSUT_SANDBOX_HOST_PUBLIC_IPS": ""},
+        ):
+            with self.assertRaises(ValueError):
+                supervisor_module.Config.from_args(
+                    [*argv, "--public-egress"]
+                )
+        with mock.patch.dict(
+            os.environ,
+            {"MAKSUT_SANDBOX_HOST_PUBLIC_IPS": "93.100.194.40, 8.8.8.8"},
+        ):
+            parsed = supervisor_module.Config.from_args(argv)
+            self.assertEqual(parsed.host_public_ips, ("93.100.194.40", "8.8.8.8"))
+        with mock.patch.dict(
+            os.environ, {"MAKSUT_SANDBOX_HOST_PUBLIC_IPS": "1.1.1.1"}
+        ):
+            parsed = supervisor_module.Config.from_args(
+                [*argv, "--host-public-ip", "93.100.194.40"]
+            )
+            self.assertEqual(parsed.host_public_ips, ("93.100.194.40",))
+        with self.assertRaises(ValueError):
+            supervisor_module.Config.from_args(
+                [*argv, "--host-public-ip", "192.168.1.2"]
+            )
+        with self.assertRaises(ValueError):
+            supervisor_module.Config(nft_bin="   ", **base).validate()
+        parsed = supervisor_module.Config.from_args(
+            [*argv, "--nft-bin", "/run/current-system/sw/bin/nft"]
+        )
+        self.assertEqual(parsed.nft_bin, "/run/current-system/sw/bin/nft")
+
 
 class ProtocolAndSchemaTests(SupervisorHarness):
     async def test_valid_request_runs_fixed_flags_and_echoes_id(self):
@@ -544,6 +994,8 @@ class ProtocolAndSchemaTests(SupervisorHarness):
             self.request("x", request_id="bad id with spaces"),
             self.request("x", chat_id=True),
             self.request("x", user_id="7"),
+            self.request("x", public_egress="true"),
+            self.request("x", public_egress=1),
             {"version": 1, "request_id": "r", "chat_id": 1, "user_id": 2, "code": 42},
             self.request("x" * (32 * 1024 + 1)),
         ]
@@ -563,6 +1015,904 @@ class ProtocolAndSchemaTests(SupervisorHarness):
         closed = await self.send_raw((json.dumps(self.request(over)) + "\n").encode("utf-8"))
         self.assertEqual(closed, b"")
         self.assertEqual(len(self.run_calls()), 1)
+
+
+class PublicEgressTests(SupervisorHarness):
+    async def test_default_off_keeps_network_none_and_no_network_commands(self):
+        supervisor = await self.start()
+        self.assertTrue(supervisor.healthy)
+        response = await self.send(self.request("echo ok"))
+        self.assertEqual(response["category"], "ok")
+        self.assertEqual(self.network_calls(), [])
+        self.assertEqual(self.nft_calls(), [])
+        self.assertFalse(self.config.resolv_conf_path.exists())
+        run = self.run_calls()[0]
+        self.assertIn("--network=none", run)
+        self.assertNotIn(f"--network={policy_module.EGRESS_NETWORK}", run)
+        self.assertFalse(any(str(arg).startswith("--dns=") for arg in run))
+        self.assertNotIn("--mount", run)
+        self.assertFalse(
+            any(str(arg).startswith("type=") for arg in run)
+        )
+
+    async def test_public_request_refused_when_config_off(self):
+        supervisor = await self.start()
+        response = await self.send(self.request("echo blocked", public_egress=True))
+        self.assertEqual(response["category"], "unhealthy")
+        self.assertFalse(supervisor.healthy)
+        self.assertEqual(self.run_calls(), [])
+        self.assertEqual(self.network_calls(), [])
+        self.assertEqual(self.nft_calls(), [])
+
+    async def test_public_egress_mounts_only_resolv_conf_read_only(self):
+        await self.start(public_egress=True)
+        response = await self.send(
+            self.request("echo mount-check", public_egress=True)
+        )
+        self.assertEqual(response["category"], "ok")
+        run = self.run_calls()[0]
+        mounts = [
+            run[index + 1]
+            for index, arg in enumerate(run)
+            if arg == "--mount"
+        ]
+        self.assertEqual(
+            mounts,
+            [
+                (
+                    f"type=bind,source={self.config.resolv_conf_path},"
+                    "target=/etc/resolv.conf,readonly=true"
+                )
+            ],
+        )
+        self.assertFalse(
+            any(
+                arg in ("-v", "--volume")
+                or str(arg).startswith("--volume=")
+                or str(arg).startswith("--mount=")
+                for arg in run
+            )
+        )
+
+    async def test_public_egress_sets_up_network_and_nft_table_before_healthy(self):
+        supervisor = await self.start(public_egress=True)
+        self.assertTrue(supervisor.healthy)
+        creates = [call for call in self.network_calls() if call[1] == "create"]
+        self.assertEqual(len(creates), 1)
+        create = creates[0]
+        self.assertEqual(
+            create[create.index("--subnet") + 1], policy_module.EGRESS_SUBNET
+        )
+        self.assertEqual(
+            create[create.index("--gateway") + 1], policy_module.EGRESS_GATEWAY
+        )
+        self.assertIn("--ipv6=false", create)
+        self.assertIn(
+            f"com.docker.network.bridge.name={policy_module.EGRESS_BRIDGE}", create
+        )
+        self.assertIn("com.docker.network.bridge.enable_icc=false", create)
+        self.assertIn(
+            f"{policy_module.EGRESS_NETWORK_LABEL}=1", create
+        )
+        network_file = (
+            self.state / "networks" / f"{policy_module.EGRESS_NETWORK}.json"
+        )
+        self.assertTrue(network_file.exists())
+        network = json.loads(network_file.read_text())
+        self.assertEqual(network["Driver"], "bridge")
+        self.assertEqual(network["Labels"][policy_module.EGRESS_NETWORK_LABEL], "1")
+        self.assertEqual(
+            network["Options"]["com.docker.network.bridge.name"],
+            policy_module.EGRESS_BRIDGE,
+        )
+        self.assertEqual(
+            network["Options"]["com.docker.network.bridge.enable_icc"], "false"
+        )
+        self.assertEqual(
+            network["IPAM"]["Config"],
+            [
+                {
+                    "Subnet": policy_module.EGRESS_SUBNET,
+                    "Gateway": policy_module.EGRESS_GATEWAY,
+                }
+            ],
+        )
+        self.assertFalse(network["EnableIPv6"])
+
+        installed = self.installed_nft_policy()
+        self.assertIsNotNone(installed)
+        expected_scope = policy_module.normalize_scope(
+            policy_module.EgressScope(host_public_ips=("93.100.194.40",))
+        )
+        self.assertEqual(installed, policy_module.nft_policy(expected_scope))
+        state = self.nft_state()
+        self.assertEqual(
+            len([entry for entry in state["nftables"] if "table" in entry]), 1
+        )
+        self.assertEqual(
+            sorted(
+                entry["chain"]["name"]
+                for entry in state["nftables"]
+                if "chain" in entry
+            ),
+            ["forward", "input"],
+        )
+        self.assertEqual(len(self.nft_applies()), 1)
+        script = self.nft_apply_scripts()[0]
+        self.assertTrue(script.startswith(f"table inet {policy_module.NFT_TABLE} {{"))
+        self.assertIn("type filter hook forward priority 0; policy accept;", script)
+        self.assertIn("type filter hook input priority 0; policy accept;", script)
+
+        response = await self.send(self.request("echo egress", public_egress=True))
+        self.assertEqual(response["category"], "ok")
+        resolv_path = self.config.resolv_conf_path
+        self.assertEqual(resolv_path, self.root / "resolv.conf")
+        self.assertEqual(
+            resolv_path.read_bytes(),
+            b"nameserver 192.168.1.1\noptions edns0 trust-ad\n",
+        )
+        self.assertEqual(resolv_path.stat().st_mode & 0o777, 0o444)
+        run = self.run_calls()[0]
+        self.assertIn(f"--network={policy_module.EGRESS_NETWORK}", run)
+        self.assertNotIn("--network=none", run)
+        self.assertFalse(any(str(arg).startswith("--dns=") for arg in run))
+        expected_mount = (
+            f"type=bind,source={resolv_path},"
+            "target=/etc/resolv.conf,readonly=true"
+        )
+        self.assertEqual(
+            [run[index + 1] for index, arg in enumerate(run) if arg == "--mount"],
+            [expected_mount],
+        )
+        self.assertFalse(any(arg in ("-v", "--volume") for arg in run))
+        self.assertEqual(
+            sum(1 for arg in run if str(arg).startswith("--network")), 1
+        )
+
+        none_response = await self.send(self.request("echo none"))
+        self.assertEqual(none_response["category"], "ok")
+        none_run = self.run_calls()[1]
+        self.assertIn("--network=none", none_run)
+        self.assertFalse(
+            any(str(arg).startswith("--dns=") for arg in none_run)
+        )
+        self.assertNotIn("--mount", none_run)
+        self.assertEqual(
+            [arg for arg in none_run if arg in ("-v", "--volume")],
+            [],
+        )
+
+    async def test_public_egress_resolv_conf_drift_fails_closed_and_repairs(self):
+        supervisor = await self.start(public_egress=True)
+        self.assertTrue(supervisor.healthy)
+        resolv_path = self.config.resolv_conf_path
+        resolv_path.chmod(0o644)
+        resolv_path.write_text("nameserver 1.1.1.1\nsearch lan\n")
+        response = await self.send(
+            self.request("echo blocked", public_egress=True)
+        )
+        self.assertEqual(response["category"], "unhealthy")
+        self.assertFalse(supervisor.healthy)
+        self.assertEqual(self.run_calls(), [])
+        self.assertTrue(await supervisor.recover(timeout=2.0))
+        self.assertTrue(supervisor.healthy)
+        self.assertEqual(
+            resolv_path.read_bytes(),
+            b"nameserver 192.168.1.1\noptions edns0 trust-ad\n",
+        )
+        self.assertEqual(resolv_path.stat().st_mode & 0o777, 0o444)
+        response = await self.send(
+            self.request("echo repaired", public_egress=True)
+        )
+        self.assertEqual(response["category"], "ok")
+
+    async def test_public_egress_restart_is_idempotent(self):
+        await self.start(public_egress=True)
+        self.assertTrue(self.supervisor.healthy)
+        response = await self.send(self.request("echo first", public_egress=True))
+        self.assertEqual(response["category"], "ok")
+        network_before = (
+            self.state / "networks" / f"{policy_module.EGRESS_NETWORK}.json"
+        ).read_text()
+        nft_before = self.nft_state()
+        applies_before = len(self.nft_applies())
+        creates_before = len(
+            [call for call in self.network_calls() if call[1] == "create"]
+        )
+        await self.supervisor.close()
+        self.supervisor = None
+        supervisor = await self.start(public_egress=True)
+        self.assertTrue(supervisor.healthy)
+        self.assertEqual(
+            (
+                self.state
+                / "networks"
+                / f"{policy_module.EGRESS_NETWORK}.json"
+            ).read_text(),
+            network_before,
+        )
+        self.assertEqual(self.nft_state(), nft_before)
+        self.assertEqual(len(self.nft_applies()), applies_before)
+        self.assertEqual(
+            len([call for call in self.network_calls() if call[1] == "create"]),
+            creates_before,
+        )
+        again = await self.send(self.request("echo second", public_egress=True))
+        self.assertEqual(again["category"], "ok")
+
+    async def test_public_egress_network_conflict_fails_closed(self):
+        self.seed_network("other-net", subnet=policy_module.EGRESS_SUBNET)
+        supervisor = await self.start(public_egress=True)
+        self.assertFalse(supervisor.healthy)
+        response = await self.send(self.request("echo blocked", public_egress=True))
+        self.assertEqual(response["category"], "unhealthy")
+        self.assertEqual(self.run_calls(), [])
+        self.assertEqual(
+            [call for call in self.network_calls() if call[1] == "create"], []
+        )
+        self.assertFalse(
+            (
+                self.state
+                / "networks"
+                / f"{policy_module.EGRESS_NETWORK}.json"
+            ).exists()
+        )
+        self.assertEqual(self.nft_calls(), [])
+
+    async def test_public_egress_wrong_existing_network_fails_closed(self):
+        self.seed_network(
+            policy_module.EGRESS_NETWORK,
+            subnet="10.99.0.0/24",
+            labels={},
+        )
+        before = (
+            self.state / "networks" / f"{policy_module.EGRESS_NETWORK}.json"
+        ).read_text()
+        supervisor = await self.start(public_egress=True)
+        self.assertFalse(supervisor.healthy)
+        response = await self.send(self.request("echo blocked", public_egress=True))
+        self.assertEqual(response["category"], "unhealthy")
+        self.assertEqual(self.run_calls(), [])
+        self.assertEqual(
+            (
+                self.state / "networks" / f"{policy_module.EGRESS_NETWORK}.json"
+            ).read_text(),
+            before,
+        )
+        self.assertEqual(self.nft_calls(), [])
+
+    async def test_public_egress_firewall_failure_fails_closed(self):
+        (self.nft_dir / "fail").write_text("1")
+        supervisor = await self.start(public_egress=True)
+        self.assertFalse(supervisor.healthy)
+        response = await self.send(self.request("echo blocked", public_egress=True))
+        self.assertEqual(response["category"], "unhealthy")
+        self.assertEqual(self.run_calls(), [])
+        self.assertEqual(self.nft_applies(), [])
+        self.assertIsNone(self.installed_nft_policy())
+
+    async def test_public_egress_nft_apply_failure_fails_closed(self):
+        (self.nft_dir / "fail_apply").write_text("1")
+        supervisor = await self.start(public_egress=True)
+        self.assertFalse(supervisor.healthy)
+        response = await self.send(self.request("echo blocked", public_egress=True))
+        self.assertEqual(response["category"], "unhealthy")
+        self.assertEqual(self.run_calls(), [])
+        self.assertEqual(len(self.nft_applies()), 1)
+        self.assertIsNone(self.installed_nft_policy())
+
+    async def test_public_egress_nft_malformed_json_fails_closed(self):
+        (self.nft_dir / "malformed").write_text("1")
+        supervisor = await self.start(public_egress=True)
+        self.assertFalse(supervisor.healthy)
+        response = await self.send(self.request("echo blocked", public_egress=True))
+        self.assertEqual(response["category"], "unhealthy")
+        self.assertEqual(self.run_calls(), [])
+        self.assertEqual(self.nft_applies(), [])
+        (self.nft_dir / "malformed").unlink()
+        await self.supervisor.close()
+        self.supervisor = None
+        supervisor = await self.start(public_egress=True)
+        self.assertTrue(supervisor.healthy)
+        (self.nft_dir / "malformed").write_text("1")
+        response = await self.send(self.request("echo blocked again", public_egress=True))
+        self.assertEqual(response["category"], "unhealthy")
+        self.assertFalse(supervisor.healthy)
+        self.assertEqual(self.run_calls(), [])
+
+    async def test_public_egress_network_create_failure_fails_closed(self):
+        (self.state / "fail_network_create").write_text("1")
+        supervisor = await self.start(public_egress=True)
+        self.assertFalse(supervisor.healthy)
+        response = await self.send(self.request("echo blocked", public_egress=True))
+        self.assertEqual(response["category"], "unhealthy")
+        self.assertEqual(self.run_calls(), [])
+        self.assertEqual(self.nft_calls(), [])
+
+    async def test_atomic_nft_create_sweeps_stale_and_replace_is_one_batch(self):
+        stale = self.stale_name()
+        (self.state / "containers" / stale).write_text("x")
+        (self.state / "states" / f"{stale}.json").write_text(
+            json.dumps(
+                {
+                    "Status": "running",
+                    "ExitCode": 0,
+                    "OOMKilled": False,
+                    "Error": "",
+                    "StartedAt": "2026-12-15T00:00:00Z",
+                }
+            )
+        )
+        supervisor = await self.start(public_egress=True)
+        self.assertTrue(supervisor.healthy)
+        self.assertFalse((self.state / "containers" / stale).exists())
+        self.assertEqual(len(self.nft_applies()), 1)
+        create_script = self.nft_apply_scripts()[0]
+        self.assertFalse(create_script.startswith("delete table"))
+        self.assertIn(f"chain {policy_module.NFT_FORWARD_CHAIN} {{", create_script)
+        self.assertIn(f"chain {policy_module.NFT_INPUT_CHAIN} {{", create_script)
+        expected_scope = policy_module.normalize_scope(
+            policy_module.EgressScope(host_public_ips=("93.100.194.40",))
+        )
+        self.assertEqual(
+            self.installed_nft_policy(), policy_module.nft_policy(expected_scope)
+        )
+
+        await self.supervisor.close()
+        self.supervisor = None
+        drifted = self.nft_state()
+        drifted["nftables"] = [
+            entry
+            for entry in drifted["nftables"]
+            if not (
+                "chain" in entry
+                and entry["chain"].get("name") == policy_module.NFT_INPUT_CHAIN
+            )
+            and not (
+                "rule" in entry
+                and entry["rule"].get("chain") == policy_module.NFT_INPUT_CHAIN
+            )
+        ]
+        self.set_nft_state(drifted)
+        (self.nft_dir / "calls.jsonl").unlink()
+        (self.nft_dir / "applies.txt").unlink()
+        supervisor = await self.start(public_egress=True)
+        self.assertTrue(supervisor.healthy)
+        self.assertEqual(len(self.nft_applies()), 1)
+        replace_script = self.nft_apply_scripts()[0]
+        self.assertTrue(
+            replace_script.startswith(f"delete table inet {policy_module.NFT_TABLE}\n")
+        )
+        self.assertIn(f"chain {policy_module.NFT_FORWARD_CHAIN} {{", replace_script)
+        self.assertIn(f"chain {policy_module.NFT_INPUT_CHAIN} {{", replace_script)
+        expected_scope = policy_module.normalize_scope(
+            policy_module.EgressScope(host_public_ips=("93.100.194.40",))
+        )
+        self.assertEqual(
+            self.installed_nft_policy(), policy_module.nft_policy(expected_scope)
+        )
+
+    async def test_host_public_ip_is_dropped_before_public_allow(self):
+        host_ip = "93.100.194.40"
+        supervisor = await self.start(
+            public_egress=True, host_public_ips=(host_ip,)
+        )
+        self.assertTrue(supervisor.healthy)
+        installed = self.installed_nft_policy()
+        self.assertIsNotNone(installed)
+        forward = installed.forward
+        drop = policy_module.NftRule(
+            iifname=policy_module.EGRESS_BRIDGE,
+            verdict="drop",
+            ip_daddr=ipaddress.IPv4Network(f"{host_ip}/32"),
+        )
+        allow = policy_module.NftRule(
+            iifname=policy_module.EGRESS_BRIDGE,
+            verdict="accept",
+            l4proto="tcp",
+        )
+        self.assertIn(drop, forward)
+        self.assertIn(allow, forward)
+        self.assertLess(forward.index(drop), forward.index(allow))
+
+    async def test_public_docker_network_is_denied_and_snapshot_drift_fails_closed(self):
+        self.seed_network(
+            "public-net",
+            subnet="93.184.216.0/24",
+            options={"com.docker.network.bridge.name": "br-pubnet"},
+            network_id="d" * 64,
+        )
+        supervisor = await self.start(
+            public_egress=True, host_public_ips=("93.100.194.40",)
+        )
+        self.assertTrue(supervisor.healthy)
+        scope = policy_module.normalize_scope(
+            policy_module.EgressScope(
+                host_public_ips=("93.100.194.40",),
+                other_network_cidrs=("93.184.216.0/24",),
+                other_network_interfaces=("br-pubnet",),
+            )
+        )
+        installed = self.installed_nft_policy()
+        self.assertIsNotNone(installed)
+        self.assertEqual(installed, policy_module.nft_policy(scope))
+        forward = installed.forward
+        drop = policy_module.NftRule(
+            iifname=policy_module.EGRESS_BRIDGE,
+            verdict="drop",
+            ip_daddr=ipaddress.IPv4Network("93.184.216.0/24"),
+        )
+        interface = policy_module.NftRule(
+            iifname=policy_module.EGRESS_BRIDGE,
+            verdict="drop",
+            oifname="br-pubnet",
+        )
+        allow = policy_module.NftRule(
+            iifname=policy_module.EGRESS_BRIDGE,
+            verdict="accept",
+            l4proto="tcp",
+        )
+        self.assertIn(drop, forward)
+        self.assertIn(interface, forward)
+        self.assertLess(forward.index(drop), forward.index(allow))
+        self.assertLess(forward.index(interface), forward.index(allow))
+
+        self.seed_network(
+            "public-net-2",
+            subnet="93.184.217.0/24",
+            options={"com.docker.network.bridge.name": "br-pubnet2"},
+            network_id="e" * 64,
+        )
+        response = await self.send(self.request("echo blocked", public_egress=True))
+        self.assertEqual(response["category"], "unhealthy")
+        self.assertFalse(supervisor.healthy)
+        self.assertEqual(self.run_calls(), [])
+        self.assertTrue(await supervisor.recover(timeout=10.0))
+        scope = policy_module.normalize_scope(
+            policy_module.EgressScope(
+                host_public_ips=("93.100.194.40",),
+                other_network_cidrs=(
+                    "93.184.216.0/24",
+                    "93.184.217.0/24",
+                ),
+                other_network_interfaces=("br-pubnet", "br-pubnet2"),
+            )
+        )
+        self.assertEqual(self.installed_nft_policy(), policy_module.nft_policy(scope))
+
+    async def test_concurrent_ensure_egress_mutations_are_serialized(self):
+        host_public_ips = ("93.100.194.40",)
+        results = await asyncio.gather(
+            *(
+                asyncio.to_thread(
+                    network_module.ensure_egress,
+                    str(self.fake),
+                    str(self.nft),
+                    10.0,
+                    host_public_ips,
+                )
+                for _ in range(4)
+            )
+        )
+        self.assertTrue(all(results), results)
+        scope = policy_module.normalize_scope(
+            policy_module.EgressScope(host_public_ips=host_public_ips)
+        )
+        self.assertEqual(
+            self.installed_nft_policy(), policy_module.nft_policy(scope)
+        )
+        state = self.nft_state()
+        self.assertEqual(
+            len([entry for entry in state["nftables"] if "table" in entry]), 1
+        )
+        self.assertEqual(
+            sorted(
+                entry["chain"]["name"]
+                for entry in state["nftables"]
+                if "chain" in entry
+            ),
+            ["forward", "input"],
+        )
+        self.assertTrue(
+            network_module.verify_egress(
+                str(self.fake),
+                str(self.nft),
+                5.0,
+                host_public_ips,
+            )
+        )
+
+    async def test_public_egress_policy_drift_refuses_and_recovers(self):
+        supervisor = await self.start(public_egress=True)
+        self.assertTrue(supervisor.healthy)
+        drifted = self.nft_state()
+        dropped = False
+        kept = []
+        for entry in drifted["nftables"]:
+            if (
+                not dropped
+                and "rule" in entry
+                and entry["rule"].get("chain") == policy_module.NFT_FORWARD_CHAIN
+            ):
+                dropped = True
+                continue
+            kept.append(entry)
+        self.assertTrue(dropped)
+        drifted["nftables"] = kept
+        self.set_nft_state(drifted)
+        response = await self.send(self.request("echo blocked", public_egress=True))
+        self.assertEqual(response["category"], "unhealthy")
+        self.assertFalse(supervisor.healthy)
+        self.assertEqual(self.run_calls(), [])
+        self.assertTrue(await supervisor.recover(timeout=10.0))
+        self.assertTrue(supervisor.healthy)
+        restored = await self.send(self.request("echo restored", public_egress=True))
+        self.assertEqual(restored["category"], "ok")
+        expected_scope = policy_module.normalize_scope(
+            policy_module.EgressScope(host_public_ips=("93.100.194.40",))
+        )
+        self.assertEqual(
+            self.installed_nft_policy(), policy_module.nft_policy(expected_scope)
+        )
+
+
+class SchedulingTests(SupervisorHarness):
+    async def test_public_preflight_does_not_hold_slot_lock_and_busy_checked_first(self):
+        supervisor = await self.start(
+            public_egress=True, max_slots=1, wall_deadline_secs=3.0
+        )
+        entered = asyncio.Event()
+        release = asyncio.Event()
+        calls = 0
+
+        async def slow_verify(timeout=None):
+            nonlocal calls
+            calls += 1
+            entered.set()
+            await release.wait()
+            return True
+
+        supervisor._verify_egress = slow_verify
+        worker = asyncio.create_task(
+            self.send(
+                self.request("echo first", public_egress=True, request_id="first"),
+                timeout=4.0,
+            )
+        )
+        await asyncio.wait_for(entered.wait(), timeout=1.0)
+        self.assertFalse(supervisor.slot_lock.locked())
+        await asyncio.wait_for(supervisor.slot_lock.acquire(), timeout=0.2)
+        supervisor.slot_lock.release()
+        release.set()
+        first = await worker
+        self.assertEqual(first["category"], "ok")
+
+        supervisor._verify_egress = slow_verify
+        release.clear()
+        entered.clear()
+        # Re-check busy before preflight: with a running slot, no verification call.
+        supervisor.busy = 1
+        calls = 0
+        second = await self.send(
+            self.request("echo second", public_egress=True, request_id="second"),
+            timeout=2.0,
+        )
+        self.assertEqual(second["category"], "rate_limited")
+        self.assertEqual(calls, 0)
+        supervisor.busy = 0
+
+    async def test_lock_wait_and_slow_preflight_are_inside_call_deadline(self):
+        supervisor = await self.start(
+            public_egress=True, wall_deadline_secs=1.0
+        )
+        await asyncio.wait_for(supervisor.slot_lock.acquire(), timeout=0.2)
+        started = time.monotonic()
+        response = await self.send(
+            self.request("echo locked", public_egress=True, request_id="locked"),
+            timeout=3.0,
+        )
+        elapsed = time.monotonic() - started
+        supervisor.slot_lock.release()
+        self.assertEqual(response["category"], "unhealthy")
+        self.assertLess(elapsed, 2.0)
+        self.assertEqual(self.run_calls(), [])
+
+        async def forever_verify(timeout=None):
+            await asyncio.sleep(30)
+            return True
+
+        supervisor._verify_egress = forever_verify
+        started = time.monotonic()
+        response = await self.send(
+            self.request("echo slow", public_egress=True, request_id="slow"),
+            timeout=3.0,
+        )
+        elapsed = time.monotonic() - started
+        self.assertEqual(response["category"], "unhealthy")
+        self.assertLess(elapsed, 2.0)
+        self.assertEqual(self.run_calls(), [])
+
+    async def test_preflight_and_execution_share_call_deadline(self):
+        supervisor = await self.start(
+            public_egress=True, wall_deadline_secs=1.0
+        )
+
+        async def slow_verify(timeout=None):
+            await asyncio.sleep(0.55)
+            return True
+
+        supervisor._verify_egress = slow_verify
+        started = time.monotonic()
+        response = await self.send(
+            self.request("sleep_long", public_egress=True, request_id="shared"),
+            timeout=3.0,
+        )
+        elapsed = time.monotonic() - started
+        self.assertEqual(response["category"], "timeout")
+        self.assertLess(elapsed, 1.8)
+        self.assertEqual(supervisor.busy, 0)
+        self.assertEqual(supervisor.orphans, set())
+
+    async def test_startup_and_recover_order_one_guard_no_duplicate_ensure(self):
+        config = supervisor_module.Config(
+            socket_path=self.root / "schedule.sock",
+            docker_bin=str(self.fake),
+            image="maksut-python-sandbox@sha256:" + "a" * 64,
+            wall_deadline_secs=2.0,
+            probe_timeout_secs=2.0,
+            public_egress=True,
+            host_public_ips=("93.100.194.40",),
+            nft_bin=str(self.nft),
+        )
+        supervisor = supervisor_module.Supervisor(config)
+        self.config = config
+        self.supervisor = supervisor
+        events: list[str] = []
+
+        async def ensure(timeout=None):
+            events.append("ensure")
+            return True
+
+        async def sweep(timeout=None):
+            events.append("sweep")
+            return True
+
+        async def probe_runtime(timeout):
+            events.append("probe")
+            return True
+
+        supervisor._ensure_egress = ensure
+        supervisor.sweep_orphans = sweep
+        supervisor._probe_runtime = probe_runtime
+        await supervisor.start()
+        self.assertEqual(events, ["ensure", "sweep", "probe"])
+        self.assertTrue(supervisor.healthy)
+        events.clear()
+        self.assertTrue(await supervisor.recover(timeout=1.0))
+        self.assertEqual(events, ["ensure", "sweep", "probe"])
+        self.assertTrue(supervisor.healthy)
+
+    async def test_recover_single_deadline_aborts_slow_guard(self):
+        config = supervisor_module.Config(
+            socket_path=self.root / "deadline.sock",
+            docker_bin=str(self.fake),
+            image="maksut-python-sandbox@sha256:" + "a" * 64,
+            wall_deadline_secs=2.0,
+            probe_timeout_secs=2.0,
+            public_egress=True,
+            host_public_ips=("93.100.194.40",),
+            nft_bin=str(self.nft),
+        )
+        supervisor = supervisor_module.Supervisor(config)
+        self.config = config
+        self.supervisor = supervisor
+        events: list[str] = []
+
+        async def slow_ensure(timeout=None):
+            events.append("ensure")
+            await asyncio.sleep(5.0)
+            return True
+
+        async def sweep(timeout=None):
+            events.append("sweep")
+            return True
+
+        async def probe_runtime(timeout):
+            events.append("probe")
+            return True
+
+        supervisor._ensure_egress = slow_ensure
+        supervisor.sweep_orphans = sweep
+        supervisor._probe_runtime = probe_runtime
+        started = time.monotonic()
+        self.assertFalse(await supervisor.recover(timeout=0.5))
+        elapsed = time.monotonic() - started
+        self.assertLess(elapsed, 1.2)
+        self.assertEqual(events, ["ensure", "sweep"])
+        self.assertFalse(supervisor.healthy)
+
+    async def test_guard_failure_still_sweeps_stale_container(self):
+        supervisor = await self.start(public_egress=True)
+        self.assertTrue(supervisor.healthy)
+        stale = self.stale_name("f" * 24)
+        (self.state / "containers" / stale).write_text("x")
+
+        async def guard_fail(timeout=None):
+            return False
+
+        supervisor._ensure_egress = guard_fail
+        self.assertFalse(await supervisor.recover(timeout=2.0))
+        self.assertFalse(supervisor.healthy)
+        self.assertFalse((self.state / "containers" / stale).exists())
+
+    async def test_slow_guard_cannot_starve_stale_sweep(self):
+        supervisor = await self.start(public_egress=True)
+        self.assertTrue(supervisor.healthy)
+        stale = self.stale_name("9" * 24)
+        (self.state / "containers" / stale).write_text("x")
+        events: list[str] = []
+
+        async def slow_guard(timeout=None):
+            events.append("guard")
+            await asyncio.sleep(5.0)
+            return True
+
+        supervisor._ensure_egress = slow_guard
+        started = time.monotonic()
+        self.assertFalse(await supervisor.recover(timeout=0.6))
+        elapsed = time.monotonic() - started
+        self.assertLess(elapsed, 1.2)
+        self.assertFalse(supervisor.healthy)
+        self.assertFalse((self.state / "containers" / stale).exists())
+
+    async def test_start_guard_failure_still_sweeps_stale_container(self):
+        config = supervisor_module.Config(
+            socket_path=self.root / "startguard.sock",
+            docker_bin=str(self.fake),
+            image="maksut-python-sandbox@sha256:" + "a" * 64,
+            wall_deadline_secs=2.0,
+            probe_timeout_secs=2.0,
+            public_egress=True,
+            host_public_ips=("93.100.194.40",),
+            nft_bin=str(self.nft),
+        )
+        stale = self.stale_name("8" * 24)
+        (self.state / "containers" / stale).write_text("x")
+        supervisor = supervisor_module.Supervisor(config)
+        self.config = config
+        self.supervisor = supervisor
+
+        async def guard_fail(timeout=None):
+            return False
+
+        events: list[str] = []
+
+        async def probe_runtime(timeout):
+            events.append("probe")
+            return True
+
+        supervisor._ensure_egress = guard_fail
+        supervisor._probe_runtime = probe_runtime
+        await supervisor.start()
+        self.assertFalse(supervisor.healthy)
+        self.assertFalse((self.state / "containers" / stale).exists())
+        self.assertEqual(events, [])
+
+    async def test_start_slow_guard_cannot_starve_stale_sweep(self):
+        config = supervisor_module.Config(
+            socket_path=self.root / "startslow.sock",
+            docker_bin=str(self.fake),
+            image="maksut-python-sandbox@sha256:" + "a" * 64,
+            wall_deadline_secs=2.0,
+            probe_timeout_secs=0.6,
+            public_egress=True,
+            host_public_ips=("93.100.194.40",),
+            nft_bin=str(self.nft),
+        )
+        stale = self.stale_name("7" * 24)
+        (self.state / "containers" / stale).write_text("x")
+        supervisor = supervisor_module.Supervisor(config)
+        self.config = config
+        self.supervisor = supervisor
+        events: list[str] = []
+
+        async def slow_guard(timeout=None):
+            events.append("guard")
+            await asyncio.sleep(5.0)
+            return True
+
+        async def probe_runtime(timeout):
+            events.append("probe")
+            return True
+
+        supervisor._ensure_egress = slow_guard
+        supervisor._probe_runtime = probe_runtime
+        started = time.monotonic()
+        await supervisor.start()
+        elapsed = time.monotonic() - started
+        self.assertLess(elapsed, 1.2)
+        self.assertFalse(supervisor.healthy)
+        self.assertFalse((self.state / "containers" / stale).exists())
+        self.assertEqual(events, ["guard"])
+
+    async def test_concurrent_recovery_waiter_does_not_redo_completed_recovery(self):
+        config = supervisor_module.Config(
+            socket_path=self.root / "concurrent.sock",
+            docker_bin=str(self.fake),
+            image="maksut-python-sandbox@sha256:" + "a" * 64,
+            wall_deadline_secs=2.0,
+            probe_timeout_secs=2.0,
+            nft_bin=str(self.nft),
+        )
+        supervisor = supervisor_module.Supervisor(config)
+        self.config = config
+        self.supervisor = supervisor
+        events: list[str] = []
+        started = asyncio.Event()
+
+        async def slow_sweep(timeout=None):
+            events.append("sweep")
+            started.set()
+            await asyncio.sleep(0.15)
+            return True
+
+        async def probe_runtime(timeout):
+            events.append("probe")
+            return True
+
+        supervisor.sweep_orphans = slow_sweep
+        supervisor._probe_runtime = probe_runtime
+        first = asyncio.create_task(supervisor.recover(timeout=2.0))
+        await asyncio.wait_for(started.wait(), timeout=1.0)
+        second = asyncio.create_task(supervisor.recover(timeout=2.0))
+        await asyncio.sleep(0.02)
+        self.assertTrue(await first)
+        self.assertTrue(supervisor.healthy)
+        last_probe = supervisor.last_probe
+        self.assertTrue(await second)
+        self.assertTrue(supervisor.healthy)
+        self.assertEqual(supervisor.last_probe, last_probe)
+        self.assertEqual(events, ["sweep", "probe"])
+        self.assertTrue(await supervisor.recover(timeout=2.0))
+        self.assertEqual(events, ["sweep", "probe", "sweep", "probe"])
+
+    async def test_recovery_wait_timeout_does_not_clobber_active_recovery(self):
+        config = supervisor_module.Config(
+            socket_path=self.root / "waittimeout.sock",
+            docker_bin=str(self.fake),
+            image="maksut-python-sandbox@sha256:" + "a" * 64,
+            wall_deadline_secs=2.0,
+            probe_timeout_secs=2.0,
+            nft_bin=str(self.nft),
+        )
+        supervisor = supervisor_module.Supervisor(config)
+        self.config = config
+        self.supervisor = supervisor
+        supervisor.healthy = True
+        events: list[str] = []
+        started = asyncio.Event()
+
+        async def slow_sweep(timeout=None):
+            events.append("sweep")
+            started.set()
+            await asyncio.sleep(0.15)
+            return True
+
+        async def probe_runtime(timeout):
+            events.append("probe")
+            return True
+
+        supervisor.sweep_orphans = slow_sweep
+        supervisor._probe_runtime = probe_runtime
+        first = asyncio.create_task(supervisor.recover(timeout=2.0))
+        await asyncio.wait_for(started.wait(), timeout=1.0)
+        last_probe = supervisor.last_probe
+        self.assertFalse(await supervisor.recover(timeout=0.05))
+        self.assertTrue(supervisor.healthy)
+        self.assertEqual(supervisor.last_probe, last_probe)
+        self.assertTrue(await first)
+        self.assertTrue(supervisor.healthy)
+        self.assertEqual(events, ["sweep", "probe"])
 
 
 class ContainerListingTests(SupervisorHarness):
