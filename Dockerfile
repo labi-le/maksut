@@ -1,5 +1,5 @@
-# syntax=docker/dockerfile:1
-FROM rust:1.99.1-bookworm AS build
+# syntax=mirror.gcr.io/docker/dockerfile:1
+FROM mirror.gcr.io/library/rust:1.99.1-bookworm AS build
 WORKDIR /app
 ENV CARGO_REGISTRIES_CRATES_IO_PROTOCOL=sparse \
     CARGO_INCREMENTAL=0
@@ -21,7 +21,7 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
     && cargo build --release --locked --bin maksut \
     && rm -rf target/release/deps target/release/build target/release/.fingerprint
 
-FROM node:22-bookworm-slim
+FROM mirror.gcr.io/library/node:22-bookworm-slim
 RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates ffmpeg python3 python3-venv \
     && rm -rf /var/lib/apt/lists/* \
