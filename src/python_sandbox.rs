@@ -168,13 +168,10 @@ fn insert_bounded<K>(
             .iter()
             .min_by_key(|(_, instant)| **instant)
             .map(|(oldest_key, _)| *oldest_key)
-        && let Some(_removed) = map.remove(&oldest)
     {
-        // Entry removed to keep the map bounded.
+        let _: Option<time::Instant> = map.remove(&oldest);
     }
-    if map.insert(key, now).is_some() {
-        // Previous timestamp replaced.
-    }
+    let _: Option<time::Instant> = map.insert(key, now);
 }
 
 /// Generates one request id unique within the process lifetime.
