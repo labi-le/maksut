@@ -252,7 +252,7 @@ pub(crate) struct PlainDelivery {
     pub permanent_failure: bool,
     /// Whether the whole text reached the chat.
     pub complete: bool,
-    /// Text actually sent to the chat.
+    /// Delivered prefix when `complete` is false.
     pub delivered_text: String,
 }
 
@@ -264,8 +264,8 @@ struct TextDelivery {
     permanent: bool,
     /// Whether every chunk reached the chat.
     complete: bool,
-    /// Text actually sent in successful chunks.
-    delivered_text: String,
+    /// Count of successfully sent chunks, used to rebuild a partial prefix.
+    delivered_chunks: usize,
 }
 
 /// Outcome of one rich-message delivery attempt.
@@ -409,11 +409,23 @@ pub(crate) async fn deliver_plain_reply(
         reply,
     )
     .await;
+    let delivered_text = if delivery.complete {
+        String::new()
+    } else {
+        let mut text = String::new();
+        for chunk in split_message(&reply.text)
+            .into_iter()
+            .take(delivery.delivered_chunks)
+        {
+            text.push_str(&chunk);
+        }
+        text
+    };
     PlainDelivery {
         message_id: delivery.first.map(|(id, _)| id),
         permanent_failure: delivery.permanent,
         complete: delivery.complete,
-        delivered_text: delivery.delivered_text,
+        delivered_text,
     }
 }
 
@@ -437,7 +449,7 @@ async fn deliver_reply_text_inner(
                     first: Some((id, None)),
                     permanent: false,
                     complete: true,
-                    delivered_text: reply.text.clone(),
+                    delivered_chunks: 0,
                 };
             }
             RichOutcome::Ambiguous => {
@@ -445,7 +457,7 @@ async fn deliver_reply_text_inner(
                     first: None,
                     permanent: false,
                     complete: false,
-                    delivered_text: String::new(),
+                    delivered_chunks: 0,
                 };
             }
             RichOutcome::Failed if permanent => {
@@ -453,7 +465,7 @@ async fn deliver_reply_text_inner(
                     first: None,
                     permanent: true,
                     complete: false,
-                    delivered_text: String::new(),
+                    delivered_chunks: 0,
                 };
             }
             RichOutcome::Failed => {}
@@ -473,7 +485,7 @@ async fn deliver_reply_text_inner(
         chunks.push("жми кнопку".to_owned());
     }
     let mut first_id = None;
-    let mut delivered_text = String::new();
+    let mut delivered_chunks = 0_usize;
     let mut complete = true;
     for (index, chunk) in chunks.iter().enumerate() {
         let chunk_markup = (index == 0).then(|| markup.clone()).flatten();
@@ -484,7 +496,7 @@ async fn deliver_reply_text_inner(
                 first: first_id.map(|id| (id, out)),
                 permanent: true,
                 complete: false,
-                delivered_text,
+                delivered_chunks,
             };
         }
         let Some(id) = chunk_id else {
@@ -494,13 +506,13 @@ async fn deliver_reply_text_inner(
         if first_id.is_none() {
             first_id = Some(id);
         }
-        delivered_text.push_str(chunk);
+        delivered_chunks = delivered_chunks.saturating_add(1);
     }
     TextDelivery {
         first: first_id.map(|id| (id, out)),
         permanent: false,
         complete,
-        delivered_text,
+        delivered_chunks,
     }
 }
 
