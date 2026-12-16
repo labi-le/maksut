@@ -262,10 +262,7 @@ async fn read_bounded_line(stream: &mut UnixStream, limit: usize) -> Result<Stri
     loop {
         let read = stream.read(&mut chunk).await.map_err(|_error| ())?;
         if read == 0 {
-            if buffer.is_empty() {
-                return Err(());
-            }
-            break;
+            return Err(());
         }
         let slice = chunk.get(..read).ok_or(())?;
         let newline = slice.iter().position(|byte| *byte == b'\n');

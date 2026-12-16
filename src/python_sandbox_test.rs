@@ -165,7 +165,7 @@ async fn run_at_roundtrips_and_rejects_oversize_or_foreign_responses() {
     let path = dir.path().join("sandbox.sock");
     let listener = UnixListener::bind(&path).unwrap();
     let server = tokio::spawn(async move {
-        for _ in 0..3_u32 {
+        for _ in 0..4_u32 {
             let (mut stream, _) = listener.accept().await.unwrap();
             let request = read_request_line(&mut stream).await;
             let request_id = request
@@ -173,7 +173,8 @@ async fn run_at_roundtrips_and_rejects_oversize_or_foreign_responses() {
                 .and_then(Value::as_str)
                 .unwrap_or_default()
                 .to_owned();
-            let response = match request.get("code").and_then(Value::as_str) {
+            let code = request.get("code").and_then(Value::as_str);
+            let response = match code {
                 Some("ok") => json!({
                     "version": 1_u64,
                     "request_id": request_id,
@@ -203,7 +204,9 @@ async fn run_at_roundtrips_and_rejects_oversize_or_foreign_responses() {
                 }),
             };
             let mut line = response.to_string();
-            line.push('\n');
+            if code != Some("eof") {
+                line.push('\n');
+            }
             stream.write_all(line.as_bytes()).await.unwrap();
         }
     });
@@ -239,6 +242,16 @@ async fn run_at_roundtrips_and_rejects_oversize_or_foreign_responses() {
     .await;
     assert_eq!(timed.category, SandboxCategory::Timeout);
     assert_eq!(timed.exit_code, None);
+    let eof = run_at(
+        &path,
+        Duration::from_secs(2),
+        1024,
+        ChatId(1),
+        UserId(2),
+        "eof",
+    )
+    .await;
+    assert_eq!(eof.category, SandboxCategory::Unhealthy);
     server.await.unwrap();
 }
 
