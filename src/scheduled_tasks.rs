@@ -391,7 +391,7 @@ pub(crate) async fn touch_last_run(pool: &SqlitePool, id: i64, now: i64) -> Resu
     Ok(())
 }
 
-/// Deletes a task and its run history.
+/// Deletes a task while retaining its run history for chat spend and retention.
 ///
 /// # Errors
 ///
@@ -401,14 +401,6 @@ pub(crate) async fn delete(pool: &SqlitePool, id: i64) -> Result<bool, TaskError
         tracing::warn!(%error, "scheduled task delete begin failed");
         TaskError::Storage("не удалось удалить задачу")
     })?;
-    let _: SqliteQueryResult = sqlx::query("DELETE FROM scheduled_task_runs WHERE task_id = ?")
-        .bind(id)
-        .execute(&mut *tx)
-        .await
-        .map_err(|error| {
-            tracing::warn!(%error, "scheduled task runs delete failed");
-            TaskError::Storage("не удалось удалить задачу")
-        })?;
     let result: SqliteQueryResult = sqlx::query("DELETE FROM scheduled_tasks WHERE id = ?")
         .bind(id)
         .execute(&mut *tx)

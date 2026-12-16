@@ -248,10 +248,12 @@ pub(crate) async fn insert_run(
     finished_at: Option<i64>,
 ) -> Result<i64, TaskError> {
     let result: SqliteQueryResult = sqlx::query(
-        "INSERT INTO scheduled_task_runs (task_id, \"trigger\", status, error_code, preview, \
-                cost_microdollars, started_at, finished_at, usage_baseline_id) \
-         VALUES (?, ?, ?, '', '', 0, ?, ?, COALESCE((SELECT MAX(id) FROM llm_usage), 0))",
+        "INSERT INTO scheduled_task_runs (task_id, chat_id, \"trigger\", status, error_code, \
+                preview, cost_microdollars, started_at, finished_at, usage_baseline_id) \
+         VALUES (?, COALESCE((SELECT chat_id FROM scheduled_tasks WHERE id = ?), 0), ?, ?, \
+                 '', '', 0, ?, ?, COALESCE((SELECT MAX(id) FROM llm_usage), 0))",
     )
+    .bind(task_id)
     .bind(task_id)
     .bind(trigger)
     .bind(status)
@@ -323,10 +325,8 @@ pub(crate) async fn record_skip(
 /// Returns a storage error when the read or update fails.
 pub(crate) async fn recover_interrupted(pool: &SqlitePool, now: i64) -> Result<u64, TaskError> {
     let rows = sqlx::query(
-        "SELECT r.id, r.task_id, r.usage_baseline_id, t.chat_id \
-         FROM scheduled_task_runs r \
-         LEFT JOIN scheduled_tasks t ON t.id = r.task_id \
-         WHERE r.status = ?",
+        "SELECT id, task_id, usage_baseline_id, chat_id \
+         FROM scheduled_task_runs WHERE status = ?",
     )
     .bind(RUN_RUNNING)
     .fetch_all(pool)
@@ -344,13 +344,10 @@ pub(crate) async fn recover_interrupted(pool: &SqlitePool, now: i64) -> Result<u
         let baseline_id: i64 = row
             .try_get("usage_baseline_id")
             .map_err(|error| storage_run(&error))?;
-        let chat_id: Option<i64> = row
+        let chat_id: i64 = row
             .try_get("chat_id")
             .map_err(|error| storage_run(&error))?;
-        let cost = match chat_id {
-            Some(chat) => recovered_cost(pool, task_id, id, chat, baseline_id).await?,
-            None => 0,
-        };
+        let cost = recovered_cost(pool, task_id, id, chat_id, baseline_id).await?;
         let result: SqliteQueryResult = sqlx::query(
             "UPDATE scheduled_task_runs SET status = ?, error_code = 'interrupted', \
              finished_at = ?, cost_microdollars = ? WHERE id = ? AND status = ?",

@@ -1319,6 +1319,36 @@ async fn recovery_attributes_interrupted_usage_spend() {
 
 /// # Panics
 ///
+/// Panics when deleting a task drops its spend from the chat daily total.
+#[tokio::test]
+async fn deleting_task_preserves_today_chat_spend() {
+    let (_dir, pool) = test_pool().await;
+    let deleted = create(&pool, input(42, "удаляемая", "0 10 * * *", true))
+        .await
+        .unwrap();
+    let remaining = create(&pool, input(42, "остающаяся", "0 11 * * *", true))
+        .await
+        .unwrap();
+    let now = unix_now();
+    let run = scheduled_runs::insert_run(&pool, deleted.id, "scheduled", "success", now, Some(now))
+        .await
+        .unwrap();
+    scheduled_runs::finish_run(&pool, run, "success", "", "ok", 300_000, now)
+        .await
+        .unwrap();
+    assert!(delete(&pool, deleted.id).await.unwrap());
+    let (day_start, day_end) = scheduled_tasks::today_bounds(now);
+    let (task_spent, chat_spent) =
+        scheduled_runs::spend_today(&pool, remaining.id, remaining.chat_id, day_start, day_end)
+            .await
+            .unwrap();
+    assert_eq!(task_spent, 0);
+    assert_eq!(chat_spent, 300_000);
+    assert_eq!(runs_for_task(&pool, deleted.id, 10).await.unwrap().len(), 1);
+}
+
+/// # Panics
+///
 /// Panics when recovery attributes usage from earlier or later runs.
 #[tokio::test]
 async fn recovery_attributes_only_usage_between_run_baselines() {

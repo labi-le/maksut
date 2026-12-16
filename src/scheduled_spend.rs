@@ -20,9 +20,8 @@ pub(crate) async fn spend_today(
         "SELECT \
              COALESCE((SELECT SUM(cost_microdollars) FROM scheduled_task_runs \
                        WHERE task_id = ? AND started_at >= ? AND started_at < ?), 0) AS task_spent, \
-             COALESCE((SELECT SUM(r.cost_microdollars) FROM scheduled_task_runs r \
-                       JOIN scheduled_tasks t ON t.id = r.task_id \
-                       WHERE t.chat_id = ? AND r.started_at >= ? AND r.started_at < ?), 0) AS chat_spent",
+             COALESCE((SELECT SUM(cost_microdollars) FROM scheduled_task_runs \
+                       WHERE chat_id = ? AND started_at >= ? AND started_at < ?), 0) AS chat_spent",
     )
     .bind(task_id)
     .bind(day_start)

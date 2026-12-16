@@ -53,7 +53,7 @@ The workspace has two members: the binary crate `maksut` (`src/`) and the `maksu
 - `src/scheduled_tasks.rs`: scheduled task persistence (`scheduled_tasks`: prompt, cron, enabled, approval status, per-task spend cap, `next_run_at`), per-chat active limit and row mapping
 - `src/scheduled_queue.rs`: due-task query, atomic slot claim, startup reanchor, defensive disable and spend-skip lookup
 - `src/scheduled_spend.rs`: scheduled run spend totals, recent previews and usage cost queries
-- `src/scheduled_runs.rs`: run history and joined views (`scheduled_task_runs`: trigger, status, error code, bounded preview, cost; recovery, retention and per-task history cap)
+- `src/scheduled_runs.rs`: run history and joined views (`scheduled_task_runs`: task/chat id, trigger, status, error code, bounded preview, cost; deleted-task history retained for chat daily spend, recovery, retention and per-task history cap)
 - `src/scheduled_runner.rs`: minute-aligned worker, disabled-chat and spend-cap skips, manual-run async executor, permanent Telegram-error auto-pause and owner notifications
 - `src/scheduled_delivery.rs`: scheduled reply/attachment delivery, assistant chat recording and terminal run error helpers
 - `src/scheduled_exec.rs`: isolated scheduled turn execution (`owner = false`, `ToolMode::scheduled_run` allows only `web_search`/`research`/`research_status`/`research_cancel`/`read_url`), prompt wrapper and run finishing
