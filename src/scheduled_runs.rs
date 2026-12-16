@@ -268,6 +268,30 @@ pub(crate) async fn insert_run(
     Ok(result.last_insert_rowid())
 }
 
+/// Records when a queued run actually started executing.
+///
+/// # Errors
+///
+/// Returns a storage error when the update fails.
+pub(crate) async fn mark_started(
+    pool: &SqlitePool,
+    id: i64,
+    started_at: i64,
+) -> Result<(), TaskError> {
+    let _: SqliteQueryResult =
+        sqlx::query("UPDATE scheduled_task_runs SET started_at = ? WHERE id = ? AND status = ?")
+            .bind(started_at)
+            .bind(id)
+            .bind(RUN_RUNNING)
+            .execute(pool)
+            .await
+            .map_err(|error| {
+                tracing::warn!(%error, "scheduled run start update failed");
+                TaskError::Storage("не удалось обновить время запуска")
+            })?;
+    Ok(())
+}
+
 /// Finishes one run row.
 ///
 /// # Errors

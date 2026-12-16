@@ -1259,6 +1259,61 @@ async fn manual_run_queues_without_blocking_for_a_slot() {
 
 /// # Panics
 ///
+/// Panics when a queued manual run keeps its pre-execution start timestamp across midnight.
+#[tokio::test]
+async fn execute_run_reanchors_queued_start_time_before_spend_checks() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut cfg = fake_settings(dir.path(), "#!/bin/sh\n").await;
+    cfg.chat = Some(offline_chat());
+    let task = create(&cfg.database, input(42, "сводка", "0 10 * * *", true))
+        .await
+        .unwrap();
+    let now = unix_now();
+    let prior = scheduled_runs::insert_run(
+        &cfg.database,
+        task.id,
+        "scheduled",
+        "success",
+        now,
+        Some(now),
+    )
+    .await
+    .unwrap();
+    scheduled_runs::finish_run(&cfg.database, prior, "success", "", "ok", 200_000, now)
+        .await
+        .unwrap();
+    let queued_at = now.saturating_sub(2 * 86_400);
+    let run_id = scheduled_runs::insert_run(
+        &cfg.database,
+        task.id,
+        TRIGGER_MANUAL,
+        "running",
+        queued_at,
+        None,
+    )
+    .await
+    .unwrap();
+    let (bot, _calls, server) = recording_bot(true, true).await;
+    execute_scheduled_run(&cfg, &bot, &task, run_id, TRIGGER_MANUAL).await;
+    let (day_start, day_end) = scheduled_tasks::today_bounds(unix_now());
+    let runs = runs_for_task(&cfg.database, task.id, 10).await.unwrap();
+    let queued = runs.iter().find(|run| run.id == run_id).unwrap();
+    assert_eq!(queued.status, "skipped");
+    assert_eq!(queued.error_code, "spend_cap");
+    assert!(
+        queued.started_at >= day_start,
+        "queued run must move to today"
+    );
+    assert!(
+        scheduled_queue::spend_cap_skipped_today(&cfg.database, task.id, day_start, day_end)
+            .await
+            .unwrap()
+    );
+    server.abort();
+}
+
+/// # Panics
+///
 /// Panics when interrupted run spend is not recovered into daily totals.
 #[tokio::test]
 async fn recovery_attributes_interrupted_usage_spend() {

@@ -6,7 +6,7 @@ use crate::scheduled_delivery::{
 };
 use crate::scheduled_queue::spend_cap_skipped_today;
 use crate::scheduled_runner::{chat_is_disabled, notify_owner, spend_cap_exceeded};
-use crate::scheduled_runs::{finish_run, recent_previews, usage_cost_since};
+use crate::scheduled_runs::{finish_run, mark_started, recent_previews, usage_cost_since};
 use crate::scheduled_tasks::{
     RUN_ERROR, RUN_SKIPPED, RUN_SUCCESS, ScheduledTask, TRIGGER_SCHEDULED, TaskError, today_bounds,
 };
@@ -96,11 +96,11 @@ pub(crate) async fn execute_run_with_permit(
     }
 }
 
-/// Re-checks current chat and task state and the daily spend caps under lock.
+/// Records the execution start time and re-checks chat state, task state, and daily spend caps under lock.
 ///
 /// # Errors
 ///
-/// Returns a storage error when a state or spend query fails.
+/// Returns a storage error when a state, spend, or start-time query fails.
 async fn prepare_run(
     cfg: &Settings,
     bot: &Bot,
@@ -109,6 +109,7 @@ async fn prepare_run(
     trigger: &'static str,
     now: i64,
 ) -> Result<Option<ScheduledTask>, TaskError> {
+    mark_started(&cfg.database, run_id, now).await?;
     let Some(current) = scheduled_tasks::get(&cfg.database, task.id).await? else {
         let _finished: Result<(), TaskError> =
             finish_run(&cfg.database, run_id, RUN_ERROR, "deleted", "", 0, now).await;
