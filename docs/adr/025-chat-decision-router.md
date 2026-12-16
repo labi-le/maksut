@@ -30,7 +30,7 @@ algorithm, and one that asks the TypeSafe System One (`Jev`) decisions API.
   window, `Wait` leaves it as is (except when an unaddressed message in `jev`
   mode replies to or addresses another human participant, which also clears the
   followup window), and `Reply` / `Sticker` continue into
-  `chat_reply_with_proposal` (`Sticker` sets `turn.sticker_mode = true`). In
+  `chat_reply_with_proposal` (`Sticker` sets `turn.mode = TurnMode::Sticker`). In
   `jev` mode, `ChatConfig::note_reply` also records the speaker `Option<UserId>`
   whose turn opened the window (`followup_speaker`), so an unaddressed non-question
   remark from a different participant returns `Wait` directly without calling `Jev`.
@@ -84,7 +84,7 @@ algorithm, and one that asks the TypeSafe System One (`Jev`) decisions API.
 - With `mode = "off"` nothing changes: no new HTTP calls, no extra latency.
 - With `mode = "jev"`, `decide_rules` serves as the zero-cost deterministic
   fallback whenever `Jev` is saturated or fails, and short emotional banter can
-  enter `Decision::Sticker` (`turn.sticker_mode`) so the bot responds with a
+  enter `Decision::Sticker` (`TurnMode::Sticker` via `turn.mode`) so the bot responds with a
   sticker in a single round instead of generating a verbose text reply.
 - With `mode = "jev"` the router may also wake the bot on an unaddressed group
   message (`Reply` or `Sticker`) when `can_wake_ambient` matches (a non-forwarded,
