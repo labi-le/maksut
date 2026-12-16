@@ -1,6 +1,6 @@
 use crate::scheduled_cron::{ScheduleZone, ScheduledCron};
 use crate::scheduled_runner;
-use chrono::{FixedOffset, TimeZone as _};
+use chrono::{FixedOffset, NaiveDate, NaiveDateTime, TimeZone as _};
 
 /// Builds a fixed-offset timestamp.
 ///
@@ -68,6 +68,35 @@ fn dom_and_dow_use_vixie_or_semantics() {
     assert_eq!(
         only_dom.next_after_in(zone, from),
         Some(local(3, 2026, 2, 1, 0, 0))
+    );
+}
+
+/// # Panics
+///
+/// Panics when a fall-back fold hides the second occurrence of a local time.
+#[test]
+fn fall_back_fold_keeps_the_second_occurrence() {
+    let date = NaiveDate::from_ymd_opt(2025, 10, 26).unwrap();
+    let resolver = |naive: NaiveDateTime| {
+        let hour = chrono::Timelike::hour(&naive);
+        let minute = chrono::Timelike::minute(&naive);
+        match (hour, minute) {
+            (2, 0) => vec![1_000, 5_000],
+            (2, 30) => vec![1_300, 5_300],
+            _ => vec![naive.and_utc().timestamp()],
+        }
+    };
+    let cron = ScheduledCron::parse("30 2 * * *").unwrap();
+    assert_eq!(
+        cron.first_time_on_with(date, 1_400, resolver),
+        Some(5_300),
+        "the second 02:30 after the first 02:30 is the next slot"
+    );
+    let pair = ScheduledCron::parse("0,30 2 * * *").unwrap();
+    assert_eq!(
+        pair.first_time_on_with(date, 1_100, resolver),
+        Some(1_300),
+        "the earliest candidate across folded wall times wins"
     );
 }
 

@@ -7,10 +7,7 @@
 //! cap that only inspected `*/N`.
 
 use crate::*;
-use chrono::{
-    Datelike as _, Duration as ChronoDuration, FixedOffset, LocalResult, NaiveDate, NaiveDateTime,
-    TimeZone as _, Timelike as _,
-};
+use chrono::{Datelike as _, FixedOffset, LocalResult, NaiveDate, NaiveDateTime, TimeZone as _};
 
 /// Upper bound for the forward search of the next matching minute.
 const HORIZON_DAYS: i64 = 5 * 366;
@@ -156,19 +153,14 @@ impl ScheduledCron {
 
     /// Next matching Unix timestamp strictly after `from`.
     pub(crate) fn next_after_in(&self, zone: ScheduleZone, from: i64) -> Option<i64> {
-        let local_now = local_time(zone, from)?;
-        let start = local_now
-            .with_second(0)?
-            .with_nanosecond(0)?
-            .checked_add_signed(ChronoDuration::minutes(1))?;
-        let start_date = start.date();
+        let start_date = local_time(zone, from)?.date();
         for day_offset in 0..=HORIZON_DAYS {
             let date =
                 start_date.checked_add_days(chrono::Days::new(u64::try_from(day_offset).ok()?))?;
             if !self.matches_date(date) {
                 continue;
             }
-            if let Some(found) = self.first_time_on(zone, date, start, from) {
+            if let Some(found) = self.first_time_on(zone, date, from) {
                 return Some(found);
             }
         }
@@ -212,14 +204,22 @@ impl ScheduledCron {
         }
     }
 
-    /// Earliest matching time on one date, respecting the exclusive `from` bound.
-    fn first_time_on(
+    /// Earliest matching instant on one date strictly after `from`.
+    fn first_time_on(&self, zone: ScheduleZone, date: NaiveDate, from: i64) -> Option<i64> {
+        self.first_time_on_with(date, from, |naive| resolve_local(zone, naive))
+    }
+
+    /// Earliest matching instant on one date for a deterministic time resolver.
+    pub(crate) fn first_time_on_with<F>(
         &self,
-        zone: ScheduleZone,
         date: NaiveDate,
-        start: NaiveDateTime,
         from: i64,
-    ) -> Option<i64> {
+        resolve: F,
+    ) -> Option<i64>
+    where
+        F: Fn(NaiveDateTime) -> Vec<i64>,
+    {
+        let mut earliest: Option<i64> = None;
         for hour in 0_u32..24 {
             if self.hours & (1_u32 << hour) == 0 {
                 continue;
@@ -234,17 +234,14 @@ impl ScheduledCron {
                 let Some(naive) = date.and_hms_opt(hour, minute_number, 0) else {
                     continue;
                 };
-                if naive < start {
-                    continue;
-                }
-                let candidates = resolve_local(zone, naive);
-                let next = candidates.into_iter().filter(|value| *value > from).min();
-                if next.is_some() {
-                    return next;
+                for candidate in resolve(naive) {
+                    if candidate > from && earliest.is_none_or(|current| candidate < current) {
+                        earliest = Some(candidate);
+                    }
                 }
             }
         }
-        None
+        earliest
     }
 }
 
