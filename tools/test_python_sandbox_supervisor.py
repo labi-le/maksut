@@ -75,7 +75,25 @@ def main():
             print('{"runc": {}, "runsc": {"path": "/runsc"}}')
         return 0
     if cmd == "image":
-        return 0 if not (STATE / "no_image").exists() else 1
+        if (STATE / "no_image").exists():
+            return 1
+        if len(args) >= 2 and args[1] == "inspect":
+            fmt = args[args.index("--format") + 1] if "--format" in args else ""
+            image = args[-1]
+            if fmt == "{{.Id}}":
+                if (STATE / "wrong_digest").exists():
+                    print("sha256:" + "0" * 64)
+                else:
+                    print(image)
+                return 0
+            if fmt == "{{json .RepoDigests}}":
+                if (STATE / "wrong_digest").exists():
+                    repo = image.split("@", 1)[0]
+                    print(json.dumps([repo + "@sha256:" + "0" * 64]))
+                else:
+                    print(json.dumps([image]))
+                return 0
+        return 0
     if cmd == "ps":
         if (STATE / "docker_down").exists() or (STATE / "fail_ps").exists():
             return 1
@@ -252,7 +270,9 @@ class SupervisorHarness(unittest.IsolatedAsyncioTestCase):
         config = supervisor_module.Config(
             socket_path=self.root / "sandbox.sock",
             docker_bin=str(self.fake),
-            image="maksut-python-sandbox:pinned",
+            image=overrides.pop(
+                "image", "maksut-python-sandbox@sha256:" + "a" * 64
+            ),
             wall_deadline_secs=overrides.pop("wall_deadline_secs", 2.0),
             recovery_interval_secs=overrides.pop("recovery_interval_secs", 1.0),
             **overrides,
@@ -362,6 +382,30 @@ class DestroyConfirmationTests(unittest.TestCase):
             )
 
 
+class ConfigDigestTests(unittest.TestCase):
+    def test_image_must_be_digest_pinned(self):
+        base = {
+            "socket_path": pathlib.Path("/tmp/sandbox.sock"),
+            "docker_bin": "/usr/bin/docker",
+        }
+        for bad in (
+            "maksut-python-sandbox:v1",
+            "maksut-python-sandbox",
+            "maksut-python-sandbox@sha256:abc",
+            "maksut-python-sandbox@sha256:" + "A" * 64,
+            "maksut-python-sandbox:v1@sha256:" + "a" * 64,
+        ):
+            config = supervisor_module.Config(image=bad, **base)
+            with self.assertRaises(ValueError):
+                config.validate()
+        for good in (
+            "sha256:" + "a" * 64,
+            "maksut-python-sandbox@sha256:" + "a" * 64,
+            "registry:5000/ns/maksut@sha256:" + "a" * 64,
+        ):
+            supervisor_module.Config(image=good, **base).validate()
+
+
 class ProtocolAndSchemaTests(SupervisorHarness):
     async def test_valid_request_runs_fixed_flags_and_echoes_id(self):
         await self.start()
@@ -375,6 +419,8 @@ class ProtocolAndSchemaTests(SupervisorHarness):
         self.assertEqual(len(calls), 1)
         call = calls[0]
         self.assertIn("--runtime=runsc", call)
+        self.assertIn("--pull=never", call)
+        self.assertIn(self.config.image, call)
         self.assertNotIn("--rm", call)
         self.assertIn("--label=maksut.python_sandbox=1", call)
         for flag in (
@@ -674,6 +720,20 @@ class LifecycleTests(SupervisorHarness):
             and not (self.state / "containers" / stale).exists()
         )
         self.assertEqual(supervisor.busy, 0)
+
+    async def test_probe_accepts_plain_image_id_digest(self):
+        supervisor = await self.start(image="sha256:" + "b" * 64)
+        self.assertTrue(supervisor.healthy)
+        response = await self.send(self.request("echo ok"))
+        self.assertEqual(response["category"], "ok")
+
+    async def test_probe_rejects_wrong_image_digest(self):
+        (self.state / "wrong_digest").write_text("1")
+        supervisor = await self.start()
+        self.assertFalse(supervisor.healthy)
+        response = await self.send(self.request("echo blocked"))
+        self.assertEqual(response["category"], "unhealthy")
+        self.assertEqual(self.run_calls(), [])
 
     async def test_probe_failure_disables_execution_and_recovers(self):
         (self.state / "no_runsc").write_text("1")

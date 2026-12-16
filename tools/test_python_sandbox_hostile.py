@@ -1,7 +1,8 @@
 """Hostile and benchmark checks against a real runsc-backed supervisor.
 
 These tests need Docker with the runsc runtime registered, the pinned sandbox
-image, and `MAKSUT_SANDBOX_RUNSC=1` in the environment. Without that flag they
+image, `MAKSUT_SANDBOX_IMAGE` set to a digest reference (`sha256:<id>` or
+`name@sha256:<digest>`), and `MAKSUT_SANDBOX_RUNSC=1` in the environment. Without that flag they
 skip so ordinary unit runs stay green on hosts without gVisor.
 """
 from __future__ import annotations
@@ -33,7 +34,9 @@ class HostileSuite(unittest.IsolatedAsyncioTestCase):
         self.config = supervisor_module.Config(
             socket_path=pathlib.Path(self.tmp.name) / "sandbox.sock",
             docker_bin=os.environ.get("MAKSUT_SANDBOX_DOCKER", "/usr/bin/docker"),
-            image=os.environ.get("MAKSUT_SANDBOX_IMAGE", "maksut-python-sandbox:v1"),
+            image=os.environ.get(
+                "MAKSUT_SANDBOX_IMAGE", "maksut-python-sandbox@sha256:" + "0" * 64
+            ),
             wall_deadline_secs=float(os.environ.get("MAKSUT_SANDBOX_DEADLINE", "10")),
         )
         self.supervisor = supervisor_module.Supervisor(self.config)

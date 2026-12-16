@@ -13,8 +13,8 @@
 
 - **Один вызов — один новый контейнер.** Host-супервизор
   (`tools/python_sandbox_supervisor.py`) на каждый запрос запускает
-  `docker run --runtime=runsc --label=maksut.python_sandbox=1 --log-driver=none
-  --network=none --read-only --cap-drop=ALL
+  `docker run --runtime=runsc --pull=never --label=maksut.python_sandbox=1
+  --log-driver=none --network=none --read-only --cap-drop=ALL
   --security-opt=no-new-privileges --user=65534:65534 --cpus=1 --memory=512m
   --memory-swap=512m --pids-limit=64 --tmpfs=/tmp:rw,noexec,nosuid,nodev,size=64m,mode=1777`
   (без `--rm`, чтобы контейнер дожил до проверки своего `State`)
@@ -54,7 +54,8 @@
   освобождается только после подтверждения; при неподтверждённой зачистке
   контейнер остаётся в `orphans`, backend помечается `unhealthy`, новые вызовы
   отвечают `unhealthy`, пока recovery-проба не удалит orphan и не проверит
-  `docker info` (наличие runtime `runsc`) и `docker image inspect`. При
+  `docker info` (наличие runtime `runsc`) и `docker image inspect` с проверкой,
+  что локальный образ всё ещё разрешается в сконфигурированный digest. При
   failed probe или `startup_failed` инструмент закрыт. `start()` и фоновый
   reaper (каждые `reaper_interval_secs`, default 5 с) находят по имени
   `maksut-python-*` (новые контейнеры также несут метку `maksut.python_sandbox=1`)
@@ -91,7 +92,15 @@
 - `packaging/python-sandbox.nix` объявляет `pkgs.gvisor`, регистрирует
   `runsc` в `virtualisation.docker.daemon.settings.runtimes` и systemd-юнит
   `maksut-python-sandbox`; `packaging/maksut-python-sandbox.service` — тот же
-  юнит вне NixOS. Оба юнита задают `RuntimeDirectoryPreserve=yes`, чтобы
+  юнит вне NixOS. NixOS-модуль требует `services.maksut-python-sandbox.image`,
+  а внешний юнит читает `MAKSUT_SANDBOX_IMAGE` из
+  `/etc/maksut-python-sandbox/image.env`; оба обязаны передать digest, а не
+  тег. Супервизор отклоняет mutable-теги в `--image`, принимает
+  `sha256:<id>` (локальная сборка) или `name@sha256:<digest>` (registry) и
+  проверяет в probe, что `docker image inspect` возвращает именно этот
+  `Id`/`RepoDigests`; `docker run` получает `--pull=never`, поэтому
+  отсутствующий или перетегированный образ не подменяется и не тянется из
+  registry. Оба юнита задают `RuntimeDirectoryPreserve=yes`, чтобы
   перезапуск супервизора не пересоздавал каталог с новым inode и bind-mount в
   `compose.yaml` продолжал видеть новый `sandbox.sock`. Сокет имеет режим
   `0666` внутри каталога `0755`: API строгий, ограниченный и не содержит
@@ -99,8 +108,11 @@
 - `packaging/python-sandbox.Dockerfile` собирает pinned Python-образ:
   базовый `python:3.12-slim-bookworm` закреплён digest
   `sha256:44cf1793efa7c7a476bb0f2cff81443f4a072c90c1cb127e2924933daa3e8c64`,
-  версии numpy/pandas/sympy закреплены. Собранный образ передаётся в `--image`
-  (на production — по его digest).
+  версии numpy/pandas/sympy закреплены. После сборки immutable image ID
+  (`docker image inspect --format '{{.Id}}'`) либо digest из registry
+  передаётся в `--image`/`services.maksut-python-sandbox.image`/
+  `/etc/maksut-python-sandbox/image.env`; mutable build-тег супервизор
+  отклоняет и никогда не тянет образ (`--pull=never`).
 - В `docs/guides/security.md` граница описана отдельным пунктом; в
   `docs/guides/chat.md` — строка инструмента; в `docs/guides/layout.md` —
   модули и сервис.

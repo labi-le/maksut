@@ -31,6 +31,7 @@ DOCKER_VERIFY_CAP = 4096
 # trusted to classify a runtime failure.
 CONTAINER_FLAGS = (
     "--runtime=runsc",
+    "--pull=never",
     "--label=maksut.python_sandbox=1",
     "--log-driver=none",
     "--network=none",
@@ -48,6 +49,10 @@ PYTHON_COMMAND = ("python3", "-I", "-B", "-")
 REQUEST_KEYS = frozenset({"version", "request_id", "chat_id", "user_id", "code"})
 REQUEST_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
 CONTAINER_NAME_RE = re.compile(r"^maksut-python-[0-9a-f]{24}$")
+IMAGE_ID_RE = re.compile(r"^sha256:[0-9a-f]{64}$")
+IMAGE_DIGEST_RE = re.compile(
+    r"^(?:[A-Za-z0-9.-]+(?::[0-9]+)?/)?[A-Za-z0-9._/-]+@sha256:[0-9a-f]{64}$"
+)
 NO_SUCH_OBJECT_RE = re.compile(
     r"(?im)^\s*(?:error(?: response from daemon)?:\s*)?no such object:\s*\S"
 )
@@ -81,6 +86,13 @@ class Config:
     def validate(self) -> None:
         if not self.image.strip():
             raise ValueError("image must not be blank")
+        if not (
+            IMAGE_ID_RE.fullmatch(self.image)
+            or IMAGE_DIGEST_RE.fullmatch(self.image)
+        ):
+            raise ValueError(
+                "image must be digest-pinned: sha256:<64 hex> or name@sha256:<64 hex>"
+            )
         if not self.docker_bin.strip():
             raise ValueError("docker binary must not be blank")
         if not 1 <= self.max_slots <= 8:
@@ -348,13 +360,42 @@ def probe_runtime(docker_bin: str, image: str, timeout: float) -> bool:
     remaining = timeout - (time.monotonic() - start)
     if remaining <= 0:
         return False
+    return image_digest_matches(docker_bin, image, remaining)
+
+
+def image_digest_matches(docker_bin: str, image: str, timeout: float) -> bool:
+    """Checks that the local image still resolves to the configured digest."""
+    if IMAGE_ID_RE.fullmatch(image):
+        inspected = run_command(
+            docker_bin,
+            ["image", "inspect", "--format", "{{.Id}}", image],
+            timeout=timeout,
+            cap=DOCKER_VERIFY_CAP,
+        )
+        return (
+            inspected is not None
+            and inspected[0] == 0
+            and inspected[1].decode("utf-8", errors="replace").strip() == image
+        )
+    if not IMAGE_DIGEST_RE.fullmatch(image):
+        return False
     inspected = run_command(
         docker_bin,
-        ["image", "inspect", image],
-        timeout=remaining,
+        ["image", "inspect", "--format", "{{json .RepoDigests}}", image],
+        timeout=timeout,
         cap=DOCKER_VERIFY_CAP,
     )
-    return inspected is not None and inspected[0] == 0
+    if inspected is None or inspected[0] != 0:
+        return False
+    try:
+        digests = json.loads(inspected[1].decode("utf-8", errors="replace") or "[]")
+    except ValueError:
+        return False
+    return (
+        isinstance(digests, list)
+        and all(isinstance(item, str) for item in digests)
+        and image in digests
+    )
 
 
 def list_containers(docker_bin: str, timeout: float) -> list[str] | None:

@@ -5,7 +5,10 @@ Requires=docker.service
 
 [Service]
 Type=simple
-ExecStart=/run/current-system/sw/bin/python3 /home/labile/projects/maksut/tools/python_sandbox_supervisor.py --socket /run/maksut-python-sandbox/sandbox.sock --image maksut-python-sandbox:v1 --docker-bin /run/current-system/sw/bin/docker --socket-mode 0666
+# image.env sets MAKSUT_SANDBOX_IMAGE to the digest reference (sha256:<id> or
+# name@sha256:<digest>); the supervisor rejects mutable tags and never pulls.
+EnvironmentFile=/etc/maksut-python-sandbox/image.env
+ExecStart=/run/current-system/sw/bin/python3 /home/labile/projects/maksut/tools/python_sandbox_supervisor.py --socket /run/maksut-python-sandbox/sandbox.sock --image ${MAKSUT_SANDBOX_IMAGE} --docker-bin /run/current-system/sw/bin/docker --socket-mode 0666
 RuntimeDirectory=maksut-python-sandbox
 RuntimeDirectoryMode=0755
 RuntimeDirectoryPreserve=yes
