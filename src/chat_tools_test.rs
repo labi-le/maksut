@@ -46,6 +46,7 @@ async fn read_logs_rejects_a_non_owner_even_with_a_substituted_spec() {
         message_id: 0,
         reply_user_id: None,
         bot: None,
+        progress: None,
         read_url_targets: &[],
     };
     let mut state = ToolState::new(false, false);
@@ -77,6 +78,7 @@ fn tool_context<'ctx>(
         message_id: 0,
         reply_user_id: None,
         bot: None,
+        progress: None,
         read_url_targets: &[],
     }
 }

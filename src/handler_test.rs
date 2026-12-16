@@ -731,6 +731,161 @@ fn handler_message(chat: i64, sender: u64, text: &str) -> Message {
     .unwrap()
 }
 
+#[cfg(unix)]
+#[tokio::test]
+/// # Panics
+///
+/// Panics when fixture setup, dispatch, or assertion fails.
+async fn ordinary_chat_skips_thought_cloud() {
+    let root = tempfile::tempdir().unwrap();
+    let mut settings = fake_settings(root.path(), "#!/bin/sh\n").await;
+    let api = FeatureApi::new().await;
+    let llm = mock_server(vec![handler_text_response("понял")]).await;
+    settings.chat = Some(ChatConfig::new(
+        llm.url.clone(),
+        "secret".into(),
+        "model".into(),
+        llm.url.clone(),
+        SearchProvider::DuckDuckGo,
+        None,
+    ));
+    chat_prefs::set(&settings.database, ChatId(1), true)
+        .await
+        .unwrap();
+    let cfg = Arc::new(settings);
+
+    dispatch(&api.bot, &cfg, handler_message(1, 1, "привет")).await;
+
+    let replies = text_replies(&api).await;
+    assert_eq!(replies.len(), 1, "{replies:?}");
+    assert_eq!(replies[0].fields["text"], serde_json::json!("понял"));
+    assert!(
+        api.snapshot()
+            .await
+            .iter()
+            .all(|request| { request.fields["text"] != serde_json::json!(chat_stub::STUB_TEXT) })
+    );
+    llm.task.abort();
+}
+
+#[cfg(unix)]
+#[tokio::test]
+/// # Panics
+///
+/// Panics when fixture setup, dispatch, or assertion fails.
+async fn research_turn_reuses_one_thought_cloud_for_the_answer() {
+    let root = tempfile::tempdir().unwrap();
+    let mut settings = fake_settings(root.path(), "#!/bin/sh\n").await;
+    let api = FeatureApi::new().await;
+    let llm = mock_server(vec![
+        handler_tool_response(
+            "research",
+            &serde_json::json!({
+                "question": "Rust release",
+                "queries": ["rust release", "rust changelog"],
+            }),
+        ),
+        handler_text_response("готово"),
+    ])
+    .await;
+    let page = serde_json::json!({"success": true, "data": [
+        {"title": "Rust", "url": "https://rust-lang.org", "description": "release"},
+    ]})
+    .to_string();
+    let search = mock_server(vec![page.clone(), page]).await;
+    settings.chat = Some(ChatConfig::new(
+        llm.url.clone(),
+        "secret".into(),
+        "model".into(),
+        search.url.clone(),
+        SearchProvider::Firecrawl,
+        None,
+    ));
+    chat_prefs::set(&settings.database, ChatId(1), true)
+        .await
+        .unwrap();
+    let cfg = Arc::new(settings);
+
+    dispatch(&api.bot, &cfg, handler_message(1, 1, "изучи Rust")).await;
+
+    let requests = api.snapshot().await;
+    let sends: Vec<_> = requests
+        .iter()
+        .filter(|request| request.is_text_reply())
+        .collect();
+    assert_eq!(sends.len(), 1, "{requests:?}");
+    assert_eq!(sends[0].fields["text"], serde_json::json!("💭"));
+    let edits: Vec<_> = requests
+        .iter()
+        .filter(|request| request.method == "editmessagetext")
+        .collect();
+    assert!(!edits.is_empty(), "{requests:?}");
+    let stub_id = edits[0].fields["message_id"].clone();
+    assert!(
+        edits
+            .iter()
+            .all(|edit| edit.fields["message_id"] == stub_id)
+    );
+    assert!(
+        edits
+            .last()
+            .and_then(|edit| edit.fields["text"].as_str())
+            .is_some_and(|text| text.contains("готово")),
+        "{requests:?}"
+    );
+    llm.task.abort();
+    search.task.abort();
+}
+
+#[cfg(unix)]
+#[tokio::test]
+/// # Panics
+///
+/// Panics when fixture setup, dispatch, or assertion fails.
+async fn research_without_stub_pref_sends_no_cloud() {
+    let root = tempfile::tempdir().unwrap();
+    let mut settings = fake_settings(root.path(), "#!/bin/sh\n").await;
+    let api = FeatureApi::new().await;
+    let llm = mock_server(vec![
+        handler_tool_response(
+            "research",
+            &serde_json::json!({
+                "question": "Rust release",
+                "queries": ["rust release", "rust changelog"],
+            }),
+        ),
+        handler_text_response("готово"),
+    ])
+    .await;
+    let page = serde_json::json!({"success": true, "data": [
+        {"title": "Rust", "url": "https://rust-lang.org", "description": "release"},
+    ]})
+    .to_string();
+    let search = mock_server(vec![page.clone(), page]).await;
+    settings.chat = Some(ChatConfig::new(
+        llm.url.clone(),
+        "secret".into(),
+        "model".into(),
+        search.url.clone(),
+        SearchProvider::Firecrawl,
+        None,
+    ));
+    let cfg = Arc::new(settings);
+
+    dispatch(&api.bot, &cfg, handler_message(77, 1, "изучи Rust")).await;
+
+    let requests = api.snapshot().await;
+    let replies = text_replies(&api).await;
+    assert_eq!(replies.len(), 1, "{requests:?}");
+    assert!(
+        requests
+            .iter()
+            .all(|request| request.method != "editmessagetext")
+    );
+    llm.task.abort();
+    search.task.abort();
+}
+
 /// Ambiguous owner text neither writes approval markers nor creates a goal.
 ///
 /// # Panics

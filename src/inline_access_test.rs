@@ -77,6 +77,7 @@ async fn the_owner_tool_lists_adds_removes_and_clears() {
         message_id: 1,
         reply_user_id: None,
         bot: None,
+        progress: None,
         read_url_targets: &[],
     };
     let denied = ToolContext {

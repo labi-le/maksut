@@ -110,8 +110,15 @@ jobs:
             exit "$rc"
           fi
 
-          prs=$(gh pr list --repo "$REPO" --app dependabot --state open --limit 100 \
-            --json number,headRefOid,isDraft)
+          if ! prs=$(gh pr list --repo "$REPO" --app dependabot --state open --limit 100 \
+            --json number,headRefOid,isDraft); then
+            echo "could not list dependabot pull requests for $REPO" >&2
+            exit 1
+          fi
+          if ! rows=$(printf '%s' "$prs" | jq -r '.[] | [.number, .headRefOid, (.isDraft | tostring)] | @tsv'); then
+            echo "could not parse the dependabot pull request list" >&2
+            exit 1
+          fi
           while IFS=$'\t' read -r number head draft; do
             [ -n "$number" ] || continue
             if [ "$draft" != "false" ]; then
@@ -125,5 +132,5 @@ jobs:
             if eligible "$number" "$head"; then
               merge_pr "$number" "$head" || rc=1
             fi
-          done < <(printf '%s' "$prs" | jq -r '.[] | [.number, .headRefOid, (.isDraft | tostring)] | @tsv')
+          done <<< "$rows"
           exit "$rc"

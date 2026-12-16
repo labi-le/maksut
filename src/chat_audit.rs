@@ -193,12 +193,11 @@ pub(crate) async fn run(cfg: &Settings, force: bool) -> String {
         Err(reason) => return reason,
     };
     let audit = &config().chat_audit;
-    let digest = match gated_digest(cfg, &prepared).await {
-        Ok(digest) => digest,
+    let (digest, logs) = match gated_digest(cfg, &prepared).await {
+        Ok(gated) => gated,
         Err(reason) => return reason,
     };
-    let logs = chat_audit_logs::block(prepared.since).await;
-    let reply = match chat_audit_llm::complete(prepared.chat, &digest.text).await {
+    let reply = match chat_audit_llm::complete(prepared.chat, &digest.text, logs.as_deref()).await {
         Ok(reply) => reply,
         Err(error) => {
             tracing::warn!(reason = %error.reason(), "chat audit model call failed");
@@ -228,13 +227,20 @@ pub(crate) async fn run(cfg: &Settings, force: bool) -> String {
     report.summary()
 }
 
-/// Builds the digest and applies the empty-window and incident-count gates.
+/// Builds the digest and applies the empty-window and actionable-signal gates.
+///
+/// The sanitized WARN/ERROR block is loaded before the final gate so a
+/// log-only failure can start the model call; the same block is reused as
+/// issue evidence.
 ///
 /// # Errors
 ///
 /// Returns a user-facing skip reason when the digest is unreadable, empty, or
-/// below the incident threshold.
-async fn gated_digest(cfg: &Settings, prepared: &Prepared<'_>) -> Result<Digest, String> {
+/// below the actionable-signal threshold.
+async fn gated_digest(
+    cfg: &Settings,
+    prepared: &Prepared<'_>,
+) -> Result<(Digest, Option<String>), String> {
     let digest = match chat_audit_digest::build_digest(cfg, prepared.since).await {
         Ok(digest) => digest,
         Err(error) => {
@@ -242,14 +248,29 @@ async fn gated_digest(cfg: &Settings, prepared: &Prepared<'_>) -> Result<Digest,
             return Err("аудит: не смог прочитать данные".to_owned());
         }
     };
-    if !digest.has_data {
-        return Err("аудит: нет данных за окно".to_owned());
+    let logs = chat_audit_logs::block(prepared.since).await;
+    if let Some(reason) = gate_skip(&digest, logs.as_deref(), config().chat_audit.min_incidents) {
+        return Err(reason.to_owned());
     }
-    let min = i64::try_from(config().chat_audit.min_incidents).unwrap_or(i64::MAX);
-    if digest.incidents < min && !digest.burst {
-        return Err("аудит: инцидентов меньше порога".to_owned());
+    Ok((digest, logs))
+}
+
+/// Whether this window has enough actionable evidence to spend a model call.
+pub(crate) fn gate_skip(
+    digest: &Digest,
+    logs: Option<&str>,
+    min_incidents: usize,
+) -> Option<&'static str> {
+    let has_logs = logs.is_some_and(|block| !block.is_empty());
+    if !digest.has_data && !has_logs {
+        return Some("аудит: нет данных за окно");
     }
-    Ok(digest)
+    let min = i64::try_from(min_incidents).unwrap_or(i64::MAX);
+    if digest.burst || has_logs || digest.actionable() >= min {
+        None
+    } else {
+        Some("аудит: сигналов меньше порога")
+    }
 }
 
 /// Truncates a model answer to the per-run safety bound.

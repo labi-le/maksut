@@ -53,13 +53,15 @@ pub(crate) async fn reply_with_chat(
         return;
     };
     drop(image_permit);
-    // A stop phrase ends the turn without an answer, so neither the typing
-    // action nor the «думаю» stub may announce work that never starts.
+    // A stop phrase ends the turn without an answer, so the typing action may
+    // not announce work that never starts.
     let generating =
         !input.prompt.trim().is_empty() && !is_stop_turn(&input.prompt, input.followup);
     let typing = (!input.followup && generating)
         .then(|| spawn_typing_keepalive(bot.clone(), message.chat.id));
-    let stub = maybe_thinking_stub(bot, message, cfg, decision, &input).await;
+    let progress = chat_prefs::thinking_stub(&cfg.database, message.chat.id)
+        .await
+        .then(|| chat_stub::TurnProgress::new(bot.clone(), message.chat.id, message.id));
     let fb;
     let effective_prompt = if input.warn_missing_image && downloaded_image.is_none() {
         fb = format!("{}\n[не удалось загрузить вложение]", input.prompt);
@@ -97,10 +99,15 @@ pub(crate) async fn reply_with_chat(
         &catalog,
         turn,
         Some(&proposal),
+        progress.as_ref(),
     )
     .await;
     drop(catalog);
     drop(typing);
+    let stub = match progress.as_ref() {
+        Some(writer) => writer.message_id().await,
+        None => None,
+    };
     finish_chat_turn(
         bot,
         message,
@@ -199,35 +206,12 @@ async fn is_answered_burst(
         .await
 }
 
-/// Sends the per-chat «думаю» stub when this turn will actually generate an
-/// answer: the router already chose a reply, the prompt is not blank, and the
-/// chat has the flag on.
-async fn maybe_thinking_stub(
-    bot: &Bot,
-    message: &Message,
-    cfg: &Settings,
-    decision: Decision,
-    input: &ResolvedChatInput,
-) -> Option<MessageId> {
-    if decision != Decision::Reply
-        || input.followup
-        || input.prompt.trim().is_empty()
-        || is_stop_turn(&input.prompt, input.followup)
-    {
-        return None;
-    }
-    if !chat_prefs::thinking_stub(&cfg.database, message.chat.id).await {
-        return None;
-    }
-    chat_stub::send(bot, message).await
-}
-
-/// Delivery state produced before the model call: when the turn started and
-/// the «думаю» stub it may replace.
+/// Delivery state collected after the tool loop: when the turn started and
+/// the thought-cloud stub research may have created.
 struct TurnFinish {
     /// Moment the model/tool round started.
     started: time::Instant,
-    /// Stub message to edit, when the chat enabled it.
+    /// Stub message to edit, when research created one.
     stub: Option<MessageId>,
 }
 
@@ -342,6 +326,7 @@ pub(crate) async fn chat_reply_with_proposal(
     catalog: &StickerCatalog,
     turn: &ChatTurn<'_>,
     proposal: Option<&FeatureProposal>,
+    progress: Option<&chat_stub::TurnProgress>,
 ) -> Result<ChatReply, String> {
     let Some((prompt, memory)) = prepare_turn(chat, pool, turn).await? else {
         return Ok(ChatReply::default());
@@ -364,6 +349,7 @@ pub(crate) async fn chat_reply_with_proposal(
         message_id: turn.message_id,
         reply_user_id: turn.reply_user_id,
         bot: turn.bot,
+        progress,
         read_url_targets: read_url_targets.as_slice(),
     };
     let state = ToolState::new(allow_sticker, allow_feature);
@@ -650,6 +636,9 @@ async fn run_chat_rounds(
                 round = round.saturating_add(1);
                 continue;
             }
+            if let Some(writer) = ctx.progress {
+                writer.finish(&tool_progress::answer_text()).await;
+            }
             return finalize_round(ctx, turn, prompt, raw_content, &mut state, &mut messages).await;
         }
         let raw = push_tool_round(
@@ -666,6 +655,9 @@ async fn run_chat_rounds(
             chat.remember_urls(turn.chat_id, &state.discovered_urls)
                 .await;
             return Ok(sticker_reply);
+        }
+        if let Some(writer) = ctx.progress {
+            writer.transition(&tool_progress::processing_text()).await;
         }
         if state.inspect_calls > 0 && !state.inspect_announced {
             state.inspect_announced = true;
@@ -893,7 +885,9 @@ async fn retry_without_reasoning(
 ///
 /// # Errors
 ///
-/// Returns `"empty"` for an empty non-follow-up reply, or the styling failure.
+/// Returns `"empty"` for an empty non-follow-up reply, `"markup"` when provider
+/// tool markup was stripped with nothing left to deliver, or the styling
+/// failure.
 async fn finalize_round(
     ctx: &ToolContext<'_>,
     turn: &ChatTurn<'_>,
@@ -903,7 +897,9 @@ async fn finalize_round(
     messages: &mut Vec<Value>,
 ) -> Result<ChatReply, String> {
     let content = chat_urls::apply_inline_sticker_and_clean(raw_content, ctx, state);
-    if !raw_content.trim().is_empty() && content.is_empty() && !is_pass_reply(raw_content) {
+    let stripped_all =
+        !raw_content.trim().is_empty() && content.is_empty() && !is_pass_reply(raw_content);
+    if stripped_all {
         chat_incidents::record(
             ctx.pool,
             chat_incidents::Incident {
@@ -939,7 +935,7 @@ async fn finalize_round(
         && state.status_fallback.is_none()
         && state.research.attachments.is_empty()
         && state.send_chat_media_calls == 0;
-    if can_pass && content.is_empty() && (no_extra || pass_without_output) {
+    if can_pass && content.is_empty() && !stripped_all && (no_extra || pass_without_output) {
         tracing::debug!("model chose PASS");
         return Ok(ChatReply {
             sticker: state.sticker.take(),
@@ -959,6 +955,14 @@ async fn finalize_round(
         || !state.research.attachments.is_empty()
         || state.send_chat_media_calls > 0;
     let empty = sticker_text.is_empty() && sticker.is_none() && !has_out;
+    if stripped_all && empty {
+        state.cleanup_prepared().await;
+        tracing::warn!(
+            raw_len = raw_content.chars().count(),
+            "provider tool markup-only reply produced no usable text"
+        );
+        return Err("markup".into());
+    }
     if !state.research.used && empty && !turn.followup && !bare_prompt && !turn.sticker_mode {
         state.cleanup_prepared().await;
         return Err("empty".into());

@@ -93,8 +93,8 @@ pub(crate) struct ChatSettings {
     pub reply_max_chars: usize,
     /// Whether entity-based rich formatting is enabled.
     pub rich_messages: bool,
-    /// Show a «думаю» reply stub and edit it into the answer instead of
-    /// sending a second message; per-chat rows override this default.
+    /// Show a thought-cloud stub during research and edit it into the answer
+    /// instead of sending a second message; per-chat rows override this default.
     pub thinking_stub: bool,
     /// Character cap for a rich-formatted message.
     pub rich_max_chars: usize,
@@ -365,7 +365,8 @@ pub(crate) struct ResearchSettings {
     pub snippet_chars: usize,
     /// Character cap for the assembled dossier.
     pub dossier_chars: usize,
-    /// Timeout for one research step.
+    /// Deadline for waiting on the query tasks of one pass; thought-cloud progress
+    /// edits are not charged to it.
     pub timeout_secs: u64,
     /// Shortest accepted query.
     pub query_min_chars: usize,
@@ -632,7 +633,9 @@ pub(crate) struct ChatAuditSettings {
     pub hour: u8,
     /// Window read by one run.
     pub lookback_hours: u64,
-    /// Fewest incidents that still spend one model call.
+    /// Fewest actionable structured signals (incidents, download failures, and
+    /// deduplicated empty/undescribed facts) that still spend one model call; a
+    /// non-empty WARN/ERROR log block or unanswered burst bypasses the threshold.
     pub min_incidents: usize,
     /// Character cap for the digest sent to the model.
     pub max_digest_chars: usize,

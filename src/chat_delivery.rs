@@ -52,7 +52,7 @@ async fn record_assistant_reply(
 
 /// Delivers a prepared chat reply: sticker, text, attachments, then followup.
 ///
-/// A `stub` (the «думаю» placeholder) is replaced by the first text chunk
+/// A `stub` (the thought-cloud placeholder) is replaced by the first text chunk
 /// instead of a second message; a turn that produces nothing visible closes it.
 pub(crate) async fn deliver_chat_reply(
     bot: &Bot,

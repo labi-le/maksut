@@ -263,7 +263,7 @@ pub(crate) async fn reset(pool: &SqlitePool, chat_id: ChatId) -> Result<bool, Se
 }
 
 /// The owner-only `chat_settings` tool: read, change or reset one chat's
-/// router override and «думаю» stub flag. `chat_id` defaults to the current
+/// router override and thought-cloud stub flag. `chat_id` defaults to the current
 /// chat; `reset` drops both rows.
 pub(crate) async fn run_tool(args: &Value, ctx: &ToolContext<'_>) -> String {
     if !ctx.owner {
@@ -362,7 +362,7 @@ async fn apply_settings(
     if let Some(enabled) = thinking_stub {
         match chat_prefs::set(ctx.pool, chat_id, enabled).await {
             Ok(()) => parts.push(format!(
-                "заглушка «думаю» {}",
+                "статусная заглушка {}",
                 if enabled {
                     "включена"
                 } else {

@@ -166,13 +166,15 @@ mod chat_settings;
 pub(crate) use chat_settings::{
     ChatRouterSettings, RouterSettingsUpdate, SettingsError, router_settings, run_tool,
 };
-/// Per-chat display preferences (the «думаю» stub).
+/// Per-chat display preferences (the thought-cloud stub).
 mod chat_prefs;
 /// Sanitization of chat input and output.
 ///
 mod chat_sanitize;
-/// The «думаю» reply stub.
+/// The thought-cloud reply stub.
 mod chat_stub;
+/// Shared phase texts for the thought-cloud progress writer.
+mod tool_progress;
 /// URL handling in chat messages.
 mod chat_urls;
 /// Inline-mode queries and chosen results.
@@ -204,13 +206,17 @@ mod telegraph;
 pub(crate) use reaction::mark_lookup;
 /// Research collection and normalization.
 mod research;
-pub(crate) use research::{ResearchSource, ResearchState};
+pub(crate) use research::{ResearchRequest, ResearchSource, ResearchState};
 #[cfg(test)]
-pub(crate) use research::{collect_research, normalize_url, sanitize_research_text};
+pub(crate) use research::{
+    collect_research, normalize_url, run_search_pass, sanitize_research_text,
+};
 /// Attachment handling for research.
 mod research_attachments;
 /// Research dossier rendering.
 mod research_dossier;
+/// Phase texts for the thought-cloud stub during research.
+mod research_progress;
 /// Registry of running research jobs.
 mod research_registry;
 pub(crate) use research_registry::ResearchRegistry;
@@ -696,6 +702,9 @@ mod chat_settings_test;
 
 #[cfg(test)]
 mod chat_stub_test;
+
+#[cfg(test)]
+mod tool_progress_test;
 
 #[cfg(test)]
 mod message_edit_test;

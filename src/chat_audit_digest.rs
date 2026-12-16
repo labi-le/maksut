@@ -34,8 +34,21 @@ pub(crate) struct Digest {
     pub burst: bool,
     /// Incident rows counted in the window.
     pub incidents: i64,
+    /// Download failure rows counted in the window.
+    pub failures: i64,
+    /// Empty bot replies and undescribed photos not represented by an incident.
+    pub facts: i64,
     /// Whether any incident, fact, failure, or usage row entered the digest.
     pub has_data: bool,
+}
+
+impl Digest {
+    /// Actionable structured rows the gate compares with `min_incidents`.
+    pub(crate) const fn actionable(&self) -> i64 {
+        self.incidents
+            .saturating_add(self.failures)
+            .saturating_add(self.facts)
+    }
 }
 
 /// Closing boundary that must always survive the budget.
@@ -122,17 +135,10 @@ pub(crate) async fn build_digest_with_cap(
             push(&mut text, &mut used, &format!("- {complaint}\n"), max);
         }
     }
-    let failures = download_failures(cfg, since).await?;
+    let (failures, failure_count) = download_failures(cfg, since).await?;
     if !failures.is_empty() {
         push(&mut text, &mut used, "## download_failures\n", max);
-        for (host, stage, count) in &failures {
-            push(
-                &mut text,
-                &mut used,
-                &format!("- {stage} {host} x{count}\n"),
-                max,
-            );
-        }
+        push_download_failures(&mut text, &mut used, &failures, max);
     }
     let usage = llm_usage(cfg, since).await?;
     let has_data = !groups.is_empty()
@@ -151,8 +157,32 @@ pub(crate) async fn build_digest_with_cap(
         text,
         burst: !facts.bursts.is_empty(),
         incidents,
+        failures: failure_count,
+        facts: facts
+            .bot_empty_count
+            .saturating_add(facts.undescribed_count),
         has_data,
     })
+}
+
+/// Appends aggregated download failure lines within the digest budget.
+fn push_download_failures(
+    text: &mut String,
+    used: &mut usize,
+    failures: &[(String, String, String, i64)],
+    max: usize,
+) {
+    for (host, stage, detail, count) in failures {
+        let clean_stage = escape_digest(stage);
+        let clean_host = escape_digest(host);
+        let clean_detail = digest_detail(detail);
+        let line = if clean_detail.is_empty() {
+            format!("- {clean_stage} {clean_host} x{count}\n")
+        } else {
+            format!("- {clean_stage} {clean_host} {clean_detail} x{count}\n")
+        };
+        push(text, used, &line, max);
+    }
 }
 
 /// Appends one digest line while the character budget allows it.
@@ -202,12 +232,25 @@ fn escape_digest(text: &str) -> String {
     out
 }
 
+/// Sanitizes one download failure detail before it reaches the digest.
+fn digest_detail(detail: &str) -> String {
+    if detail.trim().is_empty() {
+        return String::new();
+    }
+    chat_audit_render::redact(detail, QUOTE_CHARS)
+        .map_or_else(|| "[скрыто]".to_owned(), |text| escape_digest(&text))
+}
+
 /// Facts gathered from stored chat messages.
 struct ChatFacts {
     /// Bot messages with no text and no media.
     bot_empty: Vec<(i64, i64)>,
+    /// Such rows not already represented by an incident message id.
+    bot_empty_count: i64,
     /// Photos the vision model never described.
     undescribed: Vec<(i64, i64)>,
+    /// Such rows not already represented by an incident message id.
+    undescribed_count: i64,
     /// Bursts of three or more bot-addressed messages without a reply.
     bursts: Vec<String>,
     /// Complaints that follow a bot reply; hints, never evidence.
@@ -221,28 +264,44 @@ struct ChatFacts {
 /// Returns the SQLite error when a window query fails.
 async fn chat_facts(cfg: &Settings, since: i64) -> Result<ChatFacts, sqlx::Error> {
     let chat_id = config().chat_audit.chat_id;
-    let bot_empty: Vec<(Option<i64>, i64)> = query_as(
-        "SELECT m.message_id, m.created_at FROM chat_messages m \
+    let bot_empty: Vec<(Option<i64>, i64, i64)> = query_as(
+        "SELECT m.message_id, m.created_at, \
+                SUM(CASE WHEN NOT EXISTS (SELECT 1 FROM chat_incidents i \
+                  WHERE i.chat_id = m.chat_id AND i.message_id = m.message_id \
+                    AND i.created_at >= ?) THEN 1 ELSE 0 END) OVER () \
+         FROM chat_messages m \
          LEFT JOIN chat_media c ON c.chat_id = m.chat_id AND c.message_id = m.message_id \
          WHERE m.chat_id = ? AND m.created_at >= ? AND m.role = 'assistant' \
            AND (trim(m.text) = '' OR m.text = '[вложение]') AND c.message_id IS NULL \
          ORDER BY m.id DESC LIMIT 20",
     )
+    .bind(since)
     .bind(chat_id)
     .bind(since)
     .fetch_all(&cfg.database)
     .await?;
-    let undescribed: Vec<(i64, i64)> = query_as(
-        "SELECT c.message_id, c.created_at FROM chat_media c \
+    let bot_empty_count = bot_empty.first().map_or(0, |row| row.2);
+    let undescribed_rows: Vec<(i64, i64, i64)> = query_as(
+        "SELECT c.message_id, c.created_at, \
+                SUM(CASE WHEN NOT EXISTS (SELECT 1 FROM chat_incidents i \
+                  WHERE i.chat_id = c.chat_id AND i.message_id = c.message_id \
+                    AND i.created_at >= ?) THEN 1 ELSE 0 END) OVER () \
+         FROM chat_media c \
          JOIN chat_media_blobs b ON b.sha256 = c.storage_key \
          WHERE c.chat_id = ? AND c.created_at >= ? AND b.kind = 'photo' \
            AND b.description = '' AND b.described_at = 0 \
          ORDER BY c.created_at DESC LIMIT 20",
     )
+    .bind(since)
     .bind(chat_id)
     .bind(since)
     .fetch_all(&cfg.database)
     .await?;
+    let undescribed_count = undescribed_rows.first().map_or(0, |row| row.2);
+    let undescribed: Vec<(i64, i64)> = undescribed_rows
+        .into_iter()
+        .map(|(message_id, created_at, _)| (message_id, created_at))
+        .collect();
     let mut rows: Vec<(i64, i64, String, Option<i64>, String)> = query_as(
         "SELECT id, author_id, role, message_id, text FROM chat_messages \
          WHERE chat_id = ? AND created_at >= ? \
@@ -263,9 +322,11 @@ async fn chat_facts(cfg: &Settings, since: i64) -> Result<ChatFacts, sqlx::Error
     Ok(ChatFacts {
         bot_empty: bot_empty
             .into_iter()
-            .map(|(message_id, created_at)| (message_id.unwrap_or(0), created_at))
+            .map(|(message_id, created_at, _)| (message_id.unwrap_or(0), created_at))
             .collect(),
+        bot_empty_count,
         undescribed,
+        undescribed_count,
         bursts,
         complaints,
     })
@@ -327,7 +388,7 @@ pub(crate) fn scan_rows(
     (bursts, complaints)
 }
 
-/// Aggregates download failures without path or query.
+/// Aggregates download failures without path or query, keeping the cause.
 ///
 /// # Errors
 ///
@@ -335,16 +396,23 @@ pub(crate) fn scan_rows(
 async fn download_failures(
     cfg: &Settings,
     since: i64,
-) -> Result<Vec<(String, String, i64)>, sqlx::Error> {
+) -> Result<(Vec<(String, String, String, i64)>, i64), sqlx::Error> {
     let cutoff = iso_stamp(since);
-    query_as(
-        "SELECT url_host, stage, COUNT(*) FROM download_failures \
-         WHERE created_at >= ? GROUP BY url_host, stage \
-         ORDER BY COUNT(*) DESC LIMIT 20",
+    let rows: Vec<(String, String, String, i64, i64)> = query_as(
+        "SELECT url_host, stage, detail, COUNT(*), SUM(COUNT(*)) OVER () \
+         FROM download_failures WHERE created_at >= ? \
+         GROUP BY url_host, stage, detail \
+         ORDER BY COUNT(*) DESC, url_host, stage, detail LIMIT 20",
     )
-    .bind(cutoff)
+    .bind(&cutoff)
     .fetch_all(&cfg.database)
-    .await
+    .await?;
+    let total = rows.first().map_or(0, |row| row.4);
+    let groups = rows
+        .into_iter()
+        .map(|(host, stage, detail, count, _)| (host, stage, detail, count))
+        .collect();
+    Ok((groups, total))
 }
 
 /// One aggregate line for the window's model usage.

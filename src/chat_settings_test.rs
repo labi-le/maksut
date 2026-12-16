@@ -160,6 +160,7 @@ async fn owner_tool_gets_sets_and_resets_the_current_chat() {
         message_id: 1,
         reply_user_id: None,
         bot: None,
+        progress: None,
         read_url_targets: &[],
     };
 

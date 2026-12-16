@@ -1815,6 +1815,8 @@ async fn last_attempt_status_reaches_the_caller() {
         (503, "{}".into()),
         (503, "{}".into()),
         (503, "{}".into()),
+        (503, "{}".into()),
+        (503, "{}".into()),
     ])
     .await;
     let config = ChatConfig::new(
@@ -1836,7 +1838,7 @@ async fn last_attempt_status_reaches_the_caller() {
         matches!(error, CompleteError::Status(503)),
         "last HTTP status must keep its variant: {error:?}"
     );
-    assert_eq!(llm.requests.lock().unwrap().len(), 3);
+    assert_eq!(llm.requests.lock().unwrap().len(), 5);
     llm.task.abort();
 }
 
@@ -2224,6 +2226,7 @@ async fn research_request_marks_the_message_with_eyes() {
         &StickerCatalog::default(),
         &turn,
         None,
+        None,
     )
     .await
     .unwrap();
@@ -2302,6 +2305,7 @@ async fn plain_reply_does_not_react_to_the_message() {
         &StickerCatalog::default(),
         &turn,
         None,
+        None,
     )
     .await
     .unwrap();
@@ -2372,6 +2376,7 @@ async fn web_search_marks_the_message_once_per_turn() {
         &StickerReplies::for_tests(),
         &StickerCatalog::default(),
         &turn,
+        None,
         None,
     )
     .await
@@ -2468,6 +2473,7 @@ async fn read_url_marks_the_message_once_per_turn() {
         &StickerCatalog::default(),
         &turn,
         None,
+        None,
     )
     .await
     .unwrap();
@@ -2563,6 +2569,7 @@ async fn mixed_lookup_tools_mark_the_message_once_per_turn() {
         &StickerReplies::for_tests(),
         &StickerCatalog::default(),
         &turn,
+        None,
         None,
     )
     .await
@@ -3464,6 +3471,7 @@ async fn sticker_mode_turn_finishes_in_one_round_without_verbose_second_round() 
         &catalog,
         &turn,
         None,
+        None,
     )
     .await
     .unwrap();
@@ -3521,6 +3529,7 @@ async fn sticker_mode_pass_fallbacks(
         catalog,
         turn,
         None,
+        None,
     )
     .await
     .unwrap();
@@ -3539,6 +3548,7 @@ async fn sticker_mode_pass_fallbacks(
         &StickerReplies::for_tests(),
         &StickerCatalog::default(),
         turn,
+        None,
         None,
     )
     .await
@@ -3579,6 +3589,7 @@ async fn sticker_mode_text_rules(
         catalog,
         followup_turn,
         None,
+        None,
     )
     .await
     .unwrap();
@@ -3593,6 +3604,7 @@ async fn sticker_mode_text_rules(
         &StickerReplies::for_tests(),
         catalog,
         turn,
+        None,
         None,
     )
     .await
@@ -3622,6 +3634,7 @@ async fn sticker_mode_text_rules(
         &StickerReplies::for_tests(),
         catalog,
         &non_sticker_direct_turn,
+        None,
         None,
     )
     .await
@@ -3670,6 +3683,7 @@ async fn sticker_mode_followup_pass(
         &StickerReplies::for_tests(),
         catalog,
         followup_turn,
+        None,
         None,
     )
     .await
@@ -3730,6 +3744,7 @@ async fn normal_turn_sticker_placeholder_picks_sticker_and_burst_dedup_detects_a
         &StickerReplies::for_tests(),
         &catalog,
         &turn,
+        None,
         None,
     )
     .await
@@ -4013,6 +4028,7 @@ async fn final_tool_round_forces_tool_free_synthesis_instead_of_tools_error() {
         &StickerCatalog::default(),
         &turn,
         None,
+        None,
     )
     .await
     .unwrap();
@@ -4080,6 +4096,7 @@ async fn forced_synthesis_sends_none_and_never_retries_the_same_non_reasoning_ca
         &StickerReplies::for_tests(),
         &StickerCatalog::default(),
         &turn,
+        None,
         None,
     )
     .await;
@@ -4179,6 +4196,7 @@ async fn provider_markup_on_forced_synthesis_restores_tools_and_delivers_a_reply
         &StickerCatalog::default(),
         &turn,
         None,
+        None,
     )
     .await
     .expect("markup-only synthesis must not fail the turn");
@@ -4202,7 +4220,8 @@ async fn provider_markup_on_forced_synthesis_restores_tools_and_delivers_a_reply
 
 /// # Panics
 ///
-/// When the recovery round is granted more than once.
+/// When the recovery round is granted more than once or a second markup-only
+/// synthesis returns the empty reason instead of the markup error.
 #[tokio::test]
 async fn provider_markup_recovery_is_granted_once() {
     let dir = tempfile::tempdir().unwrap();
@@ -4242,24 +4261,118 @@ async fn provider_markup_recovery_is_granted_once() {
         reply_context: None,
         bot: None,
     };
-    let result = chat_reply_with_proposal(
+    let Err(reason) = chat_reply_with_proposal(
         &config,
         &pool,
         &StickerReplies::for_tests(),
         &StickerCatalog::default(),
         &turn,
         None,
+        None,
     )
-    .await;
-    match result {
-        Err(reason) => assert_eq!(reason, "empty"),
-        Ok(_) => panic!("a second markup-only round must not produce a reply"),
-    }
+    .await
+    else {
+        panic!("a second markup-only round must fail with the markup reason");
+    };
+    assert_eq!(
+        reason, "markup",
+        "markup-only synthesis must not reuse the empty reason"
+    );
+    let groups = chat_incidents::summary(&pool, 1, 0).await.unwrap();
+    let kinds: Vec<&str> = groups.iter().map(|group| group.kind.as_str()).collect();
+    assert!(
+        !kinds.contains(&"empty_reply"),
+        "markup-only error must not record empty_reply: {kinds:?}"
+    );
     assert_eq!(
         llm.requests.lock().unwrap().len(),
         max_rounds + 1,
         "the extra tool round is granted once, not per markup-only reply"
     );
+    llm.task.abort();
+}
+
+/// # Panics
+///
+/// When a markup-only synthesis after the recovery tool round does not fail
+/// through the standard error path with a distinct reason.
+#[tokio::test]
+async fn provider_markup_after_recovery_tool_round_returns_markup_error() {
+    let dir = tempfile::tempdir().unwrap();
+    let pool = open_database(&format!(
+        "sqlite://{}",
+        dir.path().join("state.db").display()
+    ))
+    .await
+    .unwrap();
+    let max_rounds = config().chat.tool_rounds;
+    let mut responses = exhausted_tool_rounds(max_rounds);
+    responses.push(reply_response(PROVIDER_TOOL_MARKUP));
+    responses.push(tool_response(
+        "inspect_code",
+        serde_json::json!({"query": "nonexistent_xyz"}),
+    ));
+    responses.push(reply_response(PROVIDER_TOOL_MARKUP));
+    let llm = mock_server(responses).await;
+    let config = ChatConfig::new(
+        llm.url.clone(),
+        "key".into(),
+        "deepseek-v4.1-flash".into(),
+        llm.url.clone(),
+        SearchProvider::DuckDuckGo,
+        None,
+    );
+    let turn = ChatTurn {
+        chat_id: ChatId(1),
+        user_id: UserId(1),
+        sender_name: "Денис",
+        username: None,
+        message_id: 1,
+        reply_user_id: None,
+        owner: true,
+        prompt: "покажи персонажа",
+        image: None,
+        effort: None,
+        followup: true,
+        sticker_mode: false,
+        router_mode: RouterMode::Off,
+        reply_context: None,
+        bot: None,
+    };
+    let Err(reason) = chat_reply_with_proposal(
+        &config,
+        &pool,
+        &StickerReplies::for_tests(),
+        &StickerCatalog::default(),
+        &turn,
+        None,
+        None,
+    )
+    .await
+    else {
+        panic!("a second markup-only synthesis must fail with the markup reason");
+    };
+    assert_eq!(
+        reason, "markup",
+        "post-recovery markup-only synthesis must use the markup reason"
+    );
+    assert_eq!(
+        turn_error_text(true, &reason),
+        "Не получилось ответить, попробуй ещё раз.",
+        "private chats keep the standard failure text"
+    );
+    assert_eq!(
+        turn_error_text(false, &reason),
+        "ллмка временно отвалилась, повтори ещё раз",
+        "group chats use the standard failure text"
+    );
+    let groups = chat_incidents::summary(&pool, 1, 0).await.unwrap();
+    let kinds: Vec<&str> = groups.iter().map(|group| group.kind.as_str()).collect();
+    assert!(
+        !kinds.contains(&"empty_reply"),
+        "markup-only error must not record empty_reply: {kinds:?}"
+    );
+    assert_eq!(llm.requests.lock().unwrap().len(), max_rounds + 2);
     llm.task.abort();
 }
 
@@ -4316,6 +4429,7 @@ async fn read_url_queues_direct_image_attachment_for_telegram_upload() {
         &StickerReplies::for_tests(),
         &StickerCatalog::default(),
         &turn,
+        None,
         None,
     )
     .await
@@ -4450,6 +4564,7 @@ async fn read_url_does_not_queue_an_image_the_site_refused() {
         &StickerCatalog::default(),
         &image_turn("прочитай https://files.catbox.moe/blocked.png"),
         None,
+        None,
     )
     .await
     .expect("a refused image must not fail the turn");
@@ -4515,6 +4630,7 @@ async fn read_url_honours_a_second_image_url_in_the_same_turn() {
             "сравни https://files.catbox.moe/blocked.png и https://files.catbox.moe/ok.png",
         ),
         None,
+        None,
     )
     .await
     .expect("the second image must still be queued");
@@ -4560,4 +4676,151 @@ async fn read_url_honours_a_second_image_url_in_the_same_turn() {
         tool_msgs[1]
     );
     llm.task.abort();
+}
+
+/// # Panics
+///
+/// When an ordinary reply without tools creates a progress bubble.
+#[tokio::test]
+async fn ordinary_chat_does_not_create_a_terminal_progress_stub() {
+    let (_dir, pool) = test_pool().await;
+    let (bot, calls, server) = recording_bot(true, true).await;
+    let llm = mock_server(vec![reply_response("просто ответ")]).await;
+    let config = ChatConfig::new(
+        llm.url.clone(),
+        "key".into(),
+        "deepseek-v4.1-flash".into(),
+        llm.url.clone(),
+        SearchProvider::DuckDuckGo,
+        None,
+    );
+    let progress = chat_stub::TurnProgress::new(bot.clone(), ChatId(1), MessageId(7));
+    let turn = ChatTurn {
+        chat_id: ChatId(1),
+        user_id: UserId(2),
+        sender_name: "tester",
+        username: None,
+        message_id: 7,
+        reply_user_id: None,
+        owner: true,
+        prompt: "привет",
+        image: None,
+        effort: None,
+        followup: false,
+        sticker_mode: false,
+        router_mode: RouterMode::Off,
+        reply_context: None,
+        bot: Some(&bot),
+    };
+    let reply = chat_reply_with_proposal(
+        &config,
+        &pool,
+        &StickerReplies::for_tests(),
+        &StickerCatalog::default(),
+        &turn,
+        None,
+        Some(&progress),
+    )
+    .await
+    .unwrap();
+    assert_eq!(reply.text, "просто ответ");
+    assert_eq!(progress.message_id().await, None);
+    assert!(
+        calls.lock().await.is_empty(),
+        "ordinary reply touched Telegram: {:?}",
+        *calls.lock().await
+    );
+    llm.task.abort();
+    server.abort();
+}
+
+/// # Panics
+///
+/// When a research tool round does not end with the shared processing and
+/// answer phases on the same stub message.
+#[tokio::test]
+async fn research_turn_ends_with_processing_and_answer_phases() {
+    let (_dir, pool) = test_pool().await;
+    let (bot, calls, server) = recording_bot(true, true).await;
+    let llm = mock_server(vec![
+        tool_response(
+            "research",
+            serde_json::json!({"question": "вопрос", "queries": ["a query", "b query"]}),
+        ),
+        reply_response("готово"),
+    ])
+    .await;
+    let page = serde_json::json!({"success": true, "data": [
+        {"title": "First", "url": "https://example.com/one", "description": "one"},
+    ]})
+    .to_string();
+    let search = mock_server(vec![page.clone(), page]).await;
+    let config = ChatConfig::new(
+        llm.url.clone(),
+        "key".into(),
+        "deepseek-v4.1-flash".into(),
+        search.url.clone(),
+        SearchProvider::Firecrawl,
+        None,
+    );
+    let progress = chat_stub::TurnProgress::new(bot.clone(), ChatId(1), MessageId(7));
+    let turn = ChatTurn {
+        chat_id: ChatId(1),
+        user_id: UserId(2),
+        sender_name: "tester",
+        username: None,
+        message_id: 7,
+        reply_user_id: None,
+        owner: true,
+        prompt: "сделай ресерч по rust",
+        image: None,
+        effort: None,
+        followup: false,
+        sticker_mode: false,
+        router_mode: RouterMode::Off,
+        reply_context: None,
+        bot: Some(&bot),
+    };
+    let reply = chat_reply_with_proposal(
+        &config,
+        &pool,
+        &StickerReplies::for_tests(),
+        &StickerCatalog::default(),
+        &turn,
+        None,
+        Some(&progress),
+    )
+    .await
+    .unwrap();
+    assert!(reply.text.starts_with("готово"), "{}", reply.text);
+    let locked = calls.lock().await;
+    let sends = locked
+        .iter()
+        .filter(|(path, _)| api_method_is(path, "sendMessage"))
+        .count();
+    assert_eq!(sends, 1, "{locked:?}");
+    let mut edits = Vec::new();
+    for (path, body) in locked.iter() {
+        if api_method_is(path, "editMessageText") {
+            let parsed: Value = serde_json::from_str(body).unwrap();
+            edits.push((
+                parsed["text"].as_str().unwrap_or_default().to_owned(),
+                parsed["message_id"].as_i64(),
+            ));
+        }
+    }
+    let texts: Vec<&str> = edits.iter().map(|(text, _)| text.as_str()).collect();
+    assert_eq!(
+        texts,
+        [
+            "🔎 Ищу: «a query», «b query»",
+            "Обрабатываю результаты",
+            "Формирую ответ",
+        ]
+    );
+    assert!(edits.iter().all(|(_, id)| *id == Some(99)), "{edits:?}");
+    drop(locked);
+    llm.task.abort();
+    search.task.abort();
+    server.abort();
 }

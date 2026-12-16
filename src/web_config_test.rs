@@ -254,7 +254,7 @@ async fn reset_restores_a_required_retry_leaf() {
     let path = dir.path().join("config.toml");
     let instance = editor(path.clone());
     let _written: Value = instance
-        .write("retry.llm.attempts", Some(&json!(5_i64)), false)
+        .write("retry.llm.attempts", Some(&json!(7_i64)), false)
         .await
         .unwrap();
     let _reset: Value = instance

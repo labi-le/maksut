@@ -70,7 +70,7 @@ async fn invalidate(chat_id: ChatId) {
 /// independently resettable flag cannot live there without either wiping the
 /// router values or leaving dead columns behind.
 ///
-/// Returns whether the «думаю» stub is enabled for this chat: the stored row,
+/// Returns whether the thought-cloud stub is enabled for this chat: the stored row,
 /// then the global `chat.thinking_stub` setting.
 pub(crate) async fn thinking_stub(pool: &SqlitePool, chat_id: ChatId) -> bool {
     if let Some(value) = cached(chat_id).await {

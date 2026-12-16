@@ -177,6 +177,7 @@ max_sources = 8
 title_chars = 160
 snippet_chars = 300
 dossier_chars = 5000
+# Query-wait budget for one pass; thought-cloud progress edits are outside it.
 timeout_secs = 15
 query_min_chars = 3
 query_max_chars = 200
@@ -353,7 +354,7 @@ max_body_bytes = 16384
 # attempts counts the first try: 1 disables retries. Backoff grows as
 # base_backoff_ms * 2^(attempt-1), capped at max_backoff_ms.
 [retry.llm]
-attempts = 3
+attempts = 5
 base_backoff_ms = 400
 max_backoff_ms = 2500
 retry_statuses = [408, 429, 500, 502, 503, 504]

@@ -404,6 +404,7 @@ async fn usage_tool_keeps_other_chats_private_and_honors_budget() {
         username: None,
         message_id: 1,
         bot: None,
+        progress: None,
         read_url_targets: &[],
     };
 

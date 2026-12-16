@@ -1,8 +1,8 @@
 //! One model call for the chat audit and the strict JSONL parser behind it.
 //!
-//! The prompt owns the search criteria; this module only supplies the digest,
-//! calls the configured model, and rejects malformed lines without losing the
-//! valid ones.
+//! The prompt owns the search criteria; this module supplies the digest and
+//! the sanitized WARN/ERROR block, calls the configured model, and rejects
+//! malformed lines without losing the valid ones.
 
 use crate::improve_store::truncate_chars;
 use crate::*;
@@ -58,15 +58,20 @@ pub(crate) struct AuditReply {
     pub usage: Option<Usage>,
 }
 
-/// Runs one audit completion over `digest`.
+/// Runs one audit completion over `digest` and optional sanitized logs.
 ///
 /// # Errors
 ///
 /// Returns the model failure; an empty or malformed answer is not an error.
-pub(crate) async fn complete(chat: &ChatConfig, digest: &str) -> Result<AuditReply, CompleteError> {
+pub(crate) async fn complete(
+    chat: &ChatConfig,
+    digest: &str,
+    logs: Option<&str>,
+) -> Result<AuditReply, CompleteError> {
+    let user = prompt_input(digest, logs);
     let messages = [
         json!({"role": "system", "content": CHAT_AUDIT_PROMPT}),
-        json!({"role": "user", "content": digest}),
+        json!({"role": "user", "content": user}),
     ];
     let request = CompletionRequest {
         temperature: 0.0,
@@ -82,6 +87,35 @@ pub(crate) async fn complete(chat: &ChatConfig, digest: &str) -> Result<AuditRep
         findings: parse_findings(content),
         usage: completion.usage,
     })
+}
+
+/// Builds the user message by placing logs inside the digest data wrapper.
+pub(crate) fn prompt_input(digest: &str, logs: Option<&str>) -> String {
+    let Some(block) = logs.filter(|block| !block.is_empty()) else {
+        return digest.to_owned();
+    };
+    let Some(split) = digest.rfind("</chat_digest>") else {
+        return digest.to_owned();
+    };
+    let (head, tail) = digest.split_at(split);
+    let mut out = String::with_capacity(
+        digest
+            .len()
+            .saturating_add(block.len().saturating_mul(4))
+            .saturating_add(48),
+    );
+    out.push_str(head);
+    out.push_str("<chat_logs type=\"data\">\n");
+    for ch in block.chars() {
+        match ch {
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            _ => out.push(ch),
+        }
+    }
+    out.push_str("\n</chat_logs>\n");
+    out.push_str(tail);
+    out
 }
 
 /// Parses JSONL (or one JSON array) into validated findings.

@@ -59,6 +59,7 @@ fn context<'test>(
         message_id: 1,
         reply_user_id: None,
         bot: None,
+        progress: None,
         read_url_targets: &[],
     }
 }

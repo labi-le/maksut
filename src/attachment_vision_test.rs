@@ -81,6 +81,7 @@ fn context(fixture: &Fixture) -> ToolContext<'_> {
         message_id: 1,
         reply_user_id: None,
         bot: None,
+        progress: None,
         read_url_targets: &[],
     }
 }
