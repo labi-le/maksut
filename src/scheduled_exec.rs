@@ -1,7 +1,9 @@
 //! Isolated execution and delivery of one scheduled task run.
 
 use crate::scheduled_queue::{disable, spend_cap_skipped_today};
-use crate::scheduled_runner::{SLOTS, chat_is_disabled, notify_owner, spend_cap_exceeded};
+#[cfg(test)]
+use crate::scheduled_runner::SLOTS;
+use crate::scheduled_runner::{chat_is_disabled, notify_owner, spend_cap_exceeded};
 use crate::scheduled_runs::{finish_run, recent_previews, usage_cost_since};
 use crate::scheduled_tasks::{
     RUN_ERROR, RUN_SKIPPED, RUN_SUCCESS, ScheduledTask, TRIGGER_SCHEDULED, TaskError, today_bounds,
@@ -20,6 +22,7 @@ pub(crate) struct RunFinish {
 }
 
 /// Executes one claimed run and writes its final status and cost.
+#[cfg(test)]
 pub(crate) async fn execute_run(
     cfg: &Settings,
     bot: &Bot,

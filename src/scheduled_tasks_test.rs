@@ -987,6 +987,42 @@ async fn execute_run_rechecks_chat_and_task_state_after_queue() {
 
 /// # Panics
 ///
+/// Panics when a manual run queues without a concurrency slot.
+#[tokio::test]
+async fn manual_run_requires_a_concurrency_slot() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut cfg = fake_settings(dir.path(), "#!/bin/sh\n").await;
+    cfg.chat = Some(offline_chat());
+    let task = create(&cfg.database, input(42, "сводка", "0 10 * * *", true))
+        .await
+        .unwrap();
+    let state = Arc::new(cfg);
+    let (bot, _calls, server) = recording_bot(true, true).await;
+    let slots = Arc::new(Semaphore::new(0));
+    let error = scheduled_runner::spawn_manual_with_slots(Arc::clone(&state), bot, task.id, &slots)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(error, scheduled_runner::ManualError::Rejected(_)),
+        "{error:?}"
+    );
+    assert!(
+        runs_for_task(&state.database, task.id, 10)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert!(state.scheduled_in_flight.lock().await.is_empty());
+    let stored = scheduled_tasks::get(&state.database, task.id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(stored.last_run_at.is_none());
+    server.abort();
+}
+
+/// # Panics
+///
 /// Panics when interrupted run spend is not recovered into daily totals.
 #[tokio::test]
 async fn recovery_attributes_interrupted_usage_spend() {

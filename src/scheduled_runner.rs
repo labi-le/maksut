@@ -5,7 +5,7 @@
 //! tasks. Slots are claimed atomically before execution; manual runs share the
 //! same executor and per-task in-flight lock but never move `next_run_at`.
 
-use crate::scheduled_exec::{execute_run, execute_run_with_permit};
+use crate::scheduled_exec::execute_run_with_permit;
 use crate::scheduled_queue::{claim_due, disable, due_tasks, reanchor};
 use crate::scheduled_runs::{
     finish_run, insert_run, prune_runs, record_skip, recover_interrupted, spend_today,
@@ -49,12 +49,26 @@ fn manual_task_error(error: TaskError) -> ManualError {
 /// # Errors
 ///
 /// Returns a user-facing reason when the task is missing, unapproved, blocked
-/// by a disabled chat or spend cap, or already running. Paused tasks may still
-/// be run manually.
+/// by a disabled chat or spend cap, already running, or all concurrency slots
+/// are busy. Paused tasks may still be run manually.
 pub(crate) async fn spawn_manual(
     cfg: Arc<Settings>,
     bot: Bot,
     task_id: i64,
+) -> Result<i64, ManualError> {
+    spawn_manual_with_slots(cfg, bot, task_id, &SLOTS).await
+}
+
+/// Starts a manual run using an explicit concurrency limiter.
+///
+/// # Errors
+///
+/// Returns the same validation or storage reasons as [`spawn_manual`].
+pub(crate) async fn spawn_manual_with_slots(
+    cfg: Arc<Settings>,
+    bot: Bot,
+    task_id: i64,
+    slots: &Arc<Semaphore>,
 ) -> Result<i64, ManualError> {
     let task = scheduled_tasks::get(&cfg.database, task_id)
         .await
@@ -81,6 +95,12 @@ pub(crate) async fn spawn_manual(
     if !begin_in_flight(&cfg, task.id).await {
         return Err(ManualError::Rejected("задача уже выполняется".to_owned()));
     }
+    let Ok(permit) = Arc::clone(slots).try_acquire_owned() else {
+        end_in_flight(&cfg, task.id).await;
+        return Err(ManualError::Rejected(
+            "слишком много одновременных запусков".to_owned(),
+        ));
+    };
     let now = unix_now();
     if let Err(error) = scheduled_tasks::touch_last_run(&cfg.database, task.id, now).await {
         end_in_flight(&cfg, task.id).await;
@@ -105,7 +125,7 @@ pub(crate) async fn spawn_manual(
     let run_task_id = task.id;
     let task_for_run = task;
     drop(tokio::spawn(async move {
-        execute_run(&cfg, &bot, &task_for_run, run_id, TRIGGER_MANUAL).await;
+        execute_run_with_permit(&cfg, &bot, &task_for_run, run_id, TRIGGER_MANUAL, permit).await;
         end_in_flight(&cfg, run_task_id).await;
     }));
     Ok(run_id)
