@@ -433,6 +433,59 @@ fn prepared_document(dir: &Path) -> Vec<ResearchAttachment> {
 
 /// # Panics
 ///
+/// Panics when text delivered before a permanent attachment failure is not recorded.
+#[tokio::test]
+async fn scheduled_permanent_attachment_failure_still_records_delivered_text() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut cfg = fake_settings(dir.path(), "#!/bin/sh\n").await;
+    let api = FeatureApi::new().await;
+    api.reject_next(FeatureReply::reject(
+        "Bad Request: not enough rights to send messages",
+    ))
+    .await;
+    cfg.chat = Some(offline_chat());
+    let task = create(&cfg.database, input(42, "сводка", "0 10 * * *", true))
+        .await
+        .unwrap();
+    let now = unix_now();
+    let run_id = scheduled_runs::insert_run(&cfg.database, task.id, "manual", "running", now, None)
+        .await
+        .unwrap();
+    let reply = ChatReply {
+        text: "уже в чате".to_owned(),
+        attachments: prepared_document(dir.path()),
+        ..ChatReply::default()
+    };
+    scheduled_exec::finish_success(
+        &cfg,
+        &api.bot,
+        cfg.chat.as_ref().unwrap(),
+        &task,
+        reply,
+        "проверка",
+        scheduled_exec::RunFinish {
+            run_id,
+            cost: 0,
+            finished_at: now,
+        },
+    )
+    .await;
+    let runs = runs_for_task(&cfg.database, task.id, 10).await.unwrap();
+    assert_eq!(runs[0].status, "error");
+    assert_eq!(runs[0].error_code, "chat_unavailable");
+    let recorded: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM chat_messages WHERE chat_id = ? AND role = 'assistant' AND text = ?",
+    )
+    .bind(task.chat_id)
+    .bind("уже в чате")
+    .fetch_one(&cfg.database)
+    .await
+    .unwrap();
+    assert_eq!(recorded, 1);
+}
+
+/// # Panics
+///
 /// Panics when failed text delivery with a delivered attachment is recorded as success.
 #[tokio::test]
 async fn scheduled_failed_text_with_delivered_attachment_is_not_success() {

@@ -299,6 +299,11 @@ pub(crate) async fn finish_success(
         .await;
         return;
     }
+    if let Some(message_id) = delivery.message_id
+        && !skip_text
+    {
+        record_assistant(cfg, task.chat_id, message_id, &reply.text).await;
+    }
     let attachments = deliver_attachments(bot, chat, task, &reply).await;
     if attachments.permanent_failure {
         finish_chat_unavailable(
@@ -313,11 +318,6 @@ pub(crate) async fn finish_success(
         )
         .await;
         return;
-    }
-    if let Some(message_id) = delivery.message_id
-        && !skip_text
-    {
-        record_assistant(cfg, task.chat_id, message_id, &reply.text).await;
     }
     if attachments.failed > 0 {
         notify_attachment_failure(bot, task.chat_id, attachments.failed).await;
