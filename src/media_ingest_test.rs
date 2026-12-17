@@ -666,6 +666,7 @@ async fn send_chat_media_marks_archive_description_untrusted() {
         bot: Some(&api.bot),
         progress: None,
         read_url_targets: &[],
+        scheduled_run: false,
     };
     let mut state = ToolState::new(false, false);
     let call = serde_json::json!({
