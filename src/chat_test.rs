@@ -3408,6 +3408,9 @@ fn embedded_prompts_are_trimmed_and_enforce_mandatory_rules() {
     assert!(SYSTEM_PROMPT.contains("§ Role & Tone"));
     assert!(SYSTEM_PROMPT.contains("§ Tool Policy"));
     assert!(OWNER_CODE_PROMPT.contains("§ Owner Mode"));
+    assert!(OWNER_CODE_PROMPT.contains("preview_scheduled_task"));
+    assert!(OWNER_CODE_PROMPT.contains("create_scheduled_task"));
+    assert!(OWNER_CODE_PROMPT.contains("explicit owner confirmation in a following message"));
     assert!(OWNER_FEATURE_PROMPT.contains("§ Owner Feature Queue"));
     assert!(SYSTEM_PROMPT.contains("# Mandatory Language & Style"));
     assert!(SYSTEM_PROMPT.contains("MUST communicate in Russian"));
@@ -4866,9 +4869,9 @@ async fn research_turn_ends_with_processing_and_answer_phases() {
 
 /// # Panics
 ///
-/// Panics when a scheduled prompt asks the model to call the hidden sticker tool.
+/// Panics when a scheduled owner turn loses its prompt or full tool payload.
 #[tokio::test]
-async fn scheduled_turn_skips_sticker_prompt_and_hint() {
+async fn scheduled_turn_runs_with_owner_prompt_and_full_tools() {
     let (_dir, pool) = test_pool().await;
     let llm = mock_server(vec![reply_response("готово")]).await;
     let mut config = ChatConfig::new(
@@ -4880,6 +4883,7 @@ async fn scheduled_turn_skips_sticker_prompt_and_hint() {
         None,
     );
     config.system_prompt = Arc::from("CUSTOM_CHAT_SYSTEM_PROMPT");
+    config.python_enabled = true;
     let turn = ChatTurn {
         mode: TurnMode::Scheduled,
         chat_id: ChatId(1),
@@ -4888,8 +4892,8 @@ async fn scheduled_turn_skips_sticker_prompt_and_hint() {
         username: None,
         message_id: 0,
         reply_user_id: None,
-        owner: false,
-        prompt: "покажи котиков",
+        owner: true,
+        prompt: "проверь новости",
         image: None,
         effort: None,
         followup: false,
@@ -4912,24 +4916,40 @@ async fn scheduled_turn_skips_sticker_prompt_and_hint() {
     let requests = llm.requests.lock().unwrap();
     let body = body_of(&requests[0]);
     let messages = body["messages"].as_array().unwrap();
+    let system = messages[0]["content"].as_str().unwrap();
+    assert!(system.contains("CUSTOM_CHAT_SYSTEM_PROMPT"), "{system}");
+    assert!(system.contains(OWNER_CODE_PROMPT), "{system}");
+    assert!(
+        system.contains("Тебе доступны инструменты владельца:"),
+        "{system}"
+    );
     for message in messages {
         let content = message["content"].as_str().unwrap_or_default();
         assert!(!content.contains(EXPLICIT_STICKER_PROMPT), "{content}");
         assert!(!content.contains(STICKER_MODE_PROMPT), "{content}");
-        assert!(!content.contains("CUSTOM_CHAT_SYSTEM_PROMPT"), "{content}");
+        assert!(!content.contains("Это не владелец бота."), "{content}");
+    }
+    let tools = body["tools"].as_array().unwrap();
+    for expected in [
+        "web_search",
+        "research",
+        "read_url",
+        "propose_feature",
+        "inspect_code",
+        "send_sticker",
+        "chat_search",
+        "remember_self",
+        "read_logs",
+        "preview_scheduled_task",
+        "create_scheduled_task",
+        "python",
+    ] {
         assert!(
-            !content.contains("обязательно вызови send_sticker"),
-            "{content}"
+            tools
+                .iter()
+                .any(|tool| tool["function"]["name"] == expected),
+            "{expected} must be exposed in scheduled owner turns"
         );
-        for forbidden in [
-            "send_sticker",
-            "inspect_code",
-            "chat_search",
-            "propose_feature",
-            "telegra.ph",
-        ] {
-            assert!(!content.contains(forbidden), "{forbidden}: {content}");
-        }
     }
     drop(requests);
     llm.task.abort();
@@ -4937,23 +4957,34 @@ async fn scheduled_turn_skips_sticker_prompt_and_hint() {
 
 /// # Panics
 ///
-/// Panics when the scheduled non-owner notice advertises unavailable tools.
+/// Panics when a non-owner notice hides public tools or advertises owner-only ones.
 #[test]
-fn scheduled_notice_matches_restricted_tool_profile() {
-    let notice = non_owner_system_notice(&ToolRegistry::builtin(), false, false, true);
+fn non_owner_notice_lists_available_tools() {
+    let notice = non_owner_system_notice(&ToolRegistry::builtin(), false, false, false);
     assert!(
         notice.contains(
-            "Доступные инструменты: web_search, research, research_status, research_cancel, read_url."
+            "Доступные инструменты: web_search, research, research_status, research_cancel, read_url, propose_feature, feature_status, inspect_code, github_issue, github_search, chat_profile, usage_stats, find_stickers, send_sticker, chat_search, send_chat_media, transcribe_image."
+        ),
+        "{notice}"
+    );
+    assert!(
+        notice.contains(
+            "Можешь передать техническую заявку владельцу, искать по коду и отправлять стикеры"
         ),
         "{notice}"
     );
     for forbidden in [
-        "propose_feature",
-        "inspect_code",
-        "send_sticker",
-        "передать техническую заявку",
-        "искать по коду",
-        "отправлять стикеры",
+        "feature_confirmation",
+        "read_logs",
+        "github_comment",
+        "remember_self",
+        "list_self_memory",
+        "chat_index",
+        "chat_settings",
+        "inline_access",
+        "preview_scheduled_task",
+        "create_scheduled_task",
+        "python",
     ] {
         assert!(!notice.contains(forbidden), "{forbidden}: {notice}");
     }

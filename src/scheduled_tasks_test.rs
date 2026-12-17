@@ -983,7 +983,7 @@ async fn scheduled_turn_requires_chat_request_permit() {
 
 /// # Panics
 ///
-/// Panics when a scheduled turn cancels another user's research pass.
+/// Panics when a scheduled owner turn cannot cancel a running research pass.
 #[tokio::test]
 async fn scheduled_turn_cannot_cancel_owner_research() {
     let dir = tempfile::tempdir().unwrap();
@@ -1014,6 +1014,8 @@ async fn scheduled_turn_cannot_cancel_owner_research() {
     let task = create(&cfg.database, input(42, "сводка", "0 10 * * *", true))
         .await
         .unwrap();
+    let scheduled_actor = scheduled_tasks::scheduled_user_id(task.id);
+    assert_ne!(scheduled_actor, UserId(1));
     let now = unix_now();
     let run_id = scheduled_runs::insert_run(&cfg.database, task.id, "manual", "running", now, None)
         .await
@@ -1022,9 +1024,9 @@ async fn scheduled_turn_cannot_cancel_owner_research() {
     execute_scheduled_run(&cfg, &bot, &task, run_id, TRIGGER_MANUAL).await;
     let requests = llm.requests.lock().unwrap().clone();
     assert!(
-        tool_contents(&requests[1])
-            .iter()
-            .any(|content| content.contains("нет активного ресерча")),
+        tool_contents(&requests[1]).iter().any(|content| {
+            content.contains("\"canceled\":true") && content.contains("\"id\":\"res-1\"")
+        }),
         "{requests:?}"
     );
     let owner_cancel = cfg
@@ -1039,10 +1041,7 @@ async fn scheduled_turn_cannot_cancel_owner_research() {
             research_id: None,
         })
         .await;
-    assert!(
-        owner_cancel.is_ok(),
-        "owner research was canceled: {owner_cancel:?}"
-    );
+    assert_eq!(owner_cancel.unwrap_err(), "нет активного ресерча");
     drop(owner_job);
     let runs = runs_for_task(&cfg.database, task.id, 10).await.unwrap();
     assert_eq!(runs[0].status, "success");
@@ -1192,6 +1191,119 @@ async fn scheduled_empty_reply_is_recorded_as_empty() {
         assert_eq!(runs[0].error_code, "empty");
         assert_eq!(runs[0].preview, "");
     }
+}
+
+/// # Panics
+///
+/// Panics when a sticker-only scheduled reply loses the sticker or is recorded as empty.
+#[tokio::test]
+async fn scheduled_sticker_only_reply_is_delivered_as_success() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut cfg = fake_settings(dir.path(), "#!/bin/sh\n").await;
+    let api = FeatureApi::new().await;
+    cfg.chat = Some(offline_chat());
+    let task = create(&cfg.database, input(42, "сводка", "0 10 * * *", true))
+        .await
+        .unwrap();
+    let now = unix_now();
+    let run_id = scheduled_runs::insert_run(&cfg.database, task.id, "manual", "running", now, None)
+        .await
+        .unwrap();
+    let reply = ChatReply {
+        sticker: Some(FileId("sticker-42".into())),
+        ..ChatReply::default()
+    };
+    scheduled_exec::finish_success(
+        &cfg,
+        &api.bot,
+        cfg.chat.as_ref().unwrap(),
+        &task,
+        reply,
+        "проверка",
+        scheduled_exec::RunFinish {
+            run_id,
+            cost: 0,
+            finished_at: now,
+        },
+    )
+    .await;
+    let runs = runs_for_task(&cfg.database, task.id, 10).await.unwrap();
+    assert_eq!(runs[0].status, "success");
+    assert_eq!(runs[0].error_code, "");
+    assert_eq!(runs[0].preview, "[стикер]");
+    let requests = api.snapshot().await;
+    assert!(
+        !requests
+            .iter()
+            .any(|request| request.method == "sendmessage"),
+        "a sticker-only reply must not send empty text"
+    );
+    let sticker = requests
+        .iter()
+        .find(|request| request.method == "sendsticker")
+        .expect("sticker must be sent");
+    assert_eq!(sticker.fields["chat_id"], json!(42_i32));
+    assert_eq!(sticker.fields["sticker"], json!("sticker-42"));
+    assert_eq!(sticker.fields["disable_notification"], json!(true));
+    assert!(
+        sticker.fields.get("reply_parameters").is_none()
+            && sticker.fields.get("reply_to_message_id").is_none(),
+        "scheduled sticker must not reply to a message"
+    );
+}
+
+/// # Panics
+///
+/// Panics when a scheduled reply with both text and a sticker drops either one.
+#[tokio::test]
+async fn scheduled_text_and_sticker_reply_sends_both() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut cfg = fake_settings(dir.path(), "#!/bin/sh\n").await;
+    let api = FeatureApi::new().await;
+    cfg.chat = Some(offline_chat());
+    let task = create(&cfg.database, input(42, "сводка", "0 10 * * *", true))
+        .await
+        .unwrap();
+    let now = unix_now();
+    let run_id = scheduled_runs::insert_run(&cfg.database, task.id, "manual", "running", now, None)
+        .await
+        .unwrap();
+    let reply = ChatReply {
+        text: "доставленный текст".to_owned(),
+        sticker: Some(FileId("sticker-7".into())),
+        ..ChatReply::default()
+    };
+    scheduled_exec::finish_success(
+        &cfg,
+        &api.bot,
+        cfg.chat.as_ref().unwrap(),
+        &task,
+        reply,
+        "проверка",
+        scheduled_exec::RunFinish {
+            run_id,
+            cost: 0,
+            finished_at: now,
+        },
+    )
+    .await;
+    let runs = runs_for_task(&cfg.database, task.id, 10).await.unwrap();
+    assert_eq!(runs[0].status, "success");
+    assert_eq!(runs[0].error_code, "");
+    assert_eq!(runs[0].preview, "доставленный текст");
+    let requests = api.snapshot().await;
+    assert!(
+        requests
+            .iter()
+            .any(|request| request.method == "sendmessage"
+                && request.fields["text"] == json!("доставленный текст"))
+    );
+    assert!(
+        requests
+            .iter()
+            .any(|request| request.method == "sendsticker"
+                && request.fields["sticker"] == json!("sticker-7"))
+    );
 }
 
 /// # Panics
@@ -1564,4 +1676,71 @@ async fn prune_daily_retries_after_storage_failure() {
     assert_eq!(retried, time_fmt::format_day(now));
     let runs = runs_for_task(&pool, task.id, 100).await.unwrap();
     assert!(runs.iter().all(|run| run.id != old));
+}
+
+/// # Panics
+///
+/// Panics when a scheduled turn hides owner tools or python from the model.
+#[tokio::test]
+async fn scheduled_run_exposes_owner_tools_and_python_to_model() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut cfg = fake_settings(dir.path(), "#!/bin/sh\n").await;
+    let llm = mock_server(vec![reply_response("готово")]).await;
+    let mut chat = ChatConfig::new(
+        llm.url.clone(),
+        "key".into(),
+        "test".into(),
+        llm.url.clone(),
+        SearchProvider::DuckDuckGo,
+        None,
+    );
+    chat.code_dir = dir.path().to_path_buf();
+    chat.python_enabled = true;
+    cfg.chat = Some(chat);
+    let task = create(&cfg.database, input(42, "сводка", "0 10 * * *", true))
+        .await
+        .unwrap();
+    let now = unix_now();
+    let run_id = scheduled_runs::insert_run(&cfg.database, task.id, "manual", "running", now, None)
+        .await
+        .unwrap();
+    let (bot, calls, server) = recording_bot(true, true).await;
+    execute_scheduled_run(&cfg, &bot, &task, run_id, TRIGGER_MANUAL).await;
+
+    let requests = llm.requests.lock().unwrap().clone();
+    let body = body_of(
+        requests
+            .first()
+            .expect("scheduled turn must call the model"),
+    );
+    let names: Vec<&str> = body["tools"]
+        .as_array()
+        .expect("owner tools payload")
+        .iter()
+        .filter_map(|tool| tool.pointer("/function/name").and_then(Value::as_str))
+        .collect();
+    for expected in [
+        "python",
+        "preview_scheduled_task",
+        "create_scheduled_task",
+        "send_sticker",
+        "read_logs",
+    ] {
+        assert!(
+            names.contains(&expected),
+            "{expected} missing from {names:?}"
+        );
+    }
+
+    let runs = runs_for_task(&cfg.database, task.id, 10).await.unwrap();
+    assert_eq!(runs[0].status, "success");
+    assert!(
+        calls
+            .lock()
+            .await
+            .iter()
+            .any(|(path, _)| api_method_is(path, "sendMessage"))
+    );
+    server.abort();
+    llm.task.abort();
 }

@@ -1,8 +1,8 @@
 //! Isolated execution and delivery of one scheduled task run.
 
 use crate::scheduled_delivery::{
-    deliver_attachments, finish_chat_unavailable, finish_delivery_error, finish_empty_error,
-    notify_attachment_failure, record_delivered_text,
+    deliver_attachments, deliver_sticker, finish_chat_unavailable, finish_delivery_error,
+    finish_empty_error, notify_attachment_failure, record_delivered_text,
 };
 use crate::scheduled_queue::spend_cap_skipped_today;
 use crate::scheduled_runner::{chat_is_disabled, notify_owner, spend_cap_exceeded};
@@ -235,7 +235,7 @@ async fn run_turn(
         username: None,
         message_id: 0,
         reply_user_id: None,
-        owner: false,
+        owner: true,
         prompt,
         image: None,
         effort: None,
@@ -309,6 +309,11 @@ pub(crate) async fn finish_success(
         .await;
         return;
     }
+    let sticker_requested = reply.sticker.is_some();
+    let sticker_delivered = match reply.sticker.as_ref() {
+        Some(file_id) => deliver_sticker(cfg, bot, task.chat_id, file_id).await,
+        None => false,
+    };
     let attachments = deliver_attachments(bot, chat, task, &reply).await;
     if attachments.permanent_failure {
         finish_chat_unavailable(
@@ -327,22 +332,24 @@ pub(crate) async fn finish_success(
     if attachments.failed > 0 {
         notify_attachment_failure(bot, task.chat_id, attachments.failed).await;
     }
-    if skip_text && attachments.sent == 0 && attachments.failed == 0 {
+    if skip_text && !sticker_requested && attachments.sent == 0 && attachments.failed == 0 {
         finish_empty_error(cfg, run_id, cost, finished_at).await;
         return;
     }
     let text_failed = !skip_text && (delivery.message_id.is_none() || !delivery.complete);
     if text_failed
         || attachments.failed > 0
-        || (delivery.message_id.is_none() && attachments.sent == 0)
+        || (delivery.message_id.is_none() && attachments.sent == 0 && !sticker_delivered)
     {
         finish_delivery_error(cfg, run_id, cost, finished_at).await;
         return;
     }
-    let preview = if skip_text || delivery.message_id.is_none() {
-        "вложение".to_owned()
-    } else {
+    let preview = if !skip_text && delivery.message_id.is_some() {
         sanitize_text_with_limit(&reply.text, 500)
+    } else if sticker_delivered && attachments.sent == 0 {
+        "[стикер]".to_owned()
+    } else {
+        "вложение".to_owned()
     };
     let _finished: Result<(), TaskError> = finish_run(
         &cfg.database,
@@ -359,7 +366,7 @@ pub(crate) async fn finish_success(
 /// Builds the explicit service wrapper around the stored instruction.
 pub(crate) fn build_run_prompt(task: &ScheduledTask, previews: &[String]) -> String {
     let mut prompt = format!(
-        "Это плановый запуск задачи #{} по расписанию. Выполни инструкцию прямо сейчас и не создавай новых напоминаний.\n\n<instruction>\n{}\n</instruction>",
+        "Это плановый запуск задачи #{} по расписанию. Выполни инструкцию прямо сейчас и не создавай новых напоминаний.\n\nТебе доступны все инструменты, включая Python. Твой финальный ответ автоматически доставляется в чат задачи; вложения, поставленные в очередь через read_url, отправляются вместе с ответом. Не утверждай, что у тебя нет инструмента для отправки сообщений в Telegram.\n\n<instruction>\n{}\n</instruction>",
         task.id, task.prompt
     );
     if !previews.is_empty() {

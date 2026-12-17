@@ -444,11 +444,6 @@ async fn build_system_prompt(
     proposal: Option<&FeatureProposal>,
 ) -> String {
     let router_mode = turn.router_mode.as_str();
-    if turn.mode.is_scheduled() {
-        return format!(
-            "{COMMUNICATION_GUIDE}\n\nАктивный режим роутера (router.mode в рантайме): {router_mode}."
-        );
-    }
     let mut system_prompt = format!(
         "{}\n\n{}\nАктивный режим роутера (router.mode в рантайме): {router_mode}.",
         chat.system_prompt,
@@ -783,7 +778,7 @@ async fn run_chat_rounds(
     // inherit a policy default above `low`.
     let turn_effort = turn.round_effort();
     let scope = turn_scope(turn);
-    let python_enabled = ctx.chat.python_enabled && !turn.mode.is_scheduled();
+    let python_enabled = ctx.chat.python_enabled && (ctx.scheduled_run || !state.untrusted_sources);
     let mut budget = RoundBudget::from_scope(scope.max_rounds, python_enabled);
     let mut round = 0;
     while round < budget.limit() {
@@ -1379,7 +1374,7 @@ pub(crate) const fn round_request<'messages>(
         .allow_sticker(state.allow_sticker)
         .allow_feature(state.allow_feature)
         .scheduled_run(turn.mode.is_scheduled())
-        .python_enabled(ctx.chat.python_enabled && !state.untrusted_sources);
+        .python_enabled(ctx.chat.python_enabled && (ctx.scheduled_run || !state.untrusted_sources));
     if let Some(effort) = turn_effort {
         request = request.effort(effort);
     }

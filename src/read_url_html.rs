@@ -128,6 +128,7 @@ pub(crate) fn fallback_text(document: &Document) -> String {
 fn collect_document_links(document: &Document, base: &Url, links: &mut Vec<(String, Url)>) {
     let max_links = config().read_url.max_discovered_links;
     let max_chars = config().read_url.max_link_chars;
+    collect_telegram_media_links(document, base, links);
     for (selector, attr, is_img) in [
         ("a[href], link[rel='alternate'][href]", "href", false),
         ("img[src]", "src", true),
@@ -172,6 +173,57 @@ fn collect_document_links(document: &Document, base: &Url, links: &mut Vec<(Stri
             }
         }
     }
+}
+
+/// Appends Telegram post photo and video thumbnail backgrounds as file links.
+fn collect_telegram_media_links(document: &Document, base: &Url, links: &mut Vec<(String, Url)>) {
+    let max_links = config().read_url.max_discovered_links;
+    let max_chars = config().read_url.max_link_chars;
+    for selector in [
+        "a.tgme_widget_message_photo_wrap[style]",
+        "a.tgme_widget_message_video_thumb[style]",
+    ] {
+        for node in &document.select(selector) {
+            if links.len() >= max_links {
+                return;
+            }
+            let Some(style) = node.attr("style") else {
+                continue;
+            };
+            let Some(raw) = css_background_url(&style) else {
+                continue;
+            };
+            let Ok(mut resolved) = base.join(raw) else {
+                continue;
+            };
+            resolved.set_fragment(None);
+            if resolved.as_str().len() <= max_chars
+                && matches!(resolved.scheme(), "http" | "https")
+                && source_attachment_url(&resolved).is_some()
+                && validate_url(&resolved).is_ok()
+                && !links.iter().any(|(_, existing)| existing == &resolved)
+            {
+                links.push((String::new(), resolved));
+            }
+        }
+    }
+}
+
+/// Returns the first `url(...)` value from an inline style attribute.
+fn css_background_url(style: &str) -> Option<&str> {
+    let lower = style.to_ascii_lowercase();
+    let start = lower.find("url(")?.saturating_add(4);
+    let after_open = style.get(start..)?.trim_start();
+    let (quote, value_rest) = match after_open.chars().next()? {
+        quote @ ('\'' | '"') => (Some(quote), after_open.get(1..)?),
+        _ => (None, after_open),
+    };
+    let end = match quote {
+        Some(delimiter) => value_rest.find(delimiter)?,
+        None => value_rest.find(')')?,
+    };
+    let value = value_rest.get(..end)?.trim();
+    (!value.is_empty()).then_some(value)
 }
 
 /// Collapses whitespace, drops control characters and caps title length.

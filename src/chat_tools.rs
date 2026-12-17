@@ -39,7 +39,7 @@ pub(crate) struct ToolContext<'ctx> {
     pub progress: Option<&'ctx chat_stub::TurnProgress>,
     /// URLs discovered earlier in the same turn that `read_url` may open.
     pub read_url_targets: &'ctx [Url],
-    /// Restricted unattended scheduled-task profile.
+    /// Unattended scheduled-task turn.
     pub scheduled_run: bool,
 }
 
@@ -93,10 +93,8 @@ pub(crate) struct ToolState {
     pub github_comment_calls: usize,
     /// Python sandbox executions spent this turn.
     pub python_calls: usize,
-    /// A web search, research pass, page read, GitHub lookup, chat search,
-    /// archive media send or image transcription brought untrusted content into
-    /// this turn; the python tool stays hidden and refused until a new user
-    /// request.
+    /// Untrusted content entered this turn, hiding and refusing Python until
+    /// the next request except in scheduled runs.
     pub untrusted_sources: bool,
     /// Whether the model was told which files were inspected.
     pub inspect_announced: bool,
@@ -707,6 +705,28 @@ async fn research_tool(ctx: &ToolContext<'_>, state: &mut ToolState, args: &Valu
     }
 }
 
+/// Validates and previews a scheduled chat task for the owner without storing it.
+async fn preview_scheduled_task_tool(ctx: &ToolContext<'_>, args: &Value) -> String {
+    if !ctx.owner {
+        return "инструмент доступен только владельцу бота".to_owned();
+    }
+    scheduled_chat::preview_task(ctx.pool, ctx.chat_id.0, args).await
+}
+
+/// Creates an approved enabled scheduled chat task for the owner.
+async fn create_scheduled_task_tool(ctx: &ToolContext<'_>, args: &Value) -> String {
+    if !ctx.owner {
+        return "инструмент доступен только владельцу бота".to_owned();
+    }
+    scheduled_chat::create_task(
+        ctx.pool,
+        ctx.chat_id.0,
+        i64::try_from(ctx.user_id.0).unwrap_or(1),
+        args,
+    )
+    .await
+}
+
 /// The text returned when no registered tool matches the call.
 fn unavailable_answer(ctx: &ToolContext<'_>, name: &str) -> String {
     if !ctx.owner
@@ -902,20 +922,20 @@ pub(crate) async fn run_tool_call(
         research_mode: state.research.used,
         allow_sticker: state.allow_sticker,
         allow_feature: state.allow_feature,
-        python: ctx.chat.python_enabled && !state.untrusted_sources,
+        python: ctx.chat.python_enabled && (ctx.scheduled_run || !state.untrusted_sources),
         scheduled_run: ctx.scheduled_run,
     };
     let kind = ctx.chat.tools.find(name, mode).map(|spec| spec.kind);
     let blocked_in_research = kind.is_some_and(|candidate| {
         !candidate.allowed_in_research(state.allow_sticker, state.allow_feature)
     });
-    if state.research.used && blocked_in_research {
+    if state.research.used && blocked_in_research && !ctx.scheduled_run {
         tracing::warn!(tool = name, reason = "research mode", "tool denied");
         let denied = "в режиме ресерча инструмент недоступен".to_owned();
         tool_finished(name, denied.len(), elapsed_ms(started), "denied");
         return denied;
     }
-    if kind == Some(ToolKind::Python) && state.untrusted_sources {
+    if kind == Some(ToolKind::Python) && state.untrusted_sources && !ctx.scheduled_run {
         tracing::warn!(tool = name, reason = "untrusted sources", "tool denied");
         let denied = "после чтения недоверенных данных Python недоступен в этом запросе".to_owned();
         tool_finished(name, denied.len(), elapsed_ms(started), "denied");
@@ -950,6 +970,8 @@ pub(crate) async fn run_tool_call(
         Some(ToolKind::FindStickers) => find_stickers_tool(ctx, &args),
         Some(ToolKind::SendSticker) => send_sticker_tool(ctx, state, &args),
         Some(ToolKind::Python) => python_tool(ctx, state, &args).await,
+        Some(ToolKind::PreviewScheduledTask) => preview_scheduled_task_tool(ctx, &args).await,
+        Some(ToolKind::CreateScheduledTask) => create_scheduled_task_tool(ctx, &args).await,
     };
     tool_finished(
         name,

@@ -555,6 +555,34 @@ fn telegram_channel_post_rewrite_and_extractor_isolate_target_post_media() {
 
 /// # Panics
 ///
+/// Panics when extraction or an assertion fails.
+#[test]
+fn telegram_channel_exposes_post_photo_background_links() {
+    let url = Url::parse("https://t.me/s/example_channel").unwrap();
+    let html = r#"<html><body>
+        <div class="tgme_widget_message" data-post="example_channel/42">
+          <a class="tgme_widget_message_photo_wrap" href="https://t.me/example_channel/42" style="width:720px;background-image:url('https://cdn4.telesco.pe/file/post-photo.jpg#frag')"></a>
+          <div class="tgme_widget_message_text">funny meme <i class="emoji" style="background-image:url('https://cdn4.telesco.pe/file/emoji.png')"></i></div>
+        </div>
+    </body></html>"#;
+    let page = render_page(&url, "text/html", html.as_bytes()).unwrap();
+    assert!(
+        page.links
+            .contains(&Url::parse("https://cdn4.telesco.pe/file/post-photo.jpg").unwrap()),
+        "links: {:?}",
+        page.links
+    );
+    assert!(
+        !page
+            .links
+            .contains(&Url::parse("https://cdn4.telesco.pe/file/emoji.png").unwrap()),
+        "links: {:?}",
+        page.links
+    );
+}
+
+/// # Panics
+///
 /// Panics when the client builder fails.
 fn direct_client(_url: &Url) -> reqwest::Client {
     reqwest::Client::builder()

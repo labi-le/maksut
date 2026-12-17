@@ -84,14 +84,16 @@ mod addressing;
 /// Compile-time embedded prompt catalog.
 mod prompts;
 pub(crate) use prompts::{
-    CHAT_AUDIT_PROMPT, COMMUNICATION_GUIDE, EXPLICIT_STICKER_PROMPT, FOLLOWUP_PROMPT,
-    INSPECT_REMINDER_PROMPT, JEV_INSTRUCTIONS_PROMPT, JEV_REPLY_PROMPT, JEV_SILENT_PROMPT,
-    JEV_STICKER_PROMPT, JEV_WAIT_PROMPT, MEDIA_DESCRIBE_PROMPT, MEDIA_DIRECT_PROMPT,
-    MEDIA_FOLLOWUP_PROMPT, MEDIA_TRANSCRIBE_PROMPT, MEMORY_FOOTER_PROMPT, OWNER_CODE_PROMPT,
-    OWNER_FEATURE_PROMPT, RESEARCH_MODE_PROMPT, SPEAKER_DIRECTIVE_HEADER, STICKER_MODE_PROMPT,
+    CHAT_AUDIT_PROMPT, EXPLICIT_STICKER_PROMPT, FOLLOWUP_PROMPT, INSPECT_REMINDER_PROMPT,
+    JEV_INSTRUCTIONS_PROMPT, JEV_REPLY_PROMPT, JEV_SILENT_PROMPT, JEV_STICKER_PROMPT,
+    JEV_WAIT_PROMPT, MEDIA_DESCRIBE_PROMPT, MEDIA_DIRECT_PROMPT, MEDIA_FOLLOWUP_PROMPT,
+    MEDIA_TRANSCRIBE_PROMPT, MEMORY_FOOTER_PROMPT, OWNER_CODE_PROMPT, OWNER_FEATURE_PROMPT,
+    RESEARCH_MODE_PROMPT, SPEAKER_DIRECTIVE_HEADER, STICKER_MODE_PROMPT,
 };
 #[cfg(test)]
-pub(crate) use prompts::{FEATURE_TITLE_PROMPT, SYNTHESIS_PROMPT, SYSTEM_PROMPT, trim_prompt};
+pub(crate) use prompts::{
+    COMMUNICATION_GUIDE, FEATURE_TITLE_PROMPT, SYNTHESIS_PROMPT, SYSTEM_PROMPT, trim_prompt,
+};
 
 /// LLM chat turn orchestration.
 mod chat;
@@ -190,6 +192,8 @@ mod rich_message;
 mod router;
 /// Spend-cap conversion, validation, and display-day boundaries for scheduled tasks.
 mod scheduled_budget;
+/// Owner chat tools for previewing and creating scheduled tasks.
+mod scheduled_chat;
 /// Strict cron parsing and next-slot calculation.
 mod scheduled_cron;
 /// Delivery, chat recording, and terminal error helpers for scheduled runs.
@@ -844,6 +848,8 @@ mod retry_test;
 mod rich_message_test;
 #[cfg(test)]
 mod router_test;
+#[cfg(test)]
+mod scheduled_chat_test;
 #[cfg(test)]
 mod scheduled_cron_test;
 #[cfg(test)]

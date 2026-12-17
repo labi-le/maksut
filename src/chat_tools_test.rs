@@ -87,6 +87,145 @@ fn tool_context<'ctx>(
     }
 }
 
+/// # Panics
+///
+/// Panics when the query fails.
+async fn scheduled_task_count(pool: &SqlitePool) -> i64 {
+    sqlx::query_scalar("SELECT COUNT(*) FROM scheduled_tasks")
+        .fetch_one(pool)
+        .await
+        .unwrap()
+}
+
+/// # Panics
+///
+/// Panics when a database query or assertion fails.
+async fn assert_scheduled_task_preview_and_create(
+    pool: &SqlitePool,
+    ctx: &ToolContext<'_>,
+    args: &Value,
+) {
+    let preview = json!({"function": {
+        "name": "preview_scheduled_task",
+        "arguments": args.to_string(),
+    }});
+    let mut state = ToolState::new(false, false);
+    let preview_output = run_tool_call(&preview, ctx, &mut state).await;
+    assert!(preview_output.contains("Предпросмотр"), "{preview_output}");
+    assert!(
+        preview_output.contains(&format!("чат: {}", ctx.chat_id.0)),
+        "{preview_output}"
+    );
+    assert!(
+        preview_output.contains("промпт: проверь новости"),
+        "{preview_output}"
+    );
+    assert_eq!(scheduled_task_count(pool).await, 0);
+
+    let create = json!({"function": {
+        "name": "create_scheduled_task",
+        "arguments": args.to_string(),
+    }});
+    let create_output = run_tool_call(&create, ctx, &mut state).await;
+    assert!(create_output.contains("Задача создана"), "{create_output}");
+    assert_eq!(scheduled_task_count(pool).await, 1);
+    let row: (i64, i64, String, i64, i64) = sqlx::query_as(
+        "SELECT chat_id, author_id, approval_status, enabled, spend_cap_microdollars \
+         FROM scheduled_tasks",
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    assert_eq!(row.0, ctx.chat_id.0);
+    assert_eq!(row.1, i64::try_from(ctx.user_id.0).unwrap());
+    assert_eq!(row.2, "approved");
+    assert_eq!(row.3, 1);
+    assert_eq!(row.4, scheduled_tasks::default_spend_cap_microdollars());
+}
+
+/// # Panics
+///
+/// Panics when the fixture or an assertion fails.
+#[tokio::test]
+async fn scheduled_task_tools_preview_create_and_owner_gate() {
+    let (_dir, pool) = test_pool().await;
+    let url = Url::parse("http://127.0.0.1:1/v1").unwrap();
+    let chat = ChatConfig::new(
+        url.clone(),
+        "key".into(),
+        "deepseek-v4.1-flash".into(),
+        url.clone(),
+        SearchProvider::DuckDuckGo,
+        None,
+    );
+    let owner_mode = ToolMode {
+        owner: true,
+        ..ToolMode::default()
+    };
+    assert_eq!(
+        chat.tools
+            .find("preview_scheduled_task", owner_mode)
+            .map(|spec| spec.kind),
+        Some(ToolKind::PreviewScheduledTask)
+    );
+    assert_eq!(
+        chat.tools
+            .find("create_scheduled_task", owner_mode)
+            .map(|spec| spec.kind),
+        Some(ToolKind::CreateScheduledTask)
+    );
+    let payload = chat
+        .tools
+        .payload_for_mode(owner_mode)
+        .expect("owner payload");
+    let names: Vec<&str> = payload
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|tool| tool.pointer("/function/name").and_then(Value::as_str))
+        .collect();
+    assert!(names.contains(&"preview_scheduled_task"), "{names:?}");
+    assert!(names.contains(&"create_scheduled_task"), "{names:?}");
+
+    let stickers = StickerReplies::for_tests();
+    let catalog = StickerCatalog::for_tests(&[]);
+    let ctx = tool_context(&chat, &pool, &stickers, &catalog, true);
+    let args = json!({
+        "prompt": "  проверь новости  ",
+        "cron_expr": "0 10 * * *",
+    });
+    assert_scheduled_task_preview_and_create(&pool, &ctx, &args).await;
+    let preview = json!({"function": {
+        "name": "preview_scheduled_task",
+        "arguments": args.to_string(),
+    }});
+
+    let substituted = ToolRegistry::builtin().with(ToolSpec {
+        name: "preview_scheduled_task",
+        description: "test-only",
+        parameters: empty_parameters,
+        visibility: ToolVisibility::All,
+        kind: ToolKind::PreviewScheduledTask,
+    });
+    let non_owner_chat = ChatConfig::new(
+        url.clone(),
+        "key".into(),
+        "deepseek-v4.1-flash".into(),
+        url,
+        SearchProvider::DuckDuckGo,
+        None,
+    )
+    .with_tools(substituted);
+    let non_owner = tool_context(&non_owner_chat, &pool, &stickers, &catalog, false);
+    let mut non_owner_state = ToolState::new(false, false);
+    let non_owner_output = run_tool_call(&preview, &non_owner, &mut non_owner_state).await;
+    assert_eq!(
+        non_owner_output,
+        "инструмент доступен только владельцу бота"
+    );
+    assert_eq!(scheduled_task_count(&pool).await, 1);
+}
+
 /// Regression for #147: «покажи память» must dump the table exactly, including
 /// a fact longer than `code.memory_max_chars` (the prompt budget), and never a
 /// deleted topic.

@@ -324,28 +324,31 @@ async fn settle_followup(message: &Message, chat: &ChatConfig, followup: bool, d
 /// The honest error text for a failed turn, shared by the new-message and the
 /// stub-edit paths.
 fn failure_detail(reason: &str) -> String {
-    match reason.strip_prefix("http_") {
-        Some(code) => format!("ллмка вернула ошибку {code}"),
-        None => match reason.strip_prefix("tools:") {
-            Some(rounds) => format!("кончился лимит шагов инструментов ({rounds})"),
-            None => match reason {
-                "tools" => "кончился лимит шагов инструментов".to_owned(),
-                "timeout" => "ллмка отвалилась по таймауту".to_owned(),
-                "markup" => {
-                    "модель вернула только разметку вызова инструмента вместо ответа".to_owned()
-                }
-                "empty" => "модель вернула пустой ответ".to_owned(),
-                "rejected" => "ллмка отклонила запрос".to_owned(),
-                "model" => "ллмка вернула некорректный ответ".to_owned(),
-                _ if reason.starts_with("context:") => {
-                    "не удалось загрузить контекст чата".to_owned()
-                }
-                _ => "внутренняя ошибка".to_owned(),
-            },
+    reason.strip_prefix("http_").map_or_else(
+        || {
+            reason.strip_prefix("tools:").map_or_else(
+                || match reason {
+                    "tools" => "кончился лимит шагов инструментов".to_owned(),
+                    "timeout" => "ллмка отвалилась по таймауту".to_owned(),
+                    "markup" => {
+                        "модель вернула только разметку вызова инструмента вместо ответа".to_owned()
+                    }
+                    "empty" => "модель вернула пустой ответ".to_owned(),
+                    "rejected" => "ллмка отклонила запрос".to_owned(),
+                    "model" => "ллмка вернула некорректный ответ".to_owned(),
+                    _ if reason.starts_with("context:") => {
+                        "не удалось загрузить контекст чата".to_owned()
+                    }
+                    _ => "внутренняя ошибка".to_owned(),
+                },
+                |rounds| format!("кончился лимит шагов инструментов ({rounds})"),
+            )
         },
-    }
+        |code| format!("ллмка вернула ошибку {code}"),
+    )
 }
 
+/// Returns the user-facing error text for a failed turn.
 pub(crate) fn turn_error_text(private: bool, reason: &str) -> String {
     let detail = failure_detail(reason);
     if private {

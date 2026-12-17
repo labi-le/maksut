@@ -694,8 +694,8 @@ async fn reports_the_file_value_and_the_active_value_separately() {
         .find(|view| view.key == "chat.tool_rounds")
         .unwrap();
     assert_eq!(entry.value, json!(9_i64));
-    assert_eq!(entry.active, json!(8_i64));
-    assert_eq!(entry.default, json!(8_i64));
+    assert_eq!(entry.active, json!(128_i64));
+    assert_eq!(entry.default, json!(128_i64));
 }
 
 /// An invalid file is reported instead of showing installed values.

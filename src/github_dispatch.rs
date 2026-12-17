@@ -43,7 +43,9 @@ pub(crate) async fn run(
         | ToolKind::TranscribeImage
         | ToolKind::ChatSettings
         | ToolKind::InlineAccess
-        | ToolKind::Python => "Инструмент недоступен.".to_owned(),
+        | ToolKind::Python
+        | ToolKind::PreviewScheduledTask
+        | ToolKind::CreateScheduledTask => "Инструмент недоступен.".to_owned(),
     }
 }
 

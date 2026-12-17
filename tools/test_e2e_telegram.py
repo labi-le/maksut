@@ -37,6 +37,7 @@ class FakeChat:
         media=None,
         sticker=None,
         download=None,
+        replies=None,
     ):
         self.tools = tools if tools is not None else ["send_message", "list_messages", "download_media"]
         self.sse = sse
@@ -45,6 +46,7 @@ class FakeChat:
         self.media = media
         self.sticker = sticker
         self.download = download
+        self.replies = replies
         self.calls: list[tuple[str, dict]] = []
         self.messages: list[dict] = []
         self._next_id = 100
@@ -89,6 +91,16 @@ class FakeChat:
             if name == "send_message":
                 text = arguments["message"]
                 self._message(sender="owner", username="owner", out=True, text=text)
+                if isinstance(self.replies, dict):
+                    for needle, reply in self.replies.items():
+                        if needle not in text:
+                            continue
+                        if reply is not None:
+                            fields = {"text": reply} if isinstance(reply, str) else dict(reply)
+                            fields.setdefault("sender", "maksut")
+                            fields.setdefault("username", "maksut_bot")
+                            self._message(**fields)
+                        return "Message sent."
                 if self.reply and self.media and self.media in text:
                     self._message(sender="maksut", username="maksut_bot", text="", media="Video")
                 elif self.reply and self.sticker and self.sticker in text:
@@ -164,6 +176,11 @@ def config(url: str, **overrides) -> e2e_telegram.Config:
         "media_timeout_secs": 1.0,
         "sticker_prompt": "",
         "tool_prompt": "",
+        "python_prompt": "",
+        "python_expect": "56088",
+        "meme_prompt": "",
+        "scheduled_prompt": "",
+        "scheduled_edit_prompt": "",
         "require": False,
     }
     values.update(overrides)
@@ -255,6 +272,61 @@ class ConfigTests(unittest.TestCase):
                 path, environ={"TELEGRAM_MCP_URL": "http://192.168.1.2:8932/mcp"}
             )
         self.assertEqual(loaded.mcp_url, "http://192.168.1.2:8932/mcp")
+
+    def test_new_keys_default_to_empty_and_56088(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = pathlib.Path(tmp) / "e2e.json"
+            path.write_text(json.dumps({"chat_id": 1, "bot_username": "b"}), encoding="utf-8")
+            loaded = e2e_telegram.load_config(path, environ={})
+        self.assertEqual(loaded.python_prompt, "")
+        self.assertEqual(loaded.python_expect, "56088")
+        self.assertEqual(loaded.meme_prompt, "")
+        self.assertEqual(loaded.scheduled_prompt, "")
+        self.assertEqual(loaded.scheduled_edit_prompt, "")
+
+    def test_new_keys_from_file(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = pathlib.Path(tmp) / "e2e.json"
+            path.write_text(
+                json.dumps(
+                    {
+                        "chat_id": 1,
+                        "bot_username": "b",
+                        "python_prompt": "посчитай",
+                        "python_expect": "123",
+                        "meme_prompt": "пришли мем",
+                        "scheduled_prompt": "напомни",
+                        "scheduled_edit_prompt": "перенеси",
+                    }
+                ),
+                encoding="utf-8",
+            )
+            loaded = e2e_telegram.load_config(path, environ={})
+        self.assertEqual(loaded.python_prompt, "посчитай")
+        self.assertEqual(loaded.python_expect, "123")
+        self.assertEqual(loaded.meme_prompt, "пришли мем")
+        self.assertEqual(loaded.scheduled_prompt, "напомни")
+        self.assertEqual(loaded.scheduled_edit_prompt, "перенеси")
+
+    def test_new_prompt_env_overrides(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = pathlib.Path(tmp) / "e2e.json"
+            path.write_text(json.dumps({"chat_id": 1, "bot_username": "b"}), encoding="utf-8")
+            loaded = e2e_telegram.load_config(
+                path,
+                environ={
+                    e2e_telegram.PYTHON_PROMPT_ENV: "  посчитай  ",
+                    e2e_telegram.PYTHON_EXPECT_ENV: " 555 ",
+                    e2e_telegram.MEME_PROMPT_ENV: "  мем ",
+                    e2e_telegram.SCHEDULED_PROMPT_ENV: "  напомни ",
+                    e2e_telegram.SCHEDULED_EDIT_PROMPT_ENV: "  перенеси ",
+                },
+            )
+        self.assertEqual(loaded.python_prompt, "посчитай")
+        self.assertEqual(loaded.python_expect, "555")
+        self.assertEqual(loaded.meme_prompt, "мем")
+        self.assertEqual(loaded.scheduled_prompt, "напомни")
+        self.assertEqual(loaded.scheduled_edit_prompt, "перенеси")
 
 
 class ParsingTests(unittest.TestCase):
@@ -481,6 +553,137 @@ class RunnerTests(unittest.TestCase):
         with FakeServer(chat) as server:
             results = e2e_telegram.Runner(config(server.url, timeout_secs=0.3)).run()
         self.assertEqual(statuses(results)["reply"], "fail")
+
+    def test_python_check_passes_when_answer_contains_expected(self):
+        chat = FakeChat(replies={"посчитай": "Результат: 56088"})
+        with FakeServer(chat) as server:
+            results = e2e_telegram.Runner(
+                config(server.url, python_prompt="посчитай")
+            ).run()
+        self.assertEqual(statuses(results)["python"], "pass")
+        sent = [arguments["message"] for name, arguments in chat.calls if name == "send_message"]
+        self.assertEqual(sent[-1], "@maksut_bot посчитай")
+
+    def test_python_check_fails_on_wrong_expectation(self):
+        chat = FakeChat(replies={"посчитай": "Результат: 12345"})
+        with FakeServer(chat) as server:
+            results = e2e_telegram.Runner(
+                config(server.url, python_prompt="посчитай")
+            ).run()
+        python = next(result for result in results if result.name == "python")
+        self.assertEqual(python.status, "fail")
+        self.assertIn("56088", python.detail)
+
+    def test_python_check_fails_on_the_generic_error_text(self):
+        chat = FakeChat(replies={"посчитай": "Не получилось ответить, попробуй ещё раз."})
+        with FakeServer(chat) as server:
+            results = e2e_telegram.Runner(
+                config(server.url, python_prompt="посчитай")
+            ).run()
+        python = next(result for result in results if result.name == "python")
+        self.assertEqual(python.status, "fail")
+        self.assertIn("error reply", python.detail)
+
+    def test_python_check_fails_on_leaked_markup(self):
+        chat = FakeChat(replies={"посчитай": "<b>56088</b>"})
+        with FakeServer(chat) as server:
+            results = e2e_telegram.Runner(
+                config(server.url, python_prompt="посчитай")
+            ).run()
+        python = next(result for result in results if result.name == "python")
+        self.assertEqual(python.status, "fail")
+        self.assertIn("markup", python.detail)
+
+    def test_meme_check_accepts_a_photo(self):
+        chat = FakeChat(replies={"пришли мем": {"media": "Photo"}})
+        with FakeServer(chat) as server:
+            results = e2e_telegram.Runner(
+                config(server.url, meme_prompt="пришли мем")
+            ).run()
+        self.assertEqual(statuses(results)["meme"], "pass")
+
+    def test_meme_check_fails_on_text_only(self):
+        chat = FakeChat(replies={"пришли мем": "вот текст"})
+        with FakeServer(chat) as server:
+            results = e2e_telegram.Runner(
+                config(server.url, meme_prompt="пришли мем", timeout_secs=0.3)
+            ).run()
+        meme = next(result for result in results if result.name == "meme")
+        self.assertEqual(meme.status, "fail")
+        self.assertIn("photo or document", meme.detail)
+
+    def test_meme_check_fails_on_sticker_only(self):
+        chat = FakeChat(replies={"пришли мем": {"media": "Sticker"}})
+        with FakeServer(chat) as server:
+            results = e2e_telegram.Runner(
+                config(server.url, meme_prompt="пришли мем", timeout_secs=0.3)
+            ).run()
+        meme = next(result for result in results if result.name == "meme")
+        self.assertEqual(meme.status, "fail")
+        self.assertIn("photo or document", meme.detail)
+
+    def test_scheduled_preview_passes_without_creating_a_task(self):
+        chat = FakeChat(
+            replies={"запланируй": "Предпросмотр: каждый день в 9:00. Задача не создана."}
+        )
+        with FakeServer(chat) as server:
+            results = e2e_telegram.Runner(
+                config(server.url, scheduled_prompt="запланируй")
+            ).run()
+        self.assertEqual(statuses(results)["scheduled-preview"], "pass")
+
+    def test_scheduled_preview_fails_when_task_is_created(self):
+        chat = FakeChat(replies={"запланируй": "Задача создана (id 1)"})
+        with FakeServer(chat) as server:
+            results = e2e_telegram.Runner(
+                config(server.url, scheduled_prompt="запланируй")
+            ).run()
+        preview = next(result for result in results if result.name == "scheduled-preview")
+        self.assertEqual(preview.status, "fail")
+        self.assertIn("created a task", preview.detail)
+
+    def test_scheduled_edit_sends_second_prompt_and_checks_reply(self):
+        chat = FakeChat(
+            replies={
+                "черновик задачи": "Предпросмотр: напомнить в 10:00, не создан",
+                "перенеси задачу": "Предпросмотр: напомнить в 11:00, не создан",
+            }
+        )
+        with FakeServer(chat) as server:
+            results = e2e_telegram.Runner(
+                config(
+                    server.url,
+                    scheduled_prompt="черновик задачи",
+                    scheduled_edit_prompt="перенеси задачу",
+                )
+            ).run()
+        self.assertEqual(statuses(results)["scheduled-preview"], "pass")
+        self.assertEqual(statuses(results)["scheduled-edit"], "pass")
+        sent = [arguments["message"] for name, arguments in chat.calls if name == "send_message"]
+        self.assertEqual(
+            sent[1:],
+            ["@maksut_bot черновик задачи", "@maksut_bot перенеси задачу"],
+        )
+
+    def test_scheduled_edit_fails_on_its_own_created_reply(self):
+        chat = FakeChat(
+            replies={
+                "черновик задачи": "Предпросмотр: напомнить в 10:00, не создан",
+                "перенеси задачу": "Задача создана (id 2)",
+            }
+        )
+        with FakeServer(chat) as server:
+            results = e2e_telegram.Runner(
+                config(
+                    server.url,
+                    scheduled_prompt="черновик задачи",
+                    scheduled_edit_prompt="перенеси задачу",
+                )
+            ).run()
+        self.assertEqual(statuses(results)["scheduled-preview"], "pass")
+        edit = next(result for result in results if result.name == "scheduled-edit")
+        self.assertEqual(edit.status, "fail")
+        self.assertIn("created a task", edit.detail)
 
 
 class CliTests(unittest.TestCase):

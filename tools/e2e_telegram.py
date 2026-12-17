@@ -47,6 +47,11 @@ BOT_ENV = "MAKSUT_E2E_BOT_USERNAME"
 MEDIA_ENV = "MAKSUT_E2E_MEDIA_URL"
 STICKER_ENV = "MAKSUT_E2E_STICKER_PROMPT"
 TOOL_ENV = "MAKSUT_E2E_TOOL_PROMPT"
+PYTHON_PROMPT_ENV = "MAKSUT_E2E_PYTHON_PROMPT"
+PYTHON_EXPECT_ENV = "MAKSUT_E2E_PYTHON_EXPECT"
+MEME_PROMPT_ENV = "MAKSUT_E2E_MEME_PROMPT"
+SCHEDULED_PROMPT_ENV = "MAKSUT_E2E_SCHEDULED_PROMPT"
+SCHEDULED_EDIT_PROMPT_ENV = "MAKSUT_E2E_SCHEDULED_EDIT_PROMPT"
 REQUIRE_ENV = "MAKSUT_E2E_REQUIRE"
 
 DEFAULT_CONFIG = Path("self-improve/e2e.json")
@@ -73,6 +78,11 @@ SUPPORTED_KEYS = frozenset(
         "media_timeout_secs",
         "sticker_prompt",
         "tool_prompt",
+        "python_prompt",
+        "python_expect",
+        "meme_prompt",
+        "scheduled_prompt",
+        "scheduled_edit_prompt",
         "require",
     }
 )
@@ -105,6 +115,8 @@ FIRST_LINK = re.compile(
     r"|(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,}(?:/[^\s<>\"'）)]*)?",
     re.IGNORECASE,
 )
+PREVIEW_MARKER = re.compile(r"(?i:предпросмотр|не создан)")
+CREATE_MARKER = "Задача создана ("
 
 
 class ConfigError(Exception):
@@ -131,6 +143,11 @@ class Config:
     media_timeout_secs: float = 300.0
     sticker_prompt: str = ""
     tool_prompt: str = ""
+    python_prompt: str = ""
+    python_expect: str = "56088"
+    meme_prompt: str = ""
+    scheduled_prompt: str = ""
+    scheduled_edit_prompt: str = ""
     require: bool = False
 
 
@@ -203,6 +220,13 @@ def build_config(raw: dict, default_mcp_url: str = DEFAULT_MCP_URL) -> Config:
         ),
         sticker_prompt=_text(raw.get("sticker_prompt", ""), "sticker_prompt", required=False),
         tool_prompt=_text(raw.get("tool_prompt", ""), "tool_prompt", required=False),
+        python_prompt=_text(raw.get("python_prompt", ""), "python_prompt", required=False),
+        python_expect=_text(raw.get("python_expect", "56088"), "python_expect", required=False),
+        meme_prompt=_text(raw.get("meme_prompt", ""), "meme_prompt", required=False),
+        scheduled_prompt=_text(raw.get("scheduled_prompt", ""), "scheduled_prompt", required=False),
+        scheduled_edit_prompt=_text(
+            raw.get("scheduled_edit_prompt", ""), "scheduled_edit_prompt", required=False
+        ),
         require=_truthy(raw.get("require", False)),
     )
 
@@ -234,6 +258,15 @@ def load_config(path: Path | None = None, environ: dict | None = None) -> Config
         (MEDIA_ENV, "media_url", lambda value: _text(value, "media_url", required=False)),
         (STICKER_ENV, "sticker_prompt", lambda value: _text(value, "sticker_prompt", required=False)),
         (TOOL_ENV, "tool_prompt", lambda value: _text(value, "tool_prompt", required=False)),
+        (PYTHON_PROMPT_ENV, "python_prompt", lambda value: _text(value, "python_prompt", required=False)),
+        (PYTHON_EXPECT_ENV, "python_expect", lambda value: _text(value, "python_expect", required=False)),
+        (MEME_PROMPT_ENV, "meme_prompt", lambda value: _text(value, "meme_prompt", required=False)),
+        (SCHEDULED_PROMPT_ENV, "scheduled_prompt", lambda value: _text(value, "scheduled_prompt", required=False)),
+        (
+            SCHEDULED_EDIT_PROMPT_ENV,
+            "scheduled_edit_prompt",
+            lambda value: _text(value, "scheduled_edit_prompt", required=False),
+        ),
         (REQUIRE_ENV, "require", _truthy),
     )
     provided = text is not None
@@ -453,6 +486,14 @@ class Runner:
             results.append(self._sticker())
         if self.config.tool_prompt:
             results.append(self._tool_reply())
+        if self.config.python_prompt:
+            results.append(self._python())
+        if self.config.meme_prompt:
+            results.append(self._meme())
+        if self.config.scheduled_prompt:
+            results.append(self._scheduled_preview())
+        if self.config.scheduled_edit_prompt:
+            results.append(self._scheduled_edit())
         return results
 
     def _conversation(self) -> tuple[dict, float]:
@@ -618,6 +659,92 @@ class Runner:
             "tool-reply",
             "pass",
             f"message {record.get('id')}: answered with {_truncate(link.group(0), 120)}",
+        )
+
+    def _ask_text(self, prompt: str, description: str) -> dict:
+        marker = self._latest_id()
+        self.client.call(
+            "send_message",
+            {"chat_id": self.config.chat_id, "message": with_mention(prompt, self.config.bot_username)},
+        )
+        return self._await(
+            marker,
+            self.config.timeout_secs,
+            description,
+            match=lambda value: bool((value.get("text") or "").strip()),
+        )
+
+    def _python(self) -> Result:
+        try:
+            record = self._ask_text(self.config.python_prompt, "no bot reply to the python prompt")
+        except (Unavailable, Failed) as error:
+            return Result("python", "fail", str(error))
+        text = record.get("text") or ""
+        failure = failed_reply(text)
+        if failure:
+            return Result("python", "fail", f"bot sent an error reply: {failure}")
+        tag = leaked_markup(text)
+        if tag:
+            return Result("python", "fail", f"literal markup in the python answer: {tag}")
+        expected = self.config.python_expect
+        if expected and expected not in text:
+            return Result("python", "fail", f"the python answer does not contain {expected}")
+        return Result("python", "pass", f"message {record.get('id')}: answered with {expected}")
+
+    def _meme(self) -> Result:
+        def is_photo(value: dict) -> bool:
+            media = str(value.get("media") or "").strip()
+            return bool(media) and "sticker" not in media.lower()
+
+        try:
+            marker = self._latest_id()
+            self.client.call(
+                "send_message",
+                {
+                    "chat_id": self.config.chat_id,
+                    "message": with_mention(self.config.meme_prompt, self.config.bot_username),
+                },
+            )
+            record = self._await(
+                marker,
+                self.config.timeout_secs,
+                "bot sent no photo or document",
+                match=is_photo,
+            )
+        except (Unavailable, Failed) as error:
+            return Result("meme", "fail", str(error))
+        return Result("meme", "pass", f"message {record.get('id')}: {record.get('media')}")
+
+    def _scheduled_check(self, name: str, prompt: str, description: str) -> Result:
+        try:
+            record = self._ask_text(prompt, description)
+        except (Unavailable, Failed) as error:
+            return Result(name, "fail", str(error))
+        text = record.get("text") or ""
+        failure = failed_reply(text)
+        if failure:
+            return Result(name, "fail", f"bot sent an error reply: {failure}")
+        tag = leaked_markup(text)
+        if tag:
+            return Result(name, "fail", f"literal markup in the {name} answer: {tag}")
+        if CREATE_MARKER in text:
+            return Result(name, "fail", f"the reply created a task: {_truncate(text)}")
+        if PREVIEW_MARKER.search(text) is None:
+            return Result(name, "fail", "the reply carries no preview marker")
+        return Result(name, "pass", f"message {record.get('id')}: preview without task creation")
+
+    def _scheduled_preview(self) -> Result:
+        return self._scheduled_check(
+            "scheduled-preview",
+            self.config.scheduled_prompt,
+            "no bot reply to the scheduled prompt",
+        )
+
+    def _scheduled_edit(self) -> Result:
+        return self._scheduled_check(
+            "scheduled-edit",
+            self.config.scheduled_edit_prompt,
+            "no bot reply to the scheduled edit prompt",
         )
 
 

@@ -75,6 +75,10 @@ pub(crate) enum ToolKind {
     TranscribeImage,
     /// Run bounded stateless Python in a disposable sandbox container.
     Python,
+    /// Validate and preview a scheduled chat task without storing it.
+    PreviewScheduledTask,
+    /// Create an approved enabled scheduled chat task.
+    CreateScheduledTask,
 }
 
 impl ToolKind {
@@ -108,6 +112,8 @@ impl ToolKind {
             Self::SendChatMedia => "send_chat_media",
             Self::TranscribeImage => "transcribe_image",
             Self::Python => "python",
+            Self::PreviewScheduledTask => "preview_scheduled_task",
+            Self::CreateScheduledTask => "create_scheduled_task",
         }
     }
 
@@ -115,22 +121,6 @@ impl ToolKind {
     /// context even for the owner.
     pub(crate) const fn needs_proposal(self) -> bool {
         matches!(self, Self::FeatureStatus | Self::FeatureConfirmation)
-    }
-
-    /// Tools available while executing a scheduled task.
-    ///
-    /// Scheduled turns run unattended against untrusted web content, so they
-    /// keep only read-only research/browsing tools: no owner tools, no
-    /// self-improve tools, no chat mutation, and no task management.
-    pub(crate) const fn allowed_in_scheduled_run(self) -> bool {
-        matches!(
-            self,
-            Self::WebSearch
-                | Self::Research
-                | Self::ResearchStatus
-                | Self::ResearchCancel
-                | Self::ReadUrl
-        )
     }
 
     /// After research the model keeps only read-only search/inspect tools unless
@@ -197,7 +187,7 @@ pub(crate) struct ToolMode {
     pub allow_sticker: bool,
     /// Feature proposal tools are available during research.
     pub allow_feature: bool,
-    /// Restricted profile for an unattended scheduled task turn.
+    /// Unattended scheduled task turn; skips the research-mode tool filter.
     pub scheduled_run: bool,
     /// The python sandbox tool is enabled and may be offered.
     pub python: bool,
@@ -253,6 +243,7 @@ impl ToolRegistry {
         specs.extend(github_specs());
         specs.extend(chat_specs());
         specs.extend(python_specs());
+        specs.extend(scheduled_specs());
         debug_assert!(
             specs.iter().enumerate().all(|(index, spec)| {
                 spec.name == spec.kind.name()
@@ -270,7 +261,6 @@ impl ToolRegistry {
     /// Whether one spec is visible to the caller profile.
     const fn allowed_for(spec: &ToolSpec, mode: ToolMode) -> bool {
         spec.visibility.allows(mode.owner)
-            && (!mode.scheduled_run || spec.kind.allowed_in_scheduled_run())
     }
 
     /// Only tools allowed for this role.
@@ -325,6 +315,7 @@ impl ToolRegistry {
     ///
     /// Side effects stay available only when the user asked for them
     /// explicitly; untrusted source text must not be able to trigger them.
+    /// Scheduled runs keep their full payload.
     pub(crate) fn payload_for_mode(&self, mode: ToolMode) -> Option<Value> {
         let tools: Vec<Value> = self
             .visible_in_mode(mode)
@@ -332,6 +323,7 @@ impl ToolRegistry {
             .filter(|spec| mode.python || spec.kind != ToolKind::Python)
             .filter(|spec| {
                 !mode.research_mode
+                    || mode.scheduled_run
                     || spec
                         .kind
                         .allowed_in_research(mode.allow_sticker, mode.allow_feature)
@@ -456,6 +448,53 @@ fn python_specs() -> Vec<ToolSpec> {
         visibility: ToolVisibility::All,
         kind: ToolKind::Python,
     }]
+}
+
+/// Owner-only scheduled chat task tools.
+fn scheduled_specs() -> Vec<ToolSpec> {
+    vec![
+        ToolSpec {
+            name: ToolKind::PreviewScheduledTask.name(),
+            description: "Owner-only. Read-only validation and preview of a scheduled chat task that never creates or changes anything. Defaults chat_id to the current chat and spend_cap_usd to the configured task cap. Returns the target chat, prompt, cron expression, daily USD spend cap and the next three run times. You MUST call this and get the owner's explicit confirmation in a following message before calling create_scheduled_task.",
+            parameters: scheduled_task_parameters,
+            visibility: ToolVisibility::Owner,
+            kind: ToolKind::PreviewScheduledTask,
+        },
+        ToolSpec {
+            name: ToolKind::CreateScheduledTask.name(),
+            description: "Owner-only. Create an approved, enabled scheduled chat task. Call preview_scheduled_task first and call this only after the owner explicitly confirms that preview in a following message. Defaults chat_id to the current chat and spend_cap_usd to the configured task cap. Returns the task id, target chat, prompt, cron expression, daily USD spend cap and next run time, or the exact validation error.",
+            parameters: scheduled_task_parameters,
+            visibility: ToolVisibility::Owner,
+            kind: ToolKind::CreateScheduledTask,
+        },
+    ]
+}
+
+/// Shared JSON schema for scheduled task arguments.
+fn scheduled_task_parameters() -> Value {
+    json!({
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+            "prompt": {
+                "type": "string",
+                "description": "Instruction the scheduled turn will execute in the target chat"
+            },
+            "cron_expr": {
+                "type": "string",
+                "description": "Five-field cron expression: minute hour day-of-month month day-of-week"
+            },
+            "chat_id": {
+                "type": "integer",
+                "description": "Target Telegram chat id; omit for the current chat"
+            },
+            "spend_cap_usd": {
+                "type": "number",
+                "description": "Optional per-task daily spend cap in USD; omit for the configured cap"
+            }
+        },
+        "required": ["prompt", "cron_expr"]
+    })
 }
 
 /// JSON schema for `python` arguments: only source code, never runtime knobs.

@@ -74,6 +74,8 @@ fn builtin_visibility_matches_current_roles() {
         "chat_index",
         "chat_settings",
         "inline_access",
+        "preview_scheduled_task",
+        "create_scheduled_task",
     ] {
         assert!(
             registry.find(name, ToolMode::default()).is_none(),
@@ -134,6 +136,8 @@ fn owner_names() -> Vec<String> {
         "chat_index".to_owned(),
         "chat_settings".to_owned(),
         "inline_access".to_owned(),
+        "preview_scheduled_task".to_owned(),
+        "create_scheduled_task".to_owned(),
     ]
 }
 
@@ -211,6 +215,8 @@ fn assert_default_payload_lists(registry: &ToolRegistry) {
             "chat_index".to_owned(),
             "chat_settings".to_owned(),
             "inline_access".to_owned(),
+            "preview_scheduled_task".to_owned(),
+            "create_scheduled_task".to_owned(),
         ],
     );
 }
@@ -291,13 +297,8 @@ fn research_mode_hides_side_effect_tools() {
     );
 }
 
-/// # Panics
-///
-/// Panics when an assertion fails.
-#[test]
-fn builtin_names_match_their_kinds_and_visibility() {
-    let registry = ToolRegistry::builtin();
-    let expected = [
+fn expected_builtin_tools() -> [(ToolKind, &'static str, ToolVisibility); 28] {
+    [
         (ToolKind::WebSearch, "web_search", ToolVisibility::All),
         (ToolKind::Research, "research", ToolVisibility::All),
         (
@@ -372,7 +373,26 @@ fn builtin_names_match_their_kinds_and_visibility() {
             ToolVisibility::Owner,
         ),
         (ToolKind::Python, "python", ToolVisibility::All),
-    ];
+        (
+            ToolKind::PreviewScheduledTask,
+            "preview_scheduled_task",
+            ToolVisibility::Owner,
+        ),
+        (
+            ToolKind::CreateScheduledTask,
+            "create_scheduled_task",
+            ToolVisibility::Owner,
+        ),
+    ]
+}
+
+/// # Panics
+///
+/// Panics when an assertion fails.
+#[test]
+fn builtin_names_match_their_kinds_and_visibility() {
+    let registry = ToolRegistry::builtin();
+    let expected = expected_builtin_tools();
     let specs: Vec<_> = registry.visible(true).collect();
     assert_eq!(specs.len(), expected.len());
     for (spec, (kind, name, visibility)) in specs.iter().zip(expected) {
@@ -495,57 +515,134 @@ fn duplicate_tool_name_replaces_previous_spec() {
     );
 }
 
+const OWNER_SCHEDULED_TOOL_NAMES: &[&str] = &[
+    "web_search",
+    "research",
+    "research_status",
+    "research_cancel",
+    "read_url",
+    "propose_feature",
+    "feature_status",
+    "feature_confirmation",
+    "inspect_code",
+    "read_logs",
+    "github_issue",
+    "github_search",
+    "github_comment",
+    "remember_self",
+    "list_self_memory",
+    "chat_profile",
+    "usage_stats",
+    "find_stickers",
+    "send_sticker",
+    "chat_search",
+    "send_chat_media",
+    "transcribe_image",
+    "chat_index",
+    "chat_settings",
+    "inline_access",
+    "python",
+    "preview_scheduled_task",
+    "create_scheduled_task",
+];
+
+const NON_OWNER_SCHEDULED_TOOL_NAMES: &[&str] = &[
+    "web_search",
+    "research",
+    "research_status",
+    "research_cancel",
+    "read_url",
+    "propose_feature",
+    "feature_status",
+    "inspect_code",
+    "github_issue",
+    "github_search",
+    "chat_profile",
+    "usage_stats",
+    "find_stickers",
+    "send_sticker",
+    "chat_search",
+    "send_chat_media",
+    "transcribe_image",
+    "python",
+];
+
+fn owned_names(names: &[&str]) -> Vec<String> {
+    names.iter().map(|name| (*name).to_owned()).collect()
+}
+
 /// # Panics
 ///
-/// Panics when the scheduled-turn profile leaks a mutation or owner tool.
+/// Panics when scheduled turns lose tools or leak owner tools to non-owners.
 #[test]
-fn scheduled_run_profile_keeps_only_read_only_web_tools() {
+fn scheduled_run_keeps_full_tool_access() {
     let registry = ToolRegistry::builtin();
-    let mode = ToolMode {
+    let owner_mode = ToolMode {
         owner: true,
         feature_tools: true,
         scheduled_run: true,
+        python: true,
         ..ToolMode::default()
     };
     assert_eq!(
-        payload_names(registry.payload_for_mode(mode)),
-        vec![
-            "web_search".to_owned(),
-            "research".to_owned(),
-            "research_status".to_owned(),
-            "research_cancel".to_owned(),
-            "read_url".to_owned(),
-        ],
+        payload_names(registry.payload_for_mode(owner_mode)),
+        owned_names(OWNER_SCHEDULED_TOOL_NAMES),
+    );
+    for visible in [
+        "web_search",
+        "research",
+        "read_url",
+        "inspect_code",
+        "send_sticker",
+        "python",
+        "preview_scheduled_task",
+        "create_scheduled_task",
+    ] {
+        assert!(
+            registry.find(visible, owner_mode).is_some(),
+            "{visible} must be visible in an owner scheduled run"
+        );
+    }
+    let non_owner_mode = ToolMode {
+        owner: false,
+        feature_tools: true,
+        scheduled_run: true,
+        python: true,
+        ..ToolMode::default()
+    };
+    assert_eq!(
+        payload_names(registry.payload_for_mode(non_owner_mode)),
+        owned_names(NON_OWNER_SCHEDULED_TOOL_NAMES),
     );
     for hidden in [
-        "propose_feature",
-        "feature_status",
         "feature_confirmation",
-        "inspect_code",
-        "github_issue",
-        "github_search",
-        "chat_search",
+        "read_logs",
+        "github_comment",
         "remember_self",
         "list_self_memory",
-        "send_sticker",
-        "send_chat_media",
+        "chat_index",
         "chat_settings",
         "inline_access",
+        "preview_scheduled_task",
+        "create_scheduled_task",
+    ] {
+        assert!(
+            registry.find(hidden, non_owner_mode).is_none(),
+            "{hidden} must stay hidden from a non-owner scheduled run"
+        );
+    }
+    for visible in [
+        "web_search",
+        "research",
+        "read_url",
+        "send_sticker",
         "python",
     ] {
         assert!(
-            registry.find(hidden, mode).is_none(),
-            "{hidden} must be hidden in a scheduled run"
+            registry.find(visible, non_owner_mode).is_some(),
+            "{visible} must be visible to a non-owner scheduled run"
         );
     }
-    for visible in ["web_search", "research", "read_url"] {
-        assert!(registry.find(visible, mode).is_some(), "{visible}");
-    }
-    let owner_mode = ToolMode {
-        owner: true,
-        ..ToolMode::default()
-    };
-    assert!(registry.find("feature_confirmation", owner_mode).is_some());
 }
 
 /// # Panics
@@ -603,6 +700,39 @@ fn python_payload_is_gated_by_mode_and_hidden_in_research() {
     assert_eq!(schema["properties"].as_object().unwrap().len(), 1);
     assert!(!registry.names_gated(false, false).contains(&"python"));
     assert!(registry.names_gated(false, true).contains(&"python"));
+}
+
+/// # Panics
+///
+/// Panics when a scheduled task schema drifts.
+#[test]
+fn scheduled_task_schema_requires_prompt_and_cron() {
+    let registry = ToolRegistry::builtin();
+    let mode = ToolMode {
+        owner: true,
+        ..ToolMode::default()
+    };
+    for name in ["preview_scheduled_task", "create_scheduled_task"] {
+        let spec = registry
+            .find(name, mode)
+            .expect("scheduled task tool is visible to the owner");
+        assert_eq!(spec.visibility, ToolVisibility::Owner);
+        assert!(!spec.kind.needs_proposal());
+        assert!(!spec.kind.allowed_in_research(true, true));
+        let schema = (spec.parameters)();
+        assert_eq!(schema["additionalProperties"], false);
+        assert_eq!(
+            schema["required"],
+            serde_json::json!(["prompt", "cron_expr"])
+        );
+        let properties = schema["properties"]
+            .as_object()
+            .expect("properties is an object");
+        assert_eq!(properties["prompt"]["type"], "string");
+        assert_eq!(properties["cron_expr"]["type"], "string");
+        assert_eq!(properties["chat_id"]["type"], "integer");
+        assert_eq!(properties["spend_cap_usd"]["type"], "number");
+    }
 }
 
 /// # Panics

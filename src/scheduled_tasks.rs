@@ -1,9 +1,5 @@
 //! Persistent scheduled chat tasks: CRUD, active caps, and row mapping.
-//!
-//! The owner web panel is the only writer in PR1. Every write validates the
-//! prompt, cron expression, per-chat active cap, and spend cap before touching
-//! SQLite. Run execution lives in `scheduled_runner`; pure validation, budget
-//! conversion, and cron slot helpers live in their focused modules.
+//! Created by the owner web panel and owner chat tools; run execution lives in `scheduled_runner`.
 
 use crate::*;
 use sqlx::Row as _;
@@ -142,6 +138,34 @@ async fn check_active_limit(
     .bind(chat_id)
     .bind(exclude_id.unwrap_or(0))
     .fetch_one(&mut **tx)
+    .await
+    .map_err(|error| {
+        tracing::warn!(%error, "scheduled task count failed");
+        TaskError::Storage("не удалось проверить лимит задач")
+    })?;
+    if count >= limit {
+        return Err(TaskError::Rejected(format!(
+            "в чате уже {limit} активных задач"
+        )));
+    }
+    Ok(())
+}
+
+/// Rejects a chat preview when the chat already has the active cap.
+///
+/// # Errors
+///
+/// Returns a validation error at the active limit or a storage error.
+pub(crate) async fn check_active_limit_for_chat(
+    pool: &SqlitePool,
+    chat_id: i64,
+) -> Result<(), TaskError> {
+    let limit = i64::try_from(config().scheduled.max_tasks_per_chat).unwrap_or(i64::MAX);
+    let count: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM scheduled_tasks WHERE chat_id = ? AND enabled = 1 AND approval_status = 'approved'",
+    )
+    .bind(chat_id)
+    .fetch_one(pool)
     .await
     .map_err(|error| {
         tracing::warn!(%error, "scheduled task count failed");

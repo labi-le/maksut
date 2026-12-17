@@ -99,6 +99,29 @@ pub(crate) async fn finish_chat_unavailable(
     .await;
 }
 
+/// Sends one sticker reply without a reply anchor.
+pub(crate) async fn deliver_sticker(
+    cfg: &Settings,
+    bot: &Bot,
+    chat_id: i64,
+    file_id: &FileId,
+) -> bool {
+    match bot
+        .send_sticker(ChatId(chat_id), InputFile::file_id(file_id.clone()))
+        .disable_notification(true)
+        .await
+    {
+        Ok(message) => {
+            record_assistant(cfg, chat_id, message.id.0, "[стикер]").await;
+            true
+        }
+        Err(error) => {
+            tracing::warn!(%error, chat_id, "scheduled sticker delivery failed");
+            false
+        }
+    }
+}
+
 /// Sends any attachments queued by `read_url`/`research` in this turn.
 pub(crate) async fn deliver_attachments(
     bot: &Bot,
