@@ -3382,6 +3382,7 @@ fn embedded_prompts_are_trimmed_and_enforce_mandatory_rules() {
         ("FOLLOWUP_PROMPT", FOLLOWUP_PROMPT),
         ("INSPECT_REMINDER_PROMPT", INSPECT_REMINDER_PROMPT),
         ("RESEARCH_MODE_PROMPT", RESEARCH_MODE_PROMPT),
+        ("SYNTHESIS_PROMPT", SYNTHESIS_PROMPT),
         ("FEATURE_TITLE_PROMPT", FEATURE_TITLE_PROMPT),
         ("MEDIA_FOLLOWUP_PROMPT", MEDIA_FOLLOWUP_PROMPT),
         ("MEDIA_DIRECT_PROMPT", MEDIA_DIRECT_PROMPT),
@@ -4297,6 +4298,41 @@ async fn provider_markup_recovery_is_granted_once() {
 
 /// # Panics
 ///
+/// When any concrete failure reason falls back to a generic notice.
+#[test]
+fn turn_error_text_names_concrete_failures() {
+    assert_eq!(
+        turn_error_text(false, "tools:128"),
+        "кончился лимит шагов инструментов (128), повтори ещё раз"
+    );
+    assert_eq!(
+        turn_error_text(false, "timeout"),
+        "ллмка отвалилась по таймауту, повтори ещё раз"
+    );
+    assert_eq!(
+        turn_error_text(false, "http_502"),
+        "ллмка вернула ошибку 502, повтори ещё раз"
+    );
+    assert_eq!(
+        turn_error_text(false, "model"),
+        "ллмка вернула некорректный ответ, повтори ещё раз"
+    );
+    assert_eq!(
+        turn_error_text(false, "weird"),
+        "внутренняя ошибка, повтори ещё раз"
+    );
+    assert_eq!(
+        turn_error_text(false, "context: disk full"),
+        "не удалось загрузить контекст чата, повтори ещё раз"
+    );
+    assert_eq!(
+        turn_error_text(true, "tools:64"),
+        "Не получилось ответить: кончился лимит шагов инструментов (64), попробуй ещё раз."
+    );
+}
+
+/// # Panics
+///
 /// When a markup-only synthesis after the recovery tool round does not fail
 /// through the standard error path with a distinct reason.
 #[tokio::test]
@@ -4361,13 +4397,13 @@ async fn provider_markup_after_recovery_tool_round_returns_markup_error() {
     );
     assert_eq!(
         turn_error_text(true, &reason),
-        "Не получилось ответить, попробуй ещё раз.",
-        "private chats keep the standard failure text"
+        "Не получилось ответить: модель вернула только разметку вызова инструмента вместо ответа, попробуй ещё раз.",
+        "private chats name the markup failure"
     );
     assert_eq!(
         turn_error_text(false, &reason),
-        "ллмка временно отвалилась, повтори ещё раз",
-        "group chats use the standard failure text"
+        "модель вернула только разметку вызова инструмента вместо ответа, повтори ещё раз",
+        "group chats name the markup failure"
     );
     let groups = chat_incidents::summary(&pool, 1, 0).await.unwrap();
     let kinds: Vec<&str> = groups.iter().map(|group| group.kind.as_str()).collect();

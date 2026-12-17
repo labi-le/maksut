@@ -25,6 +25,8 @@ pub(crate) struct CompletionRequest<'messages> {
     pub messages: &'messages [Value],
     /// Cap on generated tokens for this request.
     pub max_tokens: u32,
+    /// Whether this request is the final tool-free synthesis.
+    pub synthesis: bool,
     /// Whether the provider runs its reasoning phase.
     pub reasoning: bool,
     /// Tier the turn classifier resolved (`llm.reasoning_effort = "auto"`);
@@ -42,6 +44,7 @@ impl<'messages> CompletionRequest<'messages> {
         Self {
             messages,
             max_tokens,
+            synthesis: false,
             reasoning: true,
             effort: None,
             temperature: 0.7,
@@ -55,6 +58,12 @@ impl<'messages> CompletionRequest<'messages> {
                 python: false,
             },
         }
+    }
+
+    /// Marks the request as the final tool-free synthesis.
+    pub(crate) const fn synthesis(mut self, enabled: bool) -> Self {
+        self.synthesis = enabled;
+        self
     }
 
     /// Disables the provider's reasoning phase.

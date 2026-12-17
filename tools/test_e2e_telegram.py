@@ -295,6 +295,15 @@ class ParsingTests(unittest.TestCase):
         self.assertIsNotNone(
             e2e_telegram.failed_reply("Не получилось ответить, попробуй ещё раз.")
         )
+        self.assertIsNotNone(
+            e2e_telegram.failed_reply("кончился лимит шагов инструментов (128), повтори ещё раз")
+        )
+        self.assertIsNotNone(
+            e2e_telegram.failed_reply("ллмка вернула некорректный ответ, повтори ещё раз")
+        )
+        self.assertIsNotNone(
+            e2e_telegram.failed_reply("внутренняя ошибка, повтори ещё раз")
+        )
         self.assertIsNone(e2e_telegram.failed_reply("вот ссылка: https://example.com"))
 
     def test_links_include_bare_domains(self):

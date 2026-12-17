@@ -200,7 +200,7 @@ impl ScheduledSettings {
                 return Err(format!("{key} must be between 0 and 1000"));
             }
         }
-        usize_count("scheduled.max_tool_rounds", self.max_tool_rounds, 1, 32)?;
+        usize_count("scheduled.max_tool_rounds", self.max_tool_rounds, 1, 256)?;
         usize_count("scheduled.max_search_calls", self.max_search_calls, 0, 32)?;
         usize_count("scheduled.max_concurrency", self.max_concurrency, 1, 16)?;
         usize_count("scheduled.history_limit", self.history_limit, 1, 500)?;

@@ -215,7 +215,7 @@ impl ChatSettings {
     ///
     /// Returns an error naming the offending key when a value is out of range.
     fn validate_budgets(&self) -> Result<(), String> {
-        usize_count("chat.tool_rounds", self.tool_rounds, 1, 64)?;
+        usize_count("chat.tool_rounds", self.tool_rounds, 1, 512)?;
         count("chat.max_tokens", u64::from(self.max_tokens), 1, 0x8000)?;
         count(
             "chat.status_max_tokens",

@@ -1326,8 +1326,9 @@ async fn first_non_python_tool_disables_python_only_round_budget() {
     let listener = UnixListener::bind(&socket).unwrap();
     let server = spawn_server(listener, 1, "ok".into(), String::new());
     let (_db_dir, pool) = test_pool().await;
+    let normal_rounds = config().chat.tool_rounds;
     let mut responses = vec![tool_response("python", json!({"code": "print(1)"}))];
-    for _ in 0_usize..6_usize {
+    for _ in 0_usize..normal_rounds.saturating_sub(2) {
         responses.push(tool_response(
             "inspect_code",
             json!({"query": "nonexistent_xyz"}),

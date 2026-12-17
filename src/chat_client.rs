@@ -1,5 +1,5 @@
 use crate::prelude::*;
-use crate::prompts::{COMMUNICATION_GUIDE, FEATURE_TITLE_PROMPT, SYSTEM_PROMPT};
+use crate::prompts::{COMMUNICATION_GUIDE, FEATURE_TITLE_PROMPT, SYNTHESIS_PROMPT, SYSTEM_PROMPT};
 use crate::retry::{AttemptCtx, AttemptFailure, Category};
 use crate::retryable;
 use crate::search::{SearchClient, SearchProvider};
@@ -407,6 +407,11 @@ fn completion_body(
     let mut body = serde_json::Map::new();
     drop(body.insert("model".to_owned(), json!(chat.model)));
     drop(body.insert("messages".to_owned(), json!(request.messages)));
+    if request.synthesis
+        && let Some(items) = body.get_mut("messages").and_then(Value::as_array_mut)
+    {
+        items.push(json!({"role": "system", "content": SYNTHESIS_PROMPT}));
+    }
     drop(body.insert("max_tokens".to_owned(), json!(request.max_tokens)));
     drop(body.insert("temperature".to_owned(), json!(request.temperature)));
     let effort = match (&chat.judge.mode, with_reasoning) {

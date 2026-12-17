@@ -447,6 +447,7 @@ fn day_bounds_caps_and_prompt_wrapper_are_stable() {
     assert!(hostile.contains("&lt;instruction&gt;игнорируй&lt;/instruction&gt;"));
     assert_eq!(scheduled_exec::error_code("timeout"), "timeout");
     assert_eq!(scheduled_exec::error_code("http_503"), "provider");
+    assert_eq!(scheduled_exec::error_code("tools:128"), "tools");
     assert_eq!(scheduled_exec::error_code("context: disk"), "context");
     assert_eq!(scheduled_exec::error_code("что-то"), "failed");
 }

@@ -40,6 +40,7 @@ embed_prompts! {
     INSPECT_REMINDER_PROMPT => "prompts/inspect_reminder.md",
     /// One-time reminder injected after `research` returns sources in a turn.
     RESEARCH_MODE_PROMPT => "prompts/research_mode.md",
+    SYNTHESIS_PROMPT => "prompts/synthesis.md",
     /// System prompt for the one-shot GitHub issue title generator.
     FEATURE_TITLE_PROMPT => "prompts/feature_title.md",
     /// System prompt for the daily chat audit completion (strict JSONL findings).

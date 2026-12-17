@@ -838,7 +838,7 @@ defaults!(TelegramSettings {
 });
 
 defaults!(ChatSettings {
-    tool_rounds: 8,
+    tool_rounds: 128,
     max_tokens: 4000,
     status_max_tokens: 1500,
     research_max_tokens: 4000,
@@ -890,7 +890,7 @@ defaults!(ScheduledSettings {
     max_prompt_chars: 500,
     task_spend_cap_usd: 0.20,
     chat_spend_cap_usd: 0.50,
-    max_tool_rounds: 4,
+    max_tool_rounds: 64,
     max_search_calls: 2,
     max_concurrency: 1,
     history_limit: 50,

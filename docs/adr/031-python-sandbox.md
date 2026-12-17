@@ -177,7 +177,7 @@
   `max_rate_entries` (2048) и вытеснением самой старой записи; второй
   authorization gate не создаётся. Python-only turn получает до 32 Python-раундов
   плюс отдельный финальный synthesis; первый non-Python tool отключает
-  расширенный budget, mixed/non-Python turn остаётся на `chat.tool_rounds = 8`.
+  расширенный budget, mixed/non-Python turn остаётся на `chat.tool_rounds` (default 128).
   Глобальные слоты 2, wall deadline 10 с, лимиты кода/вывода, CPU/RAM/PID/tmpfs
   и подтверждённая зачистка остаются для всех, включая владельца, потому что
   это защита хоста, а не пользовательская квота.

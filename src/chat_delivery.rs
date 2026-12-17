@@ -323,14 +323,35 @@ async fn settle_followup(message: &Message, chat: &ChatConfig, followup: bool, d
 
 /// The honest error text for a failed turn, shared by the new-message and the
 /// stub-edit paths.
+fn failure_detail(reason: &str) -> String {
+    match reason.strip_prefix("http_") {
+        Some(code) => format!("ллмка вернула ошибку {code}"),
+        None => match reason.strip_prefix("tools:") {
+            Some(rounds) => format!("кончился лимит шагов инструментов ({rounds})"),
+            None => match reason {
+                "tools" => "кончился лимит шагов инструментов".to_owned(),
+                "timeout" => "ллмка отвалилась по таймауту".to_owned(),
+                "markup" => {
+                    "модель вернула только разметку вызова инструмента вместо ответа".to_owned()
+                }
+                "empty" => "модель вернула пустой ответ".to_owned(),
+                "rejected" => "ллмка отклонила запрос".to_owned(),
+                "model" => "ллмка вернула некорректный ответ".to_owned(),
+                _ if reason.starts_with("context:") => {
+                    "не удалось загрузить контекст чата".to_owned()
+                }
+                _ => "внутренняя ошибка".to_owned(),
+            },
+        },
+    }
+}
+
 pub(crate) fn turn_error_text(private: bool, reason: &str) -> String {
-    match (private, reason.strip_prefix("http_")) {
-        (true, _) => "Не получилось ответить, попробуй ещё раз.".to_owned(),
-        (false, Some(code)) => format!("ллмка вернула ошибку {code}, повтори ещё раз"),
-        (false, None) if reason == "timeout" => {
-            "ллмка отвалилась по таймауту, повтори ещё раз".to_owned()
-        }
-        (false, None) => "ллмка временно отвалилась, повтори ещё раз".to_owned(),
+    let detail = failure_detail(reason);
+    if private {
+        format!("Не получилось ответить: {detail}, попробуй ещё раз.")
+    } else {
+        format!("{detail}, повтори ещё раз")
     }
 }
 

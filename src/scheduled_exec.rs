@@ -394,7 +394,7 @@ pub(crate) fn error_code(reason: &str) -> &'static str {
         "empty"
     } else if lowered == "markup" {
         "markup"
-    } else if lowered == "tools" {
+    } else if lowered == "tools" || lowered.starts_with("tools:") {
         "tools"
     } else if lowered.starts_with("context:") {
         "context"
