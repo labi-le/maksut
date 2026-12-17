@@ -907,8 +907,8 @@ defaults!(GithubSettings {
 
 defaults!(VoiceSettings {
     enabled: true,
-    base_url: "http://speaches:8000/v1".into(),
-    model: "Systran/faster-whisper-small".into(),
+    base_url: "https://llm.labile.cc/v1".into(),
+    model: "stt".into(),
     timeout_secs: 90,
     max_bytes: 4 * 1024 * 1024,
     max_duration_secs: 300,
