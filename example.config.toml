@@ -107,20 +107,18 @@ max_response_bytes = 524288
 cache_ttl_secs = 60
 
 [voice]
-# Voice and audio messages are transcribed by the private CPU Speaches
-# service. The request is an unauthenticated multipart POST to
-# {base_url}/audio/transcriptions with `model` and `file`; no LLM key is sent.
+# Voice and audio messages are transcribed by the server's GigaAM model through LiteLLM.
+# The multipart POST to {base_url}/audio/transcriptions sends `model`
+# and `file`, authenticated with the same LLM_API_KEY used by chat.
 # An empty model or enabled = false disables transcription. max_transcript_chars
 # bounds what reaches the prompt and chat history.
 #
-# timeout_secs bounds the full transcription request: model weights load on first
-# request (15–20s for faster-whisper-small on CPU), then the audio is transcribed.
+# timeout_secs bounds the download and transcription request through LiteLLM.
 # Longer audio (approaching 300s max_duration_secs) requires more time; default is
-# 90s to accommodate CPU inference and Russian language processing on typical loads.
-# Increase further if uploads regularly time out.
+# 90s. The public gateway limits request bodies to 1 MiB.
 enabled = true
-base_url = "http://speaches:8000/v1"
-model = "Systran/faster-whisper-small"
+base_url = "https://llm.labile.cc/v1"
+model = "stt"
 timeout_secs = 90
 max_bytes = 4194304
 max_duration_secs = 300

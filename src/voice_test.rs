@@ -38,6 +38,27 @@ fn voice_message(duration: u64) -> Message {
 ///
 /// Panics when duration, format, or label differ from the fixture.
 #[test]
+fn gateway_key_is_only_sent_to_matching_https_origin() {
+    let chat = Url::parse("https://llm.example/v1").unwrap();
+    let same_origin = Url::parse("https://llm.example/v1/audio/transcriptions").unwrap();
+    let different_origin = Url::parse("https://stt.example/v1").unwrap();
+    let http = Url::parse("http://llm.example/v1").unwrap();
+    assert_eq!(
+        voice::gateway_api_key(&chat, &same_origin, "secret"),
+        Some("secret")
+    );
+    assert_eq!(voice::gateway_api_key(&chat, &different_origin, "secret"), None);
+    assert_eq!(voice::gateway_api_key(&chat, &http, "secret"), None);
+}
+
+#[test]
+fn voice_defaults_route_to_litelm_stt() {
+    let settings = Config::default().voice;
+    assert_eq!(settings.base_url, "https://llm.labile.cc/v1");
+    assert_eq!(settings.model, "stt");
+}
+
+#[test]
 fn voice_and_audio_attachments_carry_duration_and_provider_format() {
     let voice = candidate(&voice_message(17)).expect("voice candidate");
     assert!(!voice.from_reply);
@@ -237,9 +258,12 @@ fn voice_bounds_are_validated() {
 ///
 /// Panics when the multipart request shape differs.
 #[tokio::test]
-async fn transcription_request_is_multipart_file_and_model_without_llm_key() {
+async fn transcription_request_uses_gateway_key_for_stt_model() {
+    let settings = Config::default().voice;
+    assert_eq!(settings.base_url, "https://llm.labile.cc/v1");
+    assert_eq!(settings.model, "stt");
     let server = mock_server(vec![r#"{"text":"привет"}"#.into()]).await;
-    let (text, usage) = transcribe_bytes(b"OGG".to_vec(), "ogg", &server.url)
+    let (text, usage) = transcribe_bytes(b"OGG".to_vec(), "ogg", &server.url, Some("test-gateway-key"))
         .await
         .unwrap();
     assert_eq!(text, "привет");
@@ -250,7 +274,7 @@ async fn transcription_request_is_multipart_file_and_model_without_llm_key() {
     let request_line = request.lines().next().unwrap_or_default();
     assert_eq!(request_line, "POST /audio/transcriptions HTTP/1.1");
     let lower = request.to_ascii_lowercase();
-    assert!(!lower.contains("authorization:"), "{request}");
+    assert!(lower.contains("authorization: bearer test-gateway-key"), "{request}");
     assert!(lower.contains("content-type: multipart/form-data; boundary="));
     assert!(
         request.contains(&format!(
@@ -345,7 +369,7 @@ async fn voice_message_is_transcribed_recorded_and_answered() {
         .fetch_one(&cfg.database)
         .await
         .unwrap();
-    assert_eq!(usage, 0, "Speaches returns no usage block");
+    assert_eq!(usage, 0, "duration usage is not stored as token usage");
     assert!(
         api.snapshot()
             .await
@@ -980,7 +1004,7 @@ fn download_attachment() -> VoiceAttachment {
 async fn voice_download_retries_a_transient_failure_once() {
     let fixture = file_download_fixture(vec![503, 200]).await;
     let stt = mock_server(vec![r#"{"text":"привет"}"#.into()]).await;
-    let (block, usage) = transcribe(&fixture.bot, &download_attachment(), &stt.url)
+    let (block, usage) = transcribe(&fixture.bot, &download_attachment(), &stt.url, Some("test-gateway-key"))
         .await
         .expect("transient failure then success");
     assert!(block.contains("привет"), "{block}");
@@ -1003,7 +1027,7 @@ async fn voice_download_retries_a_transient_failure_once() {
 async fn voice_download_does_not_retry_a_permanent_failure() {
     let fixture = file_download_fixture(vec![404]).await;
     let stt = mock_server(vec![r#"{"text":"привет"}"#.into()]).await;
-    let error = transcribe(&fixture.bot, &download_attachment(), &stt.url)
+    let error = transcribe(&fixture.bot, &download_attachment(), &stt.url, Some("test-gateway-key"))
         .await
         .expect_err("permanent failure");
     assert!(matches!(error, VoiceError::Download), "{error}");

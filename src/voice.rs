@@ -82,6 +82,13 @@ static VOICE_CLIENT: LazyLock<reqwest::Client> = LazyLock::new(|| {
         .unwrap_or_else(|_| reqwest::Client::new())
 });
 
+pub(crate) fn gateway_api_key<'a>(chat_base_url: &'a Url, voice_base_url: &Url, api_key: &'a str) -> Option<&'a str> {
+    (chat_base_url.scheme() == "https"
+        && voice_base_url.scheme() == "https"
+        && chat_base_url.origin() == voice_base_url.origin())
+    .then_some(api_key)
+}
+
 /// Whether voice transcription is enabled and has a model.
 pub(crate) fn enabled() -> bool {
     let voice = &config().voice;
@@ -216,6 +223,7 @@ pub(crate) async fn transcribe(
     bot: &Bot,
     attachment: &VoiceAttachment,
     base_url: &Url,
+    api_key: Option<&str>,
 ) -> Result<(String, Option<Usage>), VoiceError> {
     let settings = &config().voice;
     if !enabled() {
@@ -232,7 +240,7 @@ pub(crate) async fn transcribe(
             VoiceError::Download
         })?;
         let bytes = download(bot, attachment).await?;
-        transcribe_bytes(bytes, attachment.format, base_url).await
+        transcribe_bytes(bytes, attachment.format, base_url, api_key).await
     };
     let (transcript, usage) = time::timeout(Duration::from_secs(settings.timeout_secs), bounded)
         .await
@@ -308,7 +316,16 @@ pub(crate) async fn transcription(
     {
         return None;
     }
-    let (text, usage) = match transcribe(bot, &candidate.attachment, &cfg.voice_base_url).await {
+    let chat = cfg.chat.as_ref()?;
+    let api_key = gateway_api_key(&chat.base_url, &cfg.voice_base_url, &chat.api_key);
+    let (text, usage) = match transcribe(
+        bot,
+        &candidate.attachment,
+        &cfg.voice_base_url,
+        api_key.as_deref(),
+    )
+    .await
+    {
         Ok(pair) => pair,
         Err(error) => {
             tracing::warn!("Voice transcription failed: {error}");
@@ -515,6 +532,7 @@ pub(crate) async fn transcribe_bytes(
     bytes: Vec<u8>,
     format: &str,
     base_url: &Url,
+    api_key: Option<&str>,
 ) -> Result<(String, Option<Usage>), VoiceError> {
     let mut endpoint = base_url.clone();
     endpoint.set_path(&format!(
@@ -532,9 +550,11 @@ pub(crate) async fn transcribe_bytes(
     let form = Form::new()
         .text("model", settings.model.clone())
         .part("file", file);
-    let response = VOICE_CLIENT
-        .post(endpoint)
-        .multipart(form)
+    let mut request = VOICE_CLIENT.post(endpoint).multipart(form);
+    if let Some(api_key) = api_key {
+        request = request.bearer_auth(api_key);
+    }
+    let response = request
         .send()
         .await
         .map_err(|error| {
