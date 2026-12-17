@@ -33,12 +33,12 @@ the lists could drift.
 - Non-owners receive `All` tools unless the turn profile is narrower;
   `ToolMode::scheduled_run` allows only `web_search`, `research`,
   `research_status`, `research_cancel`, and `read_url`. The `python` tool stays
-  unadvertised unless `python_sandbox.enabled` is on and no untrusted source
-  was read in the turn. The non-owner system line is generated from
-  `ToolRegistry::names_in_mode(mode)` with the Python gate applied. Instructions
-  for owner-only tools (`feature_confirmation`, `remember_self`) stay in
-  owner-only prompt blocks so the base prompt never tells non-owners to call
-  hidden tools.
+  unadvertised unless `python_sandbox.enabled` is on; research mode also hides
+  it because `allowed_in_research` returns `false`. The non-owner system line is
+  generated from `ToolRegistry::names_in_mode(mode)` with the Python sandbox
+  gate applied. Instructions for owner-only tools (`feature_confirmation`,
+  `remember_self`) stay in owner-only prompt blocks so the base prompt never
+  tells non-owners to call hidden tools.
 - Visibility remains binary (`ToolVisibility::All` vs `Owner`, with `owner`
   derived from `OWNER_ID`); `ToolMode` carries the owner bit and per-turn
   profile flags. `allowed_for` is the base authorization predicate for

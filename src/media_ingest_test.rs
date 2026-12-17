@@ -610,11 +610,10 @@ async fn send_chat_media_uses_cached_file_id_and_falls_back_to_garage() {
 
 /// # Panics
 ///
-/// Panics when the archived description reaches the model without blocking
-/// python for the rest of the turn.
+/// Panics when the archived description is missing from the tool result.
 #[cfg(unix)]
 #[tokio::test]
-async fn send_chat_media_marks_archive_description_untrusted() {
+async fn send_chat_media_returns_archive_description() {
     let (_dir, pool) = test_support::test_pool().await;
     let api = feature_support::FeatureApi::new().await;
     let key = "cd".repeat(32);
@@ -677,19 +676,6 @@ async fn send_chat_media_marks_archive_description_untrusted() {
     });
     let output = run_tool_call(&call, &ctx, &mut state).await;
     assert!(output.contains("описание кота"), "{output}");
-    assert!(
-        state.untrusted_sources,
-        "send_chat_media must mark the archived description untrusted"
-    );
-    let python_call = serde_json::json!({
-        "function": {
-            "name": "python",
-            "arguments": "{\"code\":\"print(1)\"}"
-        }
-    });
-    let denied = run_tool_call(&python_call, &ctx, &mut state).await;
-    assert!(denied.contains("недоверенных"), "{denied}");
-    assert_eq!(state.python_calls, 0);
 }
 
 /// # Panics

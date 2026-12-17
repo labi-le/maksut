@@ -643,11 +643,11 @@ impl RoundBudget {
     }
 
     /// Extends the Python-only budget or reverts to the normal budget.
-    fn observe_calls(&mut self, calls: &[Value], python_enabled: bool, untrusted: bool) {
+    fn observe_calls(&mut self, calls: &[Value], python_enabled: bool) {
         if !self.python_only {
             return;
         }
-        if calls.iter().all(is_python_tool_call) && python_enabled && !untrusted {
+        if calls.iter().all(is_python_tool_call) && python_enabled {
             return;
         }
         self.python_only = false;
@@ -778,7 +778,7 @@ async fn run_chat_rounds(
     // inherit a policy default above `low`.
     let turn_effort = turn.round_effort();
     let scope = turn_scope(turn);
-    let python_enabled = ctx.chat.python_enabled && (ctx.scheduled_run || !state.untrusted_sources);
+    let python_enabled = ctx.chat.python_enabled;
     let mut budget = RoundBudget::from_scope(scope.max_rounds, python_enabled);
     let mut round = 0;
     while round < budget.limit() {
@@ -848,7 +848,7 @@ async fn run_chat_rounds(
             &reply,
         )
         .await;
-        budget.observe_calls(&calls, python_enabled, state.untrusted_sources);
+        budget.observe_calls(&calls, python_enabled);
         if let Some(sticker_reply) = maybe_sticker_reply(chat, turn, &calls, &raw, &mut state).await
         {
             return Ok(sticker_reply);
@@ -1374,7 +1374,7 @@ pub(crate) const fn round_request<'messages>(
         .allow_sticker(state.allow_sticker)
         .allow_feature(state.allow_feature)
         .scheduled_run(turn.mode.is_scheduled())
-        .python_enabled(ctx.chat.python_enabled && (ctx.scheduled_run || !state.untrusted_sources));
+        .python_enabled(ctx.chat.python_enabled);
     if let Some(effort) = turn_effort {
         request = request.effort(effort);
     }
