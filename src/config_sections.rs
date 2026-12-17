@@ -194,7 +194,8 @@ pub(crate) struct VoiceSettings {
     pub model: String,
     /// Timeout for one transcription.
     pub timeout_secs: u64,
-    /// Byte cap for an uploaded voice file.
+    /// Byte cap for an uploaded voice file; defaults below the 1 MiB public
+    /// gateway body limit to leave room for multipart framing.
     pub max_bytes: u64,
     /// Duration cap in seconds for a voice message.
     pub max_duration_secs: u64,
@@ -910,7 +911,7 @@ defaults!(VoiceSettings {
     base_url: "https://llm.labile.cc/v1".into(),
     model: "stt".into(),
     timeout_secs: 90,
-    max_bytes: 4 * 1024 * 1024,
+    max_bytes: 960 * 1024,
     max_duration_secs: 300,
     max_transcript_chars: 2000,
     concurrency: 2,
