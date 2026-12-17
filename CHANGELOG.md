@@ -4,7 +4,7 @@
 
 ### Added
 
-- Voice messages now use the server's GigaAM v4 model through LiteLLM with the same gateway key as chat; the Speaches sidecar is removed from deployment.
+- Voice messages now use the server's GigaAM v4 model through LiteLLM with the same gateway key as chat, and `voice.max_bytes` defaults to 960 KiB so voice uploads fit the 1 MiB gateway request limit; the Speaches sidecar is removed from deployment.
 - Expanded the live Telegram e2e checks (`tools/e2e_telegram.py`) with `python` (deterministic token), `meme` (non-sticker media downloaded from a Telegram channel via `read_url`), and `scheduled-preview`/`scheduled-edit` (conversational schedule draft revision without creation), configurable through `python_prompt`/`python_expect`, `meme_prompt`, `scheduled_prompt` and `scheduled_edit_prompt`
 - The owner web panel now has a «Задачи» tab for scheduled chat tasks: create and edit a five-field cron schedule with a prompt, daily task/chat spend caps, enable/disable/delete, inspect upcoming runs and the last result, and start a manual run that answers asynchronously without moving the schedule; scheduled turns run in isolated owner context and respect disabled chats and locks (PR1 of [#203](https://github.com/labi-le/maksut/issues/203))
 - Scheduled runs now execute as an isolated owner-context turn with the full toolset, including owner tools and the optional `python` sandbox; the prompt tells the model the run is scheduled and that its final reply plus attachments queued by `read_url` are delivered automatically to the task chat, while history stays isolated and the synthetic per-task actor id, `scheduled.max_tool_rounds`/`scheduled.max_search_calls` and per-task/chat spend caps still apply

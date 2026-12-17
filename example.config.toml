@@ -114,13 +114,16 @@ cache_ttl_secs = 60
 # bounds what reaches the prompt and chat history.
 #
 # timeout_secs bounds the download and transcription request through LiteLLM.
-# Longer audio (approaching 300s max_duration_secs) requires more time; default is
-# 90s. The public gateway limits request bodies to 1 MiB.
+# Longer audio requires more time; default is 90s.
+#
+# The public gateway limits request bodies to 1 MiB. max_bytes defaults to
+# 960 KiB so multipart boundaries and headers stay under that limit; raise it
+# only for an endpoint without the gateway cap.
 enabled = true
 base_url = "https://llm.labile.cc/v1"
 model = "stt"
 timeout_secs = 90
-max_bytes = 4194304
+max_bytes = 983040
 max_duration_secs = 300
 max_transcript_chars = 2000
 concurrency = 2

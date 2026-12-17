@@ -56,6 +56,30 @@ fn voice_defaults_route_to_litelm_stt() {
     let settings = Config::default().voice;
     assert_eq!(settings.base_url, "https://llm.labile.cc/v1");
     assert_eq!(settings.model, "stt");
+    assert_eq!(settings.max_bytes, 960 * 1024);
+}
+
+/// # Panics
+///
+/// Panics when the default voice cap no longer fits the 1 MiB gateway body limit.
+#[tokio::test]
+async fn default_voice_upload_fits_gateway_body_limit() {
+    let server = mock_server(vec![r#"{"text":"ок"}"#.into()]).await;
+    let max = usize::try_from(Config::default().voice.max_bytes).unwrap();
+    let (text, usage) = transcribe_bytes(vec![0_u8; max], "ogg", &server.url, None)
+        .await
+        .unwrap();
+    assert_eq!(text, "ок");
+    assert_eq!(usage, None);
+    let requests = server.requests.lock().unwrap();
+    let request = &requests[0];
+    assert!(
+        request.len() <= 1024 * 1024,
+        "default-cap multipart request is {} bytes, over the 1 MiB gateway limit",
+        request.len()
+    );
+    drop(requests);
+    server.task.abort();
 }
 
 /// # Panics
