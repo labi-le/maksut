@@ -866,7 +866,7 @@ defaults!(ChatSettings {
     image_max_bytes: 8 * 1024 * 1024,
     image_concurrency: 4,
     image_timeout_secs: 20,
-    read_url_calls_per_reply: 5,
+    read_url_calls_per_reply: 25,
     inspect_code_calls_per_reply: 5,
     chat_profile_calls_per_reply: 3,
     read_logs_calls_per_reply: 3,

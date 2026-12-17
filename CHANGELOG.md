@@ -33,6 +33,7 @@
 
 ### Changed
 
+- The bot can now read up to 25 links per reply by default (`chat.read_url_calls_per_reply` was 5) ([#227](https://github.com/labi-le/maksut/issues/227))
 - The owner web panel now follows the Apple design language in docs/guides/DESIGN.md: light canvas and parchment surfaces, Action Blue accents, the SF Pro system type scale, pill action buttons, 18 px utility cards, larger touch targets and stronger contrast
 - The `python` tool can now be called in the same turn after reading external sources (`web_search`, `read_url`, GitHub issue/search, `chat_search`, `send_chat_media` or `transcribe_image`) instead of being hidden and refused until the next user request; research mode still hides it, and the sandbox limits stay unchanged ([#223](https://github.com/labi-le/maksut/issues/223))
 - Chat turns can now run up to 128 tool rounds (configurable up to 512) instead of 8, and scheduled turns up to 64 instead of 4; the final tool-free synthesis round carries an explicit instruction that tools are disabled, and a failed turn names the concrete reason — HTTP status, timeout, exhausted tool rounds with the limit, markup-only synthesis, empty reply, rejected request or malformed model answer — instead of one generic failure text
