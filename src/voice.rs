@@ -82,6 +82,13 @@ static VOICE_CLIENT: LazyLock<reqwest::Client> = LazyLock::new(|| {
         .unwrap_or_else(|_| reqwest::Client::new())
 });
 
+/// Whether a voice endpoint can receive the chat gateway credential.
+pub(crate) fn voice_uses_chat_origin(chat_base_url: &Url, voice_base_url: &Url) -> bool {
+    chat_base_url.scheme() == "https"
+        && voice_base_url.scheme() == "https"
+        && chat_base_url.origin() == voice_base_url.origin()
+}
+
 /// Whether voice transcription is enabled and has a model.
 pub(crate) fn enabled() -> bool {
     let voice = &config().voice;
@@ -216,6 +223,7 @@ pub(crate) async fn transcribe(
     bot: &Bot,
     attachment: &VoiceAttachment,
     base_url: &Url,
+    api_key: Option<&str>,
 ) -> Result<(String, Option<Usage>), VoiceError> {
     let settings = &config().voice;
     if !enabled() {
@@ -232,7 +240,7 @@ pub(crate) async fn transcribe(
             VoiceError::Download
         })?;
         let bytes = download(bot, attachment).await?;
-        transcribe_bytes(bytes, attachment.format, base_url).await
+        transcribe_bytes(bytes, attachment.format, base_url, api_key).await
     };
     let (transcript, usage) = time::timeout(Duration::from_secs(settings.timeout_secs), bounded)
         .await
@@ -308,16 +316,22 @@ pub(crate) async fn transcription(
     {
         return None;
     }
-    let (text, usage) = match transcribe(bot, &candidate.attachment, &cfg.voice_base_url).await {
-        Ok(pair) => pair,
-        Err(error) => {
-            tracing::warn!("Voice transcription failed: {error}");
-            if matches!(candidate.attachment.label, "видео" | "видеокружок") {
-                return None;
+    let api_key = cfg
+        .chat
+        .as_ref()
+        .filter(|chat| voice_uses_chat_origin(&chat.base_url, &cfg.voice_base_url))
+        .map(|chat| chat.api_key.as_str());
+    let (text, usage) =
+        match transcribe(bot, &candidate.attachment, &cfg.voice_base_url, api_key).await {
+            Ok(pair) => pair,
+            Err(error) => {
+                tracing::warn!("Voice transcription failed: {error}");
+                if matches!(candidate.attachment.label, "видео" | "видеокружок") {
+                    return None;
+                }
+                (UNRECOGNISED.to_owned(), None)
             }
-            (UNRECOGNISED.to_owned(), None)
-        }
-    };
+        };
     if let Some(sender) = message.from.as_ref() {
         let site = UsageSite {
             chat_id: message.chat.id,
@@ -515,6 +529,7 @@ pub(crate) async fn transcribe_bytes(
     bytes: Vec<u8>,
     format: &str,
     base_url: &Url,
+    api_key: Option<&str>,
 ) -> Result<(String, Option<Usage>), VoiceError> {
     let mut endpoint = base_url.clone();
     endpoint.set_path(&format!(
@@ -532,15 +547,14 @@ pub(crate) async fn transcribe_bytes(
     let form = Form::new()
         .text("model", settings.model.clone())
         .part("file", file);
-    let response = VOICE_CLIENT
-        .post(endpoint)
-        .multipart(form)
-        .send()
-        .await
-        .map_err(|error| {
-            tracing::debug!(%error, "voice transcription request failed");
-            VoiceError::Transcription
-        })?;
+    let mut request = VOICE_CLIENT.post(endpoint).multipart(form);
+    if let Some(gateway_key) = api_key {
+        request = request.bearer_auth(gateway_key);
+    }
+    let response = request.send().await.map_err(|error| {
+        tracing::debug!(%error, "voice transcription request failed");
+        VoiceError::Transcription
+    })?;
     let code = response.status().as_u16();
     if !response.status().is_success() {
         tracing::warn!("Voice transcription HTTP {code}");
