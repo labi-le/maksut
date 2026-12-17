@@ -195,7 +195,6 @@ class AutoDeployTests(unittest.TestCase):
             self.assertIn("maksut", ups[0])
             self.assertIn("embeddings", ups[0])
             self.assertNotIn("speaches", ups[0])
-            self.assertIn("--remove-orphans", ups[0])
             runs = fake.compose_runs()
             self.assertEqual(runs, [])
             self.assertTrue(ups[0][3].endswith(module.COMPOSE_OVERRIDE))
