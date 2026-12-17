@@ -14,7 +14,8 @@ schemes to every group member, which is unacceptable in the bot container.
 - Add a separate `read_url` tool instead of porting the universal `read` tool.
   It accepts one public `http` or `https` URL and returns extracted text.
 - `ToolVisibility::All`: the page is public and the tool has no bot-local side
-  effects. The model may call it at most five times per reply (`READ_URL_CALLS_PER_REPLY = 5`).
+  effects. The model may call it at most 25 times per reply by default
+  (`chat.read_url_calls_per_reply`).
 - The target must be an exact normalized URL from the current user prompt, reply
   context, recent chat messages, or links discovered by `web_search` / `research` /
   `read_url` in the current or recent turns of the same chat (`prompt_urls`/`allowed_target`,
