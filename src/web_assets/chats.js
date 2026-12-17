@@ -92,7 +92,7 @@ function renderSelect() {
   const stored = selectedChatId();
   const present = rows.some((row) => row.chat_id === stored);
   const selected = present ? stored : rows.length ? rows[0].chat_id : null;
-  fillChatSelect(selectEl, rows, selected);
+  fillChatSelect(selectEl, rows, selected, chats.length);
   if (selected !== null) {
     rememberChatId(selected);
   }
@@ -131,7 +131,7 @@ export function initChats() {
     syncEmpty(rows);
     const stillListed = rows.some((row) => row.chat_id === current);
     const selected = stillListed ? current : rows.length ? rows[0].chat_id : null;
-    fillChatSelect(selectEl, rows, selected);
+    fillChatSelect(selectEl, rows, selected, chats.length);
     if (!stillListed) {
       if (selected !== null) {
         rememberChatId(selected);

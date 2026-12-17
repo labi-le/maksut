@@ -143,7 +143,7 @@ async function loadChatScope() {
     const stored = selectedChatId();
     const present = data.chats.some((row) => row.chat_id === stored);
     const active = present ? stored : data.chats.length ? data.chats[0].chat_id : null;
-    fillChatSelect(memoryChat, data.chats, active);
+    fillChatSelect(memoryChat, data.chats, active, data.chats.length);
     if (active !== null) {
       rememberChatId(active);
     }

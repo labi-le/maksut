@@ -137,11 +137,15 @@ export function rememberChatId(id) {
   }
 }
 
-export function fillChatSelect(select, rows, selected) {
+export function fillChatSelect(select, rows, selected, totalChats) {
   select.replaceChildren();
   const placeholder = document.createElement("option");
   placeholder.value = "";
-  placeholder.textContent = rows.length ? "выберите чат" : "чатов нет";
+  placeholder.textContent = rows.length
+    ? "выберите чат"
+    : totalChats
+      ? "ничего не найдено"
+      : "чатов нет";
   select.append(placeholder);
   for (const row of rows) {
     const option = document.createElement("option");
