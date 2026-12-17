@@ -16,6 +16,16 @@ import {
 
 const CHAT_STORAGE_KEY = "maksut.chat";
 const POLL_INTERVAL_MS = 5000;
+const MESSAGE_FOCUS_SELECTORS = [
+  "video.chat-media",
+  "audio.chat-media",
+  "button.chat-media-frame",
+  "button.chat-media-expand",
+  "a.chat-media-link",
+  ".body a",
+  ".chat-media-desc a",
+  ".actions button"
+];
 let chatCache = null;
 let pollState = null;
 
@@ -127,11 +137,15 @@ export function rememberChatId(id) {
   }
 }
 
-export function fillChatSelect(select, rows, selected) {
+export function fillChatSelect(select, rows, selected, totalChats) {
   select.replaceChildren();
   const placeholder = document.createElement("option");
   placeholder.value = "";
-  placeholder.textContent = rows.length ? "выберите чат" : "чатов нет";
+  placeholder.textContent = rows.length
+    ? "выберите чат"
+    : totalChats
+      ? "ничего не найдено"
+      : "чатов нет";
   select.append(placeholder);
   for (const row of rows) {
     const option = document.createElement("option");
@@ -215,7 +229,6 @@ function appendMedia(item, media, chatId, messageId, lightbox, focusTarget) {
     const video = document.createElement("video");
     video.className = "chat-media";
     video.controls = true;
-    video.muted = true;
     video.playsInline = true;
     video.loop = media.kind === "animation" || media.kind === "video_note";
     video.autoplay = video.loop;
@@ -250,17 +263,18 @@ function appendMedia(item, media, chatId, messageId, lightbox, focusTarget) {
 
 function messageRow(message, chatId, rerender, lightbox, focusTarget) {
   const item = element("li", "message");
+  item.dataset.messageId = String(message.id);
   const head = element("p", "meta");
   const stamp = formatTime(message.created_at);
   head.append(
     document.createTextNode(stamp ? message.author_name + " · " + stamp : message.author_name)
   );
-  if (message.flags & 1) head.append(badge("injection", "bad"));
-  if (message.flags & 2) head.append(badge("secret", "bad"));
-  if (message.flags & 4 && !message.media) head.append(badge("junk", "warn"));
-  if (message.flags & 8) head.append(badge("ignored", "warn"));
-  if (message.flags & 16) head.append(badge("forgotten", "bad"));
-  if (message.compacted) head.append(badge("compacted", "muted"));
+  if (message.flags & 1) head.append(badge("инъекция", "bad"));
+  if (message.flags & 2) head.append(badge("секрет", "bad"));
+  if (message.flags & 4 && !message.media) head.append(badge("мусор", "warn"));
+  if (message.flags & 8) head.append(badge("игнор", "warn"));
+  if (message.flags & 16) head.append(badge("забыто", "bad"));
+  if (message.compacted) head.append(badge("сжато", "muted"));
   item.append(head);
   if (message.text !== "[вложение]") {
     const body = element("p", "body");
@@ -297,7 +311,45 @@ function messageRow(message, chatId, rerender, lightbox, focusTarget) {
   return item;
 }
 
+function captureMessageFocus(host) {
+  const active = document.activeElement;
+  if (!(active instanceof HTMLElement) || !host.contains(active)) {
+    return null;
+  }
+  const row = active.closest("li.message");
+  if (!row || !row.dataset.messageId) {
+    return null;
+  }
+  const selector = MESSAGE_FOCUS_SELECTORS.find((candidate) => active.matches(candidate));
+  if (!selector) {
+    return null;
+  }
+  const matches = Array.from(row.querySelectorAll(selector));
+  return {
+    messageId: row.dataset.messageId,
+    selector: selector,
+    index: matches.indexOf(active)
+  };
+}
+
+function restoreMessageFocus(host, snapshot) {
+  if (!snapshot) {
+    return;
+  }
+  for (const row of host.querySelectorAll("li.message")) {
+    if (row.dataset.messageId !== snapshot.messageId) {
+      continue;
+    }
+    const target = row.querySelectorAll(snapshot.selector)[snapshot.index];
+    if (target instanceof HTMLElement) {
+      target.focus({ preventScroll: true });
+    }
+    return;
+  }
+}
+
 function renderMessageBlocks(host, chatId, messages, rerender) {
+  const focus = captureMessageFocus(host);
   host.replaceChildren();
   if (!messages.length) {
     host.append(element("p", "hint", "Сообщений нет."));
@@ -311,6 +363,7 @@ function renderMessageBlocks(host, chatId, messages, rerender) {
     list.append(messageRow(message, chatId, rerender, lightbox, host));
   }
   host.append(list);
+  restoreMessageFocus(host, focus);
 }
 
 export async function renderChatMemory(container, chatId) {
@@ -368,7 +421,7 @@ export async function renderChatMemory(container, chatId) {
   });
   actions.append(save);
   if (data.summary) {
-    const remove = button("Удалить сводку", "secondary", async () => {
+    const remove = button("Удалить сводку", "danger", async () => {
       if (!window.confirm("Удалить сводку чата? Сообщения останутся.")) {
         return;
       }

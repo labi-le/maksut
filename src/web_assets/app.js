@@ -3,7 +3,6 @@
 import {
   api,
   clearLoading,
-  restoreFocus,
   send,
   setLoading,
   setStatus,
@@ -47,11 +46,33 @@ const loaders = {
   tasks: initTasks()
 };
 
+let currentTab = null;
+let appVisible = false;
+
+function tabFromHash() {
+  const name = window.location.hash.slice(1);
+  return tabs.some(([key]) => key === name) ? name : null;
+}
+
+function setTabHash(name, replace) {
+  const hash = "#" + name;
+  if (window.location.hash === hash) {
+    return;
+  }
+  const url = window.location.pathname + window.location.search + hash;
+  if (replace) {
+    window.history.replaceState(null, "", url);
+  } else {
+    window.history.pushState(null, "", url);
+  }
+}
+
 function setAuthMessage(text) {
   authStatus.textContent = text || "";
 }
 
 function showAuth(state) {
+  appVisible = false;
   const setup = state === "setup";
   authEl.hidden = false;
   tabsEl.hidden = true;
@@ -77,6 +98,7 @@ function showAuth(state) {
 }
 
 function showApp() {
+  appVisible = true;
   authEl.hidden = true;
   tabsEl.hidden = false;
   statusEl.hidden = false;
@@ -86,47 +108,99 @@ function showApp() {
   for (const [, tab] of tabs) {
     tab.disabled = false;
   }
-  selectTab("memory");
+  const requested = tabFromHash() || "memory";
+  setTabHash(requested, true);
+  selectTab(requested, { focusPanel: true });
 }
 
-async function selectTab(name) {
-  stopChatPolling();
-  stopTaskPolling();
-  for (const [key, tab, panel] of tabs) {
-    tab.setAttribute("aria-selected", key === name ? "true" : "false");
-    panel.hidden = key !== name;
-  }
-  const loader = loaders[name];
+async function selectTab(name, options = {}) {
+  const focusTab = Boolean(options.focusTab);
+  const focusPanel = Boolean(options.focusPanel);
   const active = tabs.find(([key]) => key === name);
-  const tab = active ? active[1] : null;
-  if (!loader) {
+  if (!active) {
     return;
   }
-  const refocus = tab !== null && document.activeElement === tab;
-  if (tab) {
-    tab.disabled = true;
+  const [, tab, panel] = active;
+  currentTab = name;
+  stopChatPolling();
+  stopTaskPolling();
+  for (const [key, candidate, candidatePanel] of tabs) {
+    const selected = key === name;
+    candidate.setAttribute("aria-selected", selected ? "true" : "false");
+    candidate.tabIndex = selected ? 0 : -1;
+    candidatePanel.hidden = !selected;
+  }
+  // Focus before awaiting the loader so keyboard navigation tracks the newly
+  // selected tab immediately, and loader completion never steals focus the
+  // user moved into the panel while it loaded.
+  if (focusPanel) {
+    panel.focus();
+  } else if (focusTab) {
+    tab.focus();
+  }
+  const loader = loaders[name];
+  if (!loader) {
+    return;
   }
   const token = setLoading();
   try {
     await loader();
   } finally {
     clearLoading(token);
-    if (tab) {
-      tab.disabled = false;
-      // A tab switched away from while its loader runs must not pull focus
-      // back from the newly selected tab.
-      if (tab.getAttribute("aria-selected") === "true") {
-        restoreFocus(tab, refocus);
-      }
-    }
   }
 }
+
+function syncTabFromLocation() {
+  if (!appVisible) {
+    return;
+  }
+  const name = tabFromHash();
+  if (name && name !== currentTab) {
+    selectTab(name, { focusPanel: true });
+  }
+}
+
+window.addEventListener("hashchange", syncTabFromLocation);
+window.addEventListener("popstate", syncTabFromLocation);
 
 setUnauthorizedHandler(() => showAuth("login"));
 
 for (const [name, tab] of tabs) {
-  tab.addEventListener("click", () => selectTab(name));
+  tab.addEventListener("click", () => {
+    setTabHash(name, false);
+    selectTab(name, { focusPanel: true });
+  });
 }
+
+tabsEl.addEventListener("keydown", (event) => {
+  if (event.altKey || event.ctrlKey || event.metaKey) {
+    return;
+  }
+  const index = tabs.findIndex(([, tab]) => tab === document.activeElement);
+  if (index < 0) {
+    return;
+  }
+  let next = -1;
+  if (event.key === "ArrowRight") {
+    next = (index + 1) % tabs.length;
+  } else if (event.key === "ArrowLeft") {
+    next = (index - 1 + tabs.length) % tabs.length;
+  } else if (event.key === "Home") {
+    next = 0;
+  } else if (event.key === "End") {
+    next = tabs.length - 1;
+  } else {
+    return;
+  }
+  event.preventDefault();
+  if (next === index) {
+    tabs[index][1].focus();
+    return;
+  }
+  const [name] = tabs[next];
+  setTabHash(name, false);
+  selectTab(name, { focusTab: true });
+});
 
 setupForm.addEventListener("submit", async (event) => {
   event.preventDefault();

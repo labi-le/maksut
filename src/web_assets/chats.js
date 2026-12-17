@@ -26,6 +26,7 @@ const panel = document.getElementById("chat-panel");
 const titleEl = document.getElementById("chat-title");
 const metaEl = document.getElementById("chat-meta");
 const groupActions = document.getElementById("chat-group-actions");
+const groupFields = document.getElementById("chat-group-fields");
 const enabledEl = document.getElementById("chat-enabled");
 const enabledSave = document.getElementById("chat-enabled-save");
 const routerMode = document.getElementById("chat-router-mode");
@@ -51,6 +52,17 @@ function currentRow() {
   return chats.find((row) => row.chat_id === id) || null;
 }
 
+function syncEmpty(rows) {
+  emptyEl.hidden = rows.length > 0;
+  if (rows.length) {
+    return;
+  }
+  const query = searchEl.value.trim();
+  emptyEl.textContent = chats.length
+    ? "Ничего не найдено по запросу «" + query + "»."
+    : "Чатов пока нет — напишите боту, и чат появится здесь.";
+}
+
 async function renderSelected() {
   const row = currentRow();
   panel.hidden = !row;
@@ -65,6 +77,7 @@ async function renderSelected() {
     " · сводка " + row.summary_chars + " символов" +
     " · задач " + (row.scheduled_tasks || 0);
   groupActions.hidden = row.enabled === null;
+  groupFields.hidden = row.enabled === null;
   if (row.enabled !== null) {
     enabledEl.checked = row.enabled;
   }
@@ -75,10 +88,11 @@ async function renderSelected() {
 
 function renderSelect() {
   const rows = filtered();
+  syncEmpty(rows);
   const stored = selectedChatId();
   const present = rows.some((row) => row.chat_id === stored);
   const selected = present ? stored : rows.length ? rows[0].chat_id : null;
-  fillChatSelect(selectEl, rows, selected);
+  fillChatSelect(selectEl, rows, selected, chats.length);
   if (selected !== null) {
     rememberChatId(selected);
   }
@@ -93,7 +107,6 @@ async function refresh(force) {
     defaultsEl.textContent =
       "Глобальный [router]: " + data.defaults.router_mode +
       ", порог " + data.defaults.router_min_confidence;
-    emptyEl.hidden = chats.length > 0;
     const rendered = await renderSelect();
     clearLoading(token);
     return rendered;
@@ -115,9 +128,10 @@ export function initChats() {
     // the new select value while the form still shows the old chat.
     const current = Number(selectEl.value);
     const rows = filtered();
+    syncEmpty(rows);
     const stillListed = rows.some((row) => row.chat_id === current);
     const selected = stillListed ? current : rows.length ? rows[0].chat_id : null;
-    fillChatSelect(selectEl, rows, selected);
+    fillChatSelect(selectEl, rows, selected, chats.length);
     if (!stillListed) {
       if (selected !== null) {
         rememberChatId(selected);

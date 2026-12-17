@@ -37,15 +37,15 @@
     <p class="status error" id="auth-status" role="alert" aria-live="assertive"></p>
   </section>
   <nav class="tabs" id="tabs" role="tablist" hidden>
-    <button type="button" role="tab" id="tab-memory" aria-selected="true" aria-controls="panel-memory" disabled>Память</button>
-    <button type="button" role="tab" id="tab-config" aria-selected="false" aria-controls="panel-config" disabled>Настройки</button>
-    <button type="button" role="tab" id="tab-chats" aria-selected="false" aria-controls="panel-chats" disabled>Чаты</button>
-    <button type="button" role="tab" id="tab-tasks" aria-selected="false" aria-controls="panel-tasks" disabled>Задачи</button>
-    <button type="button" role="tab" id="tab-access" aria-selected="false" aria-controls="panel-access" disabled>Доступ</button>
+    <button type="button" role="tab" id="tab-memory" aria-selected="true" aria-controls="panel-memory" tabindex="0" disabled>Память</button>
+    <button type="button" role="tab" id="tab-config" aria-selected="false" aria-controls="panel-config" tabindex="-1" disabled>Настройки</button>
+    <button type="button" role="tab" id="tab-chats" aria-selected="false" aria-controls="panel-chats" tabindex="-1" disabled>Чаты</button>
+    <button type="button" role="tab" id="tab-tasks" aria-selected="false" aria-controls="panel-tasks" tabindex="-1" disabled>Задачи</button>
+    <button type="button" role="tab" id="tab-access" aria-selected="false" aria-controls="panel-access" tabindex="-1" disabled>Доступ</button>
   </nav>
   <p class="status" id="status" role="status" aria-live="polite" hidden></p>
   <p class="status error" id="error" role="alert" aria-live="assertive"></p>
-  <main id="panel-memory" role="tabpanel" aria-labelledby="tab-memory" hidden>
+  <main id="panel-memory" role="tabpanel" aria-labelledby="tab-memory" tabindex="-1" hidden>
     <div class="scopes" role="group" aria-label="Область памяти">
       <button type="button" id="scope-global" aria-pressed="true">Глобальная память</button>
       <button type="button" id="scope-chat" aria-pressed="false">Память чата</button>
@@ -53,9 +53,9 @@
     <section id="global-scope">
       <details class="card">
         <summary>Добавить запись</summary>
-        <label>Topic <input id="memory-new-topic" type="text" autocomplete="off"></label>
+        <label>Тема <input id="memory-new-topic" type="text" autocomplete="off"></label>
         <label>Факт <textarea id="memory-new-fact" rows="3"></textarea></label>
-        <label>Source URL (пусто — директива владельца)
+        <label>Источник (пусто — директива владельца)
           <input id="memory-new-source" type="text" autocomplete="off">
         </label>
         <div class="actions"><button type="button" id="memory-new-save">Создать</button></div>
@@ -68,16 +68,18 @@
       <div id="memory-chat-view"></div>
     </section>
   </main>
-  <main id="panel-config" role="tabpanel" aria-labelledby="tab-config" hidden>
+  <main id="panel-config" role="tabpanel" aria-labelledby="tab-config" tabindex="-1" hidden>
     <p class="hint">Изменения пишутся в config.toml и применяются после рестарта бота.</p>
     <div class="toolbar">
       <input id="config-search" type="search" aria-label="Поиск по ключу или подписи" placeholder="Поиск по ключу или подписи">
       <label><input id="config-changed" type="checkbox"> только изменённые</label>
+      <span class="hint" id="config-changed-count"></span>
+      <button type="button" id="config-toggle-all">Развернуть все</button>
     </div>
     <p class="hint" id="config-empty" hidden>Ничего не найдено.</p>
     <div id="config-sections"></div>
   </main>
-  <main id="panel-chats" role="tabpanel" aria-labelledby="tab-chats" hidden>
+  <main id="panel-chats" role="tabpanel" aria-labelledby="tab-chats" tabindex="-1" hidden>
     <div class="toolbar">
       <input id="chat-search" type="search" aria-label="Поиск по названию или ID" placeholder="Поиск по названию или ID">
       <select id="chat-select" aria-label="Чат"></select>
@@ -87,8 +89,10 @@
     <section id="chat-panel" hidden>
       <h2 id="chat-title"></h2>
       <p class="meta" id="chat-meta"></p>
+      <div class="fields" id="chat-group-fields" hidden>
+        <label><input id="chat-enabled" type="checkbox">группа включена</label>
+      </div>
       <div class="actions" id="chat-group-actions" hidden>
-        <label><input id="chat-enabled" type="checkbox"> группа включена</label>
         <button type="button" id="chat-enabled-save" class="secondary">Сохранить группу</button>
       </div>
       <div class="fields">
@@ -107,7 +111,7 @@
       <div id="chat-memory-view"></div>
     </section>
   </main>
-  <main id="panel-tasks" role="tabpanel" aria-labelledby="tab-tasks" hidden>
+  <main id="panel-tasks" role="tabpanel" aria-labelledby="tab-tasks" tabindex="-1" hidden>
     <div class="toolbar">
       <input id="task-search" type="search" aria-label="Поиск по промпту или чату" placeholder="Поиск по промпту или чату">
       <select id="task-chat-filter" aria-label="Фильтр по чату"></select>
@@ -126,7 +130,7 @@
         <label>Лимит в день, USD
           <input id="task-new-spend" type="number" step="0.01" min="0">
         </label>
-        <label><input id="task-new-enabled" type="checkbox" checked> включена</label>
+        <label><input id="task-new-enabled" type="checkbox" checked>включена</label>
       </div>
       <div class="actions"><button type="button" id="task-new-save">Создать</button></div>
     </details>
@@ -141,7 +145,7 @@
       <ul class="topics" id="task-runs-list"></ul>
     </section>
   </main>
-  <main id="panel-access" role="tabpanel" aria-labelledby="tab-access" hidden>
+  <main id="panel-access" role="tabpanel" aria-labelledby="tab-access" tabindex="-1" hidden>
     <section class="card">
       <h2>Сменить пароль</h2>
       <form id="access-form" novalidate>
