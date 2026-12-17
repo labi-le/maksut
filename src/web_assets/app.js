@@ -130,31 +130,23 @@ async function selectTab(name, options = {}) {
     candidate.tabIndex = selected ? 0 : -1;
     candidatePanel.hidden = !selected;
   }
+  // Focus before awaiting the loader so keyboard navigation tracks the newly
+  // selected tab immediately, and loader completion never steals focus the
+  // user moved into the panel while it loaded.
+  if (focusPanel) {
+    panel.focus();
+  } else if (focusTab) {
+    tab.focus();
+  }
   const loader = loaders[name];
   if (!loader) {
-    if (focusPanel) {
-      panel.focus();
-    } else if (focusTab) {
-      tab.focus();
-    }
     return;
   }
-  tab.disabled = true;
   const token = setLoading();
   try {
     await loader();
   } finally {
     clearLoading(token);
-    tab.disabled = false;
-    // A tab switched away from while its loader runs must not pull focus
-    // back from the newly selected tab.
-    if (tab.getAttribute("aria-selected") === "true") {
-      if (focusPanel) {
-        panel.focus();
-      } else if (focusTab) {
-        tab.focus();
-      }
-    }
   }
 }
 
