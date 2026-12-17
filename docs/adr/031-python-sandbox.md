@@ -155,20 +155,19 @@
   схема только `{code}` (`additionalProperties: false`), без image, runtime,
   timeout, env, mount или command. Гейт `python_sandbox.enabled` по умолчанию
   `false`; при нём инструмент не попадает в payload модели и системные
-  списки. `allowed_in_research` возвращает `false`, а после `web_search`,
-  `research`, `read_url`, `github_issue`/`github_search`, `chat_search`,
-  `send_chat_media` или `transcribe_image` выставляется
-  `ToolState.untrusted_sources`: инструмент не
-  попадает в payload и отклоняется диспетчером до нового пользовательского
-  запроса.
-  stdout/stderr возвращаются как bounded untrusted data, но сами по себе не
-  выставляют `ToolState.untrusted_sources` и не блокируют следующий `python`
-  (owner-selected `chain32` tradeoff). Обратный gate сохраняется: после
-  `read_url`/`web_search`/`research`/`chat_search`/`send_chat_media`/
-  `transcribe_image` Python остаётся скрыт и отклонён. Текст «You have no
-  direct shell access» остаётся верным: shell хоста и отдельного shell-инструмента
-  нет; код внутри песочницы по природе arbitrary native code может вызывать
-  `subprocess`/`fork`, но процессы остаются внутри одноразового контейнера.
+  списки. `allowed_in_research` возвращает `false`, поэтому после успешного
+  `research` инструмент скрыт из payload и отклоняется диспетчером до нового
+  пользовательского запроса (post-research gate, ADR 016). После `web_search`,
+  `read_url`, `github_issue`/`github_search`, `chat_search`, `send_chat_media` и
+  `transcribe_image` отдельного запрета на `python` в том же ходу нет:
+  `ToolState.untrusted_sources` удалён, потому что граница изоляции для кода —
+  одноразовый `runsc`-контейнер, а не история чтения; результаты этих
+  инструментов остаются untrusted data в контексте. stdout/stderr возвращаются
+  как bounded untrusted data и не меняют доступность `python` (owner-selected
+  `chain32` tradeoff). Текст «You have no direct shell access» остаётся верным:
+  shell хоста и отдельного shell-инструмента нет; код внутри песочницы по
+  природе arbitrary native code может вызывать `subprocess`/`fork`, но процессы
+  остаются внутри одноразового контейнера.
 - **Quotas.** `chat.python_calls_per_reply` (default 32) применяется ко всем,
   включая владельца; 33-й вызов отклоняется. Cooldown проверяется только на
   первом Python-вызове одного chat turn, иначе лимит 32 фиктивен. Владелец
