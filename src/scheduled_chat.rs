@@ -167,6 +167,7 @@ pub(crate) async fn list_tasks(pool: &SqlitePool, current_chat_id: i64) -> Strin
         };
     }
     let total = page.len();
+    let known_total = total.saturating_add(usize::from(overflow));
     let header = if scoped {
         format!("Запланированные задачи этого чата ({total}):")
     } else {
@@ -201,7 +202,12 @@ pub(crate) async fn list_tasks(pool: &SqlitePool, current_chat_id: i64) -> Strin
         shown = shown.saturating_add(1);
     }
     if shown < total || overflow {
-        if shown < total {
+        if shown < total && overflow {
+            _ = write!(
+                reply,
+                "\n... truncated: {shown} shown; at least {known_total} tasks exist (list row limit {LIST_ROW_LIMIT}, code.max_output_chars {budget})"
+            );
+        } else if shown < total {
             _ = write!(
                 reply,
                 "\n... truncated: {shown} of {total} tasks (code.max_output_chars {budget})"

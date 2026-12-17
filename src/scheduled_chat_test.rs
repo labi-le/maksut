@@ -311,3 +311,34 @@ async fn list_tasks_scopes_groups_orders_and_truncates() {
         bounded.chars().count()
     );
 }
+
+/// # Panics
+///
+/// Panics when both the row cap and output budget are truncated incorrectly.
+#[tokio::test]
+async fn list_tasks_marks_both_row_and_output_truncation() {
+    let (_dir, pool) = test_pool().await;
+    let prompt = "ж".repeat(500);
+    for index in 0_i64..501_i64 {
+        let _inserted = sqlx::query(
+            "INSERT INTO scheduled_tasks (chat_id, author_id, prompt, cron_expr, enabled, approval_status, spend_cap_microdollars, created_at, approved_at, last_run_at, next_run_at) \
+             VALUES (?, ?, ?, ?, ?, 'approved', ?, ?, ?, NULL, NULL)",
+        )
+        .bind(42_i64)
+        .bind(99_i64)
+        .bind(&prompt)
+        .bind("0 10 * * *")
+        .bind(0_i64)
+        .bind(0_i64)
+        .bind(index)
+        .bind(index)
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+    let listed = list_tasks(&pool, 42).await;
+    assert!(listed.contains("... truncated:"), "{listed}");
+    assert!(listed.contains("at least 501 tasks exist"), "{listed}");
+    assert!(listed.contains("list row limit 500"), "{listed}");
+    assert!(listed.contains("code.max_output_chars"), "{listed}");
+}
