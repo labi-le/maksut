@@ -22,6 +22,8 @@ const MESSAGE_FOCUS_SELECTORS = [
   "button.chat-media-frame",
   "button.chat-media-expand",
   "a.chat-media-link",
+  ".body a",
+  ".chat-media-desc a",
   ".actions button"
 ];
 let chatCache = null;
@@ -315,7 +317,15 @@ function captureMessageFocus(host) {
     return null;
   }
   const selector = MESSAGE_FOCUS_SELECTORS.find((candidate) => active.matches(candidate));
-  return selector ? { messageId: row.dataset.messageId, selector: selector } : null;
+  if (!selector) {
+    return null;
+  }
+  const matches = Array.from(row.querySelectorAll(selector));
+  return {
+    messageId: row.dataset.messageId,
+    selector: selector,
+    index: matches.indexOf(active)
+  };
 }
 
 function restoreMessageFocus(host, snapshot) {
@@ -326,7 +336,7 @@ function restoreMessageFocus(host, snapshot) {
     if (row.dataset.messageId !== snapshot.messageId) {
       continue;
     }
-    const target = row.querySelector(snapshot.selector);
+    const target = row.querySelectorAll(snapshot.selector)[snapshot.index];
     if (target instanceof HTMLElement) {
       target.focus({ preventScroll: true });
     }
