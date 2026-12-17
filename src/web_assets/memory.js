@@ -73,7 +73,7 @@ function memoryRow(row, reload) {
   item.append(field("Источник", sourceInput));
 
   const actions = element("div", "actions");
-  const save = button("Сохранить запись", "", async () => {
+  const save = button("Сохранить запись", "secondary", async () => {
     save.disabled = true;
     const payload = {
       fact: editor.value,
