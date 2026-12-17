@@ -108,8 +108,8 @@ cache_ttl_secs = 60
 
 [voice]
 # Voice and audio messages are transcribed by the server's GigaAM model through LiteLLM.
-# The multipart POST to {base_url}/audio/transcriptions sends `model`
-# and `file`, authenticated with the same LLM_API_KEY used by chat.
+# The multipart POST to {base_url}/audio/transcriptions sends `model` and
+# `file`. The chat LLM_API_KEY is sent only to the same HTTPS origin as chat.
 # An empty model or enabled = false disables transcription. max_transcript_chars
 # bounds what reaches the prompt and chat history.
 #
