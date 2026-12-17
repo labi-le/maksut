@@ -52,6 +52,7 @@ Cite every finding as `page.md › Heading` with measured numbers. Contrast floo
 | `--scroll`, `--placeholder` | gray | scrollbar, placeholder |
 | `--radius-sm` / `--radius-md` / `--radius-lg` / `--radius-pill` | 8 / 10 / 12 / 999 px | controls / rows / cards / badges |
 | `--text-xs` / `--text-sm` / `--text-base` / `--text-lg` / `--text-xl` | 12 / 13 / 15 / 19 / 24 px | badges / meta, labels, hints / body, h3, buttons / h2 / h1 |
+| `--text-field` | 16 px | text inputs, selects and textareas (prevents iOS Safari focus zoom) |
 
 ## Components
 

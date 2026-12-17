@@ -24,6 +24,7 @@
   --text-xs: 12px;
   --text-sm: 13px;
   --text-base: 15px;
+  --text-field: 16px;
   --text-lg: 19px;
   --text-xl: 24px;
 }
@@ -504,7 +505,7 @@ select {
   background: var(--surface);
   color: var(--fg);
   font: inherit;
-  font-size: var(--text-base);
+  font-size: var(--text-field);
 }
 
 textarea {
@@ -516,7 +517,7 @@ textarea {
 textarea.mono {
   min-height: 200px;
   max-height: 50vh;
-  font: var(--text-sm)/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font: var(--text-field)/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
 }
 
 input[type="checkbox"] {
