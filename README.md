@@ -24,10 +24,7 @@ docker compose -f compose.yaml up --build -d --remove-orphans
 docker compose -f compose.yaml logs -f maksut
 ```
 
-
 При запуске вне Compose endpoint и модель также настраиваются через `voice.base_url` и `voice.model` в `config.toml`.
-
-
 
 Обновление и остановка (при пуше в `main` GitHub Actions сам публикует образ `ghcr.io/labi-le/maksut:<sha>`; сделайте пакет `maksut` публичным в настройках GitHub Packages или выполните один раз `gh auth token | docker login ghcr.io -u labi-le --password-stdin` на хосте, после чего вебхук publish-image (`tools/deploy_hook.py`) сам делает `docker pull` и `docker compose up -d --no-build --remove-orphans maksut qdrant embeddings` по `origin/main`, таймера-страховки нет: пропущенную доставку восстанавливают кнопкой *Redeliver* в GitHub или `make deploy-now` (образ, `compose.yaml` и исходники для `inspect_code` берутся из одного коммита, незакоммиченные правки чекаута деплой не блокируют и в контейнер не попадают, а тик с уже совпадающим `deployed_sha` всё равно сверяет образ и `MAKSUT_CODE_DIR` запущенного контейнера с этим sha и пересоздаёт контейнер при расхождении — это видно в `make deploy-status` строкой `drift`; [ADR 023](docs/adr/023-auto-deploy-from-remote.md)); не используйте `docker compose down -v`, чтобы не удалить volume `maksut_data` с SQLite-базой):
 
@@ -36,14 +33,13 @@ docker compose -f compose.yaml pull maksut && docker compose -f compose.yaml up 
 docker compose -f compose.yaml down
 ```
 
-
 Для смены `BOT_TOKEN`, `OWNER_ID` или путей в `.env` пересоздайте контейнер через `docker compose -f compose.yaml up -d --force-recreate` (`env_file` читает переменные из `.env`, экспортированные в оболочке значения их не переопределяют). Обычное обновление `cookies.txt` перезапуска не требует.
 
 ### Конфигурация
 
 Настройки читаются из `config.toml` в рабочем каталоге процесса (в образе это `/data`, поэтому файл кладётся в volume как `/data/config.toml`), другой путь задаёт `MAKSUT_CONFIG`; явно заданный, но отсутствующий путь считается ошибкой запуска. Шаблон со всеми секциями и значениями по умолчанию лежит в [`example.config.toml`](./example.config.toml). Приоритет: встроенные значения < файл < переменные окружения, поэтому переменные (`DATABASE_URL`, `DOWNLOAD_DIR`, `LLM_*` и остальные) по-прежнему переопределяют файл. Секреты (`BOT_TOKEN`, `OWNER_ID`, `LLM_API_KEY`, `TAVILY_API_KEY`) задаются только через окружение. Неизвестный ключ или значение вне допустимого диапазона останавливает запуск с сообщением об этом ключе. Уровень логов задаётся ключом `log.level`, строка лога несёт модуль и файл:строку, а `#[instrument]`-спаны добавляют имя функции.
 
-## Голосовые сообщения
+### Голосовые сообщения
 
 Голосовые и аудиовложения бот отправляет в GigaAM v4 на сервере через LiteLLM `https://llm.labile.cc/v1` (`model=stt`), используя тот же `LLM_API_KEY`, что и для основной модели. Лимит `voice.max_bytes` по умолчанию 960 KiB, чтобы multipart-запрос укладывался в лимит шлюза 1 MiB; при поднятом лимите файлы около 1 MiB и выше могут получить HTTP 413.
 
