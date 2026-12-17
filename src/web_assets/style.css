@@ -1,32 +1,55 @@
 :root {
-  color-scheme: dark;
-  --bg: #000000;
-  --surface: #0a0a0a;
-  --surface-2: #101010;
-  --border: #1d1d1d;
-  --border-strong: #616161;
-  --fg: #ececec;
-  --muted: #8f8f8f;
-  --accent: #4c8dff;
-  --accent-ink: #000000;
-  --danger: #ff6b6b;
-  --warn: #d9a35a;
-  --scroll: #2a2a2a;
-  --placeholder: #7a7a7a;
-  --accent-soft: color-mix(in srgb, var(--accent) 50%, transparent);
-  --danger-soft: color-mix(in srgb, var(--danger) 45%, transparent);
-  --warn-soft: color-mix(in srgb, var(--warn) 45%, transparent);
-  --muted-soft: color-mix(in srgb, var(--muted) 45%, transparent);
+  color-scheme: light;
+  --primary: #0066cc;
+  --primary-focus: #0071e3;
+  --primary-on-dark: #2997ff;
+  --ink: #1d1d1f;
+  --body: #1d1d1f;
+  --body-muted: #cccccc;
+  --ink-muted-80: #333333;
+  --muted: #6b6b6b; /* Derived from ink-muted-48 (#7a7a7a) for 4.5:1 on parchment. */
+  --divider-soft: #f0f0f0;
+  --hairline: #e0e0e0;
+  --canvas: #ffffff;
+  --canvas-parchment: #f5f5f7;
+  --surface-pearl: #fafafc;
+  --surface-tile-1: #272729;
+  --surface-tile-2: #2a2a2c;
+  --surface-tile-3: #252527;
+  --surface-black: #000000;
+  --surface-chip-translucent: #d2d2d7;
+  --on-primary: #ffffff;
+  --on-dark: #ffffff;
+  --danger: #b3261e;
+  --warn: #6f4e00;
+  --scroll: #c7c7cc;
+  --placeholder: var(--muted);
+  --bg: var(--canvas-parchment);
+  --surface: var(--canvas);
+  --surface-2: var(--surface-pearl);
+  --fg: var(--ink);
+  --accent: var(--primary);
+  --accent-ink: var(--on-primary);
+  --border: var(--hairline);
+  --border-strong: var(--muted);
+  --accent-soft: color-mix(in srgb, var(--accent) 18%, transparent);
+  --danger-soft: color-mix(in srgb, var(--danger) 18%, transparent);
+  --warn-soft: color-mix(in srgb, var(--warn) 18%, transparent);
+  --muted-soft: color-mix(in srgb, var(--muted) 18%, transparent);
+  --radius-xs: 5px;
   --radius-sm: 8px;
-  --radius-md: 10px;
-  --radius-lg: 12px;
-  --radius-pill: 999px;
+  --radius-md: 11px;
+  --radius-lg: 18px;
+  --radius-pill: 9999px;
+  --font-display: "SF Pro Display", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-text: "SF Pro Text", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
   --text-xs: 12px;
-  --text-sm: 13px;
-  --text-base: 15px;
+  --text-sm: 14px;
+  --text-base: 17px;
   --text-field: 16px;
-  --text-lg: 19px;
-  --text-xl: 24px;
+  --text-lg: 21px;
+  --text-xl: 28px;
+  --text-2xl: 34px;
 }
 
 * {
@@ -42,19 +65,29 @@ html {
 }
 
 body {
-  max-width: 1080px;
+  max-width: 980px;
   margin: 0 auto;
   padding: 24px 24px 56px;
   background: var(--bg);
-  color: var(--fg);
-  font: var(--text-base)/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  color: var(--ink);
+  font-family: var(--font-text);
+  font-size: var(--text-base);
+  line-height: 1.47;
+  letter-spacing: -0.374px;
   -webkit-text-size-adjust: 100%;
+}
+
+h1,
+h2,
+h3 {
+  font-family: var(--font-display);
 }
 
 h1 {
   margin: 0 0 2px;
   font-size: var(--text-xl);
-  font-weight: 650;
+  font-weight: 600;
+  line-height: 1.14;
   letter-spacing: -0.02em;
 }
 
@@ -68,40 +101,44 @@ h3 {
 
 h2 {
   font-size: var(--text-lg);
+  line-height: 1.19;
 }
 
 h3 {
   font-size: var(--text-base);
+  line-height: 1.24;
 }
 
 a {
-  color: var(--accent);
+  color: var(--primary);
   text-decoration: none;
   word-break: break-all;
-}
-
-a:hover {
-  text-decoration: underline;
 }
 
 code {
   padding: 1px 4px;
   border-radius: var(--radius-sm);
   background: var(--surface-2);
-  font: var(--text-sm)/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: var(--text-sm);
+  line-height: 1.5;
   word-break: break-word;
 }
 
 button {
   min-height: 44px;
-  padding: 0 14px;
+  padding: 0 15px;
   border: 1px solid var(--border-strong);
   border-radius: var(--radius-sm);
-  background: var(--surface-2);
+  background: var(--surface);
   color: var(--fg);
-  font: inherit;
-  font-size: var(--text-base);
+  font-family: var(--font-text);
+  font-size: var(--text-sm);
+  font-weight: 400;
+  line-height: 1.29;
+  letter-spacing: -0.224px;
   cursor: pointer;
+  transition: transform 120ms ease-out;
 }
 
 button:disabled {
@@ -109,19 +146,24 @@ button:disabled {
   cursor: default;
 }
 
+button:active:not(:disabled) {
+  transform: scale(0.95);
+}
+
 button:focus-visible,
 summary:focus-visible,
+a:focus-visible,
 input:focus-visible,
 select:focus-visible,
 textarea:focus-visible {
-  outline: 2px solid var(--accent);
+  outline: 2px solid var(--primary-focus);
   outline-offset: 2px;
 }
 
 input:focus-visible,
 select:focus-visible,
 textarea:focus-visible {
-  border-color: var(--accent);
+  border-color: var(--primary-focus);
 }
 
 textarea:focus-visible {
@@ -142,6 +184,7 @@ textarea:focus-visible {
   border-color: var(--border-strong);
   color: var(--danger);
   font-size: var(--text-sm);
+  font-weight: 400;
 }
 
 .hint,
@@ -149,7 +192,8 @@ textarea:focus-visible {
   margin: 4px 0;
   color: var(--muted);
   font-size: var(--text-sm);
-  line-height: 1.45;
+  line-height: 1.43;
+  letter-spacing: -0.224px;
   word-break: break-word;
 }
 
@@ -161,6 +205,7 @@ textarea:focus-visible {
   margin: 8px 0;
   color: var(--muted);
   font-size: var(--text-sm);
+  letter-spacing: -0.224px;
 }
 
 .status.error {
@@ -177,6 +222,10 @@ textarea:focus-visible {
   font-size: var(--text-sm);
 }
 
+#error {
+  color: var(--danger);
+}
+
 #status:not(:empty),
 #error:not(:empty) {
   padding: 8px 0;
@@ -186,8 +235,9 @@ textarea:focus-visible {
 .tabs {
   display: flex;
   gap: 2px;
+  min-height: 44px;
   margin: 20px 0 18px;
-  border-bottom: 1px solid var(--border);
+  border-bottom: 1px solid var(--hairline);
   overflow-x: auto;
   overflow-y: hidden;
   scrollbar-width: none;
@@ -207,14 +257,20 @@ textarea:focus-visible {
   border-radius: 0;
   background: transparent;
   color: var(--muted);
-  font-size: var(--text-base);
-  font-weight: 500;
+  font-size: var(--text-sm);
+  font-weight: 400;
+  letter-spacing: -0.224px;
   white-space: nowrap;
+}
+
+.tabs button:focus-visible {
+  outline-offset: -2px;
 }
 
 .tabs button[aria-selected="true"] {
   color: var(--fg);
-  border-bottom-color: var(--accent);
+  border-bottom-color: var(--primary);
+  font-weight: 600;
 }
 
 .scopes {
@@ -230,26 +286,37 @@ textarea:focus-visible {
   border: 1px solid var(--border-strong);
   background: transparent;
   color: var(--muted);
-  font-size: var(--text-base);
+  font-size: var(--text-sm);
 }
 
 .scopes button[aria-pressed="true"] {
   border-color: var(--accent);
+  background: var(--surface);
   color: var(--accent);
 }
 
 .card {
   margin: 0 0 14px;
-  padding: 16px 18px;
-  border: 1px solid var(--border);
+  padding: 24px;
+  border: 1px solid var(--hairline);
   border-radius: var(--radius-lg);
   background: var(--surface);
+}
+
+summary {
+  min-height: 44px;
+  cursor: pointer;
+  font-weight: 600;
+}
+
+summary::first-line {
+  font-weight: 600;
 }
 
 .card > summary {
   display: flex;
   align-items: center;
-  min-height: 32px;
+  min-height: 44px;
   cursor: pointer;
   font-weight: 600;
   list-style: none;
@@ -278,7 +345,6 @@ textarea:focus-visible {
 .auth {
   max-width: 400px;
   margin: 10vh auto 0;
-  padding: 24px;
 }
 
 .auth form {
@@ -299,7 +365,7 @@ textarea:focus-visible {
 .settings {
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 12px;
   margin: 0;
   padding: 0;
   list-style: none;
@@ -309,7 +375,7 @@ textarea:focus-visible {
 .settings li,
 .message {
   padding: 14px 16px;
-  border: 1px solid var(--border);
+  border: 1px solid var(--hairline);
   border-radius: var(--radius-md);
   background: var(--surface-2);
 }
@@ -340,7 +406,7 @@ textarea:focus-visible {
   max-width: 100%;
   max-height: 320px;
   margin: 8px 0;
-  border: 1px solid var(--border);
+  border: 1px solid var(--hairline);
   border-radius: var(--radius-sm);
   object-fit: contain;
 }
@@ -353,6 +419,7 @@ audio.chat-media {
 .chat-media-frame {
   display: block;
   width: fit-content;
+  min-width: 44px;
   max-width: 100%;
   margin: 8px 0;
   padding: 0;
@@ -370,7 +437,7 @@ audio.chat-media {
 }
 
 .chat-media-link {
-  color: var(--accent);
+  color: var(--primary);
 }
 
 .chat-media-desc {
@@ -383,6 +450,7 @@ audio.chat-media {
 }
 
 .lightbox {
+  color-scheme: dark;
   position: fixed;
   inset: 0;
   width: 100%;
@@ -392,8 +460,8 @@ audio.chat-media {
   margin: 0;
   padding: 0;
   border: 0;
-  background: var(--bg);
-  color: var(--fg);
+  background: var(--surface-black);
+  color: var(--on-dark);
 }
 
 .lightbox[open] {
@@ -402,7 +470,7 @@ audio.chat-media {
 }
 
 .lightbox::backdrop {
-  background: var(--bg);
+  background: var(--surface-black);
 }
 
 .lightbox-stage {
@@ -445,8 +513,8 @@ audio.chat-media {
   flex-direction: column;
   gap: 8px;
   padding: 12px 16px calc(12px + env(safe-area-inset-bottom));
-  border-top: 1px solid var(--border);
-  background: var(--surface);
+  border-top: 1px solid var(--surface-tile-2);
+  background: var(--surface-tile-1);
 }
 
 .lightbox-head {
@@ -459,7 +527,7 @@ audio.chat-media {
 .lightbox-counter {
   flex: 1 1 auto;
   margin: 0;
-  color: var(--muted);
+  color: var(--body-muted);
   font-size: var(--text-sm);
 }
 
@@ -469,10 +537,24 @@ audio.chat-media {
   gap: 8px;
 }
 
+.lightbox button {
+  border: 1px solid var(--surface-chip-translucent);
+  border-radius: var(--radius-sm);
+  background: var(--surface-tile-1);
+  color: var(--on-dark);
+  font-size: var(--text-sm);
+  font-weight: 400;
+}
+
+.lightbox button:focus-visible {
+  outline: 2px solid var(--primary-on-dark);
+  outline-offset: 2px;
+}
+
 .lightbox-error {
   margin: 0;
   padding: 24px;
-  color: var(--muted);
+  color: var(--body-muted);
   font-size: var(--text-base);
   text-align: center;
 }
@@ -481,13 +563,14 @@ audio.chat-media {
   margin: 0;
   max-height: 25vh;
   overflow: auto;
-  color: var(--muted);
+  color: var(--body-muted);
   font-size: var(--text-sm);
   white-space: pre-wrap;
   word-break: break-word;
 }
 
 @media (prefers-reduced-motion: reduce) {
+  button,
   .lightbox img {
     transition: none;
   }
@@ -504,30 +587,35 @@ select {
   border-radius: var(--radius-sm);
   background: var(--surface);
   color: var(--fg);
-  font: inherit;
+  font-family: var(--font-text);
   font-size: var(--text-field);
+  line-height: 1.3;
 }
 
 textarea {
   min-height: 88px;
-  line-height: 1.45;
+  line-height: 1.47;
   resize: vertical;
 }
 
 textarea.mono {
   min-height: 200px;
   max-height: 50vh;
-  font: var(--text-field)/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: var(--text-field);
+  line-height: 1.5;
 }
 
 input[type="checkbox"] {
   width: 18px;
   height: 18px;
   min-height: 0;
-  margin: 0 8px 0 0;
+  margin: 0;
   padding: 0;
+  border: 0;
+  background: transparent;
   accent-color: var(--accent);
-  vertical-align: -3px;
+  flex: 0 0 auto;
 }
 
 input::placeholder {
@@ -545,52 +633,71 @@ label {
   margin-top: 14px;
   color: var(--muted);
   font-size: var(--text-sm);
-}
-
-label input[type="checkbox"] {
-  display: inline-block;
+  letter-spacing: -0.224px;
 }
 
 .actions {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 8px;
+  gap: 12px;
   margin-top: 14px;
 }
 
 .actions button {
   flex: 0 1 auto;
   min-width: 120px;
-  padding: 0 16px;
-  border: 1px solid var(--accent);
-  background: var(--accent);
-  color: var(--accent-ink);
+  padding: 11px 22px;
+  border: 1px solid var(--primary);
+  border-radius: var(--radius-pill);
+  background: var(--primary);
+  color: var(--on-primary);
   font-size: var(--text-base);
-  font-weight: 600;
+  font-weight: 400;
 }
 
-.actions button.secondary {
-  min-width: 0;
-  background: transparent;
-  border-color: var(--border-strong);
-  color: var(--fg);
-  font-weight: 500;
+button.primary,
+.fields button.primary {
+  padding: 11px 22px;
+  border: 1px solid var(--primary);
+  border-radius: var(--radius-pill);
+  background: var(--primary);
+  color: var(--on-primary);
+  font-size: var(--text-base);
+  font-weight: 400;
 }
 
-.actions button.danger {
+.actions button.secondary,
+button.secondary,
+.fields button.secondary {
   min-width: 0;
+  padding: 11px 22px;
+  border: 1px solid var(--primary);
+  border-radius: var(--radius-pill);
   background: transparent;
-  border-color: var(--border-strong);
+  color: var(--primary);
+  font-size: var(--text-base);
+  font-weight: 400;
+}
+
+.actions button.danger,
+button.danger,
+.fields button.danger {
+  min-width: 0;
+  padding: 11px 22px;
+  border: 1px solid var(--danger);
+  border-radius: var(--radius-pill);
+  background: transparent;
   color: var(--danger);
-  font-weight: 500;
+  font-size: var(--text-base);
+  font-weight: 400;
 }
 
 .fields {
   display: flex;
   flex-wrap: wrap;
   align-items: flex-end;
-  gap: 10px;
+  gap: 12px;
   margin-top: 6px;
 }
 
@@ -603,22 +710,6 @@ label input[type="checkbox"] {
   font-size: var(--text-sm);
 }
 
-.fields label:has(> input[type="checkbox"]) {
-  flex-direction: row;
-  align-items: center;
-  gap: 8px;
-  min-height: 44px;
-  width: fit-content;
-  white-space: nowrap;
-}
-
-.fields label > input[type="checkbox"] {
-  width: 18px;
-  min-width: 0;
-  flex: 0 0 auto;
-  margin: 0;
-}
-
 .fields label > input,
 .fields label > select {
   width: auto;
@@ -626,23 +717,33 @@ label input[type="checkbox"] {
   margin-top: 0;
 }
 
+.fields label > input[type="checkbox"] {
+  width: 18px;
+  min-width: 0;
+}
+
 .fields button {
   min-height: 44px;
   padding: 0 16px;
 }
 
-.fields button.primary {
-  border-color: var(--accent);
-  background: var(--accent);
-  color: var(--accent-ink);
-  font-weight: 600;
+label:has(> input[type="checkbox"]),
+.fields label:has(> input[type="checkbox"]) {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 8px;
+  min-height: 44px;
+  width: fit-content;
+  margin-top: 0;
+  white-space: nowrap;
 }
 
 .toolbar {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 10px;
+  gap: 12px;
   margin: 12px 0;
 }
 
@@ -650,6 +751,8 @@ label input[type="checkbox"] {
 .toolbar select {
   flex: 1 1 240px;
   margin-top: 0;
+  padding: 12px 20px;
+  border-radius: var(--radius-pill);
 }
 
 .toolbar label {
@@ -672,13 +775,14 @@ label input[type="checkbox"] {
 .badge {
   display: inline-block;
   margin-left: 8px;
-  padding: 1px 7px;
+  padding: 2px 8px;
   border: 1px solid var(--border-strong);
   border-radius: var(--radius-pill);
   background: transparent;
   color: var(--muted);
   font-size: var(--text-xs);
   font-weight: 600;
+  letter-spacing: -0.12px;
   vertical-align: 1px;
 }
 
@@ -716,6 +820,10 @@ label input[type="checkbox"] {
 }
 
 @media (hover: hover) {
+  a:hover {
+    text-decoration: underline;
+  }
+
   .tabs button:hover {
     color: var(--fg);
   }
@@ -725,16 +833,17 @@ label input[type="checkbox"] {
   }
 
   .actions button:hover {
-    filter: brightness(1.08);
+    filter: brightness(1.06);
   }
 
   .actions button.secondary:hover {
-    border-color: var(--muted);
+    background: var(--surface-2);
+    border-color: var(--primary);
   }
 
   .actions button.danger:hover {
+    background: var(--surface-2);
     border-color: var(--danger);
-    filter: none;
   }
 
   .top button:hover {
@@ -755,10 +864,6 @@ label input[type="checkbox"] {
     padding: 10px 18px;
   }
 
-  .card {
-    padding: 18px 20px;
-  }
-
   .settings {
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -772,7 +877,7 @@ label input[type="checkbox"] {
 
 @media (max-width: 899px) {
   body {
-    padding: 14px 14px 44px;
+    padding: 17px 17px 44px;
   }
 
   .tabs {
@@ -781,16 +886,10 @@ label input[type="checkbox"] {
 
   .tabs button {
     padding: 10px 8px;
-    font-size: var(--text-sm);
   }
 
   .card {
-    padding: 14px;
-    border-radius: var(--radius-md);
-  }
-
-  .card > summary {
-    min-height: 44px;
+    padding: 17px;
   }
 
   .topics li,
@@ -816,8 +915,18 @@ label input[type="checkbox"] {
 
   .fields label > input,
   .fields label > select,
+  .fields label > textarea,
   .fields button {
     width: 100%;
+    min-width: 0;
+  }
+
+  .fields label > input[type="checkbox"] {
+    width: 18px;
+  }
+
+  .fields label:has(> input[type="checkbox"]) {
+    width: fit-content;
   }
 
   .toolbar input[type="search"],
@@ -828,6 +937,5 @@ label input[type="checkbox"] {
 
   .auth {
     margin-top: 6vh;
-    padding: 20px;
   }
 }

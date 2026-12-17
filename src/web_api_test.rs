@@ -1797,3 +1797,99 @@ async fn manual_scheduled_run_answers_and_keeps_the_schedule() {
     server.abort();
     llm.task.abort();
 }
+
+/// # Panics
+///
+/// When the embedded stylesheet or markup drifts from the design tokens.
+#[test]
+fn embedded_assets_use_design_tokens() {
+    fn find_raw_hex_color(text: &str) -> Option<String> {
+        let bytes = text.as_bytes();
+        let mut index = 0;
+        while index < bytes.len() {
+            if bytes[index] != b'#' {
+                index += 1;
+                continue;
+            }
+            let mut end = index + 1;
+            while end < bytes.len() && bytes[end].is_ascii_hexdigit() {
+                end += 1;
+            }
+            let digits = end - index - 1;
+            let identifier_continues = bytes
+                .get(end)
+                .is_some_and(|byte| byte.is_ascii_alphanumeric() || *byte == b'_' || *byte == b'-');
+            if matches!(digits, 3 | 4 | 6 | 8) && !identifier_continues {
+                return Some(text[index..end].to_owned());
+            }
+            index = if end > index + 1 { end } else { index + 1 };
+        }
+        None
+    }
+
+    let style = include_str!("web_assets/style.css");
+    let html = include_str!("web_assets/index.html");
+
+    let (root, rest) = style.split_once('}').unwrap();
+    assert!(root.contains("color-scheme: light"), "root block: {root}");
+    for declaration in [
+        "--primary: #0066cc",
+        "--canvas: #ffffff",
+        "--canvas-parchment: #f5f5f7",
+        "--ink: #1d1d1f",
+        "--muted: #6b6b6b",
+        "--radius-lg: 18px",
+        "--radius-pill: 9999px",
+        "--text-base: 17px",
+        "--text-field: 16px",
+        "--font-display:",
+        "--font-text:",
+    ] {
+        assert!(
+            root.contains(declaration),
+            "missing design token `{declaration}` in root block: {root}"
+        );
+    }
+
+    if let Some(raw) = find_raw_hex_color(rest) {
+        panic!("raw hex color `{raw}` after the root block");
+    }
+    let lower_rest = rest.to_ascii_lowercase();
+    for function in ["rgb(", "rgba(", "hsl(", "hsla("] {
+        assert!(
+            !lower_rest.contains(function),
+            "raw color function `{function}` after the root block"
+        );
+    }
+
+    for line in rest.lines().filter(|line| line.contains("font-size:")) {
+        let value = line
+            .split_once("font-size:")
+            .unwrap()
+            .1
+            .trim()
+            .trim_end_matches(';');
+        assert!(
+            value == "inherit" || value.contains("var(--text-"),
+            "font-size must use a text token: {line}"
+        );
+        assert!(!value.contains("px"), "font-size must not use px: {line}");
+    }
+
+    for weight in ["font-weight: 500", "font-weight: 650"] {
+        assert!(!style.contains(weight), "`{weight}` must not remain");
+    }
+
+    assert!(
+        !html.contains("style="),
+        "index.html must not contain inline styles"
+    );
+    assert!(
+        html.contains("<meta name=\"color-scheme\" content=\"light\">"),
+        "index.html must declare the light color scheme"
+    );
+    assert!(
+        !html.contains("content=\"#"),
+        "index.html must not carry a raw theme-color hex"
+    );
+}
