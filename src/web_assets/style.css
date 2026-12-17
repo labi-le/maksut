@@ -451,6 +451,7 @@ audio.chat-media {
 
 .lightbox {
   color-scheme: dark;
+  scrollbar-color: var(--surface-tile-2) var(--surface-tile-1);
   position: fixed;
   inset: 0;
   width: 100%;
