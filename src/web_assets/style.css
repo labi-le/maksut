@@ -608,6 +608,7 @@ label input[type="checkbox"] {
   align-items: center;
   gap: 8px;
   min-height: 44px;
+  width: fit-content;
   white-space: nowrap;
 }
 
