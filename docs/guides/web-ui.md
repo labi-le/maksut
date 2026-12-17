@@ -22,7 +22,7 @@ Cite every finding as `page.md › Heading` with measured numbers. Contrast floo
 ## Hard rules
 
 1. **One design system: dark, flat, quiet.** Background `--bg`, surfaces one step up, a single blue accent for primary actions. No gradients, shadows, or decorative borders.
-2. **Tokens only.** Colors, radii, and scrollbar colors come from `:root` in `style.css`. A raw `#hex`, `rgb()`, or `rgba()` outside `:root` is a bug: add a named token instead.
+2. **Tokens only.** Colors, radii, scrollbar colors, and type sizes come from `:root` in `style.css`. A raw `#hex`, `rgb()`, or `rgba()` outside `:root`, or a raw `font-size` in px, is a bug: add a named token instead.
 3. **Styles live in `style.css`.** No `style=` attributes. Markup carries classes; CSS carries geometry. The one exception is pointer-driven geometry: the lightbox writes `--lightbox-scale`/`--lightbox-x`/`--lightbox-y` custom properties because a drag cannot live in a static rule; every other value is a class or an attribute.
 4. **Classes are a public API.** Reuse the blocks below. A genuinely new component is a new block in `style.css` plus a section in this guide, in the same change.
 5. **Rows have one job.** `.actions` holds buttons only. `.fields` holds labeled controls plus their buttons. Putting a labeled input into `.actions` is what produced the misaligned "Роутер / Порог" row; never repeat it.
@@ -32,7 +32,7 @@ Cite every finding as `page.md › Heading` with measured numbers. Contrast floo
 9. **Long data scrolls.** A textarea or `pre` that can hold unbounded text uses `.mono` (`max-height: 50vh`); a 400 000-character dump must never stretch the page.
 10. **Media is explicit.** Use `.chat-media` (`max-height: 320px`, `object-fit: contain`). A photo or sticker sits inside a `.chat-media-frame` button; a video gets a «Раскрыть» `.chat-media-expand` button because its own controls own the click. Both open `.lightbox`. Mute a video only when it autoplays; autoplay only for `animation`/`video_note`.
 11. **No new dependency, no inline script, no new CSP source.** `script-src 'self'`; images may be `data:`; `media-src 'self'`. Anything else needs a security review of `src/web_static.rs`.
-12. **Errors are visible and human.** Server failures go through `reportError` into `#error` (`role="alert"`, assertive); progress and confirmations stay in `#status` (`role="status"`, polite). Never `console` alone and never a raw response body.
+12. **Errors are visible and human.** Server failures go through `reportError` into `#error` (`role="alert"`, assertive); progress and confirmations stay in `#status` (`role="status"`, polite). Both live regions stay rendered when empty (CSS removes only their padding via `:not(:empty)`) so assistive technology announces the next change; never hide them with `display: none`. Never `console` alone and never a raw response body.
 
 ## Tokens
 
@@ -44,28 +44,30 @@ Cite every finding as `page.md › Heading` with measured numbers. Contrast floo
 | `--border` | `#1d1d1d` | separators inside surfaces |
 | `--border-strong` | `#616161` | control outlines (3:1 on `--surface` and `--surface-2`) |
 | `--fg` | `#ececec` | primary text |
-| `--muted` | `#8f8f8f` | meta, hints, labels |
+| `--muted` / `--muted-soft` | `#8f8f8f` / soft | meta, hints, labels / muted badge border |
 | `--accent` | `#4c8dff` | primary action, selection, links |
 | `--accent-ink` | `#000000` | text on accent |
 | `--danger` / `--danger-soft` | red | errors, destructive |
 | `--warn` / `--warn-soft` | amber | warnings |
 | `--scroll`, `--placeholder` | gray | scrollbar, placeholder |
 | `--radius-sm` / `--radius-md` / `--radius-lg` / `--radius-pill` | 8 / 10 / 12 / 999 px | controls / rows / cards / badges |
+| `--text-xs` / `--text-sm` / `--text-base` / `--text-lg` / `--text-xl` | 12 / 13 / 15 / 19 / 24 px | badges / meta, labels, hints / body, h3, buttons / h2 / h1 |
 
 ## Components
 
-- **Page skeleton**: `<header class="top">` with `<h1>Максут</h1>` and the logout button; `<nav class="tabs" role="tablist">`; `<p class="status" id="status" role="status">` for progress and confirmations plus `<p class="status error" id="error" role="alert">` for failures; one `<main id="panel-*" role="tabpanel" aria-labelledby="tab-*">` per tab, all `hidden` except the active one.
-- **Tabs**: `<button role="tab" aria-selected="true|false" aria-controls="panel-*">` inside `.tabs`; exactly one selected.
+- **Page skeleton**: `<header class="top">` with `<h1>Максут</h1>` and the logout button; `<nav class="tabs" role="tablist">`; `<p class="status" id="status" role="status">` for progress and confirmations plus `<p class="status error" id="error" role="alert">` for failures; one `<main id="panel-*" role="tabpanel" aria-labelledby="tab-*" tabindex="-1">` per tab, all `hidden` except the active one.
+- **Tabs**: `<button role="tab" aria-selected="true|false" aria-controls="panel-*">` inside `.tabs`; exactly one selected and tabbable (`tabindex="0"`, others `-1`). ArrowLeft/ArrowRight/Home/End switch tabs and keep focus on the tab, activation focuses the panel, and the active tab is mirrored in `location.hash` (`#memory`, `#config`, `#chats`, `#tasks`, `#access`) so reloads, logins and browser history keep it.
 - **Controls**: every input, select and textarea carries an accessible name — a wrapping `<label>`, a `field()` label, or `aria-label` when the visual label is elsewhere or absent.
 - **Card**: `<section class="card">` for a group of related controls; `<details class="card"><summary>` for a collapsible one. Cards do not nest.
-- **Toolbar**: `.toolbar` for search/select filters above a list; it stacks on mobile.
-- **Fields row**: `.fields` for one horizontal group of labeled controls and its buttons. Labels stack above their control (13 px, muted); the primary button carries `.primary`. Stacks full-width below 900 px.
-- **Actions row**: `.actions` for buttons under a card or form; the default button is the primary one, `.secondary` is the alternative. One primary per section.
-- **Lists**: `.topics` / `.settings` for card lists, `.messages` for chat rows. Each row is one subject: title, `.meta` line, controls.
+- **Toolbar**: `.toolbar` for search/select filters above a list and their buttons (for example expand/collapse all plus a changed-key counter); it stacks on mobile.
+- **Fields row**: `.fields` for one horizontal group of labeled controls and its buttons. Labels stack above their control (13 px, muted); checkbox labels stay on one row with the 18 px control and do not stretch; the primary button carries `.primary`. Stacks full-width below 900 px.
+- **Actions row**: `.actions` for buttons under a card or form; the default button is the primary one, `.secondary` is the alternative, and `.danger` is destructive (for example delete; the top logout button shares the danger color). One primary per section.
+- **Lists**: `.topics` / `.settings` for card lists, `.messages` for chat rows. Each row is one subject: title or labeled field, `.meta` line, controls. Editable fields carry their own label instead of repeating the value as a heading.
+- **Config sections**: each section is a `<details class="card">` that opens by default when it contains a changed key, under a toolbar with a changed-key counter and an expand/collapse-all button.
 - **Media**: `.chat-media` for `img`/`video`/`audio`; `.chat-media-desc` for the caption; `.chat-media-link` when the file cannot be shown inline. `.chat-media-frame` wraps an openable image or sticker and `.chat-media-expand` labels a video's open action.
 - **Media lightbox**: `.lightbox` is a modal `<dialog>` created lazily by `openMediaLightbox(items, index)` in `media-lightbox.js` and appended to `<body>`, so a 5 s chat poll that replaces the message list cannot destroy it mid-view. It reuses `/api/chats/{id}/media/{id}`, shows one item with `.lightbox-counter` and `.lightbox-caption`, navigates by swipe on the stage or an image, by ←/→ when focus is outside the player, and by «Назад»/«Вперёд» (a video keeps its own gestures and arrow keys), closes on Esc, a background tap or a downward swipe, and zooms images 1–4× (wheel, `+`/`-`, «Крупнее»/«Мельче», double click) with bounded pan; a failed media fetch replaces the player with «не удалось открыть медиа» instead of a broken image. On close it focuses the trigger, or the `.messages-host` (`tabindex="-1"`) when the 5 s poll already replaced that row.
-- **Message text**: `.body` and `.chat-media-desc` go through `appendInlineText` (`message-text.js`): a backtick span becomes `<code>`, `[text](https://…)` becomes a link, and every other character stays literal, so `<`, `>` and `&` cannot break the panel.
-- **Badges**: `.badge` with `.owner` / `.changed` / `.bad` / `.warn`; they follow the text they qualify, never replace it.
+- **Message text**: `.body` and `.chat-media-desc` go through `appendInlineText` (`message-text.js`): a backtick span becomes `<code>`, `[text](https://…)` becomes a link, and every other character stays literal, so `<`, `>` and `&` cannot break the panel. Both stay within `max-width: 72ch` while the row card keeps full width.
+- **Badges**: `.badge` with `.owner` / `.changed` / `.bad` / `.warn` / `.muted`; sentence case, no uppercase transform, and they follow the text they qualify, never replace it.
 - **Hints**: `.hint` for empty states and behavior notes ("применяется после рестарта").
 
 ## Workflow: idea → feature → review → e2e
@@ -88,7 +90,7 @@ A panel change moves through four stages. Each leaves an artifact; "done" means 
 
 ## Review checklist
 
-- No raw color/radius outside `:root`; no new one-off class in HTML without a rule in `style.css`.
+- No raw color/radius/font-size outside `:root`; no new one-off class in HTML without a rule in `style.css`.
 - `.actions` contains buttons only; labeled controls live in `.fields` or under a plain `<label>`.
 - Both breakpoints checked; nothing overflows horizontally; hit targets ≥ 44 px.
 - Copy is Russian, sentence case, emoji-free; errors reach `#error`, progress `#status`; every control has an accessible name.

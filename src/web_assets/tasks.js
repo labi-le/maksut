@@ -294,7 +294,7 @@ function taskRow(task) {
   enabledInput.type = "checkbox";
   enabledInput.checked = draft ? draft.enabled : task.enabled;
   const enabledLabel = document.createElement("label");
-  enabledLabel.append(enabledInput, document.createTextNode(" включена"));
+  enabledLabel.append(enabledInput, document.createTextNode("включена"));
   fields.append(
     field("Cron", cronInput),
     field("Лимит в день, USD", spendInput),
@@ -359,7 +359,7 @@ function taskRow(task) {
     activeHistoryTaskId = task.id;
     renderRuns(task);
   });
-  const deleteBtn = element("button", "secondary", "Удалить");
+  const deleteBtn = element("button", "danger", "Удалить");
   deleteBtn.type = "button";
   deleteBtn.addEventListener("click", async () => {
     if (!window.confirm("Удалить задачу #" + task.id + "? История запусков сохранится до истечения срока хранения.")) {
@@ -391,7 +391,16 @@ function taskRow(task) {
 
 function renderTasks() {
   const rows = filteredTasks();
-  emptyEl.hidden = tasks.length > 0;
+  emptyEl.hidden = rows.length > 0;
+  if (!rows.length) {
+    if (!tasks.length) {
+      emptyEl.textContent = "Задач пока нет. Создайте первую задачу по расписанию.";
+    } else if (searchQuery.trim()) {
+      emptyEl.textContent = "Ничего не найдено по запросу «" + searchQuery.trim() + "».";
+    } else {
+      emptyEl.textContent = "Ничего не найдено по выбранному чату.";
+    }
+  }
   listEl.replaceChildren();
   for (const task of rows) {
     listEl.append(taskRow(task));

@@ -35,12 +35,7 @@ const newSource = document.getElementById("memory-new-source");
 const newSave = document.getElementById("memory-new-save");
 
 function memoryRow(row, reload) {
-  const item = element("li", "topic");
-  const heading = element("h2", null, row.topic);
-  if (!row.source_url) {
-    heading.append(element("span", "badge owner", "owner"));
-  }
-  item.append(heading);
+  const item = element("li");
   const meta = element("p", "meta");
   if (row.source_url) {
     const link = document.createElement("a");
@@ -51,13 +46,16 @@ function memoryRow(row, reload) {
     meta.append(link, document.createTextNode(" · "));
   }
   meta.append(document.createTextNode(formatTime(row.updated_at)));
+  if (!row.source_url) {
+    meta.append(element("span", "badge owner", "владелец"));
+  }
   item.append(meta);
 
   const topicInput = document.createElement("input");
   topicInput.type = "text";
   topicInput.value = row.topic;
   topicInput.maxLength = row.topic_max_chars;
-  item.append(field("Topic", topicInput));
+  item.append(field("Тема", topicInput));
 
   const editor = document.createElement("textarea");
   editor.rows = 3;
@@ -72,10 +70,10 @@ function memoryRow(row, reload) {
   if (!row.source_url) {
     sourceInput.placeholder = "у директивы владельца source_url нет";
   }
-  item.append(field("Source URL", sourceInput));
+  item.append(field("Источник", sourceInput));
 
   const actions = element("div", "actions");
-  const save = button("Сохранить запись", "secondary", async () => {
+  const save = button("Сохранить запись", "", async () => {
     save.disabled = true;
     const payload = {
       fact: editor.value,
@@ -98,7 +96,7 @@ function memoryRow(row, reload) {
       reportError(error);
     }
   });
-  const remove = button("Удалить", "secondary", async () => {
+  const remove = button("Удалить", "danger", async () => {
     if (!window.confirm("Удалить запись «" + row.topic + "»?")) {
       return;
     }
@@ -174,7 +172,7 @@ async function createRow() {
   const topic = newTopic.value.trim();
   const fact = newFact.value.trim();
   if (!topic || !fact) {
-    setStatus("Нужны topic и факт", true);
+    setStatus("Нужны тема и факт", true);
     return;
   }
   newSave.disabled = true;

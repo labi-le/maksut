@@ -16,6 +16,8 @@ import {
 const sectionsEl = document.getElementById("config-sections");
 const searchEl = document.getElementById("config-search");
 const changedEl = document.getElementById("config-changed");
+const changedCountEl = document.getElementById("config-changed-count");
+const toggleAllEl = document.getElementById("config-toggle-all");
 const emptyEl = document.getElementById("config-empty");
 
 let sections = [];
@@ -116,7 +118,7 @@ function readValue(entry, control) {
 }
 
 function keyRow(entry, reload) {
-  const item = element("li", "setting");
+  const item = element("li");
   const heading = element("h2", null, entry.label);
   if (isChanged(entry)) {
     heading.append(element("span", "badge changed", "изменено"));
@@ -151,8 +153,8 @@ function keyRow(entry, reload) {
   const optional = entry.kind === "optional_string" || entry.kind === "optional_int";
   const resetMessage = () =>
     entry.default === null || entry.default === undefined
-      ? "Ключ удалён из файла, действует default"
-      : "Сброшено к default: " + displayValue(entry.default);
+      ? "Ключ удалён из файла, действует значение по умолчанию"
+      : "Сброшено к значению по умолчанию: " + displayValue(entry.default);
   const save = button("Сохранить", "", async () => {
     save.disabled = true;
     try {
@@ -169,7 +171,7 @@ function keyRow(entry, reload) {
           setStatus("Значение очищено; применится после рестарта", false);
         } else if (entry.value === null) {
           setStatus(
-            "Поле не задано; действует default: " + displayValue(entry.default),
+            "Поле не задано; действует значение по умолчанию: " + displayValue(entry.default),
             false
           );
           return;
@@ -191,7 +193,7 @@ function keyRow(entry, reload) {
       save.disabled = false;
     }
   });
-  const reset = button("Сбросить к default", "secondary", async () => {
+  const reset = button("Сбросить к значению по умолчанию", "secondary", async () => {
     reset.disabled = true;
     try {
       await send("/api/config", "PUT", { key: entry.key, reset: true });
@@ -210,9 +212,21 @@ function keyRow(entry, reload) {
   return item;
 }
 
+function syncToggleAll() {
+  const details = Array.from(sectionsEl.querySelectorAll("details"));
+  const allOpen = details.length > 0 && details.every((item) => item.open);
+  toggleAllEl.disabled = details.length === 0;
+  toggleAllEl.textContent = allOpen ? "Свернуть все" : "Развернуть все";
+}
+
 function render(reload) {
   const query = searchEl.value.trim().toLowerCase();
   const changedOnly = changedEl.checked;
+  const changedCount = sections.reduce(
+    (total, section) => total + section.keys.filter(isChanged).length,
+    0
+  );
+  changedCountEl.textContent = "Изменено: " + changedCount;
   sectionsEl.replaceChildren();
   let shown = 0;
   for (const section of sections) {
@@ -231,8 +245,9 @@ function render(reload) {
     }
     shown += keys.length;
     const details = document.createElement("details");
-    details.className = "card section";
-    details.open = Boolean(query) || changedOnly;
+    details.className = "card";
+    details.open = Boolean(query) || changedOnly || keys.some(isChanged);
+    details.addEventListener("toggle", syncToggleAll);
     const summary = document.createElement("summary");
     summary.textContent = section.title + " · " + keys.length;
     details.append(summary);
@@ -244,6 +259,7 @@ function render(reload) {
     sectionsEl.append(details);
   }
   emptyEl.hidden = shown > 0;
+  syncToggleAll();
 }
 
 async function loadConfig() {
@@ -260,5 +276,13 @@ async function loadConfig() {
 export function initConfig() {
   searchEl.addEventListener("input", () => render(loadConfig));
   changedEl.addEventListener("change", () => render(loadConfig));
+  toggleAllEl.addEventListener("click", () => {
+    const details = Array.from(sectionsEl.querySelectorAll("details"));
+    const allOpen = details.length > 0 && details.every((item) => item.open);
+    for (const item of details) {
+      item.open = !allOpen;
+    }
+    syncToggleAll();
+  });
   return loadConfig;
 }
