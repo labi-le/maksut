@@ -129,6 +129,19 @@ async fn assert_scheduled_task_preview_and_create(
     let create_output = run_tool_call(&create, ctx, &mut state).await;
     assert!(create_output.contains("Задача создана"), "{create_output}");
     assert_eq!(scheduled_task_count(pool).await, 1);
+    let list = json!({"function": {
+        "name": "list_scheduled_tasks",
+        "arguments": "{}",
+    }});
+    let list_output = run_tool_call(&list, ctx, &mut state).await;
+    assert!(
+        list_output.contains("Запланированные задачи (1):"),
+        "{list_output}"
+    );
+    assert!(
+        list_output.contains("промпт: проверь новости"),
+        "{list_output}"
+    );
     let row: (i64, i64, String, i64, i64) = sqlx::query_as(
         "SELECT chat_id, author_id, approval_status, enabled, spend_cap_microdollars \
          FROM scheduled_tasks",
@@ -174,6 +187,12 @@ async fn scheduled_task_tools_preview_create_and_owner_gate() {
             .map(|spec| spec.kind),
         Some(ToolKind::CreateScheduledTask)
     );
+    assert_eq!(
+        chat.tools
+            .find("list_scheduled_tasks", owner_mode)
+            .map(|spec| spec.kind),
+        Some(ToolKind::ListScheduledTasks)
+    );
     let payload = chat
         .tools
         .payload_for_mode(owner_mode)
@@ -186,6 +205,7 @@ async fn scheduled_task_tools_preview_create_and_owner_gate() {
         .collect();
     assert!(names.contains(&"preview_scheduled_task"), "{names:?}");
     assert!(names.contains(&"create_scheduled_task"), "{names:?}");
+    assert!(names.contains(&"list_scheduled_tasks"), "{names:?}");
 
     let stickers = StickerReplies::for_tests();
     let catalog = StickerCatalog::for_tests(&[]);
@@ -211,7 +231,7 @@ async fn scheduled_task_tools_preview_create_and_owner_gate() {
         url.clone(),
         "key".into(),
         "deepseek-v4.1-flash".into(),
-        url,
+        url.clone(),
         SearchProvider::DuckDuckGo,
         None,
     )
@@ -224,6 +244,41 @@ async fn scheduled_task_tools_preview_create_and_owner_gate() {
         "инструмент доступен только владельцу бота"
     );
     assert_eq!(scheduled_task_count(&pool).await, 1);
+}
+
+/// # Panics
+///
+/// Panics when the list handler accepts a non-owner call.
+#[tokio::test]
+async fn list_scheduled_tasks_rejects_non_owner_dispatch() {
+    let (_dir, pool) = test_pool().await;
+    let url = Url::parse("http://127.0.0.1:1/v1").unwrap();
+    let substituted = ToolRegistry::builtin().with(ToolSpec {
+        name: "list_scheduled_tasks",
+        description: "test-only",
+        parameters: empty_parameters,
+        visibility: ToolVisibility::All,
+        kind: ToolKind::ListScheduledTasks,
+    });
+    let chat = ChatConfig::new(
+        url.clone(),
+        "key".into(),
+        "deepseek-v4.1-flash".into(),
+        url,
+        SearchProvider::DuckDuckGo,
+        None,
+    )
+    .with_tools(substituted);
+    let stickers = StickerReplies::for_tests();
+    let catalog = StickerCatalog::for_tests(&[]);
+    let ctx = tool_context(&chat, &pool, &stickers, &catalog, false);
+    let mut state = ToolState::new(false, false);
+    let call = json!({"function": {
+        "name": "list_scheduled_tasks",
+        "arguments": "{}",
+    }});
+    let output = run_tool_call(&call, &ctx, &mut state).await;
+    assert_eq!(output, "инструмент доступен только владельцу бота");
 }
 
 /// Regression for #147: «покажи память» must dump the table exactly, including

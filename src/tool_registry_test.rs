@@ -76,6 +76,7 @@ fn builtin_visibility_matches_current_roles() {
         "inline_access",
         "preview_scheduled_task",
         "create_scheduled_task",
+        "list_scheduled_tasks",
     ] {
         assert!(
             registry.find(name, ToolMode::default()).is_none(),
@@ -138,6 +139,7 @@ fn owner_names() -> Vec<String> {
         "inline_access".to_owned(),
         "preview_scheduled_task".to_owned(),
         "create_scheduled_task".to_owned(),
+        "list_scheduled_tasks".to_owned(),
     ]
 }
 
@@ -217,6 +219,7 @@ fn assert_default_payload_lists(registry: &ToolRegistry) {
             "inline_access".to_owned(),
             "preview_scheduled_task".to_owned(),
             "create_scheduled_task".to_owned(),
+            "list_scheduled_tasks".to_owned(),
         ],
     );
 }
@@ -246,6 +249,7 @@ fn research_mode_hides_side_effect_tools() {
             "usage_stats".to_owned(),
             "chat_search".to_owned(),
             "transcribe_image".to_owned(),
+            "list_scheduled_tasks".to_owned(),
         ],
     );
     assert_eq!(
@@ -270,6 +274,7 @@ fn research_mode_hides_side_effect_tools() {
             "send_sticker".to_owned(),
             "chat_search".to_owned(),
             "transcribe_image".to_owned(),
+            "list_scheduled_tasks".to_owned(),
         ],
     );
     assert_eq!(
@@ -293,11 +298,39 @@ fn research_mode_hides_side_effect_tools() {
             "usage_stats".to_owned(),
             "chat_search".to_owned(),
             "transcribe_image".to_owned(),
+            "list_scheduled_tasks".to_owned(),
         ],
     );
 }
 
-fn expected_builtin_tools() -> [(ToolKind, &'static str, ToolVisibility); 28] {
+/// # Panics
+///
+/// Panics when the list schema accepts arguments or loses its object shape.
+#[test]
+fn list_scheduled_tasks_schema_takes_no_arguments() {
+    let registry = ToolRegistry::builtin();
+    let spec = registry
+        .find(
+            "list_scheduled_tasks",
+            ToolMode {
+                owner: true,
+                ..ToolMode::default()
+            },
+        )
+        .expect("list_scheduled_tasks must exist");
+    let parameters = (spec.parameters)();
+    assert_eq!(parameters["type"], "object");
+    assert_eq!(parameters["additionalProperties"], false);
+    assert!(
+        parameters["properties"]
+            .as_object()
+            .expect("properties object")
+            .is_empty()
+    );
+    assert!(parameters.get("required").is_none());
+}
+
+fn expected_builtin_tools() -> [(ToolKind, &'static str, ToolVisibility); 29] {
     [
         (ToolKind::WebSearch, "web_search", ToolVisibility::All),
         (ToolKind::Research, "research", ToolVisibility::All),
@@ -381,6 +414,11 @@ fn expected_builtin_tools() -> [(ToolKind, &'static str, ToolVisibility); 28] {
         (
             ToolKind::CreateScheduledTask,
             "create_scheduled_task",
+            ToolVisibility::Owner,
+        ),
+        (
+            ToolKind::ListScheduledTasks,
+            "list_scheduled_tasks",
             ToolVisibility::Owner,
         ),
     ]
@@ -544,6 +582,7 @@ const OWNER_SCHEDULED_TOOL_NAMES: &[&str] = &[
     "python",
     "preview_scheduled_task",
     "create_scheduled_task",
+    "list_scheduled_tasks",
 ];
 
 const NON_OWNER_SCHEDULED_TOOL_NAMES: &[&str] = &[
@@ -597,6 +636,7 @@ fn scheduled_run_keeps_full_tool_access() {
         "python",
         "preview_scheduled_task",
         "create_scheduled_task",
+        "list_scheduled_tasks",
     ] {
         assert!(
             registry.find(visible, owner_mode).is_some(),
@@ -625,6 +665,7 @@ fn scheduled_run_keeps_full_tool_access() {
         "inline_access",
         "preview_scheduled_task",
         "create_scheduled_task",
+        "list_scheduled_tasks",
     ] {
         assert!(
             registry.find(hidden, non_owner_mode).is_none(),

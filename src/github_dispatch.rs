@@ -45,7 +45,8 @@ pub(crate) async fn run(
         | ToolKind::InlineAccess
         | ToolKind::Python
         | ToolKind::PreviewScheduledTask
-        | ToolKind::CreateScheduledTask => "Инструмент недоступен.".to_owned(),
+        | ToolKind::CreateScheduledTask
+        | ToolKind::ListScheduledTasks => "Инструмент недоступен.".to_owned(),
     }
 }
 

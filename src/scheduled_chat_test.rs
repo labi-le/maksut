@@ -1,4 +1,4 @@
-use crate::scheduled_chat::{create_task, preview_task};
+use crate::scheduled_chat::{create_task, list_tasks, preview_task};
 use crate::test_support::test_pool;
 use crate::*;
 use serde_json::json;
@@ -213,4 +213,101 @@ async fn create_task_rejects_invalid_arguments() {
         assert!(reply.contains(expected), "{reply}");
     }
     assert_eq!(task_count(&pool).await, 0);
+}
+
+/// # Panics
+///
+/// Panics when the listing misses stored tasks or includes removed ones.
+#[tokio::test]
+async fn list_tasks_reports_empty_and_stored_tasks() {
+    let (_dir, pool) = test_pool().await;
+    assert_eq!(list_tasks(&pool, 42).await, "Запланированных задач нет.");
+    let args = json!({
+        "prompt": "  проверь новости  ",
+        "cron_expr": "0 10 * * *",
+        "spend_cap_usd": 0.3_f64,
+    });
+    let created = create_task(&pool, 42, 99, &args).await;
+    assert!(created.contains("Задача создана"), "{created}");
+    let listed = list_tasks(&pool, 42).await;
+    assert!(listed.contains("Запланированные задачи (1):"), "{listed}");
+    assert!(listed.contains("включена; approved"), "{listed}");
+    assert!(listed.contains("чат 42"), "{listed}");
+    assert!(listed.contains("cron: 0 10 * * *"), "{listed}");
+    assert!(listed.contains("$0.30 в день"), "{listed}");
+    assert!(listed.contains("промпт: проверь новости"), "{listed}");
+    assert!(listed.contains("следующий запуск:"), "{listed}");
+}
+
+/// # Panics
+///
+/// Panics when scoping, ordering, disabled state or output bounds regress.
+#[tokio::test]
+async fn list_tasks_scopes_groups_orders_and_truncates() {
+    let (_dir, pool) = test_pool().await;
+    let private = create_task(
+        &pool,
+        42,
+        99,
+        &json!({"prompt": "личная задача", "cron_expr": "0 10 * * *"}),
+    )
+    .await;
+    assert!(private.contains("Задача создана"), "{private}");
+    let group = create_task(
+        &pool,
+        -100,
+        99,
+        &json!({"prompt": "задача группы", "cron_expr": "0 11 * * *"}),
+    )
+    .await;
+    assert!(group.contains("Задача создана"), "{group}");
+    let _group_disabled = sqlx::query(
+        "UPDATE scheduled_tasks SET enabled = 0, next_run_at = NULL WHERE chat_id = -100",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let group_list = list_tasks(&pool, -100).await;
+    assert!(
+        group_list.contains("Запланированные задачи этого чата (1):"),
+        "{group_list}"
+    );
+    assert!(group_list.contains("выключена; approved"), "{group_list}");
+    assert!(group_list.contains("следующий запуск: нет"), "{group_list}");
+    assert!(group_list.contains("промпт: задача группы"), "{group_list}");
+    assert!(!group_list.contains("личная задача"), "{group_list}");
+    assert!(!group_list.contains("чат 42"), "{group_list}");
+    let private_list = list_tasks(&pool, 42).await;
+    assert!(
+        private_list.contains("Запланированные задачи (2):"),
+        "{private_list}"
+    );
+    assert!(private_list.contains("личная задача"), "{private_list}");
+    assert!(private_list.contains("задача группы"), "{private_list}");
+
+    let long_prompt = "ж".repeat(500);
+    for _ in 0_i32..40_i32 {
+        let created = create_task(
+            &pool,
+            42,
+            99,
+            &json!({"prompt": long_prompt, "cron_expr": "0 10 * * *"}),
+        )
+        .await;
+        assert!(created.contains("Задача создана"), "{created}");
+        let _row_disabled =
+            sqlx::query("UPDATE scheduled_tasks SET enabled = 0, next_run_at = NULL")
+                .execute(&pool)
+                .await
+                .unwrap();
+    }
+    let bounded = list_tasks(&pool, 42).await;
+    assert!(bounded.contains("…"), "{bounded}");
+    assert!(bounded.contains("... truncated:"), "{bounded}");
+    assert!(bounded.contains("of 42 tasks"), "{bounded}");
+    assert!(
+        bounded.chars().count() <= config().code.max_output_chars + 200,
+        "{} chars",
+        bounded.chars().count()
+    );
 }

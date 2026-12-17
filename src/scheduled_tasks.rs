@@ -258,6 +258,46 @@ pub(crate) async fn get(pool: &SqlitePool, id: i64) -> Result<Option<ScheduledTa
     row.as_ref().map(task_from_row).transpose()
 }
 
+/// Lists scheduled tasks ordered by id, optionally scoped to one chat.
+///
+/// # Errors
+///
+/// Returns a storage error when the rows cannot be read.
+pub(crate) async fn list_scheduled(
+    pool: &SqlitePool,
+    chat_id: Option<i64>,
+    limit: i64,
+) -> Result<Vec<ScheduledTask>, TaskError> {
+    let rows = match chat_id {
+        Some(chat) => {
+            sqlx::query(
+                "SELECT id, chat_id, author_id, prompt, cron_expr, enabled, approval_status, \
+                        spend_cap_microdollars, created_at, approved_at, last_run_at, next_run_at \
+                 FROM scheduled_tasks WHERE chat_id = ? ORDER BY id LIMIT ?",
+            )
+            .bind(chat)
+            .bind(limit)
+            .fetch_all(pool)
+            .await
+        }
+        None => {
+            sqlx::query(
+                "SELECT id, chat_id, author_id, prompt, cron_expr, enabled, approval_status, \
+                        spend_cap_microdollars, created_at, approved_at, last_run_at, next_run_at \
+                 FROM scheduled_tasks ORDER BY id LIMIT ?",
+            )
+            .bind(limit)
+            .fetch_all(pool)
+            .await
+        }
+    }
+    .map_err(|error| {
+        tracing::warn!(%error, "scheduled task list failed");
+        TaskError::Storage("не удалось прочитать список задач")
+    })?;
+    rows.iter().map(task_from_row).collect()
+}
+
 /// Maps a SQLite row into a task; joined columns are ignored.
 ///
 /// # Errors

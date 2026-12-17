@@ -1723,6 +1723,7 @@ async fn scheduled_run_exposes_owner_tools_and_python_to_model() {
         "python",
         "preview_scheduled_task",
         "create_scheduled_task",
+        "list_scheduled_tasks",
         "send_sticker",
         "read_logs",
     ] {

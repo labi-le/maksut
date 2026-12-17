@@ -727,6 +727,14 @@ async fn create_scheduled_task_tool(ctx: &ToolContext<'_>, args: &Value) -> Stri
     .await
 }
 
+/// Lists scheduled chat tasks for the owner.
+async fn list_scheduled_tasks_tool(ctx: &ToolContext<'_>) -> String {
+    if !ctx.owner {
+        return "инструмент доступен только владельцу бота".to_owned();
+    }
+    scheduled_chat::list_tasks(ctx.pool, ctx.chat_id.0).await
+}
+
 /// The text returned when no registered tool matches the call.
 fn unavailable_answer(ctx: &ToolContext<'_>, name: &str) -> String {
     if !ctx.owner
@@ -972,6 +980,7 @@ pub(crate) async fn run_tool_call(
         Some(ToolKind::Python) => python_tool(ctx, state, &args).await,
         Some(ToolKind::PreviewScheduledTask) => preview_scheduled_task_tool(ctx, &args).await,
         Some(ToolKind::CreateScheduledTask) => create_scheduled_task_tool(ctx, &args).await,
+        Some(ToolKind::ListScheduledTasks) => list_scheduled_tasks_tool(ctx).await,
     };
     tool_finished(
         name,

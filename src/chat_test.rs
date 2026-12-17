@@ -3410,6 +3410,7 @@ fn embedded_prompts_are_trimmed_and_enforce_mandatory_rules() {
     assert!(OWNER_CODE_PROMPT.contains("§ Owner Mode"));
     assert!(OWNER_CODE_PROMPT.contains("preview_scheduled_task"));
     assert!(OWNER_CODE_PROMPT.contains("create_scheduled_task"));
+    assert!(OWNER_CODE_PROMPT.contains("list_scheduled_tasks"));
     assert!(OWNER_CODE_PROMPT.contains("explicit owner confirmation in a following message"));
     assert!(OWNER_FEATURE_PROMPT.contains("§ Owner Feature Queue"));
     assert!(SYSTEM_PROMPT.contains("# Mandatory Language & Style"));
@@ -4942,6 +4943,7 @@ async fn scheduled_turn_runs_with_owner_prompt_and_full_tools() {
         "read_logs",
         "preview_scheduled_task",
         "create_scheduled_task",
+        "list_scheduled_tasks",
         "python",
     ] {
         assert!(
@@ -4984,6 +4986,7 @@ fn non_owner_notice_lists_available_tools() {
         "inline_access",
         "preview_scheduled_task",
         "create_scheduled_task",
+        "list_scheduled_tasks",
         "python",
     ] {
         assert!(!notice.contains(forbidden), "{forbidden}: {notice}");

@@ -128,3 +128,90 @@ pub(crate) async fn create_task(
         Err(error) => error.message(),
     }
 }
+
+/// Truncates a prompt for a compact owner listing.
+fn prompt_excerpt(prompt: &str) -> String {
+    let mut chars = prompt.chars();
+    let head: String = chars.by_ref().take(160).collect();
+    if chars.next().is_some() {
+        format!("{head}…")
+    } else {
+        head
+    }
+}
+
+/// Maximum rows fetched for one owner listing.
+const LIST_ROW_LIMIT: i64 = 500;
+
+/// Lists scheduled chat tasks for the owner.
+///
+/// Private chats see every task; group and channel chats are scoped to the
+/// current chat so other chats' prompts and ids never leak to participants.
+pub(crate) async fn list_tasks(pool: &SqlitePool, current_chat_id: i64) -> String {
+    let scoped = current_chat_id < 0;
+    let filter = scoped.then_some(current_chat_id);
+    let tasks = match scheduled_tasks::list_scheduled(pool, filter, LIST_ROW_LIMIT + 1).await {
+        Ok(tasks) => tasks,
+        Err(error) => return error.message(),
+    };
+    let overflow = tasks.len() > usize::try_from(LIST_ROW_LIMIT).unwrap_or(usize::MAX);
+    let page: Vec<_> = tasks
+        .into_iter()
+        .take(usize::try_from(LIST_ROW_LIMIT).unwrap_or(usize::MAX))
+        .collect();
+    if page.is_empty() {
+        return if scoped {
+            "В этом чате запланированных задач нет.".to_owned()
+        } else {
+            "Запланированных задач нет.".to_owned()
+        };
+    }
+    let total = page.len();
+    let header = if scoped {
+        format!("Запланированные задачи этого чата ({total}):")
+    } else {
+        format!("Запланированные задачи ({total}):")
+    };
+    let budget = config().code.max_output_chars;
+    let mut reply = header;
+    let mut shown = 0_usize;
+    for task in page {
+        let state = if task.enabled {
+            "включена"
+        } else {
+            "выключена"
+        };
+        let next = task
+            .next_run_at
+            .map_or_else(|| "нет".to_owned(), format_weekday_time);
+        let entry = format!(
+            "\n#{} [{state}; {}] чат {}\ncron: {}; следующий запуск: {next}\nлимит расходов: {}\nпромпт: {}",
+            task.id,
+            task.approval_status,
+            task.chat_id,
+            task.cron_expr,
+            cap_line(task.spend_cap_microdollars),
+            prompt_excerpt(&task.prompt),
+        );
+        let used = reply.chars().count().saturating_add(entry.chars().count());
+        if shown > 0 && used > budget {
+            break;
+        }
+        reply.push_str(&entry);
+        shown = shown.saturating_add(1);
+    }
+    if shown < total || overflow {
+        if shown < total {
+            _ = write!(
+                reply,
+                "\n... truncated: {shown} of {total} tasks (code.max_output_chars {budget})"
+            );
+        } else {
+            _ = write!(
+                reply,
+                "\n... truncated: first {shown} tasks (list row limit {LIST_ROW_LIMIT})"
+            );
+        }
+    }
+    reply
+}

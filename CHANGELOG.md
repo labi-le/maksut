@@ -29,6 +29,7 @@
 - The owner can run `/audit` (and `/audit force`) to turn stored chat incidents, undescribed media, and download failures into GitHub issues: the bot writes a bounded digest, asks the model once for reproducible problems, skips fingerprints already on GitHub, appends only new artifacts to an existing issue, and queues an auto-issue with the `self-audit` label ([#149](https://github.com/labi-le/maksut/issues/149))
 - The 💭 stub appears only when `research` actually starts, instead of preceding every ordinary chat answer; its live phases still edit the same message into the final response ([#180](https://github.com/labi-le/maksut/issues/180))
 - The owner can create cron scheduled tasks from ordinary chat through `preview_scheduled_task` and `create_scheduled_task`: the bot shows a read-only preview (chat, prompt, cron, daily spend cap and next three runs), the owner edits or explicitly confirms it, and the chat defaults to the current chat; validation and limits match the web panel
+- The owner can ask which scheduled cron tasks exist through `list_scheduled_tasks`, which returns each stored task with id, chat, enabled/approval state, cron and next run, daily spend cap and a prompt excerpt; prompt guidance routes cron questions there instead of the self-improve feature queue
 
 ### Changed
 
