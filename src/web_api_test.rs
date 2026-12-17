@@ -1803,6 +1803,7 @@ async fn manual_scheduled_run_answers_and_keeps_the_schedule() {
 /// When the embedded stylesheet or markup drifts from the design tokens.
 #[test]
 fn embedded_assets_use_design_tokens() {
+    /// Returns the first raw hex color in a stylesheet fragment.
     fn find_raw_hex_color(text: &str) -> Option<String> {
         let bytes = text.as_bytes();
         let mut index = 0;

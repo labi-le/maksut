@@ -569,6 +569,19 @@ audio.chat-media {
   word-break: break-word;
 }
 
+.lightbox a {
+  color: var(--primary-on-dark);
+}
+
+.lightbox a:focus-visible {
+  outline-color: var(--primary-on-dark);
+}
+
+.lightbox code {
+  background: var(--surface-tile-2);
+  color: var(--on-dark);
+}
+
 @media (prefers-reduced-motion: reduce) {
   button,
   .lightbox img {
@@ -668,7 +681,6 @@ button.primary,
 }
 
 .actions button.secondary,
-button.secondary,
 .fields button.secondary {
   min-width: 0;
   padding: 11px 22px;
@@ -681,7 +693,6 @@ button.secondary,
 }
 
 .actions button.danger,
-button.danger,
 .fields button.danger {
   min-width: 0;
   padding: 11px 22px;
