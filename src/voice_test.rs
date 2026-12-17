@@ -330,6 +330,46 @@ async fn transcription_request_uses_gateway_key_for_stt_model() {
 
 /// # Panics
 ///
+/// Panics when a missing chat configuration suppresses voice transcription.
+#[cfg(unix)]
+#[tokio::test]
+async fn voice_transcribes_without_chat_config() {
+    let root = tempfile::tempdir().unwrap();
+    let mut settings = fake_settings(root.path(), "#!/bin/sh\n").await;
+    let api = feature_support::FeatureApi::new().await;
+    let stt = mock_server(vec![r#"{"text":"привет без чата"}"#.into()]).await;
+    settings.voice_base_url = stt.url.clone();
+    settings.chat = None;
+    let cfg = Arc::new(settings);
+    let message = message(serde_json::json!({
+        "message_id": 75_i64,
+        "date": 1_700_000_000_i64,
+        "chat": {"id": 1_i64, "type": "private"},
+        "from": {"id": 1_i64, "is_bot": false, "first_name": "Owner"},
+        "voice": {
+            "file_id": "voice-file",
+            "file_unique_id": "unique-voice",
+            "duration": 5_i64,
+            "mime_type": "audio/ogg"
+        }
+    }));
+    let block = voice::transcription(&api.bot, &message, cfg.as_ref(), true, false, false)
+        .await
+        .expect("voice transcription without chat config");
+    assert_eq!(block.text, "[голосовое 5с]: привет без чата");
+    let requests = stt.requests.lock().unwrap();
+    assert_eq!(requests.len(), 1, "one STT request");
+    assert!(
+        !requests[0].to_ascii_lowercase().contains("authorization:"),
+        "{}",
+        requests[0]
+    );
+    drop(requests);
+    stt.task.abort();
+}
+
+/// # Panics
+///
 /// Panics when the transcription or answer flow differs.
 #[cfg(unix)]
 #[tokio::test]

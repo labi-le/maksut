@@ -316,9 +316,11 @@ pub(crate) async fn transcription(
     {
         return None;
     }
-    let chat = cfg.chat.as_ref()?;
-    let api_key = voice_uses_chat_origin(&chat.base_url, &cfg.voice_base_url)
-        .then_some(chat.api_key.as_str());
+    let api_key = cfg
+        .chat
+        .as_ref()
+        .filter(|chat| voice_uses_chat_origin(&chat.base_url, &cfg.voice_base_url))
+        .map(|chat| chat.api_key.as_str());
     let (text, usage) =
         match transcribe(bot, &candidate.attachment, &cfg.voice_base_url, api_key).await {
             Ok(pair) => pair,
