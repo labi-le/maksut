@@ -74,6 +74,8 @@ let activeHistoryTaskId = null;
 let historyTriggerId = null;
 let runsRequest = 0;
 let pollTimer = 0;
+let pollGeneration = 0;
+let pollTaskId = null;
 const drafts = new Map();
 const expandedTasks = new Set();
 const MAX_TASK_DRAFTS = 100;
@@ -89,6 +91,8 @@ function setProcessing(button, active) {
 }
 
 export function stopTaskPolling() {
+  pollGeneration += 1;
+  pollTaskId = null;
   if (pollTimer) {
     window.clearTimeout(pollTimer);
     pollTimer = 0;
@@ -255,15 +259,22 @@ function restoreListFocus(focusId) {
 
 function pollRun(task) {
   stopTaskPolling();
+  const gen = pollGeneration;
+  pollTaskId = task.id;
   let attempts = 0;
   const tick = async () => {
-    if (panel.hidden) {
-      stopTaskPolling();
+    if (gen !== pollGeneration || panel.hidden) {
+      if (gen === pollGeneration) {
+        stopTaskPolling();
+      }
       return;
     }
     attempts += 1;
     try {
       const data = await api("/api/scheduled-tasks/" + encodeURIComponent(task.id) + "/runs");
+      if (gen !== pollGeneration || panel.hidden) {
+        return;
+      }
       const runs = data.runs || [];
       const running = runs.some((run) => run.status === "running");
       if (!running || attempts >= 45) {
@@ -275,11 +286,16 @@ function pollRun(task) {
         return;
       }
     } catch (error) {
+      if (gen !== pollGeneration) {
+        return;
+      }
       stopTaskPolling();
       reportError(error);
       return;
     }
-    pollTimer = window.setTimeout(tick, 2000);
+    if (gen === pollGeneration) {
+      pollTimer = window.setTimeout(tick, 2000);
+    }
   };
   pollTimer = window.setTimeout(tick, 1500);
 }
@@ -392,9 +408,18 @@ function taskRow(task) {
     editor.append(element("p", "hint", lastRun.preview));
   }
   item.append(editor);
+  const draftMatchesTask = () =>
+    promptEl.value === task.prompt &&
+    cronInput.value === task.cron_expr &&
+    spendInput.value === String(task.spend_cap_usd) &&
+    enabledInput.checked === task.enabled;
   let syncSaveState = () => {};
   const captureDraft = () => {
-    storeDraft(task.id, draftSnapshot(promptEl, cronInput, spendInput, enabledInput));
+    if (draftMatchesTask()) {
+      drafts.delete(task.id);
+    } else {
+      storeDraft(task.id, draftSnapshot(promptEl, cronInput, spendInput, enabledInput));
+    }
     syncSaveState();
   };
   item.addEventListener("input", captureDraft);
@@ -404,11 +429,6 @@ function taskRow(task) {
   saveBtn.type = "button";
   saveBtn.id = "task-save-" + task.id;
   saveBtn.setAttribute("aria-label", "Сохранить задачу #" + task.id);
-  const draftMatchesTask = () =>
-    promptEl.value === task.prompt &&
-    cronInput.value === task.cron_expr &&
-    spendInput.value === String(task.spend_cap_usd) &&
-    enabledInput.checked === task.enabled;
   syncSaveState = () => {
     if (saveBtn.dataset.processing === "true") {
       return;
@@ -451,7 +471,7 @@ function taskRow(task) {
   editBtn.setAttribute("aria-controls", editor.id);
   editBtn.setAttribute("aria-label", "Изменить задачу #" + task.id);
   const syncEditor = () => {
-    const open = expandedTasks.has(task.id) || drafts.has(task.id);
+    const open = expandedTasks.has(task.id);
     editor.hidden = !open;
     editBtn.setAttribute("aria-expanded", open ? "true" : "false");
   };
@@ -518,6 +538,9 @@ function taskRow(task) {
       await api("/api/scheduled-tasks/" + encodeURIComponent(task.id), {
         method: "DELETE"
       });
+      if (pollTaskId === task.id) {
+        stopTaskPolling();
+      }
       if (activeHistoryTaskId === task.id) {
         activeHistoryTaskId = null;
         historyTriggerId = null;

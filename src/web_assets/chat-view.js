@@ -30,6 +30,24 @@ const MESSAGE_FOCUS_SELECTORS = [
 ];
 let chatCache = null;
 let pollState = null;
+let renderRequest = 0;
+
+function pauseMediaIn(root) {
+  for (const media of root.querySelectorAll("video, audio")) {
+    if (!media.paused) {
+      media.pause();
+    }
+  }
+}
+
+function hasPlayingMedia(root) {
+  for (const media of root.querySelectorAll("video, audio")) {
+    if (!media.paused && !media.ended) {
+      return true;
+    }
+  }
+  return false;
+}
 
 function messageSignature(messages) {
   return messages
@@ -143,7 +161,7 @@ async function pollChatMemory(state) {
     return;
   }
   const signature = messageSignature(data.messages);
-  if (signature === state.signature) {
+  if (signature === state.signature || hasPlayingMedia(state.host)) {
     return;
   }
   state.signature = signature;
@@ -412,6 +430,7 @@ function restoreMessageFocus(host, snapshot) {
 
 function renderMessageBlocks(host, chatId, messages, rerender) {
   const focus = captureMessageFocus(host);
+  pauseMediaIn(host);
   host.replaceChildren();
   if (!messages.length) {
     host.append(element("p", "hint", "Сообщений нет."));
@@ -433,6 +452,7 @@ function renderMessageBlocks(host, chatId, messages, rerender) {
 }
 
 export async function renderChatMemory(container, chatId) {
+  const reqId = ++renderRequest;
   stopChatPolling();
   const active = document.activeElement;
   const focusId =
@@ -441,6 +461,7 @@ export async function renderChatMemory(container, chatId) {
     const current = document.activeElement;
     return !current || current === document.body || current === document.documentElement;
   };
+  pauseMediaIn(container);
   container.replaceChildren();
   if (!chatId) {
     container.dataset.messageCount = "0";
@@ -456,6 +477,9 @@ export async function renderChatMemory(container, chatId) {
     data = await api(chatMemoryPath(chatId));
   } catch (error) {
     clearLoading(token);
+    if (reqId !== renderRequest) {
+      return false;
+    }
     reportError(error);
     if (focusId && canRestore()) {
       focusById(container, null);
@@ -463,6 +487,11 @@ export async function renderChatMemory(container, chatId) {
     return false;
   }
   clearLoading(token);
+  if (reqId !== renderRequest) {
+    return false;
+  }
+  pauseMediaIn(container);
+  container.replaceChildren();
   container.dataset.messageCount = String(data.messages ? data.messages.length : 0);
   const rerender = () => renderChatMemory(container, chatId);
   const idPrefix = container.id ? container.id + "-" : "chat-memory-";

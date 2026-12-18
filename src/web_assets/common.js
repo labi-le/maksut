@@ -46,6 +46,9 @@ export function restoreFocus(element, wasFocused) {
 }
 
 export function reportError(error) {
+  if (error && error.unauthorizedHandled) {
+    return;
+  }
   setStatus(error && error.message ? error.message : String(error), true);
 }
 
@@ -75,6 +78,7 @@ export async function api(path, options) {
       unauthorizedHandler &&
       !path.startsWith("/api/auth")
     ) {
+      failure.unauthorizedHandled = true;
       unauthorizedHandler();
     }
     throw failure;

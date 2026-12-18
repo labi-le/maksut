@@ -55,6 +55,9 @@ let currentTab = null;
 let appVisible = false;
 let spendTimer = null;
 let spendRequest = 0;
+let spendInFlight = false;
+const desktopTabsQuery =
+  typeof window.matchMedia === "function" ? window.matchMedia("(min-width: 900px)") : null;
 
 function stopSpendPolling() {
   if (spendTimer !== null) {
@@ -69,9 +72,10 @@ function formatSpendTitle(prefix, count) {
 }
 
 async function refreshSpend() {
-  if (!appVisible) {
+  if (!appVisible || document.hidden || spendInFlight) {
     return;
   }
+  spendInFlight = true;
   const reqId = ++spendRequest;
   try {
     const data = await api("/api/usage/summary", { method: "GET" });
@@ -87,6 +91,8 @@ async function refreshSpend() {
       spendDayEl.textContent = "—";
       spendWeekEl.textContent = "—";
     }
+  } finally {
+    spendInFlight = false;
   }
 }
 
@@ -130,16 +136,28 @@ function clearInvalid(controls) {
   }
 }
 
+function syncTabOrientation() {
+  const vertical = desktopTabsQuery ? desktopTabsQuery.matches : false;
+  tabsEl.setAttribute("aria-orientation", vertical ? "vertical" : "horizontal");
+}
+
 function showAuth(state) {
+  const setup = state === "setup";
+  const alreadyShowingSame = !appVisible && !authEl.hidden && setupForm.hidden === !setup;
   appVisible = false;
   document.body.dataset.auth = "true";
-  const setup = state === "setup";
   authEl.hidden = false;
   stopSpendPolling();
+  stopChatPolling();
+  stopTaskPolling();
   tabsEl.hidden = true;
   statusEl.hidden = true;
   spendEl.hidden = true;
   logoutEl.hidden = true;
+  setStatus("");
+  if (alreadyShowingSame) {
+    return;
+  }
   authTitle.textContent = setup ? "Первый запуск" : "Вход";
   setupForm.hidden = !setup;
   loginForm.hidden = setup;
@@ -148,7 +166,6 @@ function showAuth(state) {
   loginPassword.value = "";
   clearInvalid([setupPassword, setupRepeat, loginPassword]);
   setAuthMessage("");
-  setStatus("");
   for (const [, tab, panel] of tabs) {
     tab.disabled = true;
     panel.hidden = true;
@@ -246,10 +263,11 @@ tabsEl.addEventListener("keydown", (event) => {
   if (index < 0) {
     return;
   }
+  const vertical = desktopTabsQuery ? desktopTabsQuery.matches : false;
   let next = -1;
-  if (event.key === "ArrowRight") {
+  if (event.key === "ArrowRight" || (vertical && event.key === "ArrowDown")) {
     next = (index + 1) % tabs.length;
-  } else if (event.key === "ArrowLeft") {
+  } else if (event.key === "ArrowLeft" || (vertical && event.key === "ArrowUp")) {
     next = (index - 1 + tabs.length) % tabs.length;
   } else if (event.key === "Home") {
     next = 0;
@@ -270,6 +288,9 @@ tabsEl.addEventListener("keydown", (event) => {
 
 setupForm.addEventListener("submit", async (event) => {
   event.preventDefault();
+  if (setupForm.dataset.processing === "true") {
+    return;
+  }
   const password = setupPassword.value;
   const repeat = setupRepeat.value;
   if (password.length < 10) {
@@ -279,6 +300,11 @@ setupForm.addEventListener("submit", async (event) => {
   if (password !== repeat) {
     markInvalid(setupRepeat, "Пароли не совпадают.");
     return;
+  }
+  setupForm.dataset.processing = "true";
+  const submitBtn = setupForm.querySelector("button[type='submit']");
+  if (submitBtn) {
+    submitBtn.disabled = true;
   }
   setAuthMessage("");
   try {
@@ -296,15 +322,28 @@ setupForm.addEventListener("submit", async (event) => {
     } else {
       setAuthMessage(error.message || "Не удалось задать пароль.");
     }
+  } finally {
+    delete setupForm.dataset.processing;
+    if (submitBtn) {
+      submitBtn.disabled = false;
+    }
   }
 });
 
 loginForm.addEventListener("submit", async (event) => {
   event.preventDefault();
+  if (loginForm.dataset.processing === "true") {
+    return;
+  }
   const password = loginPassword.value;
   if (!password) {
     markInvalid(loginPassword, "Введите пароль.");
     return;
+  }
+  loginForm.dataset.processing = "true";
+  const submitBtn = loginForm.querySelector("button[type='submit']");
+  if (submitBtn) {
+    submitBtn.disabled = true;
   }
   setAuthMessage("");
   try {
@@ -318,6 +357,11 @@ loginForm.addEventListener("submit", async (event) => {
       setAuthMessage("Слишком много попыток. Попробуйте позже.");
     } else {
       setAuthMessage(error.message || "Не удалось войти.");
+    }
+  } finally {
+    delete loginForm.dataset.processing;
+    if (submitBtn) {
+      submitBtn.disabled = false;
     }
   }
 });
@@ -411,4 +455,13 @@ async function boot() {
   }
 }
 
+syncTabOrientation();
+if (desktopTabsQuery && typeof desktopTabsQuery.addEventListener === "function") {
+  desktopTabsQuery.addEventListener("change", syncTabOrientation);
+}
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden && appVisible) {
+    refreshSpend();
+  }
+});
 boot();

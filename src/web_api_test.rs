@@ -1963,7 +1963,7 @@ const LIGHT_THEME_TOKENS: &[&str] = &[
     "--tab-accent: #0066cc",
     "--accent: #0066cc",
     "--accent-ink: #ffffff",
-    "--danger: #dc2626",
+    "--danger: #b91c1c",
     "--warn: #a16207",
     "--scroll: #c7c7cc",
 ];

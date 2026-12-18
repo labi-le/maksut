@@ -90,14 +90,15 @@ function buildView() {
   const caption = document.createElement("p");
   caption.className = "lightbox-caption";
   caption.id = "lightbox-caption";
+  bar.append(caption);
+  bar.hidden = true;
+
   const live = document.createElement("p");
   live.className = "visually-hidden";
   live.setAttribute("aria-live", "polite");
   live.setAttribute("aria-atomic", "true");
-  bar.append(caption, live);
-  bar.hidden = true;
 
-  dialog.append(top, stage, bar);
+  dialog.append(top, stage, bar, live);
   document.body.append(dialog);
 
   const state = {
@@ -234,6 +235,9 @@ function show(index) {
       return;
     }
     view.current = null;
+    if (view.zoomGroup.contains(document.activeElement)) {
+      view.close.focus({ preventScroll: true });
+    }
     view.zoomGroup.hidden = true;
     view.media.replaceChildren(mediaError());
   });
@@ -248,12 +252,18 @@ function show(index) {
   view.caption.replaceChildren();
   if (hasDescription) {
     appendInlineText(view.caption, description);
+    view.dialog.setAttribute("aria-describedby", "lightbox-caption");
+  } else {
+    view.dialog.removeAttribute("aria-describedby");
   }
   view.bar.hidden = !hasDescription;
   setBlocked(view.prev, index === 0);
   setBlocked(view.next, index === view.items.length - 1);
   view.prev.hidden = view.items.length < 2;
   view.next.hidden = view.items.length < 2;
+  if (video && view.zoomGroup.contains(document.activeElement)) {
+    view.close.focus({ preventScroll: true });
+  }
   view.zoomGroup.hidden = video;
   applyTransform();
 }

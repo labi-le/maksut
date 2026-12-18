@@ -34,6 +34,7 @@
   --surface-tile-divider: #2e2e34;
   --surface-chip-translucent: #52525b;
   --on-dark: #ffffff;
+  --on-dark-muted: #a1a1aa;
   --accent-soft: color-mix(in srgb, var(--accent) 18%, transparent);
   --danger-soft: color-mix(in srgb, var(--danger) 18%, transparent);
   --warn-soft: color-mix(in srgb, var(--warn) 18%, transparent);
@@ -79,7 +80,7 @@
     --tab-accent: #0066cc;
     --accent: #0066cc;
     --accent-ink: #ffffff;
-    --danger: #dc2626;
+    --danger: #b91c1c;
     --warn: #a16207;
     --scroll: #c7c7cc;
   }
@@ -219,9 +220,7 @@ textarea:focus-visible {
   outline-offset: -1px;
 }
 
-[role="tabpanel"]:focus,
-ul[tabindex="-1"]:focus,
-.messages[tabindex="-1"]:focus {
+[tabindex="-1"]:focus {
   outline: none;
 }
 
@@ -331,7 +330,7 @@ body[data-auth="true"] .workspace {
   grid-area: tabs;
   display: flex;
   flex-direction: row;
-  gap: 4px;
+  gap: 2px;
   margin: 0;
   padding: 0 0 8px;
   overflow-x: auto;
@@ -348,7 +347,7 @@ body[data-auth="true"] .workspace {
   flex: 0 0 auto;
   width: auto;
   min-height: var(--control-h);
-  padding: 0 10px;
+  padding: 0 8px;
   border: 1px solid transparent;
   border-radius: var(--radius-sm);
   background: transparent;
@@ -1401,9 +1400,9 @@ textarea[aria-disabled="true"] {
 
 .lightbox button:disabled,
 .lightbox button[aria-disabled="true"] {
-  border-color: var(--hairline);
+  border-color: var(--surface-tile-divider);
   background: var(--surface-tile-1);
-  color: var(--muted);
+  color: var(--on-dark-muted);
 }
 
 input[type="checkbox"]:disabled {
