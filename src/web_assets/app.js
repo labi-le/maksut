@@ -71,6 +71,18 @@ function setAuthMessage(text) {
   authStatus.textContent = text || "";
 }
 
+function markInvalid(control, message) {
+  control.setAttribute("aria-invalid", "true");
+  setAuthMessage(message);
+  control.focus();
+}
+
+function clearInvalid(controls) {
+  for (const control of controls) {
+    control.removeAttribute("aria-invalid");
+  }
+}
+
 function showAuth(state) {
   appVisible = false;
   const setup = state === "setup";
@@ -84,6 +96,7 @@ function showAuth(state) {
   setupPassword.value = "";
   setupRepeat.value = "";
   loginPassword.value = "";
+  clearInvalid([setupPassword, setupRepeat, loginPassword]);
   setAuthMessage("");
   setStatus("");
   for (const [, tab, panel] of tabs) {
@@ -207,23 +220,26 @@ setupForm.addEventListener("submit", async (event) => {
   const password = setupPassword.value;
   const repeat = setupRepeat.value;
   if (password.length < 10) {
-    setAuthMessage("Пароль должен быть не короче 10 символов.");
+    markInvalid(setupPassword, "Пароль должен быть не короче 10 символов.");
     return;
   }
   if (password !== repeat) {
-    setAuthMessage("Пароли не совпадают.");
+    markInvalid(setupRepeat, "Пароли не совпадают.");
     return;
   }
   setAuthMessage("");
   try {
     await send("/api/auth/setup", "POST", { password: password });
+    clearInvalid([setupPassword, setupRepeat]);
     showApp();
   } catch (error) {
     if (error.status === 409) {
       showAuth("login");
       setAuthMessage("Пароль уже задан. Войдите.");
     } else if (error.status === 422) {
-      setAuthMessage(error.message || "Пароль не подходит.");
+      markInvalid(setupPassword, error.message || "Пароль не подходит.");
+    } else if (error.status === 400) {
+      markInvalid(setupPassword, error.message || "Пароль не подходит.");
     } else {
       setAuthMessage(error.message || "Не удалось задать пароль.");
     }
@@ -234,16 +250,17 @@ loginForm.addEventListener("submit", async (event) => {
   event.preventDefault();
   const password = loginPassword.value;
   if (!password) {
-    setAuthMessage("Введите пароль.");
+    markInvalid(loginPassword, "Введите пароль.");
     return;
   }
   setAuthMessage("");
   try {
     await send("/api/auth/login", "POST", { password: password });
+    clearInvalid([loginPassword]);
     showApp();
   } catch (error) {
     if (error.status === 401) {
-      setAuthMessage("Неверный пароль.");
+      markInvalid(loginPassword, "Неверный пароль.");
     } else if (error.status === 429) {
       setAuthMessage("Слишком много попыток. Попробуйте позже.");
     } else {
@@ -266,39 +283,66 @@ logoutEl.addEventListener("click", async () => {
 
 accessForm.addEventListener("submit", async (event) => {
   event.preventDefault();
+  if (accessSave.dataset.processing === "true") {
+    return;
+  }
   const current = accessCurrent.value;
   const next = accessNew.value;
   const repeat = accessRepeat.value;
   if (!current) {
+    accessCurrent.setAttribute("aria-invalid", "true");
     setStatus("Введите текущий пароль.", true);
+    accessCurrent.focus();
     return;
   }
   if (next.length < 10) {
+    accessNew.setAttribute("aria-invalid", "true");
     setStatus("Новый пароль должен быть не короче 10 символов.", true);
+    accessNew.focus();
     return;
   }
   if (next !== repeat) {
+    accessRepeat.setAttribute("aria-invalid", "true");
     setStatus("Новые пароли не совпадают.", true);
+    accessRepeat.focus();
     return;
   }
-  accessSave.disabled = true;
+  accessSave.dataset.processing = "true";
+  accessSave.setAttribute("aria-disabled", "true");
   setStatus("");
   try {
     await send("/api/auth/password", "POST", { current: current, new: next });
     accessCurrent.value = "";
     accessNew.value = "";
     accessRepeat.value = "";
+    clearInvalid([accessCurrent, accessNew, accessRepeat]);
     setStatus("Пароль изменён.", false);
   } catch (error) {
     if (error.status === 401) {
+      accessCurrent.setAttribute("aria-invalid", "true");
       setStatus("Неверный текущий пароль.", true);
+      accessCurrent.focus();
     } else {
       setStatus(error.message || "Не удалось сменить пароль.", true);
     }
   } finally {
-    accessSave.disabled = false;
+    delete accessSave.dataset.processing;
+    accessSave.removeAttribute("aria-disabled");
   }
 });
+
+for (const control of [
+  setupPassword,
+  setupRepeat,
+  loginPassword,
+  accessCurrent,
+  accessNew,
+  accessRepeat
+]) {
+  control.addEventListener("input", () => {
+    control.removeAttribute("aria-invalid");
+  });
+}
 
 async function boot() {
   try {

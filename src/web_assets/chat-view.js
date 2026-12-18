@@ -7,7 +7,9 @@ import {
   button,
   clearLoading,
   element,
+  focusById,
   formatTime,
+  pluralRu,
   reportError,
   send,
   setLoading,
@@ -49,6 +51,49 @@ function messageSignature(messages) {
 
 function chatMemoryPath(chatId) {
   return "/api/chats/" + encodeURIComponent(chatId) + "/memory";
+}
+
+function setProcessing(button, active) {
+  if (active) {
+    button.dataset.processing = "true";
+    button.setAttribute("aria-disabled", "true");
+  } else {
+    delete button.dataset.processing;
+    button.removeAttribute("aria-disabled");
+  }
+}
+
+function prefersReducedMotion() {
+  return (
+    typeof window.matchMedia === "function" &&
+    window.matchMedia("(prefers-reduced-motion: reduce)").matches
+  );
+}
+
+function mediaKindLabel(kind) {
+  if (kind === "photo") {
+    return "изображение";
+  }
+  if (kind === "sticker") {
+    return "стикер";
+  }
+  if (kind === "animation" || kind === "video" || kind === "video_note") {
+    return "видео";
+  }
+  if (kind === "voice" || kind === "audio") {
+    return "аудио";
+  }
+  return "медиа";
+}
+
+function mediaOpenLabel(kind) {
+  if (kind === "sticker") {
+    return "Открыть стикер";
+  }
+  if (kind === "animation" || kind === "video" || kind === "video_note") {
+    return "Открыть видео";
+  }
+  return "Открыть изображение";
 }
 
 export function stopChatPolling() {
@@ -199,13 +244,14 @@ function appendMedia(item, media, chatId, messageId, lightbox, focusTarget) {
     media.kind === "animation" || media.kind === "video" || media.kind === "video_note";
   const audioKind = media.kind === "voice" || media.kind === "audio";
   const index = lightbox.findIndex((entry) => entry.messageId === messageId);
+  const descId = "media-desc-" + messageId;
   if (!media.available) {
     item.append(element("p", "hint", "медиа не сохранено"));
   } else if (mime.startsWith("image/") || (!mime && imageKind)) {
     const image = document.createElement("img");
     image.className = "chat-media";
     image.loading = "lazy";
-    image.alt = media.description ? media.description : "медиа";
+    image.alt = media.description ? media.description : mediaKindLabel(media.kind);
     image.src = url;
     image.onerror = () => {
       const target =
@@ -218,7 +264,8 @@ function appendMedia(item, media, chatId, messageId, lightbox, focusTarget) {
       const frame = document.createElement("button");
       frame.type = "button";
       frame.className = "chat-media-frame";
-      frame.setAttribute("aria-label", "Открыть медиа");
+      frame.setAttribute("aria-label", mediaOpenLabel(media.kind));
+      frame.setAttribute("aria-describedby", descId);
       frame.append(image);
       frame.addEventListener("click", () => openMediaLightbox(lightbox, index, focusTarget));
       item.append(frame);
@@ -230,30 +277,38 @@ function appendMedia(item, media, chatId, messageId, lightbox, focusTarget) {
     video.className = "chat-media";
     video.controls = true;
     video.playsInline = true;
-    video.loop = media.kind === "animation" || media.kind === "video_note";
-    video.autoplay = video.loop;
-    video.muted = video.loop;
+    const loop =
+      !prefersReducedMotion() &&
+      (media.kind === "animation" || media.kind === "video_note");
+    if (loop) {
+      video.loop = true;
+      video.autoplay = true;
+      video.muted = true;
+    }
     video.preload = "metadata";
+    video.setAttribute("aria-describedby", descId);
     video.src = url;
     item.append(video);
     if (index >= 0) {
-      item.append(
-        button("Раскрыть", "chat-media-expand", () =>
-          openMediaLightbox(lightbox, index, focusTarget)
-        )
+      const expand = button(mediaOpenLabel(media.kind), "chat-media-expand", () =>
+        openMediaLightbox(lightbox, index, focusTarget)
       );
+      expand.setAttribute("aria-describedby", descId);
+      item.append(expand);
     }
   } else if (mime.startsWith("audio/") || (!mime && audioKind)) {
     const audio = document.createElement("audio");
     audio.className = "chat-media";
     audio.controls = true;
     audio.preload = "metadata";
+    audio.setAttribute("aria-describedby", descId);
     audio.src = url;
     item.append(audio);
   } else {
     item.append(mediaDownloadLink(media, url));
   }
   const description = element("p", "chat-media-desc");
+  description.id = descId;
   appendInlineText(
     description,
     media.description ? media.description : "описание отсутствует"
@@ -261,7 +316,7 @@ function appendMedia(item, media, chatId, messageId, lightbox, focusTarget) {
   item.append(description);
 }
 
-function messageRow(message, chatId, rerender, lightbox, focusTarget) {
+function messageRow(message, chatId, rerender, lightbox, focusTarget, idPrefix) {
   const item = element("li", "message");
   item.dataset.messageId = String(message.id);
   const head = element("p", "meta");
@@ -289,10 +344,13 @@ function messageRow(message, chatId, rerender, lightbox, focusTarget) {
   if (!message.compacted) {
     const actions = element("div", "actions");
     const forget = button("Забыть", "secondary", async () => {
+      if (forget.dataset.processing === "true") {
+        return;
+      }
       if (!window.confirm("Скрыть это сообщение из памяти чата? Транскрипт останется.")) {
         return;
       }
-      forget.disabled = true;
+      setProcessing(forget, true);
       try {
         await send("/api/chats/" + encodeURIComponent(chatId) + "/forget", "POST", {
           id: message.id
@@ -301,10 +359,12 @@ function messageRow(message, chatId, rerender, lightbox, focusTarget) {
           setStatus("Сообщение скрыто из памяти", false);
         }
       } catch (error) {
-        forget.disabled = false;
         reportError(error);
+      } finally {
+        setProcessing(forget, false);
       }
     });
+    forget.id = idPrefix + "forget-" + message.id;
     actions.append(forget);
     item.append(actions);
   }
@@ -343,9 +403,10 @@ function restoreMessageFocus(host, snapshot) {
     const target = row.querySelectorAll(snapshot.selector)[snapshot.index];
     if (target instanceof HTMLElement) {
       target.focus({ preventScroll: true });
+      return;
     }
-    return;
   }
+  focusById(host, null);
 }
 
 function renderMessageBlocks(host, chatId, messages, rerender) {
@@ -353,14 +414,18 @@ function renderMessageBlocks(host, chatId, messages, rerender) {
   host.replaceChildren();
   if (!messages.length) {
     host.append(element("p", "hint", "Сообщений нет."));
+    restoreMessageFocus(host, focus);
     return;
   }
   const list = element("ul", "messages");
   const lightbox = messages
     .filter((message) => opensLightbox(message.media))
     .map((message) => lightboxItem(message, chatId));
+  const containerId =
+    host.parentElement && host.parentElement.id ? host.parentElement.id : "chat-memory";
+  const idPrefix = containerId + "-";
   for (const message of messages) {
-    list.append(messageRow(message, chatId, rerender, lightbox, host));
+    list.append(messageRow(message, chatId, rerender, lightbox, host, idPrefix));
   }
   host.append(list);
   restoreMessageFocus(host, focus);
@@ -368,9 +433,20 @@ function renderMessageBlocks(host, chatId, messages, rerender) {
 
 export async function renderChatMemory(container, chatId) {
   stopChatPolling();
+  const active = document.activeElement;
+  const focusId =
+    active instanceof HTMLElement && active.id && container.contains(active) ? active.id : null;
+  const canRestore = () => {
+    const current = document.activeElement;
+    return !current || current === document.body || current === document.documentElement;
+  };
   container.replaceChildren();
   if (!chatId) {
+    container.dataset.messageCount = "0";
     container.append(element("p", "hint", "Выберите чат."));
+    if (focusId && canRestore()) {
+      focusById(container, "#" + focusId);
+    }
     return true;
   }
   const token = setLoading();
@@ -378,11 +454,17 @@ export async function renderChatMemory(container, chatId) {
   try {
     data = await api(chatMemoryPath(chatId));
   } catch (error) {
+    clearLoading(token);
     reportError(error);
+    if (focusId && canRestore()) {
+      focusById(container, null);
+    }
     return false;
   }
   clearLoading(token);
+  container.dataset.messageCount = String(data.messages ? data.messages.length : 0);
   const rerender = () => renderChatMemory(container, chatId);
+  const idPrefix = container.id ? container.id + "-" : "chat-memory-";
 
   const summaryCard = element("section", "card");
   summaryCard.append(element("h3", null, "Сводка"));
@@ -391,7 +473,12 @@ export async function renderChatMemory(container, chatId) {
       element(
         "p",
         "meta",
-        "обновлена " + formatTime(data.summary.updated_at) + " · " + data.summary.chars + " символов"
+        "обновлена " +
+          formatTime(data.summary.updated_at) +
+          " · " +
+          data.summary.chars +
+          " " +
+          pluralRu(data.summary.chars, ["символ", "символа", "символов"])
       )
     );
   } else {
@@ -405,8 +492,11 @@ export async function renderChatMemory(container, chatId) {
   summaryCard.append(editor);
 
   const actions = element("div", "actions");
-  const save = button("Сохранить сводку", "", async () => {
-    save.disabled = true;
+  const save = button("Сохранить сводку", "primary", async () => {
+    if (save.dataset.processing === "true") {
+      return;
+    }
+    setProcessing(save, true);
     try {
       await send("/api/chats/" + encodeURIComponent(chatId) + "/memory", "PUT", {
         summary: editor.value
@@ -415,27 +505,34 @@ export async function renderChatMemory(container, chatId) {
         setStatus("Сводка сохранена", false);
       }
     } catch (error) {
-      save.disabled = false;
       reportError(error);
+    } finally {
+      setProcessing(save, false);
     }
   });
+  save.id = idPrefix + "summary-save";
   actions.append(save);
   if (data.summary) {
     const remove = button("Удалить сводку", "danger", async () => {
+      if (remove.dataset.processing === "true") {
+        return;
+      }
       if (!window.confirm("Удалить сводку чата? Сообщения останутся.")) {
         return;
       }
-      remove.disabled = true;
+      setProcessing(remove, true);
       try {
         await api("/api/chats/" + encodeURIComponent(chatId) + "/memory", { method: "DELETE" });
         if (await rerender()) {
           setStatus("Сводка удалена", false);
         }
       } catch (error) {
-        remove.disabled = false;
         reportError(error);
+      } finally {
+        setProcessing(remove, false);
       }
     });
+    remove.id = idPrefix + "summary-delete";
     actions.append(remove);
   }
   summaryCard.append(actions);
@@ -444,8 +541,18 @@ export async function renderChatMemory(container, chatId) {
   container.append(element("h3", null, "Последние сообщения"));
   const messagesHost = element("div", "messages-host");
   messagesHost.tabIndex = -1;
+  messagesHost.dataset.focusHost = "";
+  messagesHost.setAttribute("role", "group");
+  messagesHost.setAttribute("aria-label", "Сообщения чата");
   renderMessageBlocks(messagesHost, chatId, data.messages, rerender);
   container.append(messagesHost);
   startChatPolling(chatId, container, messagesHost, data.messages);
+  if (focusId && canRestore()) {
+    if (focusId.startsWith(idPrefix + "forget-")) {
+      focusById(messagesHost, "#" + focusId);
+    } else {
+      focusById(container, "#" + focusId);
+    }
+  }
   return true;
 }

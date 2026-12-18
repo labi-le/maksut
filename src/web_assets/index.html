@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <meta name="color-scheme" content="light">
+  <meta name="color-scheme" content="dark light">
   <title>Максут — настройки</title>
   <link rel="stylesheet" href="/style.css">
   <script type="module" src="/app.js"></script>
@@ -19,19 +19,19 @@
     <h2 id="auth-title">Вход</h2>
     <form id="auth-setup" hidden novalidate>
       <label>Пароль
-        <input id="setup-password" type="password" minlength="10" maxlength="256" autocomplete="new-password" required>
+        <input id="setup-password" type="password" minlength="10" maxlength="256" autocomplete="new-password" aria-describedby="auth-status" required>
       </label>
       <label>Повторите пароль
-        <input id="setup-repeat" type="password" minlength="10" maxlength="256" autocomplete="new-password" required>
+        <input id="setup-repeat" type="password" minlength="10" maxlength="256" autocomplete="new-password" aria-describedby="auth-status" required>
       </label>
-      <div class="actions"><button type="submit">Задать пароль</button></div>
+      <div class="actions"><button type="submit" class="primary">Задать пароль</button></div>
       <p class="hint">Пароль должен быть не короче 10 символов.</p>
     </form>
     <form id="auth-login" hidden novalidate>
       <label>Пароль
-        <input id="login-password" type="password" autocomplete="current-password" required>
+        <input id="login-password" type="password" autocomplete="current-password" aria-describedby="auth-status" required>
       </label>
-      <div class="actions"><button type="submit">Войти</button></div>
+      <div class="actions"><button type="submit" class="primary">Войти</button></div>
     </form>
     <p class="status error" id="auth-status" role="alert" aria-live="assertive"></p>
   </section>
@@ -52,15 +52,15 @@
     <section id="global-scope">
       <details class="card">
         <summary>Добавить запись</summary>
-        <label>Тема <input id="memory-new-topic" type="text" autocomplete="off"></label>
-        <label>Факт <textarea id="memory-new-fact" rows="3"></textarea></label>
+        <label>Тема <input id="memory-new-topic" type="text" autocomplete="off" aria-describedby="error"></label>
+        <label>Факт <textarea id="memory-new-fact" rows="3" aria-describedby="error"></textarea></label>
         <label>Источник (пусто — директива владельца)
           <input id="memory-new-source" type="text" autocomplete="off">
         </label>
-        <div class="actions"><button type="button" id="memory-new-save">Создать</button></div>
+        <div class="actions"><button type="button" id="memory-new-save" class="primary" aria-label="Создать запись">Создать</button></div>
       </details>
-      <p class="hint" id="memory-empty" hidden>Записей нет — добавьте первую в форме выше.</p>
-      <ul class="topics" id="topics"></ul>
+      <p class="hint" id="memory-empty" hidden>Записей нет. Раскройте «Добавить запись» и укажите тему и факт.</p>
+      <ul class="topics" id="topics" tabindex="-1"></ul>
     </section>
     <section id="chat-scope" hidden>
       <label>Чат <select id="memory-chat"></select></label>
@@ -104,8 +104,8 @@
         <label>Порог
           <input id="chat-router-confidence" type="number" step="0.05" min="0" max="1">
         </label>
-        <button type="button" id="chat-router-save" class="primary">Сохранить порог</button>
-        <button type="button" id="chat-router-reset" class="secondary">Сбросить</button>
+        <button type="button" id="chat-router-save" class="primary">Сохранить роутер</button>
+        <button type="button" id="chat-router-reset" class="secondary">Сбросить к глобальному</button>
       </div>
       <div id="chat-memory-view"></div>
     </section>
@@ -118,7 +118,7 @@
     <p class="hint" id="tasks-defaults"></p>
     <details class="card" id="task-create-card">
       <summary>Новая задача</summary>
-      <label>Чат <select id="task-new-chat"></select></label>
+      <label>Чат <select id="task-new-chat" aria-describedby="error"></select></label>
       <label>Cron
         <input id="task-new-cron" type="text" autocomplete="off" placeholder="0 10 * * *">
       </label>
@@ -131,14 +131,17 @@
         </label>
         <label><input id="task-new-enabled" type="checkbox" checked>включена</label>
       </div>
-      <div class="actions"><button type="button" id="task-new-save">Создать</button></div>
+      <div class="actions"><button type="button" id="task-new-save" class="primary" aria-label="Создать задачу">Создать</button></div>
     </details>
-    <p class="hint" id="tasks-empty" hidden>Задач пока нет. Создайте первую задачу по расписанию.</p>
-    <ul class="topics" id="tasks-list"></ul>
+    <div class="hint" id="tasks-empty" hidden>
+      <p id="tasks-empty-text">Задач пока нет. Создайте первую задачу по расписанию.</p>
+      <button type="button" id="tasks-empty-create">Создать задачу</button>
+    </div>
+    <ul class="topics" id="tasks-list" tabindex="-1"></ul>
     <section id="task-runs-panel" hidden>
       <div class="toolbar">
-        <h2 id="task-runs-title"></h2>
-        <button type="button" id="task-runs-close" class="secondary">Скрыть</button>
+        <h2 id="task-runs-title" tabindex="-1"></h2>
+        <button type="button" id="task-runs-close" class="secondary" aria-label="Скрыть историю запусков">Скрыть</button>
       </div>
       <p class="hint" id="task-runs-empty" hidden>Запусков пока не было.</p>
       <ul class="topics" id="task-runs-list"></ul>
@@ -149,15 +152,15 @@
       <h2>Сменить пароль</h2>
       <form id="access-form" novalidate>
         <label>Текущий пароль
-          <input id="access-current" type="password" autocomplete="current-password" required>
+          <input id="access-current" type="password" autocomplete="current-password" aria-describedby="error" required>
         </label>
         <label>Новый пароль
-          <input id="access-new" type="password" minlength="10" maxlength="256" autocomplete="new-password" required>
+          <input id="access-new" type="password" minlength="10" maxlength="256" autocomplete="new-password" aria-describedby="error" required>
         </label>
         <label>Повторите новый пароль
-          <input id="access-repeat" type="password" minlength="10" maxlength="256" autocomplete="new-password" required>
+          <input id="access-repeat" type="password" minlength="10" maxlength="256" autocomplete="new-password" aria-describedby="error" required>
         </label>
-        <div class="actions"><button type="submit" id="access-save">Сменить пароль</button></div>
+        <div class="actions"><button type="submit" id="access-save" class="primary">Сменить пароль</button></div>
       </form>
     </section>
   </main>

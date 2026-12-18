@@ -1,8 +1,10 @@
 "use strict";
 
 import {
+  announce,
   api,
   clearLoading,
+  pluralRu,
   reportError,
   restoreFocus,
   send,
@@ -36,6 +38,21 @@ const routerReset = document.getElementById("chat-router-reset");
 const memoryView = document.getElementById("chat-memory-view");
 
 let chats = [];
+let selectBusy = false;
+
+function setProcessing(button, active) {
+  if (active) {
+    button.dataset.processing = "true";
+    button.setAttribute("aria-disabled", "true");
+  } else {
+    delete button.dataset.processing;
+    button.removeAttribute("aria-disabled");
+  }
+}
+
+function chatCountLabel(count) {
+  return count + " " + pluralRu(count, ["чат", "чата", "чатов"]);
+}
 
 function filtered() {
   const query = searchEl.value.trim().toLowerCase();
@@ -70,12 +87,14 @@ async function renderSelected() {
     return true;
   }
   titleEl.textContent = chatLabel(row);
+  const summaryChars = Number(row.summary_chars) || 0;
+  const taskCount = Number(row.scheduled_tasks) || 0;
   metaEl.textContent =
     "ID " + row.chat_id +
     (row.kind ? " · " + row.kind : "") +
     " · сообщений " + row.messages_active + "/" + row.messages_total +
-    " · сводка " + row.summary_chars + " символов" +
-    " · задач " + (row.scheduled_tasks || 0);
+    " · сводка " + summaryChars + " " + pluralRu(summaryChars, ["символ", "символа", "символов"]) +
+    " · " + taskCount + " " + pluralRu(taskCount, ["задача", "задачи", "задач"]);
   groupActions.hidden = row.enabled === null;
   groupFields.hidden = row.enabled === null;
   if (row.enabled !== null) {
@@ -122,10 +141,6 @@ function chatPath(id) {
 
 export function initChats() {
   searchEl.addEventListener("input", async () => {
-    // Rebuilding the options must not refetch the selected chat's memory on
-    // every keystroke, so keep the current selection when it survives. When it
-    // does not, the panel must be re-rendered: otherwise Save/Reset would read
-    // the new select value while the form still shows the old chat.
     const current = Number(selectEl.value);
     const rows = filtered();
     syncEmpty(rows);
@@ -138,27 +153,45 @@ export function initChats() {
       }
       await renderSelected();
     }
+    announce(rows.length ? "Найдено " + chatCountLabel(rows.length) : "Ничего не найдено");
   });
   selectEl.addEventListener("change", async () => {
-    const id = Number(selectEl.value);
-    const refocus = document.activeElement === selectEl;
-    selectEl.disabled = true;
+    if (selectBusy) {
+      return;
+    }
+    selectBusy = true;
+    selectEl.dataset.processing = "true";
+    selectEl.setAttribute("aria-disabled", "true");
     try {
-      if (Number.isInteger(id) && id !== 0) {
-        rememberChatId(id);
+      let handled = null;
+      while (handled !== selectEl.value) {
+        handled = selectEl.value;
+        const id = Number(handled);
+        const row = chats.find((item) => item.chat_id === id);
+        if (Number.isInteger(id) && id !== 0) {
+          rememberChatId(id);
+        }
+        const rendered = await renderSelected();
+        if (row && rendered) {
+          announce("Открыт чат: " + chatLabel(row));
+        }
       }
-      await renderSelected();
     } finally {
-      selectEl.disabled = false;
-      restoreFocus(selectEl, refocus);
+      selectBusy = false;
+      delete selectEl.dataset.processing;
+      selectEl.removeAttribute("aria-disabled");
     }
   });
   enabledSave.addEventListener("click", async () => {
+    if (enabledSave.dataset.processing === "true") {
+      return;
+    }
     const row = currentRow();
     if (!row) {
       return;
     }
-    enabledSave.disabled = true;
+    const wasFocused = document.activeElement === enabledSave;
+    setProcessing(enabledSave, true);
     try {
       await send(chatPath(row.chat_id), "PUT", { enabled: enabledEl.checked });
       if (await refresh(true)) {
@@ -167,15 +200,20 @@ export function initChats() {
     } catch (error) {
       reportError(error);
     } finally {
-      enabledSave.disabled = false;
+      setProcessing(enabledSave, false);
+      restoreFocus(enabledSave, wasFocused);
     }
   });
   routerSave.addEventListener("click", async () => {
+    if (routerSave.dataset.processing === "true") {
+      return;
+    }
     const row = currentRow();
     if (!row) {
       return;
     }
-    routerSave.disabled = true;
+    const wasFocused = document.activeElement === routerSave;
+    setProcessing(routerSave, true);
     try {
       await send(chatPath(row.chat_id), "PUT", {
         router_mode: routerMode.value,
@@ -187,10 +225,14 @@ export function initChats() {
     } catch (error) {
       reportError(error);
     } finally {
-      routerSave.disabled = false;
+      setProcessing(routerSave, false);
+      restoreFocus(routerSave, wasFocused);
     }
   });
   routerReset.addEventListener("click", async () => {
+    if (routerReset.dataset.processing === "true") {
+      return;
+    }
     const row = currentRow();
     if (!row) {
       return;
@@ -198,7 +240,8 @@ export function initChats() {
     if (!window.confirm("Вернуть чат " + row.chat_id + " к глобальному [router]?")) {
       return;
     }
-    routerReset.disabled = true;
+    const wasFocused = document.activeElement === routerReset;
+    setProcessing(routerReset, true);
     try {
       await api(chatPath(row.chat_id), { method: "DELETE" });
       if (await refresh(true)) {
@@ -207,7 +250,8 @@ export function initChats() {
     } catch (error) {
       reportError(error);
     } finally {
-      routerReset.disabled = false;
+      setProcessing(routerReset, false);
+      restoreFocus(routerReset, wasFocused);
     }
   });
   return () => refresh(true);

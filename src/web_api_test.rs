@@ -1798,47 +1798,88 @@ async fn manual_scheduled_run_answers_and_keeps_the_schedule() {
     llm.task.abort();
 }
 
+/// Returns the first raw hex color in a stylesheet fragment.
+fn find_raw_hex_color(text: &str) -> Option<String> {
+    let bytes = text.as_bytes();
+    let mut index = 0_usize;
+    while index < bytes.len() {
+        if bytes[index] != b'#' {
+            index = index.saturating_add(1);
+            continue;
+        }
+        let next = index.saturating_add(1);
+        let mut end = next;
+        while end < bytes.len() && bytes[end].is_ascii_hexdigit() {
+            end = end.saturating_add(1);
+        }
+        let digits = end.saturating_sub(next);
+        let identifier_continues = bytes
+            .get(end)
+            .is_some_and(|byte| byte.is_ascii_alphanumeric() || *byte == b'_' || *byte == b'-');
+        if matches!(digits, 3 | 4 | 6 | 8) && !identifier_continues {
+            return Some(text[index..end].to_owned());
+        }
+        index = end.max(next);
+    }
+    None
+}
+
+/// Returns the first CSS rule body matching `selector` and containing `expected`.
+///
 /// # Panics
 ///
-/// When the embedded stylesheet or markup drifts from the design tokens.
-#[test]
-fn embedded_assets_use_design_tokens() {
-    /// Returns the first raw hex color in a stylesheet fragment.
-    fn find_raw_hex_color(text: &str) -> Option<String> {
-        let bytes = text.as_bytes();
-        let mut index = 0;
-        while index < bytes.len() {
-            if bytes[index] != b'#' {
-                index += 1;
-                continue;
-            }
-            let mut end = index + 1;
-            while end < bytes.len() && bytes[end].is_ascii_hexdigit() {
-                end += 1;
-            }
-            let digits = end - index - 1;
-            let identifier_continues = bytes
-                .get(end)
-                .is_some_and(|byte| byte.is_ascii_alphanumeric() || *byte == b'_' || *byte == b'-');
-            if matches!(digits, 3 | 4 | 6 | 8) && !identifier_continues {
-                return Some(text[index..end].to_owned());
-            }
-            index = if end > index + 1 { end } else { index + 1 };
-        }
-        None
-    }
+/// When no rule matches or a rule block is unclosed.
+fn rule_body<'css>(css: &'css str, selector: &str, expected: &str) -> &'css str {
+    let marker = format!("{selector} {{");
+    css.match_indices(marker.as_str())
+        .map(|(index, found)| {
+            let body_start = index.saturating_add(found.len());
+            let body_end = body_start
+                .saturating_add(css[body_start..].find('}').expect("rule body must close"));
+            &css[body_start..body_end]
+        })
+        .find(|body| body.contains(expected))
+        .unwrap_or_else(|| panic!("missing `{selector}` rule containing `{expected}`"))
+}
 
-    let style = include_str!("web_assets/style.css");
-    let html = include_str!("web_assets/index.html");
-
+/// Verifies the dark default and light override `:root` token blocks and returns CSS outside them.
+///
+/// # Panics
+///
+/// When a required dark or light token declaration or media wrapper is missing.
+fn assert_theme_token_blocks(style: &str) -> String {
     let (root, rest) = style.split_once('}').unwrap();
-    assert!(root.contains("color-scheme: light"), "root block: {root}");
+    assert!(
+        root.contains("color-scheme: dark light"),
+        "root block: {root}"
+    );
     for declaration in [
         "--primary: #0066cc",
-        "--canvas: #ffffff",
-        "--canvas-parchment: #f5f5f7",
-        "--ink: #1d1d1f",
-        "--muted: #6b6b6b",
+        "--primary-focus: #2997ff",
+        "--primary-on-dark: #2997ff",
+        "--on-primary: #ffffff",
+        "--bg: #000000",
+        "--surface: #1c1c1e",
+        "--surface-2: #272729",
+        "--surface-tile-1: #272729",
+        "--surface-tile-2: #2a2a2c",
+        "--surface-tile-divider: #3a3a3c",
+        "--fg: #ffffff",
+        "--ink: #ffffff",
+        "--body-muted: #cccccc",
+        "--muted: #a1a1a6",
+        "--hairline: #3a3a3c",
+        "--border: #3a3a3c",
+        "--border-strong: #98989d",
+        "--field-bg: #2c2c2e",
+        "--surface-hover: #2a2a2c",
+        "--surface-selected: #2a2a2c",
+        "--link-accent: #2997ff",
+        "--tab-accent: #2997ff",
+        "--danger: #ff6961",
+        "--warn: #d9b44a",
+        "--scroll: #48484a",
+        "--accent: #2997ff",
         "--radius-lg: 18px",
         "--radius-pill: 9999px",
         "--text-base: 17px",
@@ -1852,18 +1893,175 @@ fn embedded_assets_use_design_tokens() {
         );
     }
 
-    if let Some(raw) = find_raw_hex_color(rest) {
-        panic!("raw hex color `{raw}` after the root block");
+    let light_marker = "@media (prefers-color-scheme: light)";
+    let light_start = rest
+        .find(light_marker)
+        .expect("stylesheet must remap tokens for the light appearance");
+    let after_marker = &rest[light_start.saturating_add(light_marker.len())..];
+    let (light_prefix, light_open) = after_marker
+        .split_once(":root")
+        .expect("light appearance must scope overrides to :root");
+    let light_body = light_open
+        .trim_start()
+        .strip_prefix('{')
+        .expect("light :root block must open with `{`");
+    let (light_root, after_light_root) = light_body
+        .split_once('}')
+        .expect("light :root block must close");
+    assert!(
+        light_root.contains("color-scheme: light"),
+        "light root block: {light_root}"
+    );
+    for declaration in [
+        "--primary-focus: #0071e3",
+        "--bg: #f5f5f7",
+        "--surface: #ffffff",
+        "--surface-2: #f0f0f3",
+        "--fg: #1d1d1f",
+        "--ink: #1d1d1f",
+        "--muted: #6b6b6b",
+        "--hairline: #d2d2d7",
+        "--border: #d2d2d7",
+        "--border-strong: #6b6b6b",
+        "--field-bg: #ffffff",
+        "--surface-hover: #e6e6eb",
+        "--surface-selected: #ffffff",
+        "--link-accent: #0066cc",
+        "--tab-accent: #0066cc",
+        "--danger: #b3261e",
+        "--warn: #6f4e00",
+        "--scroll: #c7c7cc",
+        "--accent: #0066cc",
+    ] {
+        assert!(
+            light_root.contains(declaration),
+            "missing light token `{declaration}` in light root block: {light_root}"
+        );
     }
-    let lower_rest = rest.to_ascii_lowercase();
+    let after_media = after_light_root
+        .trim_start()
+        .strip_prefix('}')
+        .expect("light appearance media block must close after :root");
+    let before_light = &rest[..light_start];
+    format!("{before_light}{light_prefix}{after_media}")
+}
+
+/// Verifies compact button, control, hover, and divider rules in `style.css`.
+///
+/// # Panics
+///
+/// When a required component, hover, or divider rule is missing.
+fn assert_component_rules(style: &str) {
+    let scopes = rule_body(style, ".scopes", "width: fit-content");
+    assert!(scopes.contains("max-width: 100%"), "scopes: {scopes}");
+    let scopes_button = rule_body(style, ".scopes button", "flex: 0 0 auto");
+    assert!(
+        scopes_button.contains("min-height: 44px"),
+        "scopes button: {scopes_button}"
+    );
+    let scopes_selected = rule_body(
+        style,
+        ".scopes button[aria-pressed=\"true\"]",
+        "font-weight: 600",
+    );
+    assert!(
+        scopes_selected.contains("border-color: var(--accent)")
+            && scopes_selected.contains("background: var(--surface-selected)"),
+        "scopes selected: {scopes_selected}"
+    );
+    let tabs_selected = rule_body(
+        style,
+        ".tabs button[aria-selected=\"true\"]",
+        "border-bottom-color: var(--tab-accent)",
+    );
+    assert!(
+        tabs_selected.contains("font-weight: 600"),
+        "tabs selected: {tabs_selected}"
+    );
+    let primary = rule_body(style, "button.primary", "padding: 11px 22px");
+    assert!(
+        primary.contains("border-radius: var(--radius-pill)")
+            && primary.contains("font-size: var(--text-base)"),
+        "primary button: {primary}"
+    );
+    let secondary = rule_body(style, "button.secondary", "border-radius: var(--radius-sm)");
+    assert!(
+        secondary.contains("font-size: var(--text-sm)")
+            && secondary.contains("border: 1px solid var(--link-accent)"),
+        "secondary button: {secondary}"
+    );
+    let danger = rule_body(style, "button.danger", "border-radius: var(--radius-sm)");
+    assert!(
+        danger.contains("font-size: var(--text-sm)"),
+        "danger button: {danger}"
+    );
+    let changed_badge = rule_body(style, ".badge.changed", "border-color: var(--link-accent)");
+    assert!(
+        changed_badge.contains("color: var(--link-accent)"),
+        "changed badge: {changed_badge}"
+    );
+    let message_actions = rule_body(style, ".message .actions button", "flex: 0 0 auto");
+    assert!(
+        message_actions.contains("border-radius: var(--radius-sm)"),
+        "message actions: {message_actions}"
+    );
+    let messages_host = rule_body(style, ".messages-host", "margin-top: 8px");
+    assert!(
+        messages_host.contains("8px"),
+        ".messages-host: {messages_host}"
+    );
+    let search = rule_body(style, ".toolbar input[type=\"search\"]", "height: 44px");
+    assert!(search.contains("line-height: 42px"), "search: {search}");
+    let select_rule = rule_body(style, ".toolbar select", "height: 44px");
+    assert!(
+        select_rule.contains("border-radius: var(--radius-sm)"),
+        "toolbar select: {select_rule}"
+    );
+    assert!(
+        !style.contains("opacity:") && !style.contains("min-width: 120px"),
+        "disabled opacity and 120px button min-width must not return"
+    );
+    for selector in [
+        "[data-focus-host]:focus-visible",
+        "button:hover:not(:disabled):not([aria-disabled=\"true\"])",
+        ".toolbar button:hover:not(:disabled):not([aria-disabled=\"true\"])",
+        ".fields button:hover:not(:disabled):not([aria-disabled=\"true\"])",
+        "button.chat-media-frame:hover:not(:disabled):not([aria-disabled=\"true\"])",
+        "summary:hover",
+        "@media (hover: hover)",
+        "@media (prefers-reduced-motion: reduce)",
+        "background: var(--surface-hover)",
+        "border-top: 1px solid var(--surface-tile-divider)",
+        "border-bottom: 1px solid var(--border-strong)",
+    ] {
+        assert!(
+            style.contains(selector),
+            "stylesheet must declare `{selector}`"
+        );
+    }
+}
+
+/// # Panics
+///
+/// When the embedded stylesheet or markup drifts from the design tokens.
+#[test]
+fn embedded_assets_use_design_tokens() {
+    let style = include_str!("web_assets/style.css");
+    let html = include_str!("web_assets/index.html");
+
+    let outside_tokens = assert_theme_token_blocks(style);
+    if let Some(raw) = find_raw_hex_color(&outside_tokens) {
+        panic!("raw hex color `{raw}` outside the :root token blocks");
+    }
+    let lower_outside = outside_tokens.to_ascii_lowercase();
     for function in ["rgb(", "rgba(", "hsl(", "hsla("] {
         assert!(
-            !lower_rest.contains(function),
-            "raw color function `{function}` after the root block"
+            !lower_outside.contains(function),
+            "raw color function `{function}` outside the :root token blocks"
         );
     }
 
-    for line in rest.lines().filter(|line| line.contains("font-size:")) {
+    for line in style.lines().filter(|line| line.contains("font-size:")) {
         let value = line
             .split_once("font-size:")
             .unwrap()
@@ -1876,18 +2074,19 @@ fn embedded_assets_use_design_tokens() {
         );
         assert!(!value.contains("px"), "font-size must not use px: {line}");
     }
-
     for weight in ["font-weight: 500", "font-weight: 650"] {
         assert!(!style.contains(weight), "`{weight}` must not remain");
     }
+
+    assert_component_rules(style);
 
     assert!(
         !html.contains("style="),
         "index.html must not contain inline styles"
     );
     assert!(
-        html.contains("<meta name=\"color-scheme\" content=\"light\">"),
-        "index.html must declare the light color scheme"
+        html.contains("<meta name=\"color-scheme\" content=\"dark light\">"),
+        "index.html must declare the dark-first color scheme"
     );
     assert!(
         !html.contains("content=\"#"),

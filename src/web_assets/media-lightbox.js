@@ -33,10 +33,26 @@ function actionButton(label, className) {
   return button;
 }
 
+function setBlocked(button, blocked) {
+  if (blocked) {
+    button.setAttribute("aria-disabled", "true");
+  } else {
+    button.removeAttribute("aria-disabled");
+  }
+}
+
+function prefersReducedMotion() {
+  return (
+    typeof window.matchMedia === "function" &&
+    window.matchMedia("(prefers-reduced-motion: reduce)").matches
+  );
+}
+
 function buildView() {
   const dialog = document.createElement("dialog");
   dialog.className = "lightbox";
   dialog.setAttribute("aria-label", "Просмотр медиа");
+  dialog.setAttribute("aria-describedby", "lightbox-caption");
 
   const stage = document.createElement("div");
   stage.className = "lightbox-stage";
@@ -46,9 +62,13 @@ function buildView() {
 
   const counter = document.createElement("p");
   counter.className = "lightbox-counter";
-  counter.setAttribute("aria-live", "polite");
   const caption = document.createElement("p");
   caption.className = "lightbox-caption";
+  caption.id = "lightbox-caption";
+  const live = document.createElement("p");
+  live.className = "visually-hidden";
+  live.setAttribute("aria-live", "polite");
+  live.setAttribute("aria-atomic", "true");
 
   const prev = actionButton("Назад", "lightbox-nav");
   const next = actionButton("Вперёд", "lightbox-nav");
@@ -73,7 +93,7 @@ function buildView() {
 
   const bar = document.createElement("div");
   bar.className = "lightbox-bar";
-  bar.append(head, caption);
+  bar.append(head, caption, live);
   dialog.append(stage, bar);
   document.body.append(dialog);
 
@@ -83,6 +103,7 @@ function buildView() {
     media,
     counter,
     caption,
+    live,
     prev,
     next,
     navGroup,
@@ -117,8 +138,8 @@ function applyTransform() {
   image.style.setProperty("--lightbox-scale", String(view.scale));
   image.style.setProperty("--lightbox-x", view.x + "px");
   image.style.setProperty("--lightbox-y", view.y + "px");
-  view.zoomIn.disabled = view.scale >= SCALE_MAX;
-  view.zoomOut.disabled = view.scale <= SCALE_MIN;
+  setBlocked(view.zoomIn, view.scale >= SCALE_MAX);
+  setBlocked(view.zoomOut, view.scale <= SCALE_MIN);
 }
 
 function clampPan() {
@@ -189,14 +210,18 @@ function show(index) {
   view.y = 0;
   let node;
   if (video) {
-    const loop = item.kind === "animation" || item.kind === "video_note";
+    const loop =
+      !prefersReducedMotion() &&
+      (item.kind === "animation" || item.kind === "video_note");
     node = document.createElement("video");
     node.controls = true;
     node.playsInline = true;
     node.preload = "metadata";
-    node.loop = loop;
-    node.autoplay = loop;
-    node.muted = loop;
+    if (loop) {
+      node.loop = true;
+      node.autoplay = true;
+      node.muted = true;
+    }
   } else {
     node = document.createElement("img");
     node.alt = item.description ? item.description : "медиа";
@@ -214,10 +239,11 @@ function show(index) {
   view.media.append(node);
   view.counter.textContent = index + 1 + " / " + view.items.length;
   view.counter.hidden = view.items.length < 2;
+  view.live.textContent = "Элемент " + (index + 1) + " из " + view.items.length;
   view.caption.replaceChildren();
   appendInlineText(view.caption, item.description ? item.description : "описание отсутствует");
-  view.prev.disabled = index === 0;
-  view.next.disabled = index === view.items.length - 1;
+  setBlocked(view.prev, index === 0);
+  setBlocked(view.next, index === view.items.length - 1);
   view.navGroup.hidden = view.items.length < 2;
   view.zoomGroup.hidden = video;
   applyTransform();
@@ -259,8 +285,9 @@ function reset() {
       : view.fallback;
   view.opener = null;
   view.fallback = null;
+  view.live.textContent = "";
   if (target && target.isConnected) {
-    target.focus();
+    target.focus({ preventScroll: true });
   }
 }
 
@@ -389,7 +416,7 @@ function attachHandlers(state) {
 // A detached or hidden <video> keeps playing audio while the overlay shows
 // another item, so silence the inline players the modal covers.
 function pauseInlineVideos() {
-  for (const inline of document.querySelectorAll("video")) {
+  for (const inline of document.querySelectorAll("video,audio")) {
     if (!view.dialog.contains(inline)) {
       inline.pause();
     }

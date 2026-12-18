@@ -1,14 +1,16 @@
 "use strict";
 
 import {
+  announce,
   api,
   button,
   clearLoading,
   element,
   field,
+  focusById,
   formatTime,
+  pluralRu,
   reportError,
-  restoreFocus,
   send,
   setLoading,
   setStatus
@@ -33,6 +35,22 @@ const newTopic = document.getElementById("memory-new-topic");
 const newFact = document.getElementById("memory-new-fact");
 const newSource = document.getElementById("memory-new-source");
 const newSave = document.getElementById("memory-new-save");
+let chatBusy = false;
+
+function setProcessing(button, active) {
+  if (active) {
+    button.dataset.processing = "true";
+    button.setAttribute("aria-disabled", "true");
+  } else {
+    delete button.dataset.processing;
+    button.removeAttribute("aria-disabled");
+  }
+}
+
+function announceMessageCount() {
+  const count = Number(memoryChatView.dataset.messageCount) || 0;
+  announce(count ? "Сообщений: " + count : "Сообщений нет");
+}
 
 function memoryRow(row, reload) {
   const item = element("li");
@@ -68,13 +86,16 @@ function memoryRow(row, reload) {
   sourceInput.value = row.source_url;
   sourceInput.disabled = !row.source_url;
   if (!row.source_url) {
-    sourceInput.placeholder = "у директивы владельца source_url нет";
+    sourceInput.placeholder = "У директивы владельца нет ссылки-источника";
   }
   item.append(field("Источник", sourceInput));
 
   const actions = element("div", "actions");
   const save = button("Сохранить запись", "secondary", async () => {
-    save.disabled = true;
+    if (save.dataset.processing === "true") {
+      return;
+    }
+    setProcessing(save, true);
     const payload = {
       fact: editor.value,
       source_url: row.source_url ? sourceInput.value.trim() : ""
@@ -88,32 +109,37 @@ function memoryRow(row, reload) {
       const reloaded = await reload();
       if (reloaded) {
         setStatus("Сохранено: " + (payload.new_topic || row.topic), false);
-      } else {
-        save.disabled = false;
       }
     } catch (error) {
-      save.disabled = false;
       reportError(error);
+    } finally {
+      setProcessing(save, false);
     }
   });
+  save.id = "memory-save-" + encodeURIComponent(row.topic);
+  save.setAttribute("aria-label", "Сохранить запись «" + row.topic + "»");
   const remove = button("Удалить", "danger", async () => {
+    if (remove.dataset.processing === "true") {
+      return;
+    }
     if (!window.confirm("Удалить запись «" + row.topic + "»?")) {
       return;
     }
-    remove.disabled = true;
+    setProcessing(remove, true);
     try {
       await api("/api/memory/" + encodeURIComponent(row.topic), { method: "DELETE" });
       const reloaded = await reload();
       if (reloaded) {
         setStatus("Удалено: " + row.topic, false);
-      } else {
-        remove.disabled = false;
       }
     } catch (error) {
-      remove.disabled = false;
       reportError(error);
+    } finally {
+      setProcessing(remove, false);
     }
   });
+  remove.id = "memory-delete-" + encodeURIComponent(row.topic);
+  remove.setAttribute("aria-label", "Удалить запись «" + row.topic + "»");
   actions.append(save, remove);
   item.append(actions);
   return item;
@@ -123,12 +149,23 @@ async function loadGlobal() {
   const token = setLoading();
   try {
     const rows = await api("/api/memory", { method: "GET" });
+    const active = document.activeElement;
+    const focusId =
+      active instanceof HTMLElement && active.id && topicsEl.contains(active) ? active.id : null;
     topicsEl.replaceChildren();
     for (const row of rows) {
       topicsEl.append(memoryRow(row, loadGlobal));
     }
     memoryEmpty.hidden = rows.length > 0;
     clearLoading(token);
+    if (focusId) {
+      focusById(topicsEl, "#" + focusId);
+    }
+    announce(
+      rows.length
+        ? rows.length + " " + pluralRu(rows.length, ["запись", "записи", "записей"])
+        : "Записей нет"
+    );
     return true;
   } catch (error) {
     reportError(error);
@@ -147,7 +184,11 @@ async function loadChatScope() {
     if (active !== null) {
       rememberChatId(active);
     }
-    return renderChatMemory(memoryChatView, active);
+    const rendered = await renderChatMemory(memoryChatView, active);
+    if (rendered && active !== null) {
+      announceMessageCount();
+    }
+    return rendered;
   } catch (error) {
     reportError(error);
     return false;
@@ -169,13 +210,25 @@ function showScope(chat) {
 }
 
 async function createRow() {
+  if (newSave.dataset.processing === "true") {
+    return;
+  }
   const topic = newTopic.value.trim();
   const fact = newFact.value.trim();
   if (!topic || !fact) {
-    setStatus("Нужны тема и факт", true);
+    if (!topic) {
+      newTopic.setAttribute("aria-invalid", "true");
+    }
+    if (!fact) {
+      newFact.setAttribute("aria-invalid", "true");
+    }
+    reportError(new Error("Укажите тему и факт."));
+    (!topic ? newTopic : newFact).focus();
     return;
   }
-  newSave.disabled = true;
+  newTopic.removeAttribute("aria-invalid");
+  newFact.removeAttribute("aria-invalid");
+  setProcessing(newSave, true);
   try {
     await send("/api/memory", "POST", {
       topic: topic,
@@ -191,7 +244,7 @@ async function createRow() {
   } catch (error) {
     reportError(error);
   } finally {
-    newSave.disabled = false;
+    setProcessing(newSave, false);
   }
 }
 
@@ -203,21 +256,36 @@ export function initMemory() {
   scopeGlobal.addEventListener("click", () => showScope(false));
   scopeChat.addEventListener("click", () => showScope(true));
   memoryChat.addEventListener("change", async () => {
-    const id = Number(memoryChat.value);
-    const refocus = document.activeElement === memoryChat;
-    memoryChat.disabled = true;
+    if (chatBusy) {
+      return;
+    }
+    chatBusy = true;
+    memoryChat.dataset.processing = "true";
+    memoryChat.setAttribute("aria-disabled", "true");
     try {
-      if (Number.isInteger(id) && id !== 0) {
-        rememberChatId(id);
-        await renderChatMemory(memoryChatView, id);
-      } else {
-        await renderChatMemory(memoryChatView, null);
+      let handled = null;
+      while (handled !== memoryChat.value) {
+        handled = memoryChat.value;
+        const id = Number(handled);
+        let rendered = false;
+        if (Number.isInteger(id) && id !== 0) {
+          rememberChatId(id);
+          rendered = await renderChatMemory(memoryChatView, id);
+        } else {
+          rendered = await renderChatMemory(memoryChatView, null);
+        }
+        if (rendered) {
+          announceMessageCount();
+        }
       }
     } finally {
-      memoryChat.disabled = false;
-      restoreFocus(memoryChat, refocus);
+      chatBusy = false;
+      delete memoryChat.dataset.processing;
+      memoryChat.removeAttribute("aria-disabled");
     }
   });
+  newTopic.addEventListener("input", () => newTopic.removeAttribute("aria-invalid"));
+  newFact.addEventListener("input", () => newFact.removeAttribute("aria-invalid"));
   newSave.addEventListener("click", createRow);
   return refresh;
 }

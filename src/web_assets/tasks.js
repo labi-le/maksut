@@ -1,11 +1,15 @@
 "use strict";
 
 import {
+  announce,
   api,
   clearLoading,
   element,
   field,
+  focusById,
   formatTime,
+  formatUsd,
+  pluralRu,
   reportError,
   send,
   setLoading,
@@ -18,6 +22,8 @@ const searchEl = document.getElementById("task-search");
 const filterEl = document.getElementById("task-chat-filter");
 const defaultsEl = document.getElementById("tasks-defaults");
 const emptyEl = document.getElementById("tasks-empty");
+const emptyTextEl = document.getElementById("tasks-empty-text");
+const emptyCreateEl = document.getElementById("tasks-empty-create");
 const listEl = document.getElementById("tasks-list");
 const newChatEl = document.getElementById("task-new-chat");
 const newCronEl = document.getElementById("task-new-cron");
@@ -65,9 +71,21 @@ let chats = [];
 let chatFilter = "";
 let searchQuery = "";
 let activeHistoryTaskId = null;
+let historyTriggerId = null;
+let runsRequest = 0;
 let pollTimer = 0;
 const drafts = new Map();
 const MAX_TASK_DRAFTS = 100;
+
+function setProcessing(button, active) {
+  if (active) {
+    button.dataset.processing = "true";
+    button.setAttribute("aria-disabled", "true");
+  } else {
+    delete button.dataset.processing;
+    button.removeAttribute("aria-disabled");
+  }
+}
 
 export function stopTaskPolling() {
   if (pollTimer) {
@@ -116,7 +134,7 @@ function filterChatOptions() {
 
 function statusText(run) {
   if (!run) {
-    return "запусков нет";
+    return "запусков ещё не было";
   }
   const status = STATUS_LABELS[run.status] || run.status;
   const code = run.error_code ? " (" + (ERROR_LABELS[run.error_code] || run.error_code) + ")" : "";
@@ -141,25 +159,33 @@ function filteredTasks() {
   });
 }
 
-function renderRuns(task) {
+function renderRuns(task, options = {}) {
   if (activeHistoryTaskId !== task.id) {
     return;
   }
   runsPanel.hidden = false;
   runsTitle.textContent = "История задачи #" + task.id;
+  runsEmpty.hidden = true;
+  runsList.replaceChildren(element("li", "hint", "Загрузка…"));
+  runsRequest += 1;
+  const request = runsRequest;
+  if (options.focusTitle) {
+    runsTitle.tabIndex = -1;
+    runsTitle.focus({ preventScroll: true });
+  }
   api("/api/scheduled-tasks/" + encodeURIComponent(task.id) + "/runs")
     .then((data) => {
-      if (activeHistoryTaskId !== task.id) {
+      if (activeHistoryTaskId !== task.id || request !== runsRequest) {
         return;
       }
       const runs = data.runs || [];
-      runsEmpty.hidden = runs.length > 0;
       runsList.replaceChildren();
+      runsEmpty.hidden = runs.length > 0;
       for (const run of runs) {
         const item = element("li");
         const trigger = run.trigger === "manual" ? "вручную" : "по расписанию";
         const stamp = formatTime(run.started_at);
-        const cost = "$" + Number(run.cost_usd || 0).toFixed(4);
+        const cost = formatUsd(run.cost_usd);
         item.append(
           element(
             "h2",
@@ -182,7 +208,43 @@ function renderRuns(task) {
         runsList.append(item);
       }
     })
-    .catch(reportError);
+    .catch((error) => {
+      if (activeHistoryTaskId !== task.id || request !== runsRequest) {
+        return;
+      }
+      runsEmpty.hidden = true;
+      const message = error && error.message ? error.message : String(error);
+      runsList.replaceChildren(
+        element("li", "hint", "Не удалось загрузить историю: " + message)
+      );
+    });
+}
+
+function syncHistoryButtons() {
+  for (const historyButton of listEl.querySelectorAll("button[data-history-task]")) {
+    historyButton.setAttribute(
+      "aria-expanded",
+      historyButton.dataset.historyTask === String(activeHistoryTaskId) ? "true" : "false"
+    );
+  }
+}
+
+function restoreListFocus(focusId) {
+  const target = document.getElementById(focusId);
+  if (target && listEl.contains(target) && !target.matches(":disabled")) {
+    target.focus({ preventScroll: true });
+    return;
+  }
+  const match = /^task-(?:save|run|history|delete)-(\d+)$/.exec(focusId);
+  if (match) {
+    const heading = document.getElementById("task-heading-" + match[1]);
+    if (heading && listEl.contains(heading)) {
+      heading.tabIndex = -1;
+      heading.focus({ preventScroll: true });
+      return;
+    }
+  }
+  focusById(listEl, "#" + focusId);
 }
 
 function pollRun(task) {
@@ -248,26 +310,30 @@ function sameDraft(left, right) {
 
 function taskRow(task) {
   const item = element("li");
-  const heading = element("h2", null, "#" + task.id + " · " + chatName(task.chat_id));
+  const heading = element("h3", null, chatName(task.chat_id));
+  heading.id = "task-heading-" + task.id;
   item.append(heading);
   const lastRun = task.last_run;
+  const nextRuns = Array.isArray(task.next_runs) ? task.next_runs : [];
+  const nextRun = task.next_run_at || (nextRuns.length ? nextRuns[0] : null);
   const metaParts = [
+    "#" + task.id,
     task.enabled ? "включена" : "выключена",
     "cron " + task.cron_expr,
-    "следующий " + (task.next_run_at ? formatTime(task.next_run_at) : "нет"),
-    "за сегодня $" + Number(task.spent_today_usd || 0).toFixed(4) +
-      " из $" + Number(task.spend_cap_usd || 0).toFixed(2),
-    "последний: " + statusText(lastRun)
+    "следующий " + (nextRun ? formatTime(nextRun) : "нет"),
+    "за сегодня " + formatUsd(task.spent_today_usd) +
+      " из " + formatUsd(task.spend_cap_usd),
+    lastRun ? "последний: " + statusText(lastRun) : "запусков ещё не было"
   ];
   item.append(element("p", "meta", metaParts.join(" · ")));
-  if (task.next_runs && task.next_runs.length) {
-    item.append(
-      element(
-        "p",
-        "hint",
-        "ближайшие: " + task.next_runs.map((slot) => formatTime(slot)).join(", ")
-      )
+  const laterRuns = nextRuns.filter((slot) => slot !== nextRun);
+  if (laterRuns.length) {
+    const details = element("details", "hint");
+    details.append(element("summary", null, "Следующие запуски"));
+    details.append(
+      element("p", "meta", laterRuns.map((slot) => formatTime(slot)).join(" · "))
     );
+    item.append(details);
   }
   if (lastRun && lastRun.preview) {
     item.append(element("p", "hint", lastRun.preview));
@@ -301,16 +367,34 @@ function taskRow(task) {
     enabledLabel
   );
   item.append(fields);
+  let syncSaveState = () => {};
   const captureDraft = () => {
     storeDraft(task.id, draftSnapshot(promptEl, cronInput, spendInput, enabledInput));
+    syncSaveState();
   };
   item.addEventListener("input", captureDraft);
   item.addEventListener("change", captureDraft);
   const actions = element("div", "actions");
   const saveBtn = element("button", null, "Сохранить");
   saveBtn.type = "button";
+  saveBtn.id = "task-save-" + task.id;
+  saveBtn.setAttribute("aria-label", "Сохранить задачу #" + task.id);
+  const draftMatchesTask = () =>
+    promptEl.value === task.prompt &&
+    cronInput.value === task.cron_expr &&
+    spendInput.value === String(task.spend_cap_usd) &&
+    enabledInput.checked === task.enabled;
+  syncSaveState = () => {
+    if (saveBtn.dataset.processing === "true") {
+      return;
+    }
+    saveBtn.disabled = draftMatchesTask();
+  };
   saveBtn.addEventListener("click", async () => {
-    saveBtn.disabled = true;
+    if (saveBtn.dataset.processing === "true" || saveBtn.disabled) {
+      return;
+    }
+    setProcessing(saveBtn, true);
     try {
       const savedDraft = draftSnapshot(promptEl, cronInput, spendInput, enabledInput);
       const body = {
@@ -332,13 +416,19 @@ function taskRow(task) {
     } catch (error) {
       reportError(error);
     } finally {
-      saveBtn.disabled = false;
+      setProcessing(saveBtn, false);
+      syncSaveState();
     }
   });
   const runBtn = element("button", "secondary", "Запустить сейчас");
   runBtn.type = "button";
+  runBtn.id = "task-run-" + task.id;
+  runBtn.setAttribute("aria-label", "Запустить задачу #" + task.id + " сейчас");
   runBtn.addEventListener("click", async () => {
-    runBtn.disabled = true;
+    if (runBtn.dataset.processing === "true") {
+      return;
+    }
+    setProcessing(runBtn, true);
     try {
       const data = await send(
         "/api/scheduled-tasks/" + encodeURIComponent(task.id) + "/run",
@@ -350,29 +440,47 @@ function taskRow(task) {
     } catch (error) {
       reportError(error);
     } finally {
-      runBtn.disabled = false;
+      setProcessing(runBtn, false);
     }
   });
   const historyBtn = element("button", "secondary", "История");
   historyBtn.type = "button";
-  historyBtn.addEventListener("click", async () => {
+  historyBtn.id = "task-history-" + task.id;
+  historyBtn.dataset.historyTask = String(task.id);
+  historyBtn.setAttribute("aria-controls", "task-runs-panel");
+  historyBtn.setAttribute(
+    "aria-expanded",
+    activeHistoryTaskId === task.id ? "true" : "false"
+  );
+  historyBtn.setAttribute("aria-label", "История задачи #" + task.id);
+  historyBtn.addEventListener("click", () => {
     activeHistoryTaskId = task.id;
-    renderRuns(task);
+    historyTriggerId = historyBtn.id;
+    syncHistoryButtons();
+    renderRuns(task, { focusTitle: true });
   });
   const deleteBtn = element("button", "danger", "Удалить");
   deleteBtn.type = "button";
+  deleteBtn.id = "task-delete-" + task.id;
+  deleteBtn.setAttribute("aria-label", "Удалить задачу #" + task.id);
   deleteBtn.addEventListener("click", async () => {
+    if (deleteBtn.dataset.processing === "true") {
+      return;
+    }
     if (!window.confirm("Удалить задачу #" + task.id + "? История запусков сохранится до истечения срока хранения.")) {
       return;
     }
-    deleteBtn.disabled = true;
+    setProcessing(deleteBtn, true);
     try {
       await api("/api/scheduled-tasks/" + encodeURIComponent(task.id), {
         method: "DELETE"
       });
       if (activeHistoryTaskId === task.id) {
         activeHistoryTaskId = null;
+        historyTriggerId = null;
         runsPanel.hidden = true;
+        runsRequest += 1;
+        syncHistoryButtons();
       }
       drafts.delete(task.id);
       if (await refresh(true)) {
@@ -381,30 +489,46 @@ function taskRow(task) {
     } catch (error) {
       reportError(error);
     } finally {
-      deleteBtn.disabled = false;
+      setProcessing(deleteBtn, false);
     }
   });
   actions.append(saveBtn, runBtn, historyBtn, deleteBtn);
+  syncSaveState();
   item.append(actions);
   return item;
 }
 
 function renderTasks() {
+  const active = document.activeElement;
+  const focusId =
+    active instanceof HTMLElement && active.id && listEl.contains(active) ? active.id : null;
   const rows = filteredTasks();
   emptyEl.hidden = rows.length > 0;
   if (!rows.length) {
     if (!tasks.length) {
-      emptyEl.textContent = "Задач пока нет. Создайте первую задачу по расписанию.";
+      emptyTextEl.textContent = "Задач пока нет. Создайте первую задачу по расписанию.";
     } else if (searchQuery.trim()) {
-      emptyEl.textContent = "Ничего не найдено по запросу «" + searchQuery.trim() + "».";
+      emptyTextEl.textContent = "Ничего не найдено по запросу «" + searchQuery.trim() + "».";
     } else {
-      emptyEl.textContent = "Ничего не найдено по выбранному чату.";
+      emptyTextEl.textContent = "Ничего не найдено по выбранному чату.";
     }
   }
   listEl.replaceChildren();
   for (const task of rows) {
     listEl.append(taskRow(task));
   }
+  if (focusId) {
+    restoreListFocus(focusId);
+  }
+}
+
+function announceTaskResults() {
+  const rows = filteredTasks();
+  announce(
+    rows.length
+      ? "Найдено " + rows.length + " " + pluralRu(rows.length, ["задача", "задачи", "задач"])
+      : "Ничего не найдено"
+  );
 }
 
 async function refresh(force) {
@@ -425,11 +549,13 @@ async function refresh(force) {
       }
     }
     defaults = data.defaults;
+    const maxTasks = Number(defaults.max_tasks_per_chat) || 0;
     defaultsEl.textContent =
       "Минимальный интервал " + defaults.min_interval_minutes + " мин · до " +
-      defaults.max_tasks_per_chat + " активных задач на чат · лимит $" +
-      Number(defaults.task_spend_cap_usd).toFixed(2) + " на задачу и $" +
-      Number(defaults.chat_spend_cap_usd).toFixed(2) + " на чат в день";
+      maxTasks + " " +
+      pluralRu(maxTasks, ["активной задачи", "активных задач", "активных задач"]) +
+      " на чат · лимит " + formatUsd(defaults.task_spend_cap_usd) +
+      " на задачу и " + formatUsd(defaults.chat_spend_cap_usd) + " на чат в день";
     newSpendEl.placeholder = String(defaults.task_spend_cap_usd);
     newPromptEl.maxLength = defaults.max_prompt_chars;
     renderTasks();
@@ -445,22 +571,52 @@ export function initTasks() {
   searchEl.addEventListener("input", () => {
     searchQuery = searchEl.value;
     renderTasks();
+    announceTaskResults();
   });
   filterEl.addEventListener("change", () => {
     chatFilter = filterEl.value;
     renderTasks();
+    announceTaskResults();
+  });
+  emptyCreateEl.addEventListener("click", () => {
+    const card = document.getElementById("task-create-card");
+    if (card) {
+      card.open = true;
+    }
+    newChatEl.focus();
+  });
+  newChatEl.addEventListener("change", () => {
+    newChatEl.removeAttribute("aria-invalid");
   });
   runsClose.addEventListener("click", () => {
     activeHistoryTaskId = null;
+    runsRequest += 1;
     runsPanel.hidden = true;
+    runsList.replaceChildren();
+    syncHistoryButtons();
+    const trigger =
+      (historyTriggerId && document.getElementById(historyTriggerId)) ||
+      listEl.querySelector("button[data-history-task]");
+    historyTriggerId = null;
+    if (trigger instanceof HTMLElement) {
+      trigger.focus({ preventScroll: true });
+    } else {
+      focusById(listEl, null);
+    }
   });
   newSaveEl.addEventListener("click", async () => {
-    const chatId = Number(newChatEl.value);
-    if (!Number.isInteger(chatId) || chatId === 0) {
-      reportError(new Error("выберите чат"));
+    if (newSaveEl.dataset.processing === "true") {
       return;
     }
-    newSaveEl.disabled = true;
+    const chatId = Number(newChatEl.value);
+    if (!Number.isInteger(chatId) || chatId === 0) {
+      newChatEl.setAttribute("aria-invalid", "true");
+      reportError(new Error("Выберите чат."));
+      newChatEl.focus();
+      return;
+    }
+    newChatEl.removeAttribute("aria-invalid");
+    setProcessing(newSaveEl, true);
     try {
       const spend = newSpendEl.value.trim() === "" ? undefined : Number(newSpendEl.value);
       const body = {
@@ -483,7 +639,7 @@ export function initTasks() {
     } catch (error) {
       reportError(error);
     } finally {
-      newSaveEl.disabled = false;
+      setProcessing(newSaveEl, false);
     }
   });
   return () => refresh(true);
