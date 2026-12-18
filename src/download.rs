@@ -602,7 +602,11 @@ pub(crate) async fn retryable_output(dir: &Path, max_bytes: u64) -> bool {
 /// file cannot be removed.
 pub(crate) async fn clear_failed_attempt(dir: &Path) -> Result<(), String> {
     let describe = |cause: Error| {
-        internal_reason(cause, "failed attempt cleanup failed", "Ошибка очистки загрузки")
+        internal_reason(
+            cause,
+            "failed attempt cleanup failed",
+            "Ошибка очистки загрузки",
+        )
     };
     // The previous yt-dlp process has exited; only incomplete outputs remain.
     let mut entries = fs::read_dir(dir).await.map_err(describe)?;

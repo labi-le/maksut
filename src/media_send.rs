@@ -134,13 +134,10 @@ pub(crate) async fn deliver_stored_media(
     let Some(client) = garage else {
         return Err("file_id устарел, а хранилище Garage не настроено".into());
     };
-    let bytes = client
-        .get(&stored.storage_key)
-        .await
-        .map_err(|error| {
-            tracing::warn!(?error, "garage blob fetch failed");
-            "не удалось загрузить блоб из Garage".to_owned()
-        })?;
+    let bytes = client.get(&stored.storage_key).await.map_err(|error| {
+        tracing::warn!(?error, "garage blob fetch failed");
+        "не удалось загрузить блоб из Garage".to_owned()
+    })?;
     let prefix = stored.storage_key.get(..12).unwrap_or(&stored.storage_key);
     let name = format!("media-{prefix}.{}", extension_for_kind(&stored.kind));
     let input = InputFile::memory(bytes).file_name(name);

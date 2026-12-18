@@ -279,17 +279,18 @@ fn spawn_download_process(
     selected_format: Option<&str>,
 ) -> Result<DownloadProcess, String> {
     let mut cmd = download_command(cfg, url, output, manifest, cookie_path, selected_format);
-    let child = cmd
-        .spawn()
-        .map_err(|error| internal_reason(error, "yt-dlp spawn failed", "Не удалось запустить yt-dlp"))?;
+    let child = cmd.spawn().map_err(|error| {
+        internal_reason(error, "yt-dlp spawn failed", "Не удалось запустить yt-dlp")
+    })?;
     let binary = cfg
         .ytdlp_bin
         .file_name()
         .and_then(|name| name.to_str())
         .unwrap_or("yt-dlp");
     tracing::debug!(binary, "download process spawned");
-    let mut process = DownloadProcess::new(child)
-        .map_err(|error| internal_reason(error, "yt-dlp spawn failed", "Не удалось запустить yt-dlp"))?;
+    let mut process = DownloadProcess::new(child).map_err(|error| {
+        internal_reason(error, "yt-dlp spawn failed", "Не удалось запустить yt-dlp")
+    })?;
     process.capture_stdout();
     Ok(process)
 }
@@ -308,7 +309,13 @@ async fn collect_attempt_media(
 ) -> Result<(Selection, Vec<(PathBuf, String)>), String> {
     let selection = select_media_async(dir, manifest, max_media_bytes)
         .await
-        .map_err(|error| internal_reason(error, "reading downloaded files failed", "Ошибка чтения загруженных файлов"))?;
+        .map_err(|error| {
+            internal_reason(
+                error,
+                "reading downloaded files failed",
+                "Ошибка чтения загруженных файлов",
+            )
+        })?;
     let file_descriptions = process
         .stdout_records(deadline)
         .await

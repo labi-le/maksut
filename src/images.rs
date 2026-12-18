@@ -406,7 +406,11 @@ async fn fetch_tiktok_page(
         }
         let html = from_utf8(&bytes).map_err(|error| {
             failure(
-                &internal_reason(error, "tiktok page decode failed", "Некорректная страница TikTok"),
+                &internal_reason(
+                    error,
+                    "tiktok page decode failed",
+                    "Некорректная страница TikTok",
+                ),
                 "Photo metadata failed",
             )
         })?;
@@ -497,13 +501,21 @@ pub(crate) async fn extract_images(
     let mut cmd = metadata_command(cfg, url, cookie.as_ref().map(|(_, path)| path.as_path()));
     let child = cmd.spawn().map_err(|error| {
         failure(
-            &internal_reason(error, "yt-dlp metadata spawn failed", "Не удалось запустить yt-dlp для метаданных"),
+            &internal_reason(
+                error,
+                "yt-dlp metadata spawn failed",
+                "Не удалось запустить yt-dlp для метаданных",
+            ),
             "Launch failed",
         )
     })?;
     let mut process = DownloadProcess::new(child).map_err(|error| {
         failure(
-            &internal_reason(error, "yt-dlp metadata spawn failed", "Не удалось запустить yt-dlp для метаданных"),
+            &internal_reason(
+                error,
+                "yt-dlp metadata spawn failed",
+                "Не удалось запустить yt-dlp для метаданных",
+            ),
             "Launch failed",
         )
     })?;
@@ -511,7 +523,11 @@ pub(crate) async fn extract_images(
         .take_stdout(config().media.max_metadata_bytes.saturating_add(1))
         .map_err(|error| {
             failure(
-                &internal_reason(error, "yt-dlp metadata spawn failed", "Не удалось запустить yt-dlp для метаданных"),
+                &internal_reason(
+                    error,
+                    "yt-dlp metadata spawn failed",
+                    "Не удалось запустить yt-dlp для метаданных",
+                ),
                 "Launch failed",
             )
         })?;
@@ -528,7 +544,11 @@ pub(crate) async fn extract_images(
         }
         let status = process.wait().await.map_err(|error| {
             failure(
-                &internal_reason(error, "yt-dlp metadata wait failed", "Ошибка процесса yt-dlp"),
+                &internal_reason(
+                    error,
+                    "yt-dlp metadata wait failed",
+                    "Ошибка процесса yt-dlp",
+                ),
                 "Attempt failed",
             )
         })?;
@@ -537,7 +557,11 @@ pub(crate) async fn extract_images(
     .await
     .map_err(|error| {
         failure(
-            &internal_reason(error, "metadata extraction timed out", "Время извлечения метаданных истекло"),
+            &internal_reason(
+                error,
+                "metadata extraction timed out",
+                "Время извлечения метаданных истекло",
+            ),
             "Timeout",
         )
     })??;
@@ -549,7 +573,11 @@ pub(crate) async fn extract_images(
     }
     let info: Value = serde_json::from_slice(&bytes).map_err(|error| {
         failure(
-            &internal_reason(error, "metadata json parse failed", "yt-dlp вернул некорректные JSON метаданные"),
+            &internal_reason(
+                error,
+                "metadata json parse failed",
+                "yt-dlp вернул некорректные JSON метаданные",
+            ),
             "Metadata failed",
         )
     })?;
