@@ -204,36 +204,50 @@ function handleSectionToggle(details) {
 }
 
 function keyRow(entry, reload) {
-  const item = element("li");
+  const item = element("li", "config-row");
+  const info = element("div", "config-info");
   const headingId = "config-heading-" + entry.key;
   const heading = element("h3", null, entry.label);
   heading.id = headingId;
   if (isChanged(entry)) heading.append(element("span", "badge changed", "изменено"));
-  item.append(heading);
+  info.append(heading);
 
   const meta = element("p", "meta");
+  const defaultId = "config-default-" + entry.key;
   if (entry.label !== entry.key) {
     meta.append(element("code", "config-key", entry.key));
-    meta.append(document.createTextNode(" · " + (KIND_LABELS[entry.kind] || entry.kind)));
-  } else {
-    meta.textContent = KIND_LABELS[entry.kind] || entry.kind;
+    meta.append(document.createTextNode(" · "));
   }
-  item.append(meta);
+  meta.append(
+    document.createTextNode(
+      (KIND_LABELS[entry.kind] || entry.kind) +
+        " · По умолчанию: " + displayValue(entry.default)
+    )
+  );
+  meta.id = defaultId;
+  info.append(meta);
 
-  const described = [];
+  const described = [defaultId];
   if (entry.env_shadowed) {
     const envId = "config-env-" + entry.key;
     const warning = element("p", "meta warn", "Задано переменной окружения " + entry.env + "; правка файла не действует.");
     warning.id = envId;
-    item.append(warning);
+    info.append(warning);
     described.push(envId);
   }
   if (isRisky(entry.key)) {
     const riskyId = "config-risky-" + entry.key;
     const warning = element("p", "meta warn", "Меняет адрес или путь, по которому работает бот.");
     warning.id = riskyId;
-    item.append(warning);
+    info.append(warning);
     described.push(riskyId);
+  }
+  if (JSON.stringify(entry.active) !== JSON.stringify(entry.value)) {
+    const activeId = "config-active-" + entry.key;
+    const active = element("p", "meta", "Действует сейчас: " + displayValue(entry.active));
+    active.id = activeId;
+    info.append(active);
+    described.push(activeId);
   }
 
   const control = controlFor(entry);
@@ -249,21 +263,8 @@ function keyRow(entry, reload) {
         control.setAttribute("aria-labelledby", headingId);
         return control;
       })();
-  item.append(wrapper);
-
-  const defaultId = "config-default-" + entry.key;
-  const fallback = element("p", "meta", "По умолчанию: " + displayValue(entry.default));
-  fallback.id = defaultId;
-  item.append(fallback);
-  described.push(defaultId);
-
-  if (JSON.stringify(entry.active) !== JSON.stringify(entry.value)) {
-    const activeId = "config-active-" + entry.key;
-    const active = element("p", "meta", "Действует сейчас: " + displayValue(entry.active));
-    active.id = activeId;
-    item.append(active);
-    described.push(activeId);
-  }
+  const controlBox = element("div", "config-control");
+  controlBox.append(wrapper);
 
   const errorId = "config-error-" + entry.key;
   let errorEl = null;
@@ -278,7 +279,7 @@ function keyRow(entry, reload) {
       errorEl = element("p", "meta warn");
       errorEl.id = errorId;
       errorEl.setAttribute("role", "alert");
-      wrapper.after(errorEl);
+      info.append(errorEl);
     }
     errorEl.textContent = message;
     control.setAttribute("aria-invalid", "true");
@@ -302,7 +303,7 @@ function keyRow(entry, reload) {
   }
 
   syncDescribedBy();
-  const actions = element("div", "actions");
+  const actions = element("div", "config-actions");
   const optional = entry.kind === "optional_string" || entry.kind === "optional_int";
   const resetMessage = () =>
     entry.default === null || entry.default === undefined
@@ -317,6 +318,7 @@ function keyRow(entry, reload) {
     const saveDisabled = Boolean(entry.env_shadowed) || !dirty;
     save.disabled = saveDisabled;
     setAriaDisabled(save, saveDisabled);
+    save.hidden = !dirty || Boolean(entry.env_shadowed);
     const canReset = isChanged(entry) || dirty;
     const resetDisabled = Boolean(entry.env_shadowed) || !canReset;
     reset.hidden = !canReset;
@@ -329,7 +331,7 @@ function keyRow(entry, reload) {
     updateRowState();
   }
 
-  const save = button("Сохранить", "", async () => {
+  const save = button("Сохранить", "primary", async () => {
     if (busy) return;
     busy = true;
     save.disabled = true;
@@ -374,7 +376,7 @@ function keyRow(entry, reload) {
   save.dataset.configRole = "save";
   save.disabled = true;
 
-  const reset = button("Сбросить", "secondary", async () => {
+  const reset = button("Сбросить", "ghost", async () => {
     if (busy) return;
     busy = true;
     reset.disabled = true;
@@ -404,7 +406,8 @@ function keyRow(entry, reload) {
   control.addEventListener("input", handleEdit);
   control.addEventListener("change", handleEdit);
   actions.append(save, reset);
-  item.append(actions);
+  controlBox.append(actions);
+  item.append(info, controlBox);
   updateRowState();
   return item;
 }
@@ -435,7 +438,7 @@ function render(reload, announceCount) {
     if (!keys.length) continue;
     shown += keys.length;
     const details = document.createElement("details");
-    details.className = "card";
+    details.className = "card config-section";
     details.dataset.sectionTitle = section.title;
     const shouldOpen = userTouchedOpen
       ? openSections.has(section.title)

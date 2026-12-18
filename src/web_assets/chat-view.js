@@ -26,7 +26,7 @@ const MESSAGE_FOCUS_SELECTORS = [
   "a.chat-media-link",
   ".body a",
   ".chat-media-desc a",
-  ".actions button"
+  ".message-head button"
 ];
 let chatCache = null;
 let pollState = null;
@@ -330,20 +330,10 @@ function messageRow(message, chatId, rerender, lightbox, focusTarget, idPrefix) 
   if (message.flags & 8) head.append(badge("игнор", "warn"));
   if (message.flags & 16) head.append(badge("забыто", "bad"));
   if (message.compacted) head.append(badge("сжато", "muted"));
-  item.append(head);
-  if (message.text !== "[вложение]") {
-    const body = element("p", "body");
-    appendInlineText(body, message.text);
-    item.append(body);
-  } else if (!message.media) {
-    item.append(element("p", "hint", "медиа не сохранено"));
-  }
-  if (message.media) {
-    appendMedia(item, message.media, chatId, message.id, lightbox, focusTarget);
-  }
+  const header = element("div", "message-head");
+  header.append(head);
   if (!message.compacted) {
-    const actions = element("div", "actions");
-    const forget = button("Забыть", "secondary", async () => {
+    const forget = button("Забыть", "ghost danger", async () => {
       if (forget.dataset.processing === "true") {
         return;
       }
@@ -365,8 +355,19 @@ function messageRow(message, chatId, rerender, lightbox, focusTarget, idPrefix) 
       }
     });
     forget.id = idPrefix + "forget-" + message.id;
-    actions.append(forget);
-    item.append(actions);
+    forget.setAttribute("aria-label", "Забыть сообщение от " + message.author_name);
+    header.append(forget);
+  }
+  item.append(header);
+  if (message.text !== "[вложение]") {
+    const body = element("p", "body");
+    appendInlineText(body, message.text);
+    item.append(body);
+  } else if (!message.media) {
+    item.append(element("p", "hint", "медиа не сохранено"));
+  }
+  if (message.media) {
+    appendMedia(item, message.media, chatId, message.id, lightbox, focusTarget);
   }
   return item;
 }

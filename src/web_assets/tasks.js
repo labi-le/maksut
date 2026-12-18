@@ -75,6 +75,7 @@ let historyTriggerId = null;
 let runsRequest = 0;
 let pollTimer = 0;
 const drafts = new Map();
+const expandedTasks = new Set();
 const MAX_TASK_DRAFTS = 100;
 
 function setProcessing(button, active) {
@@ -231,7 +232,12 @@ function syncHistoryButtons() {
 
 function restoreListFocus(focusId) {
   const target = document.getElementById(focusId);
-  if (target && listEl.contains(target) && !target.matches(":disabled")) {
+  if (
+    target &&
+    listEl.contains(target) &&
+    !target.matches(":disabled") &&
+    !target.closest("[hidden]")
+  ) {
     target.focus({ preventScroll: true });
     return;
   }
@@ -309,43 +315,50 @@ function sameDraft(left, right) {
 }
 
 function taskRow(task) {
-  const item = element("li");
-  const heading = element("h3", null, chatName(task.chat_id));
-  heading.id = "task-heading-" + task.id;
-  item.append(heading);
+  const item = element("li", "task-row");
   const lastRun = task.last_run;
   const nextRuns = Array.isArray(task.next_runs) ? task.next_runs : [];
   const nextRun = task.next_run_at || (nextRuns.length ? nextRuns[0] : null);
+  const laterRuns = nextRuns.filter((slot) => slot !== nextRun);
+  const draft = drafts.get(task.id);
+
+  const summary = element("div", "task-summary");
+  const main = element("div", "task-summary-main");
+  const heading = element("h3", null, chatName(task.chat_id));
+  heading.id = "task-heading-" + task.id;
+  heading.append(
+    element(
+      "span",
+      task.enabled ? "badge" : "badge muted",
+      task.enabled ? "включена" : "выключена"
+    )
+  );
+  if (lastRun) {
+    heading.append(element("span", "badge", statusText(lastRun)));
+  }
+  main.append(heading);
   const metaParts = [
     "#" + task.id,
-    task.enabled ? "включена" : "выключена",
     "cron " + task.cron_expr,
     "следующий " + (nextRun ? formatTime(nextRun) : "нет"),
     "за сегодня " + formatUsd(task.spent_today_usd) +
-      " из " + formatUsd(task.spend_cap_usd),
-    lastRun ? "последний: " + statusText(lastRun) : "запусков ещё не было"
+      " из " + formatUsd(task.spend_cap_usd)
   ];
-  item.append(element("p", "meta", metaParts.join(" · ")));
-  const laterRuns = nextRuns.filter((slot) => slot !== nextRun);
-  if (laterRuns.length) {
-    const details = element("details", "hint");
-    details.append(element("summary", null, "Следующие запуски"));
-    details.append(
-      element("p", "meta", laterRuns.map((slot) => formatTime(slot)).join(" · "))
-    );
-    item.append(details);
-  }
-  if (lastRun && lastRun.preview) {
-    item.append(element("p", "hint", lastRun.preview));
-  }
-  const draft = drafts.get(task.id);
+  main.append(element("p", "meta", metaParts.join(" · ")));
+  main.append(element("p", "task-preview", task.prompt));
+  const rowActions = element("div", "actions");
+  summary.append(main, rowActions);
+  item.append(summary);
+
+  const editor = element("div", "task-editor");
+  editor.id = "task-editor-" + task.id;
   const promptLabel = document.createElement("label");
   promptLabel.textContent = "Промпт";
   const promptEl = document.createElement("textarea");
   promptEl.rows = 2;
   promptEl.value = draft ? draft.prompt : task.prompt;
   promptLabel.append(promptEl);
-  item.append(promptLabel);
+  editor.append(promptLabel);
   const fields = element("div", "fields");
   const cronInput = document.createElement("input");
   cronInput.type = "text";
@@ -366,7 +379,19 @@ function taskRow(task) {
     field("Лимит в день, USD", spendInput),
     enabledLabel
   );
-  item.append(fields);
+  editor.append(fields);
+  if (laterRuns.length) {
+    const details = element("details", "hint");
+    details.append(element("summary", null, "Следующие запуски"));
+    details.append(
+      element("p", "meta", laterRuns.map((slot) => formatTime(slot)).join(" · "))
+    );
+    editor.append(details);
+  }
+  if (lastRun && lastRun.preview) {
+    editor.append(element("p", "hint", lastRun.preview));
+  }
+  item.append(editor);
   let syncSaveState = () => {};
   const captureDraft = () => {
     storeDraft(task.id, draftSnapshot(promptEl, cronInput, spendInput, enabledInput));
@@ -374,8 +399,8 @@ function taskRow(task) {
   };
   item.addEventListener("input", captureDraft);
   item.addEventListener("change", captureDraft);
-  const actions = element("div", "actions");
-  const saveBtn = element("button", null, "Сохранить");
+  const editorActions = element("div", "actions");
+  const saveBtn = element("button", "primary", "Сохранить");
   saveBtn.type = "button";
   saveBtn.id = "task-save-" + task.id;
   saveBtn.setAttribute("aria-label", "Сохранить задачу #" + task.id);
@@ -420,10 +445,28 @@ function taskRow(task) {
       syncSaveState();
     }
   });
-  const runBtn = element("button", "secondary", "Запустить сейчас");
+  const editBtn = element("button", "secondary", "Изменить");
+  editBtn.type = "button";
+  editBtn.id = "task-edit-" + task.id;
+  editBtn.setAttribute("aria-controls", editor.id);
+  editBtn.setAttribute("aria-label", "Изменить задачу #" + task.id);
+  const syncEditor = () => {
+    const open = expandedTasks.has(task.id) || drafts.has(task.id);
+    editor.hidden = !open;
+    editBtn.setAttribute("aria-expanded", open ? "true" : "false");
+  };
+  editBtn.addEventListener("click", () => {
+    if (editor.hidden) {
+      expandedTasks.add(task.id);
+    } else {
+      expandedTasks.delete(task.id);
+    }
+    syncEditor();
+  });
+  const runBtn = element("button", "secondary", "Запустить");
   runBtn.type = "button";
   runBtn.id = "task-run-" + task.id;
-  runBtn.setAttribute("aria-label", "Запустить задачу #" + task.id + " сейчас");
+  runBtn.setAttribute("aria-label", "Запустить сейчас задачу #" + task.id);
   runBtn.addEventListener("click", async () => {
     if (runBtn.dataset.processing === "true") {
       return;
@@ -483,6 +526,7 @@ function taskRow(task) {
         syncHistoryButtons();
       }
       drafts.delete(task.id);
+      expandedTasks.delete(task.id);
       if (await refresh(true)) {
         setStatus("Задача #" + task.id + " удалена", false);
       }
@@ -492,9 +536,11 @@ function taskRow(task) {
       setProcessing(deleteBtn, false);
     }
   });
-  actions.append(saveBtn, runBtn, historyBtn, deleteBtn);
+  rowActions.append(editBtn, runBtn, historyBtn, deleteBtn);
+  editorActions.append(saveBtn);
+  editor.append(editorActions);
   syncSaveState();
-  item.append(actions);
+  syncEditor();
   return item;
 }
 
@@ -546,6 +592,11 @@ async function refresh(force) {
     for (const id of drafts.keys()) {
       if (!taskIds.has(id)) {
         drafts.delete(id);
+      }
+    }
+    for (const id of expandedTasks) {
+      if (!taskIds.has(id)) {
+        expandedTasks.delete(id);
       }
     }
     defaults = data.defaults;

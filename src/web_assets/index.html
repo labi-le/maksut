@@ -9,160 +9,183 @@
   <script type="module" src="/app.js"></script>
 </head>
 <body>
-  <header class="top">
-    <div>
-      <h1>Максут</h1>
-    </div>
-    <button type="button" id="logout" hidden>Выйти</button>
-  </header>
-  <section class="auth card" id="auth" hidden>
-    <h2 id="auth-title">Вход</h2>
-    <form id="auth-setup" hidden novalidate>
-      <label>Пароль
-        <input id="setup-password" type="password" minlength="10" maxlength="256" autocomplete="new-password" aria-describedby="auth-status" required>
-      </label>
-      <label>Повторите пароль
-        <input id="setup-repeat" type="password" minlength="10" maxlength="256" autocomplete="new-password" aria-describedby="auth-status" required>
-      </label>
-      <div class="actions"><button type="submit" class="primary">Задать пароль</button></div>
-      <p class="hint">Пароль должен быть не короче 10 символов.</p>
-    </form>
-    <form id="auth-login" hidden novalidate>
-      <label>Пароль
-        <input id="login-password" type="password" autocomplete="current-password" aria-describedby="auth-status" required>
-      </label>
-      <div class="actions"><button type="submit" class="primary">Войти</button></div>
-    </form>
-    <p class="status error" id="auth-status" role="alert" aria-live="assertive"></p>
-  </section>
-  <nav class="tabs" id="tabs" role="tablist" hidden>
-    <button type="button" role="tab" id="tab-memory" aria-selected="true" aria-controls="panel-memory" tabindex="0" disabled>Память</button>
-    <button type="button" role="tab" id="tab-config" aria-selected="false" aria-controls="panel-config" tabindex="-1" disabled>Настройки</button>
-    <button type="button" role="tab" id="tab-chats" aria-selected="false" aria-controls="panel-chats" tabindex="-1" disabled>Чаты</button>
-    <button type="button" role="tab" id="tab-tasks" aria-selected="false" aria-controls="panel-tasks" tabindex="-1" disabled>Задачи</button>
-    <button type="button" role="tab" id="tab-access" aria-selected="false" aria-controls="panel-access" tabindex="-1" disabled>Доступ</button>
-  </nav>
-  <p class="status" id="status" role="status" aria-live="polite" hidden></p>
-  <p class="status error" id="error" role="alert" aria-live="assertive"></p>
-  <main id="panel-memory" role="tabpanel" aria-labelledby="tab-memory" tabindex="-1" hidden>
-    <div class="scopes" role="group" aria-label="Область памяти">
-      <button type="button" id="scope-global" aria-pressed="true">Глобальная память</button>
-      <button type="button" id="scope-chat" aria-pressed="false">Память чата</button>
-    </div>
-    <section id="global-scope">
-      <details class="card">
-        <summary>Добавить запись</summary>
-        <label>Тема <input id="memory-new-topic" type="text" autocomplete="off" aria-describedby="error"></label>
-        <label>Факт <textarea id="memory-new-fact" rows="3" aria-describedby="error"></textarea></label>
-        <label>Источник (пусто — директива владельца)
-          <input id="memory-new-source" type="text" autocomplete="off">
-        </label>
-        <div class="actions"><button type="button" id="memory-new-save" class="primary" aria-label="Создать запись">Создать</button></div>
-      </details>
-      <p class="hint" id="memory-empty" hidden>Записей нет. Раскройте «Добавить запись» и укажите тему и факт.</p>
-      <ul class="topics" id="topics" tabindex="-1"></ul>
-    </section>
-    <section id="chat-scope" hidden>
-      <label>Чат <select id="memory-chat"></select></label>
-      <div id="memory-chat-view"></div>
-    </section>
-  </main>
-  <main id="panel-config" role="tabpanel" aria-labelledby="tab-config" tabindex="-1" hidden>
-    <p class="hint">Изменения пишутся в config.toml и применяются после рестарта бота.</p>
-    <div class="toolbar">
-      <input id="config-search" type="search" aria-label="Поиск по ключу или подписи" placeholder="Поиск по ключу или подписи">
-      <label><input id="config-changed" type="checkbox"> только изменённые</label>
-      <span class="hint" id="config-changed-count"></span>
-      <button type="button" id="config-toggle-all">Развернуть все</button>
-    </div>
-    <p class="hint" id="config-empty" hidden>Ничего не найдено.</p>
-    <div id="config-sections"></div>
-  </main>
-  <main id="panel-chats" role="tabpanel" aria-labelledby="tab-chats" tabindex="-1" hidden>
-    <div class="toolbar">
-      <input id="chat-search" type="search" aria-label="Поиск по названию или ID" placeholder="Поиск по названию или ID">
-      <select id="chat-select" aria-label="Чат"></select>
-    </div>
-    <p class="hint" id="chats-defaults"></p>
-    <p class="hint" id="chats-empty" hidden>Чатов пока нет — напишите боту, и чат появится здесь.</p>
-    <section id="chat-panel" hidden>
-      <h2 id="chat-title"></h2>
-      <p class="meta" id="chat-meta"></p>
-      <div class="fields" id="chat-group-fields" hidden>
-        <label><input id="chat-enabled" type="checkbox">группа включена</label>
+  <div class="shell">
+    <aside class="sidebar">
+      <header class="top">
+        <h1>Максут</h1>
+      </header>
+      <nav class="tabs" id="tabs" role="tablist" hidden>
+        <button type="button" role="tab" id="tab-memory" aria-selected="true" aria-controls="panel-memory" tabindex="0" disabled>Память</button>
+        <button type="button" role="tab" id="tab-config" aria-selected="false" aria-controls="panel-config" tabindex="-1" disabled>Настройки</button>
+        <button type="button" role="tab" id="tab-chats" aria-selected="false" aria-controls="panel-chats" tabindex="-1" disabled>Чаты</button>
+        <button type="button" role="tab" id="tab-tasks" aria-selected="false" aria-controls="panel-tasks" tabindex="-1" disabled>Задачи</button>
+        <button type="button" role="tab" id="tab-access" aria-selected="false" aria-controls="panel-access" tabindex="-1" disabled>Доступ</button>
+      </nav>
+      <div class="sidebar-footer">
+        <div class="sidebar-spend" id="sidebar-spend" aria-label="Расходы по всем чатам" hidden>
+          <div class="sidebar-spend-row">
+            <span class="sidebar-spend-label">День</span>
+            <span class="sidebar-spend-value" id="spend-day">—</span>
+          </div>
+          <div class="sidebar-spend-row">
+            <span class="sidebar-spend-label">Неделя</span>
+            <span class="sidebar-spend-value" id="spend-week">—</span>
+          </div>
+        </div>
+        <button type="button" id="logout" hidden>Выйти</button>
       </div>
-      <div class="actions" id="chat-group-actions" hidden>
-        <button type="button" id="chat-enabled-save" class="secondary">Сохранить группу</button>
-      </div>
-      <div class="fields">
-        <label>Роутер
-          <select id="chat-router-mode">
-            <option value="off">off</option>
-            <option value="jev">jev</option>
-          </select>
-        </label>
-        <label>Порог
-          <input id="chat-router-confidence" type="number" step="0.05" min="0" max="1">
-        </label>
-        <button type="button" id="chat-router-save" class="primary">Сохранить роутер</button>
-        <button type="button" id="chat-router-reset" class="secondary">Сбросить к глобальному</button>
-      </div>
-      <div id="chat-memory-view"></div>
-    </section>
-  </main>
-  <main id="panel-tasks" role="tabpanel" aria-labelledby="tab-tasks" tabindex="-1" hidden>
-    <div class="toolbar">
-      <input id="task-search" type="search" aria-label="Поиск по промпту или чату" placeholder="Поиск по промпту или чату">
-      <select id="task-chat-filter" aria-label="Фильтр по чату"></select>
+    </aside>
+    <div class="workspace">
+      <p class="status" id="status" role="status" aria-live="polite" hidden></p>
+      <p class="status error" id="error" role="alert" aria-live="assertive"></p>
+      <section class="auth card" id="auth" hidden>
+        <h2 id="auth-title">Вход</h2>
+        <form id="auth-setup" hidden novalidate>
+          <label>Пароль
+            <input id="setup-password" type="password" minlength="10" maxlength="256" autocomplete="new-password" aria-describedby="auth-status" required>
+          </label>
+          <label>Повторите пароль
+            <input id="setup-repeat" type="password" minlength="10" maxlength="256" autocomplete="new-password" aria-describedby="auth-status" required>
+          </label>
+          <div class="actions"><button type="submit" class="primary">Задать пароль</button></div>
+          <p class="hint">Пароль должен быть не короче 10 символов.</p>
+        </form>
+        <form id="auth-login" hidden novalidate>
+          <label>Пароль
+            <input id="login-password" type="password" autocomplete="current-password" aria-describedby="auth-status" required>
+          </label>
+          <div class="actions"><button type="submit" class="primary">Войти</button></div>
+        </form>
+        <p class="status error" id="auth-status" role="alert" aria-live="assertive"></p>
+      </section>
+      <main id="panel-memory" role="tabpanel" aria-labelledby="tab-memory" tabindex="-1" hidden>
+        <div class="scopes" role="group" aria-label="Область памяти">
+          <button type="button" id="scope-global" aria-pressed="true">Глобальная память</button>
+          <button type="button" id="scope-chat" aria-pressed="false">Память чата</button>
+        </div>
+        <section id="global-scope">
+          <details class="card">
+            <summary>Добавить запись</summary>
+            <label>Тема <input id="memory-new-topic" type="text" autocomplete="off" aria-describedby="error"></label>
+            <label>Факт <textarea id="memory-new-fact" rows="3" aria-describedby="error"></textarea></label>
+            <label>Источник (пусто — директива владельца)
+              <input id="memory-new-source" type="text" autocomplete="off">
+            </label>
+            <div class="actions"><button type="button" id="memory-new-save" class="primary" aria-label="Создать запись">Создать</button></div>
+          </details>
+          <p class="hint" id="memory-empty" hidden>Записей нет. Раскройте «Добавить запись» и укажите тему и факт.</p>
+          <ul class="topics" id="topics" tabindex="-1"></ul>
+        </section>
+        <section id="chat-scope" hidden>
+          <label>Чат <select id="memory-chat"></select></label>
+          <div id="memory-chat-view"></div>
+        </section>
+      </main>
+      <main id="panel-config" role="tabpanel" aria-labelledby="tab-config" tabindex="-1" hidden>
+        <p class="hint">Изменения пишутся в config.toml и применяются после рестарта бота.</p>
+        <div class="toolbar">
+          <input id="config-search" type="search" aria-label="Поиск по ключу или подписи" placeholder="Поиск по ключу или подписи">
+          <label><input id="config-changed" type="checkbox"> только изменённые</label>
+          <span class="hint" id="config-changed-count"></span>
+          <button type="button" id="config-toggle-all">Развернуть все</button>
+        </div>
+        <p class="hint" id="config-empty" hidden>Ничего не найдено.</p>
+        <div id="config-sections"></div>
+      </main>
+      <main id="panel-chats" role="tabpanel" aria-labelledby="tab-chats" tabindex="-1" hidden>
+        <div class="chats-layout">
+          <aside class="chat-list-pane" aria-label="Список чатов">
+            <div class="toolbar">
+              <input id="chat-search" type="search" aria-label="Поиск по названию или ID" placeholder="Поиск по названию или ID">
+              <select id="chat-select" aria-label="Чат"></select>
+            </div>
+            <p class="hint" id="chats-defaults"></p>
+            <ul class="chat-list" id="chat-list" aria-label="Чаты"></ul>
+            <p class="hint" id="chats-empty" hidden>Чатов пока нет — напишите боту, и чат появится здесь.</p>
+          </aside>
+          <section id="chat-panel" hidden>
+            <div class="card chat-settings">
+              <h2 id="chat-title"></h2>
+              <p class="meta" id="chat-meta"></p>
+              <div class="fields">
+                <span id="chat-group-fields" hidden>
+                  <label><input id="chat-enabled" type="checkbox">группа включена</label>
+                </span>
+                <span id="chat-group-actions" hidden>
+                  <button type="button" id="chat-enabled-save" class="secondary">Сохранить группу</button>
+                </span>
+                <label>Роутер
+                  <select id="chat-router-mode">
+                    <option value="off">off</option>
+                    <option value="jev">jev</option>
+                  </select>
+                </label>
+                <label>Порог
+                  <input id="chat-router-confidence" type="number" step="0.05" min="0" max="1">
+                </label>
+                <button type="button" id="chat-router-save" class="primary">Сохранить роутер</button>
+                <button type="button" id="chat-router-reset" class="ghost">Сбросить к глобальному</button>
+              </div>
+            </div>
+            <div id="chat-memory-view"></div>
+          </section>
+        </div>
+      </main>
+      <main id="panel-tasks" role="tabpanel" aria-labelledby="tab-tasks" tabindex="-1" hidden>
+        <div class="toolbar">
+          <input id="task-search" type="search" aria-label="Поиск по промпту или чату" placeholder="Поиск по промпту или чату">
+          <select id="task-chat-filter" aria-label="Фильтр по чату"></select>
+        </div>
+        <p class="hint" id="tasks-defaults"></p>
+        <details class="card" id="task-create-card">
+          <summary>Новая задача</summary>
+          <label>Чат <select id="task-new-chat" aria-describedby="error"></select></label>
+          <label>Cron
+            <input id="task-new-cron" type="text" autocomplete="off" placeholder="0 10 * * *">
+          </label>
+          <label>Промпт
+            <textarea id="task-new-prompt" rows="3" placeholder="Что проверить и пришли короткую сводку"></textarea>
+          </label>
+          <div class="fields">
+            <label>Лимит в день, USD
+              <input id="task-new-spend" type="number" step="0.01" min="0">
+            </label>
+            <label><input id="task-new-enabled" type="checkbox" checked>включена</label>
+          </div>
+          <div class="actions"><button type="button" id="task-new-save" class="primary" aria-label="Создать задачу">Создать</button></div>
+        </details>
+        <div class="hint" id="tasks-empty" hidden>
+          <p id="tasks-empty-text">Задач пока нет. Создайте первую задачу по расписанию.</p>
+          <button type="button" id="tasks-empty-create">Создать задачу</button>
+        </div>
+        <ul class="topics" id="tasks-list" tabindex="-1"></ul>
+        <section id="task-runs-panel" hidden>
+          <div class="toolbar">
+            <h2 id="task-runs-title" tabindex="-1"></h2>
+            <button type="button" id="task-runs-close" class="secondary" aria-label="Скрыть историю запусков">Скрыть</button>
+          </div>
+          <p class="hint" id="task-runs-empty" hidden>Запусков пока не было.</p>
+          <ul class="topics" id="task-runs-list"></ul>
+        </section>
+      </main>
+      <main id="panel-access" role="tabpanel" aria-labelledby="tab-access" tabindex="-1" hidden>
+        <section class="card">
+          <h2>Сменить пароль</h2>
+          <form id="access-form" novalidate>
+            <label>Текущий пароль
+              <input id="access-current" type="password" autocomplete="current-password" aria-describedby="error" required>
+            </label>
+            <label>Новый пароль
+              <input id="access-new" type="password" minlength="10" maxlength="256" autocomplete="new-password" aria-describedby="error" required>
+            </label>
+            <label>Повторите новый пароль
+              <input id="access-repeat" type="password" minlength="10" maxlength="256" autocomplete="new-password" aria-describedby="error" required>
+            </label>
+            <div class="actions"><button type="submit" id="access-save" class="primary">Сменить пароль</button></div>
+          </form>
+        </section>
+      </main>
     </div>
-    <p class="hint" id="tasks-defaults"></p>
-    <details class="card" id="task-create-card">
-      <summary>Новая задача</summary>
-      <label>Чат <select id="task-new-chat" aria-describedby="error"></select></label>
-      <label>Cron
-        <input id="task-new-cron" type="text" autocomplete="off" placeholder="0 10 * * *">
-      </label>
-      <label>Промпт
-        <textarea id="task-new-prompt" rows="3" placeholder="Что проверить и пришли короткую сводку"></textarea>
-      </label>
-      <div class="fields">
-        <label>Лимит в день, USD
-          <input id="task-new-spend" type="number" step="0.01" min="0">
-        </label>
-        <label><input id="task-new-enabled" type="checkbox" checked>включена</label>
-      </div>
-      <div class="actions"><button type="button" id="task-new-save" class="primary" aria-label="Создать задачу">Создать</button></div>
-    </details>
-    <div class="hint" id="tasks-empty" hidden>
-      <p id="tasks-empty-text">Задач пока нет. Создайте первую задачу по расписанию.</p>
-      <button type="button" id="tasks-empty-create">Создать задачу</button>
-    </div>
-    <ul class="topics" id="tasks-list" tabindex="-1"></ul>
-    <section id="task-runs-panel" hidden>
-      <div class="toolbar">
-        <h2 id="task-runs-title" tabindex="-1"></h2>
-        <button type="button" id="task-runs-close" class="secondary" aria-label="Скрыть историю запусков">Скрыть</button>
-      </div>
-      <p class="hint" id="task-runs-empty" hidden>Запусков пока не было.</p>
-      <ul class="topics" id="task-runs-list"></ul>
-    </section>
-  </main>
-  <main id="panel-access" role="tabpanel" aria-labelledby="tab-access" tabindex="-1" hidden>
-    <section class="card">
-      <h2>Сменить пароль</h2>
-      <form id="access-form" novalidate>
-        <label>Текущий пароль
-          <input id="access-current" type="password" autocomplete="current-password" aria-describedby="error" required>
-        </label>
-        <label>Новый пароль
-          <input id="access-new" type="password" minlength="10" maxlength="256" autocomplete="new-password" aria-describedby="error" required>
-        </label>
-        <label>Повторите новый пароль
-          <input id="access-repeat" type="password" minlength="10" maxlength="256" autocomplete="new-password" aria-describedby="error" required>
-        </label>
-        <div class="actions"><button type="submit" id="access-save" class="primary">Сменить пароль</button></div>
-      </form>
-    </section>
-  </main>
+  </div>
 </body>
 </html>

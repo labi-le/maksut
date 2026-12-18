@@ -165,6 +165,54 @@ pub(crate) fn format_cost(microdollars: i64) -> String {
     format!("${:.4}", f64_of_i64(microdollars.max(0)) / 1_000_000.0_f64)
 }
 
+/// Total LLM spend across all chats for the current display day and 7-day window.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct SpendSummary {
+    /// Spend in the current display day in micro-dollars.
+    pub day_microdollars: i64,
+    /// Billed requests in the current display day.
+    pub day_requests: i64,
+    /// Spend in the 7-day display window ending today in micro-dollars.
+    pub week_microdollars: i64,
+    /// Billed requests in the 7-day display window ending today.
+    pub week_requests: i64,
+}
+
+/// Sums LLM spend across all chats for the current display day and the last
+/// seven display days (including today).
+///
+/// # Errors
+///
+/// Returns the database error when the aggregate query fails.
+pub(crate) async fn spend_summary(pool: &SqlitePool) -> Result<SpendSummary, sqlx::Error> {
+    let now = unix_now();
+    let (day_start, day_end) = scheduled_budget::today_bounds(now);
+    let week_start = day_start.saturating_sub(6_i64.saturating_mul(SECONDS_PER_DAY));
+    let row = sqlx::query(
+        "SELECT \
+             COALESCE(SUM(CASE WHEN created_at >= ? AND created_at < ? THEN cost_microdollars ELSE 0 END), 0) AS day_microdollars, \
+             COALESCE(SUM(CASE WHEN created_at >= ? AND created_at < ? THEN 1 ELSE 0 END), 0) AS day_requests, \
+             COALESCE(SUM(cost_microdollars), 0) AS week_microdollars, \
+             COUNT(*) AS week_requests \
+         FROM llm_usage \
+         WHERE created_at >= ? AND created_at < ?",
+    )
+    .bind(day_start)
+    .bind(day_end)
+    .bind(day_start)
+    .bind(day_end)
+    .bind(week_start)
+    .bind(day_end)
+    .fetch_one(pool)
+    .await?;
+    Ok(SpendSummary {
+        day_microdollars: row.try_get("day_microdollars")?,
+        day_requests: row.try_get("day_requests")?,
+        week_microdollars: row.try_get("week_microdollars")?,
+        week_requests: row.try_get("week_requests")?,
+    })
+}
+
 /// Who pays for one model call. Owned so it can cross awaits in the approval
 /// handlers.
 pub(crate) struct UsageSite {

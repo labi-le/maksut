@@ -53,7 +53,7 @@ function announceMessageCount() {
 }
 
 function memoryRow(row, reload) {
-  const item = element("li");
+  const item = element("li", "memory-row");
   const meta = element("p", "meta");
   if (row.source_url) {
     const link = document.createElement("a");
@@ -90,9 +90,10 @@ function memoryRow(row, reload) {
   }
   item.append(field("Источник", sourceInput));
 
+  let syncSaveState = () => {};
   const actions = element("div", "actions");
-  const save = button("Сохранить запись", "secondary", async () => {
-    if (save.dataset.processing === "true") {
+  const save = button("Сохранить", "primary", async () => {
+    if (save.dataset.processing === "true" || save.disabled) {
       return;
     }
     setProcessing(save, true);
@@ -114,6 +115,7 @@ function memoryRow(row, reload) {
       reportError(error);
     } finally {
       setProcessing(save, false);
+      syncSaveState();
     }
   });
   save.id = "memory-save-" + encodeURIComponent(row.topic);
@@ -142,6 +144,19 @@ function memoryRow(row, reload) {
   remove.setAttribute("aria-label", "Удалить запись «" + row.topic + "»");
   actions.append(save, remove);
   item.append(actions);
+  syncSaveState = () => {
+    if (save.dataset.processing === "true") {
+      return;
+    }
+    save.disabled =
+      topicInput.value.trim() === row.topic &&
+      editor.value === row.fact &&
+      (!row.source_url || sourceInput.value.trim() === row.source_url);
+  };
+  topicInput.addEventListener("input", syncSaveState);
+  editor.addEventListener("input", syncSaveState);
+  sourceInput.addEventListener("input", syncSaveState);
+  syncSaveState();
   return item;
 }
 

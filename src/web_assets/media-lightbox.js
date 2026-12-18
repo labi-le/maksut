@@ -54,14 +54,39 @@ function buildView() {
   dialog.setAttribute("aria-label", "Просмотр медиа");
   dialog.setAttribute("aria-describedby", "lightbox-caption");
 
+  const counter = document.createElement("p");
+  counter.className = "lightbox-counter";
+
+  const zoomOut = actionButton("−", "lightbox-zoom");
+  zoomOut.setAttribute("aria-label", "Мельче");
+  const zoomIn = actionButton("+", "lightbox-zoom");
+  zoomIn.setAttribute("aria-label", "Крупнее");
+  const zoomGroup = document.createElement("div");
+  zoomGroup.className = "lightbox-zoom-group";
+  zoomGroup.append(zoomOut, zoomIn);
+
+  const close = actionButton("×", "lightbox-close");
+  close.setAttribute("aria-label", "Закрыть");
+  const controls = document.createElement("div");
+  controls.className = "lightbox-controls";
+  controls.append(zoomGroup, close);
+
+  const top = document.createElement("div");
+  top.className = "lightbox-top";
+  top.append(counter, controls);
+
   const stage = document.createElement("div");
   stage.className = "lightbox-stage";
   const media = document.createElement("div");
   media.className = "lightbox-media";
-  stage.append(media);
+  const prev = actionButton("‹", "lightbox-nav lightbox-prev");
+  prev.setAttribute("aria-label", "Назад");
+  const next = actionButton("›", "lightbox-nav lightbox-next");
+  next.setAttribute("aria-label", "Вперёд");
+  stage.append(media, prev, next);
 
-  const counter = document.createElement("p");
-  counter.className = "lightbox-counter";
+  const bar = document.createElement("div");
+  bar.className = "lightbox-bar";
   const caption = document.createElement("p");
   caption.className = "lightbox-caption";
   caption.id = "lightbox-caption";
@@ -69,32 +94,10 @@ function buildView() {
   live.className = "visually-hidden";
   live.setAttribute("aria-live", "polite");
   live.setAttribute("aria-atomic", "true");
+  bar.append(caption, live);
+  bar.hidden = true;
 
-  const prev = actionButton("Назад", "lightbox-nav");
-  const next = actionButton("Вперёд", "lightbox-nav");
-  const navGroup = document.createElement("div");
-  navGroup.className = "lightbox-controls";
-  navGroup.append(prev, next);
-
-  const zoomIn = actionButton("Крупнее", "lightbox-zoom");
-  const zoomOut = actionButton("Мельче", "lightbox-zoom");
-  const zoomGroup = document.createElement("div");
-  zoomGroup.className = "lightbox-controls";
-  zoomGroup.append(zoomOut, zoomIn);
-
-  const close = actionButton("Закрыть", "lightbox-close");
-  const controls = document.createElement("div");
-  controls.className = "lightbox-controls";
-  controls.append(close);
-
-  const head = document.createElement("div");
-  head.className = "lightbox-head";
-  head.append(counter, navGroup, zoomGroup, controls);
-
-  const bar = document.createElement("div");
-  bar.className = "lightbox-bar";
-  bar.append(head, caption, live);
-  dialog.append(stage, bar);
+  dialog.append(top, stage, bar);
   document.body.append(dialog);
 
   const state = {
@@ -103,10 +106,10 @@ function buildView() {
     media,
     counter,
     caption,
+    bar,
     live,
     prev,
     next,
-    navGroup,
     zoomIn,
     zoomOut,
     zoomGroup,
@@ -240,11 +243,17 @@ function show(index) {
   view.counter.textContent = index + 1 + " / " + view.items.length;
   view.counter.hidden = view.items.length < 2;
   view.live.textContent = "Элемент " + (index + 1) + " из " + view.items.length;
+  const description = typeof item.description === "string" ? item.description : "";
+  const hasDescription = description.trim() !== "";
   view.caption.replaceChildren();
-  appendInlineText(view.caption, item.description ? item.description : "описание отсутствует");
+  if (hasDescription) {
+    appendInlineText(view.caption, description);
+  }
+  view.bar.hidden = !hasDescription;
   setBlocked(view.prev, index === 0);
   setBlocked(view.next, index === view.items.length - 1);
-  view.navGroup.hidden = view.items.length < 2;
+  view.prev.hidden = view.items.length < 2;
+  view.next.hidden = view.items.length < 2;
   view.zoomGroup.hidden = video;
   applyTransform();
 }
@@ -286,6 +295,8 @@ function reset() {
   view.opener = null;
   view.fallback = null;
   view.live.textContent = "";
+  view.caption.replaceChildren();
+  view.bar.hidden = true;
   if (target && target.isConnected) {
     target.focus({ preventScroll: true });
   }
@@ -357,8 +368,20 @@ function onPointerUp(event) {
 
 function attachHandlers(state) {
   state.close.addEventListener("click", () => state.dialog.close());
-  state.prev.addEventListener("click", () => step(-1));
-  state.next.addEventListener("click", () => step(1));
+  for (const nav of [state.prev, state.next]) {
+    nav.addEventListener("pointerdown", (event) => event.stopPropagation());
+    nav.addEventListener("dblclick", (event) => event.stopPropagation());
+  }
+  state.prev.addEventListener("click", (event) => {
+    event.stopPropagation();
+    state.suppressClick = false;
+    step(-1);
+  });
+  state.next.addEventListener("click", (event) => {
+    event.stopPropagation();
+    state.suppressClick = false;
+    step(1);
+  });
   state.zoomIn.addEventListener("click", () => zoom(SCALE_STEP));
   state.zoomOut.addEventListener("click", () => zoom(-SCALE_STEP));
   state.stage.addEventListener("click", (event) => {

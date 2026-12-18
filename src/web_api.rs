@@ -70,6 +70,7 @@ pub(crate) fn router(state: WebState) -> Router<WebState> {
         .route("/scheduled-tasks/{id}/run", post(web_api_tasks::run_task))
         .route("/scheduled-tasks/{id}/runs", get(web_api_tasks::list_runs))
         .route("/auth/password", post(change_password))
+        .route("/usage/summary", get(usage_summary))
         .route_layer(middleware::from_fn_with_state(state, require_session));
     Router::new()
         .route("/auth", get(auth_state))
@@ -651,6 +652,28 @@ async fn memory_item(pool: &SqlitePool, topic: &str) -> Response {
             StatusCode::INTERNAL_SERVER_ERROR,
             "не удалось прочитать память",
         ),
+    }
+}
+
+/// Reports USD spend across all chats for the current display day and 7-day window.
+async fn usage_summary(State(state): State<WebState>) -> Response {
+    match usage::spend_summary(&state.settings.database).await {
+        Ok(summary) => Json(serde_json::json!({
+            "day_usd": scheduled_budget::microdollars_to_usd(summary.day_microdollars),
+            "day_microdollars": summary.day_microdollars,
+            "day_requests": summary.day_requests,
+            "week_usd": scheduled_budget::microdollars_to_usd(summary.week_microdollars),
+            "week_microdollars": summary.week_microdollars,
+            "week_requests": summary.week_requests,
+        }))
+        .into_response(),
+        Err(failure) => {
+            tracing::error!(%failure, "web usage summary failed");
+            error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "не удалось посчитать расходы",
+            )
+        }
     }
 }
 

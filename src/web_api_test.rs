@@ -205,6 +205,58 @@ async fn rejects_requests_without_auth() {
 
 /// # Panics
 ///
+/// When the usage summary endpoint skips auth or miscounts day/week windows.
+#[tokio::test]
+async fn usage_summary_requires_auth_and_aggregates_day_and_week_across_chats() {
+    let (_dir, state) = fixture().await;
+    let unauth = call(
+        state.clone(),
+        request("GET", "/api/usage/summary", None, None),
+    )
+    .await;
+    assert_eq!(unauth.status(), StatusCode::UNAUTHORIZED);
+
+    let (day_start, _) = scheduled_budget::today_bounds(now());
+    let today = day_start + 60;
+    let three_days_ago = day_start - 3 * 86_400 + 60;
+    let ten_days_ago = day_start - 10 * 86_400 + 60;
+
+    for (chat_id, cost, ts) in [
+        (-100_i64, 250_000_i64, today),
+        (-200_i64, 150_000_i64, today),
+        (-100_i64, 500_000_i64, three_days_ago),
+        (-100_i64, 9_000_000_i64, ten_days_ago),
+    ] {
+        let _inserted: SqliteQueryResult = sqlx::query(
+            "INSERT INTO llm_usage (chat_id, user_id, author_name, model, kind, input_tokens, output_tokens, cost_microdollars, created_at) \
+             VALUES (?, 1, 'u', 'm', 'chat', 10, 5, ?, ?)",
+        )
+        .bind(chat_id)
+        .bind(cost)
+        .bind(ts)
+        .execute(&state.settings.database)
+        .await
+        .unwrap();
+    }
+
+    let cookie = auth_cookie(&state).await;
+    let response = call(
+        state,
+        request("GET", "/api/usage/summary", Some(&cookie), None),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = json(response).await;
+    assert_eq!(body["day_microdollars"], 400_000_i64);
+    assert_eq!(body["day_requests"], 2_i64);
+    assert_eq!(body["week_microdollars"], 900_000_i64);
+    assert_eq!(body["week_requests"], 3_i64);
+    assert!((body["day_usd"].as_f64().unwrap() - 0.4_f64).abs() < 1e-9_f64);
+    assert!((body["week_usd"].as_f64().unwrap() - 0.9_f64).abs() < 1e-9_f64);
+}
+
+/// # Panics
+///
 /// When the body is read before the session check.
 #[tokio::test]
 async fn rejects_an_unauthenticated_body_before_reading_it() {
@@ -1842,54 +1894,194 @@ fn rule_body<'css>(css: &'css str, selector: &str, expected: &str) -> &'css str 
         .unwrap_or_else(|| panic!("missing `{selector}` rule containing `{expected}`"))
 }
 
-/// Verifies the dark default and light override `:root` token blocks and returns CSS outside them.
+const DARK_THEME_TOKENS: &[&str] = &[
+    "--bg: #0f0f11",
+    "--sidebar-bg: #141417",
+    "--surface: #18181b",
+    "--surface-2: #202024",
+    "--field-bg: #141417",
+    "--surface-hover: #27272c",
+    "--surface-selected: #25252b",
+    "--border: #2a2a30",
+    "--border-strong: #3f3f46",
+    "--hairline: #27272a",
+    "--divider-soft: #222226",
+    "--ink: #f4f4f5",
+    "--fg: #f4f4f5",
+    "--body: #f4f4f5",
+    "--muted: #a1a1aa",
+    "--body-muted: #d4d4d8",
+    "--primary: #0066cc",
+    "--on-primary: #ffffff",
+    "--primary-focus: #3b9eff",
+    "--primary-on-dark: #3b9eff",
+    "--link-accent: #3b9eff",
+    "--tab-accent: #3b9eff",
+    "--accent: #3b9eff",
+    "--accent-ink: #09090b",
+    "--danger: #f87171",
+    "--warn: #eab308",
+    "--scroll: #3f3f46",
+    "--surface-black: #09090b",
+    "--surface-tile-1: #18181b",
+    "--surface-tile-2: #27272a",
+    "--surface-tile-divider: #2e2e34",
+    "--surface-chip-translucent: #52525b",
+    "--on-dark: #ffffff",
+    "--radius-sm: 6px",
+    "--radius-md: 8px",
+    "--radius-lg: 12px",
+    "--radius-pill: 9999px",
+    "--text-sm: 13px",
+    "--text-base: 14px",
+    "--text-field: 14px",
+    "--text-xl: 20px",
+    "--control-h: 32px",
+    "--font-display:",
+    "--font-text:",
+];
+
+const LIGHT_THEME_TOKENS: &[&str] = &[
+    "--bg: #f5f5f7",
+    "--sidebar-bg: #ececef",
+    "--surface: #ffffff",
+    "--surface-2: #f4f4f6",
+    "--field-bg: #ffffff",
+    "--surface-hover: #e8e8ed",
+    "--surface-selected: #ffffff",
+    "--border: #d4d4d8",
+    "--border-strong: #a1a1aa",
+    "--hairline: #e4e4e7",
+    "--divider-soft: #ebebee",
+    "--ink: #18181b",
+    "--fg: #18181b",
+    "--body: #18181b",
+    "--muted: #52525b",
+    "--primary: #0066cc",
+    "--primary-focus: #0071e3",
+    "--link-accent: #0066cc",
+    "--tab-accent: #0066cc",
+    "--accent: #0066cc",
+    "--accent-ink: #ffffff",
+    "--danger: #dc2626",
+    "--warn: #a16207",
+    "--scroll: #c7c7cc",
+];
+
+const REQUIRED_HTML_IDS: &[&str] = &[
+    "sidebar-spend",
+    "spend-day",
+    "spend-week",
+    "logout",
+    "auth",
+    "auth-title",
+    "auth-setup",
+    "setup-password",
+    "setup-repeat",
+    "auth-login",
+    "login-password",
+    "auth-status",
+    "tabs",
+    "tab-memory",
+    "tab-config",
+    "tab-chats",
+    "tab-tasks",
+    "tab-access",
+    "status",
+    "error",
+    "panel-memory",
+    "panel-config",
+    "panel-chats",
+    "panel-tasks",
+    "panel-access",
+    "scope-global",
+    "scope-chat",
+    "memory-new-topic",
+    "memory-new-fact",
+    "memory-new-source",
+    "memory-new-save",
+    "memory-empty",
+    "topics",
+    "memory-chat",
+    "memory-chat-view",
+    "config-search",
+    "config-changed",
+    "config-changed-count",
+    "config-toggle-all",
+    "config-empty",
+    "config-sections",
+    "chat-search",
+    "chat-select",
+    "chats-defaults",
+    "chats-empty",
+    "chat-list",
+    "chat-panel",
+    "chat-title",
+    "chat-meta",
+    "chat-group-fields",
+    "chat-enabled",
+    "chat-group-actions",
+    "chat-enabled-save",
+    "chat-router-mode",
+    "chat-router-confidence",
+    "chat-router-save",
+    "chat-router-reset",
+    "chat-memory-view",
+    "task-search",
+    "task-chat-filter",
+    "tasks-defaults",
+    "task-create-card",
+    "task-new-chat",
+    "task-new-cron",
+    "task-new-prompt",
+    "task-new-spend",
+    "task-new-enabled",
+    "task-new-save",
+    "tasks-empty",
+    "tasks-empty-text",
+    "tasks-empty-create",
+    "tasks-list",
+    "task-runs-panel",
+    "task-runs-title",
+    "task-runs-close",
+    "task-runs-empty",
+    "task-runs-list",
+    "access-form",
+    "access-current",
+    "access-new",
+    "access-repeat",
+    "access-save",
+];
+
+/// Verifies the theme token blocks and returns CSS outside them.
 ///
 /// # Panics
 ///
-/// When a required dark or light token declaration or media wrapper is missing.
+/// When a required dark, light, or coarse-pointer token declaration is missing.
 fn assert_theme_token_blocks(style: &str) -> String {
     let (root, rest) = style.split_once('}').unwrap();
     assert!(
         root.contains("color-scheme: dark light"),
         "root block: {root}"
     );
-    for declaration in [
-        "--primary: #0066cc",
-        "--primary-focus: #2997ff",
-        "--primary-on-dark: #2997ff",
-        "--on-primary: #ffffff",
-        "--bg: #000000",
-        "--surface: #1c1c1e",
-        "--surface-2: #272729",
-        "--surface-tile-1: #272729",
-        "--surface-tile-2: #2a2a2c",
-        "--surface-tile-divider: #3a3a3c",
-        "--fg: #ffffff",
-        "--ink: #ffffff",
-        "--body-muted: #cccccc",
-        "--muted: #a1a1a6",
-        "--hairline: #3a3a3c",
-        "--border: #3a3a3c",
-        "--border-strong: #98989d",
-        "--field-bg: #2c2c2e",
-        "--surface-hover: #2a2a2c",
-        "--surface-selected: #2a2a2c",
-        "--link-accent: #2997ff",
-        "--tab-accent: #2997ff",
-        "--danger: #ff6961",
-        "--warn: #d9b44a",
-        "--scroll: #48484a",
-        "--accent: #2997ff",
-        "--radius-lg: 18px",
-        "--radius-pill: 9999px",
-        "--text-base: 17px",
-        "--text-field: 16px",
-        "--font-display:",
-        "--font-text:",
-    ] {
+    for declaration in DARK_THEME_TOKENS {
         assert!(
             root.contains(declaration),
             "missing design token `{declaration}` in root block: {root}"
+        );
+    }
+    let coarse = style
+        .split_once("@media (pointer: coarse)")
+        .expect("stylesheet must raise the control height for coarse pointers")
+        .1;
+    let coarse_root = coarse
+        .split_once('}')
+        .expect("coarse-pointer :root block must close")
+        .0;
+    for declaration in ["--control-h: 44px", "--text-field: 16px"] {
+        assert!(
+            coarse_root.contains(declaration),
+            "missing coarse-pointer token `{declaration}`: {coarse_root}"
         );
     }
 
@@ -1912,27 +2104,7 @@ fn assert_theme_token_blocks(style: &str) -> String {
         light_root.contains("color-scheme: light"),
         "light root block: {light_root}"
     );
-    for declaration in [
-        "--primary-focus: #0071e3",
-        "--bg: #f5f5f7",
-        "--surface: #ffffff",
-        "--surface-2: #f0f0f3",
-        "--fg: #1d1d1f",
-        "--ink: #1d1d1f",
-        "--muted: #6b6b6b",
-        "--hairline: #d2d2d7",
-        "--border: #d2d2d7",
-        "--border-strong: #6b6b6b",
-        "--field-bg: #ffffff",
-        "--surface-hover: #e6e6eb",
-        "--surface-selected: #ffffff",
-        "--link-accent: #0066cc",
-        "--tab-accent: #0066cc",
-        "--danger: #b3261e",
-        "--warn: #6f4e00",
-        "--scroll: #c7c7cc",
-        "--accent: #0066cc",
-    ] {
+    for declaration in LIGHT_THEME_TOKENS {
         assert!(
             light_root.contains(declaration),
             "missing light token `{declaration}` in light root block: {light_root}"
@@ -1946,76 +2118,92 @@ fn assert_theme_token_blocks(style: &str) -> String {
     format!("{before_light}{light_prefix}{after_media}")
 }
 
-/// Verifies compact button, control, hover, and divider rules in `style.css`.
+/// # Panics
+///
+/// When a required lightbox rule is missing.
+fn assert_lightbox_rules(style: &str) {
+    let lightbox_open = rule_body(
+        style,
+        ".lightbox[open]",
+        "grid-template-rows: auto minmax(0, 1fr) auto",
+    );
+    assert!(
+        lightbox_open.contains("display: grid"),
+        "lightbox: {lightbox_open}"
+    );
+    let lightbox_top = rule_body(style, ".lightbox-top", "justify-content: space-between");
+    assert!(
+        lightbox_top.contains("display: flex"),
+        "lightbox top: {lightbox_top}"
+    );
+    let lightbox_bar = rule_body(
+        style,
+        ".lightbox-bar",
+        "border-top: 1px solid var(--surface-tile-divider)",
+    );
+    assert!(
+        !lightbox_bar.contains("button"),
+        "lightbox bar must not hold buttons: {lightbox_bar}"
+    );
+    let prev = rule_body(style, ".lightbox-nav.lightbox-prev", "left: 16px");
+    assert!(prev.contains("left: 16px"), "lightbox prev: {prev}");
+    let next = rule_body(style, ".lightbox-nav.lightbox-next", "right: 16px");
+    assert!(next.contains("right: 16px"), "lightbox next: {next}");
+}
+
+/// Verifies the component, lightbox, and responsive rules in `style.css`.
 ///
 /// # Panics
 ///
-/// When a required component, hover, or divider rule is missing.
+/// When a required component, lightbox, or hover rule is missing.
 fn assert_component_rules(style: &str) {
-    let scopes = rule_body(style, ".scopes", "width: fit-content");
-    assert!(scopes.contains("max-width: 100%"), "scopes: {scopes}");
-    let scopes_button = rule_body(style, ".scopes button", "flex: 0 0 auto");
+    let primary = rule_body(style, "button.primary", "border-radius: var(--radius-sm)");
     assert!(
-        scopes_button.contains("min-height: 44px"),
-        "scopes button: {scopes_button}"
-    );
-    let scopes_selected = rule_body(
-        style,
-        ".scopes button[aria-pressed=\"true\"]",
-        "font-weight: 600",
-    );
-    assert!(
-        scopes_selected.contains("border-color: var(--accent)")
-            && scopes_selected.contains("background: var(--surface-selected)"),
-        "scopes selected: {scopes_selected}"
-    );
-    let tabs_selected = rule_body(
-        style,
-        ".tabs button[aria-selected=\"true\"]",
-        "border-bottom-color: var(--tab-accent)",
-    );
-    assert!(
-        tabs_selected.contains("font-weight: 600"),
-        "tabs selected: {tabs_selected}"
-    );
-    let primary = rule_body(style, "button.primary", "padding: 11px 22px");
-    assert!(
-        primary.contains("border-radius: var(--radius-pill)")
-            && primary.contains("font-size: var(--text-base)"),
+        primary.contains("background: var(--primary)")
+            && primary.contains("min-height: var(--control-h)")
+            && primary.contains("font-size: var(--text-sm)"),
         "primary button: {primary}"
     );
-    let secondary = rule_body(style, "button.secondary", "border-radius: var(--radius-sm)");
+    let sidebar_base = rule_body(style, ".sidebar", "background: var(--sidebar-bg)");
     assert!(
-        secondary.contains("font-size: var(--text-sm)")
-            && secondary.contains("border: 1px solid var(--link-accent)"),
-        "secondary button: {secondary}"
+        sidebar_base.contains("border-bottom: 1px solid var(--hairline)"),
+        "sidebar base: {sidebar_base}"
     );
-    let danger = rule_body(style, "button.danger", "border-radius: var(--radius-sm)");
+    let sidebar = rule_body(style, ".sidebar", "width: 220px");
     assert!(
-        danger.contains("font-size: var(--text-sm)"),
-        "danger button: {danger}"
+        sidebar.contains("border-right: 1px solid var(--hairline)"),
+        "sidebar: {sidebar}"
     );
-    let changed_badge = rule_body(style, ".badge.changed", "border-color: var(--link-accent)");
+    let chats = rule_body(
+        style,
+        ".chats-layout",
+        "grid-template-columns: 280px minmax(0, 1fr)",
+    );
+    assert!(chats.contains("gap: 20px"), "chats layout: {chats}");
+    let config_row = rule_body(
+        style,
+        ".config-row",
+        "border-top: 1px solid var(--hairline)",
+    );
     assert!(
-        changed_badge.contains("color: var(--link-accent)"),
-        "changed badge: {changed_badge}"
+        config_row.contains("justify-content: space-between") && config_row.contains("gap: 16px"),
+        "config row: {config_row}"
+    );
+    let task_summary = rule_body(style, ".task-summary", "justify-content: space-between");
+    assert!(
+        task_summary.contains("display: flex"),
+        "task summary: {task_summary}"
+    );
+    assert_lightbox_rules(style);
+    let preview = rule_body(style, ".task-preview", "overflow: hidden");
+    assert!(
+        preview.contains("text-overflow: ellipsis") && preview.contains("white-space: nowrap"),
+        "task preview: {preview}"
     );
     let message_actions = rule_body(style, ".message .actions button", "flex: 0 0 auto");
     assert!(
         message_actions.contains("border-radius: var(--radius-sm)"),
         "message actions: {message_actions}"
-    );
-    let messages_host = rule_body(style, ".messages-host", "margin-top: 8px");
-    assert!(
-        messages_host.contains("8px"),
-        ".messages-host: {messages_host}"
-    );
-    let search = rule_body(style, ".toolbar input[type=\"search\"]", "height: 44px");
-    assert!(search.contains("line-height: 42px"), "search: {search}");
-    let select_rule = rule_body(style, ".toolbar select", "height: 44px");
-    assert!(
-        select_rule.contains("border-radius: var(--radius-sm)"),
-        "toolbar select: {select_rule}"
     );
     assert!(
         !style.contains("opacity:") && !style.contains("min-width: 120px"),
@@ -2030,9 +2218,16 @@ fn assert_component_rules(style: &str) {
         "summary:hover",
         "@media (hover: hover)",
         "@media (prefers-reduced-motion: reduce)",
+        "@media (pointer: coarse)",
+        "@media (prefers-color-scheme: light)",
         "background: var(--surface-hover)",
-        "border-top: 1px solid var(--surface-tile-divider)",
-        "border-bottom: 1px solid var(--border-strong)",
+        ".chat-list-item[aria-current=\"true\"]",
+        ".message-head",
+        ".config-actions",
+        ".task-editor",
+        ".sidebar-footer",
+        ".sidebar-spend",
+        "button.ghost.danger",
     ] {
         assert!(
             style.contains(selector),
@@ -2092,4 +2287,21 @@ fn embedded_assets_use_design_tokens() {
         !html.contains("content=\"#"),
         "index.html must not carry a raw theme-color hex"
     );
+    for marker in [
+        "<div class=\"shell\">",
+        "<aside class=\"sidebar\">",
+        "<div class=\"sidebar-footer\">",
+        "<div class=\"workspace\">",
+        "<div class=\"chats-layout\">",
+        "<aside class=\"chat-list-pane\"",
+        "<ul class=\"chat-list\" id=\"chat-list\"",
+    ] {
+        assert!(html.contains(marker), "index.html must contain `{marker}`");
+    }
+    for id in REQUIRED_HTML_IDS {
+        assert!(
+            html.contains(&format!("id=\"{id}\"")),
+            "index.html must keep `id=\"{id}\"`"
+        );
+    }
 }

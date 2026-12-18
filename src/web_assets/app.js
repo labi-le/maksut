@@ -3,6 +3,8 @@
 import {
   api,
   clearLoading,
+  formatUsd,
+  pluralRu,
   send,
   setLoading,
   setStatus,
@@ -16,6 +18,9 @@ import { initTasks, stopTaskPolling } from "./tasks.js";
 
 const statusEl = document.getElementById("status");
 const logoutEl = document.getElementById("logout");
+const spendEl = document.getElementById("sidebar-spend");
+const spendDayEl = document.getElementById("spend-day");
+const spendWeekEl = document.getElementById("spend-week");
 const tabsEl = document.getElementById("tabs");
 const authEl = document.getElementById("auth");
 const authTitle = document.getElementById("auth-title");
@@ -48,6 +53,48 @@ const loaders = {
 
 let currentTab = null;
 let appVisible = false;
+let spendTimer = null;
+let spendRequest = 0;
+
+function stopSpendPolling() {
+  if (spendTimer !== null) {
+    window.clearInterval(spendTimer);
+    spendTimer = null;
+  }
+}
+
+function formatSpendTitle(prefix, count) {
+  const total = Math.max(0, Math.trunc(Number(count) || 0));
+  return prefix + ": " + total + " " + pluralRu(total, ["запрос", "запроса", "запросов"]);
+}
+
+async function refreshSpend() {
+  if (!appVisible) {
+    return;
+  }
+  const reqId = ++spendRequest;
+  try {
+    const data = await api("/api/usage/summary", { method: "GET" });
+    if (!appVisible || reqId !== spendRequest || !data) {
+      return;
+    }
+    spendDayEl.textContent = formatUsd(data.day_usd);
+    spendWeekEl.textContent = formatUsd(data.week_usd);
+    spendDayEl.parentElement.title = formatSpendTitle("За сегодня по всем чатам", data.day_requests);
+    spendWeekEl.parentElement.title = formatSpendTitle("За 7 дней по всем чатам", data.week_requests);
+  } catch (error) {
+    if (appVisible && reqId === spendRequest && error.status !== 401) {
+      spendDayEl.textContent = "—";
+      spendWeekEl.textContent = "—";
+    }
+  }
+}
+
+function startSpendPolling() {
+  stopSpendPolling();
+  refreshSpend();
+  spendTimer = window.setInterval(refreshSpend, 60000);
+}
 
 function tabFromHash() {
   const name = window.location.hash.slice(1);
@@ -85,10 +132,13 @@ function clearInvalid(controls) {
 
 function showAuth(state) {
   appVisible = false;
+  document.body.dataset.auth = "true";
   const setup = state === "setup";
   authEl.hidden = false;
+  stopSpendPolling();
   tabsEl.hidden = true;
   statusEl.hidden = true;
+  spendEl.hidden = true;
   logoutEl.hidden = true;
   authTitle.textContent = setup ? "Первый запуск" : "Вход";
   setupForm.hidden = !setup;
@@ -112,10 +162,13 @@ function showAuth(state) {
 
 function showApp() {
   appVisible = true;
+  delete document.body.dataset.auth;
   authEl.hidden = true;
   tabsEl.hidden = false;
   statusEl.hidden = false;
+  spendEl.hidden = false;
   logoutEl.hidden = false;
+  startSpendPolling();
   setAuthMessage("");
   setStatus("");
   for (const [, tab] of tabs) {
@@ -147,7 +200,7 @@ async function selectTab(name, options = {}) {
   // selected tab immediately, and loader completion never steals focus the
   // user moved into the panel while it loaded.
   if (focusPanel) {
-    panel.focus();
+    panel.focus({ preventScroll: true });
   } else if (focusTab) {
     tab.focus();
   }

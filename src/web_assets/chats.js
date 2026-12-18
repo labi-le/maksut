@@ -22,6 +22,7 @@ import {
 
 const searchEl = document.getElementById("chat-search");
 const selectEl = document.getElementById("chat-select");
+const chatListEl = document.getElementById("chat-list");
 const defaultsEl = document.getElementById("chats-defaults");
 const emptyEl = document.getElementById("chats-empty");
 const panel = document.getElementById("chat-panel");
@@ -69,6 +70,90 @@ function currentRow() {
   return chats.find((row) => row.chat_id === id) || null;
 }
 
+function syncChatListActive(selected) {
+  if (!chatListEl) {
+    return;
+  }
+  const active = selected === null ? "" : String(selected);
+  for (const item of chatListEl.querySelectorAll("button.chat-list-item")) {
+    if (item.dataset.chatId === active) {
+      item.setAttribute("aria-current", "true");
+    } else {
+      item.removeAttribute("aria-current");
+    }
+  }
+}
+
+function renderChatList(rows, selected) {
+  if (!chatListEl) {
+    return;
+  }
+  chatListEl.replaceChildren();
+  const active = selected === null ? "" : String(selected);
+  for (const row of rows) {
+    const entry = document.createElement("li");
+    const item = document.createElement("button");
+    item.type = "button";
+    item.className = "chat-list-item";
+    item.dataset.chatId = String(row.chat_id);
+    if (String(row.chat_id) === active) {
+      item.setAttribute("aria-current", "true");
+    }
+    const title = document.createElement("span");
+    title.className = "chat-list-title";
+    title.textContent = chatLabel(row);
+    const meta = document.createElement("span");
+    meta.className = "chat-list-meta";
+    const parts = [row.messages_active + "/" + row.messages_total];
+    if (row.router_mode && row.router_mode !== "off") {
+      parts.push("роутер " + row.router_mode);
+    }
+    meta.textContent = parts.join(" · ");
+    item.append(title, meta);
+    item.addEventListener("click", () => {
+      void selectChat(row.chat_id);
+    });
+    entry.append(item);
+    chatListEl.append(entry);
+  }
+}
+
+async function selectChat(id) {
+  const value = id === null || id === undefined ? "" : String(id);
+  selectEl.value = value;
+  const numeric = Number(value);
+  if (Number.isInteger(numeric) && numeric !== 0) {
+    rememberChatId(numeric);
+  }
+  syncChatListActive(Number.isInteger(numeric) && numeric !== 0 ? numeric : null);
+  if (selectBusy) {
+    return;
+  }
+  selectBusy = true;
+  selectEl.dataset.processing = "true";
+  selectEl.setAttribute("aria-disabled", "true");
+  try {
+    let handled = null;
+    while (handled !== selectEl.value) {
+      handled = selectEl.value;
+      const current = Number(handled);
+      const row = chats.find((item) => item.chat_id === current) || null;
+      if (Number.isInteger(current) && current !== 0) {
+        rememberChatId(current);
+      }
+      syncChatListActive(Number.isInteger(current) && current !== 0 ? current : null);
+      const rendered = await renderSelected();
+      if (row && rendered) {
+        announce("Открыт чат: " + chatLabel(row));
+      }
+    }
+  } finally {
+    selectBusy = false;
+    delete selectEl.dataset.processing;
+    selectEl.removeAttribute("aria-disabled");
+  }
+}
+
 function syncEmpty(rows) {
   emptyEl.hidden = rows.length > 0;
   if (rows.length) {
@@ -112,6 +197,7 @@ function renderSelect() {
   const present = rows.some((row) => row.chat_id === stored);
   const selected = present ? stored : rows.length ? rows[0].chat_id : null;
   fillChatSelect(selectEl, rows, selected, chats.length);
+  renderChatList(rows, selected);
   if (selected !== null) {
     rememberChatId(selected);
   }
@@ -147,6 +233,7 @@ export function initChats() {
     const stillListed = rows.some((row) => row.chat_id === current);
     const selected = stillListed ? current : rows.length ? rows[0].chat_id : null;
     fillChatSelect(selectEl, rows, selected, chats.length);
+    renderChatList(rows, selected);
     if (!stillListed) {
       if (selected !== null) {
         rememberChatId(selected);
@@ -155,32 +242,8 @@ export function initChats() {
     }
     announce(rows.length ? "Найдено " + chatCountLabel(rows.length) : "Ничего не найдено");
   });
-  selectEl.addEventListener("change", async () => {
-    if (selectBusy) {
-      return;
-    }
-    selectBusy = true;
-    selectEl.dataset.processing = "true";
-    selectEl.setAttribute("aria-disabled", "true");
-    try {
-      let handled = null;
-      while (handled !== selectEl.value) {
-        handled = selectEl.value;
-        const id = Number(handled);
-        const row = chats.find((item) => item.chat_id === id);
-        if (Number.isInteger(id) && id !== 0) {
-          rememberChatId(id);
-        }
-        const rendered = await renderSelected();
-        if (row && rendered) {
-          announce("Открыт чат: " + chatLabel(row));
-        }
-      }
-    } finally {
-      selectBusy = false;
-      delete selectEl.dataset.processing;
-      selectEl.removeAttribute("aria-disabled");
-    }
+  selectEl.addEventListener("change", () => {
+    void selectChat(selectEl.value === "" ? null : Number(selectEl.value));
   });
   enabledSave.addEventListener("click", async () => {
     if (enabledSave.dataset.processing === "true") {
