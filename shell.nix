@@ -13,6 +13,8 @@ pkgs.mkShell {
     python3
     ffmpeg
     yt-dlp
+    chromium
+    nodejs
   ];
 
   RUST_BACKTRACE = "1";

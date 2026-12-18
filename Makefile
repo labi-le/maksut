@@ -1,4 +1,4 @@
-.PHONY: help logs logs-bot logs-cookies logs-deploy logs-improve deploy-status deploy-now
+.PHONY: help logs logs-bot logs-cookies logs-deploy logs-improve deploy-status deploy-now e2e-web
 
 TAIL ?= 100
 
@@ -11,6 +11,7 @@ help:
 	@printf "  make logs-improve    Follow maksut-self-improve.service journal logs (TAIL=$(TAIL))\n"
 	@printf "  make deploy-status   Show deployed SHA, HEAD, origin/main, container image drift, and recent deploy events\n"
 	@printf "  make deploy-now      Run the published deploy shim now (the path the webhook takes)\n"
+	@printf "  make e2e-web         Run the owner web panel checks in headless Chromium\n"
 
 logs:
 	@trap 'trap - INT TERM EXIT; kill 0 2>/dev/null || true' INT TERM EXIT; \
@@ -47,3 +48,6 @@ deploy-status:
 deploy-now:
 	python3 tools/published_deploy.py
 	@$(MAKE) --no-print-directory deploy-status
+
+e2e-web:
+	nix-shell --run "python3 tools/e2e_web_ui.py --require"

@@ -46,7 +46,7 @@ Cite every finding as `page.md › Heading` with measured numbers. Contrast floo
 | `--ink` / `--fg` / `--muted` | `#f4f4f5` / `#f4f4f5` / `#a1a1aa` | `#18181b` / `#18181b` / `#52525b` | primary text / meta, hints, labels |
 | `--border` / `--hairline` / `--border-strong` | `#2a2a30` / `#27272a` / `#3f3f46` | `#d4d4d8` / `#e4e4e7` / `#a1a1aa` | card borders, row dividers / control outlines |
 | `--link-accent` / `--tab-accent` / `--accent` | `#3b9eff` | `#0066cc` | links, selected tabs, outline buttons, `.badge.changed` |
-| `--danger` / `--warn` | `#f87171` / `#eab308` | `#dc2626` / `#a16207` | errors and destructive actions / warnings |
+| `--danger` / `--warn` | `#f87171` / `#eab308` | `#b91c1c` / `#a16207` | errors and destructive actions / warnings |
 | `--surface-black` / `--surface-tile-1` / `--surface-tile-2` | `#09090b` / `#18181b` / `#27272a` | same | lightbox backdrop / lightbox bar / lightbox hover |
 | `--control-h` | `32px` (`44px` on `pointer: coarse`) | same | shared control height |
 | `--radius-xs` / `--radius-sm` / `--radius-md` / `--radius-lg` / `--radius-pill` | `4 / 6 / 8 / 12 / 9999 px` | same | small elements / controls and buttons / rows / cards / search and badges |
@@ -63,13 +63,16 @@ Weights are 400, 600, and 700 only; 500 is absent. Soft tokens (`--accent-soft`,
 - **Config rows**: each `<details class="card config-section">` holds a flat single-column `ul.settings` list of `li.config-row` items separated by `--hairline` dividers (left `.config-info`, right `.config-control` with compact input and inline `.config-actions`). `Сохранить` stays hidden until a row is edited; `Сбросить` appears only when changed or dirty. Unsaved drafts and open sections survive filter and save reloads.
 - **Chats split-view**: `.chats-layout` renders a two-column split view at `>= 960 px` with sticky `.chat-list-pane` (`#chat-search`, `#chats-defaults`, clickable `#chat-list` using `.chat-list-item[aria-current="true"]`) on the left and `#chat-panel` on the right; below `960 px` `#chat-select` replaces `#chat-list`. `#chat-panel` groups the chat title, meta, group toggle, and router controls into one `.chat-settings.card` above `#chat-memory-view`. Message rows place meta and `Забыть` together in `.message-head`.
 - **Tasks rows**: each `li.task-row` shows a compact `.task-summary` (chat name, status badges, schedule and spend meta, single-line `.task-preview`, and inline actions `Изменить`, `Запустить`, `История`, `Удалить`). Clicking `Изменить` expands `.task-editor` with prompt, cron, daily limit, enabled checkbox, dirty-gated `Сохранить`, upcoming runs disclosure, and last run preview.
-- **Media lightbox**: `.lightbox` is a lazily created modal `<dialog>` appended to `<body>` so 5 s chat polling cannot destroy it mid-view. Its grid has three rows: `.lightbox-top` (counter on the left; zoom `−`/`+` and close `×` on the top right), `.lightbox-stage` (centered `.lightbox-media` plus left/right edge `.lightbox-nav.lightbox-prev` and `.lightbox-nav.lightbox-next` arrows), and `.lightbox-bar` (caption only, hidden when empty, plus `.visually-hidden` polite live region).
+- **Media lightbox**: `.lightbox` is a lazily created modal `<dialog>` appended to `<body>` so 5 s chat polling cannot destroy it mid-view. Its grid has three rows: `.lightbox-top` (counter on the left; zoom `−`/`+` and close `×` on the top right), `.lightbox-stage` (centered `.lightbox-media` plus left/right edge `.lightbox-nav.lightbox-prev` and `.lightbox-nav.lightbox-next` arrows), and `.lightbox-bar` (caption only, hidden when empty), plus a direct-child `.visually-hidden` polite live region inside `<dialog>`.
 - **Message text**: `.body` and `.chat-media-desc` go through `appendInlineText` (`message-text.js`): backtick spans become `<code>`, `[text](https://…)` becomes a link, and everything else stays literal.
 - **Badges**: `.badge` with `.owner`, `.changed` (`--link-accent`), `.bad`, `.warn`, `.muted`; sentence case, placed after the text they qualify.
 
 ## Verification
 
 1. `timeout 600 cargo-slot cargo test web_api`: router, CSP, auth, embedded assets, and real-socket test.
-2. Open the panel at **1365×900** and **390×844** across all five tabs: no horizontal overflow, clean console, focus rings visible.
-3. Toggle dirty/disabled/selected/expanded states (config edit, task expand, chat switch, light/dark preference).
-4. Open the media lightbox: confirm controls sit in the top bar and stage sides (none at the bottom), zoom and step through items, close with Esc or backdrop click, and verify focus returns to the message list.
+2. `make e2e-web` (or `timeout 120 nix-shell --run "python3 tools/e2e_web_ui.py --require"`): runs the panel in headless Chromium against the hermetic local mock server with the production CSP. Also run `nix-shell --run "node --check src/web_assets/*.js"` so every module parses.
+3. Open the panel at **1365×900** and **390×844** across all five tabs: no horizontal overflow, clean console, focus rings visible.
+4. Toggle dirty/disabled/selected/expanded states (config edit, task expand, chat switch, light/dark preference).
+5. Open the media lightbox: confirm controls sit in the top bar and stage sides (none at the bottom), zoom and step through items, close with Esc or backdrop click, and verify focus returns to the message list.
+
+New controls, state transitions, or UI bugfixes add a matching deterministic check in `tools/e2e_web_ui.py`. The manual steps above cover visual and responsive behavior that the automated checks do not assert.

@@ -12,6 +12,8 @@ timeout 900 cargo-slot cargo test
 timeout 900 cargo-slot cargo clippy --all-targets
 cargo-slot cargo fmt -- --check
 timeout 120 nix-shell --run "python3 -m unittest discover -s tools -p 'test_*.py'"
+timeout 120 nix-shell --run "python3 tools/e2e_web_ui.py --require"
+nix-shell --run "node --check src/web_assets/*.js"
 ```
 
 Cargo target directories stay on `pc`, so a stale local `./target` is never a factor. Inside the buer worker the same `cargo-slot` name reaches the host relay through `/run/cargo-slot/socket`; it accepts only workspace paths under `/data/workspaces` and only `cargo` subcommands.
@@ -55,6 +57,7 @@ Every change to production code (`src/`, `tools/`, `compose.yaml`, `Dockerfile`)
 - **Proportionality: the gate is risk, not diff size.** A docs-only or config-only change takes ONE pass, and that pass is the ARCHITECTURE one. The termination conditions never relax: a one-line change with an open finding is not done either.
 - **Resource bounds and allocations are binding constraints.** Every network read, subprocess pipe, and DOM parse must have an explicit byte/element/time bound; an avoidable clone or lock held across `.await` is a blocking finding.
 - **Comments and docs are first-class review targets.** A review that approves the code and ignores the comments or guides its change falsified has not finished.
+- **Frontend changes run the browser E2E check.** Changes to `src/web_assets/*`, `src/web_static.rs`, or `src/web_api*.rs` require running `tools/e2e_web_ui.py` and adding or updating a deterministic check in it for any new UI behavior or bugfix.
 - **A pull request that changes what a chat participant sees or can now do adds a `CHANGELOG.md` entry under `## [Unreleased]`.** One entry per user-visible change; a config key, env var, or deploy change needs one only when it changes that outcome. Docs-only, test-only, CI-only, and dependabot bump diffs need none. Format and attribution are in [Changelog](#changelog).
 - **Dependabot pull requests are exempt from this loop.** `.github/workflows/dependabot-check.yml` enforces the manifest-only path guard and runs `cargo check --all-targets --locked` on the pull request head, and `.github/workflows/automerge-dependabot.yml` squash-merges the pull request from a `workflow_run` after that check succeeds, because GitHub blocks `pull_request_target` by default on public repositories. A semantic major bump that fails to compile stays open for a human.
 
