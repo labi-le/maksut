@@ -209,6 +209,17 @@ fn error_preview_masks_free_text_credentials() {
             "shortsecret",
         ),
         (r#"{"error":{"message":"password= hunter2"}}"#, "hunter2"),
+        (r#"{"error":{"message":"password = hunter2"}}"#, "hunter2"),
+        (
+            r#"{"error":{"message":"api_key = shortsecret"}}"#,
+            "shortsecret",
+        ),
+        (r#"{"error":{"message":"password:\"two words\""}}"#, "words"),
+        (r#"{"error":{"message":"API key:\"two words\""}}"#, "words"),
+        (
+            r#"{"error":{"message":"api_key = \"two words\""}}"#,
+            "words",
+        ),
     ] {
         let preview = sanitize_error_body(body.as_bytes());
         assert!(!preview.contains(secret), "{body} -> {preview}");

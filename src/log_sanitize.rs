@@ -1,0 +1,368 @@
+use crate::{Value, memory_guard};
+
+/// Two shapes only: `abc***xy` for a credential of 12+ characters, `***` below
+/// that. The width never follows the input, because the length of a key is
+/// itself metadata about the secret.
+const MASK_SHORT: &str = "***";
+/// Ceilings for values that reach a log field. A log line stays greppable
+/// without letting one message, prompt or tool argument fill the disk.
+pub(crate) const MAX_TEXT_CHARS: usize = 200;
+/// Cap for a serialized JSON argument or result logged as one field.
+pub(crate) const MAX_JSON_CHARS: usize = 400;
+
+/// Keys whose free-text assignment value is masked: the credential markers
+/// plus the JSON field names that `sensitive_key` already treats as secret.
+const ASSIGNMENT_KEYS: &[&str] = &[
+    "api_key", "api-key", "apikey", "password", "passwd", "token", "cookie", "secret",
+];
+
+/// A matched sensitive-key assignment inside free text.
+struct Assignment<'text> {
+    /// End of the untouched key/quote/separator prefix.
+    prefix_end: usize,
+    /// Value to replace with a mask, when the value is bounded.
+    value: Option<&'text str>,
+    /// Closing quote to keep after a masked quoted value.
+    closing: Option<char>,
+    /// Index after the consumed value or separator.
+    end: usize,
+    /// Mask every following whitespace-separated token.
+    mask_rest: bool,
+}
+
+/// `BOT_TOKEN` and `LLM_API_KEY` never reach this helper: callers log only
+/// whether they are configured, so no form of the value, not even a mask, can
+/// be reconstructed.
+///
+/// The mask has a fixed shape: three visible leading characters, three stars,
+/// two visible trailing characters for a value of 12+ characters, and a bare
+/// `***` below that. The length of the secret is never revealed.
+pub(crate) fn mask_secret(value: &str) -> String {
+    let chars: Vec<char> = value.chars().collect();
+    if chars.len() < 12 {
+        return MASK_SHORT.to_owned();
+    }
+    let head: String = chars.iter().take(3).collect();
+    let tail: String = chars.iter().skip(chars.len().saturating_sub(2)).collect();
+    format!("{head}***{tail}")
+}
+
+/// Masks credential-like tokens and assignment values inside free text and
+/// caps the result.
+///
+/// Ordinary words and identifiers survive, so a trace line stays readable,
+/// while credential tokens and values after `key:`/`key=` assignments (with
+/// optional whitespace around the key and separator) are masked. This is the
+/// `trace` backstop: raw user messages, prompts and model replies must not be
+/// logged at `info` or `debug` in the first place.
+pub(crate) fn sanitize_text(text: &str) -> String {
+    sanitize_text_with_limit(text, MAX_TEXT_CHARS)
+}
+
+/// Masks credential-like tokens and assignment values inside free text and
+/// caps the result at `max` characters.
+///
+/// The chat audit needs its own field and artifact limits, which are larger
+/// than a log line. An unquoted assignment value separated by whitespace masks
+/// the rest of that field rather than guessing where a space-containing secret
+/// ends; a quoted value masks through its closing quote.
+pub(crate) fn sanitize_text_with_limit(text: &str, max: usize) -> String {
+    let mut out = String::new();
+    let mut mask_rest = false;
+    let mut offset = 0_usize;
+    while let Some(rest) = text.get(offset..) {
+        let Some(ch) = rest.chars().next() else {
+            break;
+        };
+        if ch.is_whitespace() {
+            let skip = rest
+                .find(|candidate: char| !candidate.is_whitespace())
+                .unwrap_or(rest.len());
+            if !out.is_empty() {
+                out.push(' ');
+            }
+            offset = offset.saturating_add(skip);
+            continue;
+        }
+        let token_end = rest
+            .find(char::is_whitespace)
+            .map_or(text.len(), |skip| offset.saturating_add(skip));
+        let Some(token) = text.get(offset..token_end) else {
+            break;
+        };
+        let probe = trim_token_punctuation(token);
+        if mask_rest {
+            out.push_str(&mask_secret(if probe.is_empty() { token } else { probe }));
+            offset = token_end;
+        } else if let Some((pos, assignment)) = find_assignment(text, offset, token_end) {
+            let Some(before) = text.get(offset..pos) else {
+                break;
+            };
+            push_fragment(&mut out, before);
+            let Some(prefix) = text.get(pos..assignment.prefix_end) else {
+                break;
+            };
+            push_fragment(&mut out, prefix);
+            if let Some(value) = assignment.value {
+                out.push_str(&mask_value(value));
+                if let Some(quote) = assignment.closing {
+                    out.push(quote);
+                }
+            }
+            mask_rest = assignment.mask_rest;
+            offset = assignment.end;
+        } else if credential_token(token, probe) {
+            out.push_str(&mask_secret(if probe.is_empty() { token } else { probe }));
+            offset = token_end;
+        } else {
+            push_fragment(&mut out, token);
+            offset = token_end;
+        }
+        if out.chars().count() >= max {
+            break;
+        }
+    }
+    if out.ends_with(' ') {
+        let _: Option<char> = out.pop();
+    }
+    cap(&out, max)
+}
+
+/// Whether a whitespace token or its punctuation-trimmed probe is a credential.
+fn credential_token(token: &str, probe: &str) -> bool {
+    (!probe.is_empty() && memory_guard::credential_like(probe))
+        || memory_guard::credential_like(token)
+}
+
+/// Punctuation removed from both sides of a whitespace token before matching.
+fn trim_token_punctuation(word: &str) -> &str {
+    word.trim_matches(|ch: char| {
+        matches!(
+            ch,
+            '"' | '\'' | ',' | ':' | ';' | '{' | '}' | '[' | ']' | '(' | ')'
+        )
+    })
+}
+
+/// Appends free-text fragments with all whitespace runs collapsed to one space.
+fn push_fragment(out: &mut String, fragment: &str) {
+    for ch in fragment.chars() {
+        if ch.is_whitespace() {
+            if !out.is_empty() && !out.ends_with(' ') {
+                out.push(' ');
+            }
+        } else {
+            out.push(ch);
+        }
+    }
+}
+
+/// Masks a bounded assignment value; values carrying whitespace/control
+/// characters collapse to the shortest mask so no layout character escapes.
+fn mask_value(value: &str) -> String {
+    if value
+        .chars()
+        .any(|ch| ch.is_whitespace() || ch.is_control())
+    {
+        MASK_SHORT.to_owned()
+    } else {
+        mask_secret(value)
+    }
+}
+
+/// Finds the first sensitive-key assignment starting within one whitespace
+/// token; a quoted value may still extend past `token_end`.
+fn find_assignment(text: &str, start: usize, token_end: usize) -> Option<(usize, Assignment<'_>)> {
+    let segment = text.get(start..token_end)?;
+    segment.char_indices().find_map(|(skip, _)| {
+        let pos = start.checked_add(skip)?;
+        match_assignment(text, pos).map(|assignment| (pos, assignment))
+    })
+}
+
+/// Matches `key`, optional quotes, `:`/`=`, and a value starting at `pos`.
+fn match_assignment(text: &str, pos: usize) -> Option<Assignment<'_>> {
+    let rest = text.get(pos..)?;
+    let first = rest.chars().next()?;
+    let (open, mut cursor) = if matches!(first, '"' | '\'') {
+        (Some(first), pos.checked_add(first.len_utf8())?)
+    } else {
+        (None, pos)
+    };
+    let prev = text.get(..pos)?.chars().next_back();
+    let key_len = assignment_key_length(text.get(cursor..)?, prev)?;
+    cursor = cursor.checked_add(key_len)?;
+    if let Some(quote) = open {
+        let trimmed = text.get(cursor..)?.trim_start();
+        let after_quote = trimmed.strip_prefix(quote)?;
+        cursor = text.len().checked_sub(after_quote.len())?;
+    }
+    let after_key = text.get(cursor..)?;
+    let trimmed = after_key.trim_start();
+    let separator = trimmed.chars().next()?;
+    if !matches!(separator, ':' | '=') {
+        return None;
+    }
+    let key_whitespace = after_key.len().checked_sub(trimmed.len())?;
+    cursor = cursor
+        .checked_add(key_whitespace)?
+        .checked_add(separator.len_utf8())?;
+    let after_sep = text.get(cursor..)?;
+    let trimmed_value = after_sep.trim_start();
+    let sep_whitespace = after_sep.len().checked_sub(trimmed_value.len())?;
+    let value_start = cursor.checked_add(sep_whitespace)?;
+    let separator_whitespace = sep_whitespace != 0;
+    let value_rest = text.get(value_start..)?;
+    if value_rest.is_empty() {
+        return Some(Assignment {
+            prefix_end: cursor,
+            value: None,
+            closing: None,
+            end: cursor,
+            mask_rest: false,
+        });
+    }
+    if let Some(quote @ ('"' | '\'')) = value_rest.chars().next() {
+        let content_start = value_start.checked_add(quote.len_utf8())?;
+        let content = text.get(content_start..)?;
+        let mut escaped = false;
+        for (skip, ch) in content.char_indices() {
+            if escaped {
+                escaped = false;
+                continue;
+            }
+            if ch == '\\' {
+                escaped = true;
+                continue;
+            }
+            if ch == quote {
+                let close = content_start.checked_add(skip)?;
+                let end = close.checked_add(quote.len_utf8())?;
+                let value = text.get(content_start..close)?;
+                return Some(Assignment {
+                    prefix_end: content_start,
+                    value: Some(value),
+                    closing: Some(quote),
+                    end,
+                    mask_rest: false,
+                });
+            }
+        }
+        return Some(Assignment {
+            prefix_end: content_start,
+            value: None,
+            closing: None,
+            end: content_start,
+            mask_rest: true,
+        });
+    }
+    if separator_whitespace {
+        return Some(Assignment {
+            prefix_end: value_start,
+            value: None,
+            closing: None,
+            end: value_start,
+            mask_rest: true,
+        });
+    }
+    let end = value_rest
+        .find(|ch: char| ch.is_whitespace() || matches!(ch, ',' | ';' | '}' | ']' | ')'))
+        .map_or(text.len(), |skip| value_start.saturating_add(skip));
+    let value = text.get(value_start..end)?;
+    Some(Assignment {
+        prefix_end: value_start,
+        value: Some(value),
+        closing: None,
+        end,
+        mask_rest: false,
+    })
+}
+
+/// Length of a sensitive key at the start of `rest`, including the space in
+/// the two-word `API key` form; keys cannot start inside another identifier.
+fn assignment_key_length(rest: &str, prev: Option<char>) -> Option<usize> {
+    if prev.is_some_and(is_key_char) {
+        return None;
+    }
+    for key in ASSIGNMENT_KEYS {
+        if let Some(after) = strip_prefix_ignore_ascii_case(rest, key)
+            && !after.chars().next().is_some_and(is_key_char)
+        {
+            return rest.len().checked_sub(after.len());
+        }
+    }
+    let after_api = strip_prefix_ignore_ascii_case(rest, "api")?;
+    if !after_api.chars().next().is_some_and(char::is_whitespace) {
+        return None;
+    }
+    let after_ws = after_api.trim_start();
+    let after_key = strip_prefix_ignore_ascii_case(after_ws, "key")?;
+    if after_key.chars().next().is_some_and(is_key_char) {
+        return None;
+    }
+    rest.len().checked_sub(after_key.len())
+}
+
+/// Whether `ch` continues a sensitive key identifier.
+const fn is_key_char(ch: char) -> bool {
+    ch.is_ascii_alphanumeric() || matches!(ch, '_' | '-')
+}
+
+/// Case-insensitive ASCII prefix stripping.
+fn strip_prefix_ignore_ascii_case<'text>(text: &'text str, prefix: &str) -> Option<&'text str> {
+    let head = text.get(..prefix.len())?;
+    head.eq_ignore_ascii_case(prefix)
+        .then(|| text.get(prefix.len()..))
+        .flatten()
+}
+
+/// Masks sensitive object fields and credential-like values inside JSON tool
+/// arguments without collapsing the whole object into one `***` blob.
+pub(crate) fn sanitize_json(value: &Value) -> Value {
+    match value {
+        Value::String(text) => Value::String(sanitize_text(text)),
+        Value::Array(items) => Value::Array(items.iter().map(sanitize_json).collect()),
+        Value::Object(map) => Value::Object(
+            map.iter()
+                .map(|(key, entry_value)| {
+                    let field = if sensitive_key(key) {
+                        Value::String(
+                            entry_value
+                                .as_str()
+                                .map_or_else(|| mask_secret(&entry_value.to_string()), mask_secret),
+                        )
+                    } else {
+                        sanitize_json(entry_value)
+                    };
+                    (key.clone(), field)
+                })
+                .collect(),
+        ),
+        Value::Null | Value::Bool(_) | Value::Number(_) => value.clone(),
+    }
+}
+
+/// Serializes sanitized JSON tool data and caps it to one log field.
+pub(crate) fn sanitize_json_text(value: &Value) -> String {
+    cap(&sanitize_json(value).to_string(), MAX_JSON_CHARS)
+}
+
+/// Whether `key` names a field whose value must be masked wholesale.
+fn sensitive_key(key: &str) -> bool {
+    let lowered = key.to_ascii_lowercase();
+    matches!(
+        lowered.as_str(),
+        "api_key" | "apikey" | "authorization" | "cookie" | "password" | "secret" | "token"
+    ) || lowered.ends_with("_key")
+        || lowered.ends_with("_token")
+        || lowered.ends_with("_secret")
+}
+
+/// Truncates `text` to `max` characters, marking a cut with an ellipsis.
+fn cap(text: &str, max: usize) -> String {
+    let mut short: String = text.chars().take(max).collect();
+    if text.chars().count() > max {
+        short.push('…');
+    }
+    short
+}

@@ -1,5 +1,5 @@
 use crate::chat_text::is_bidi_or_control;
-use crate::log_fields::sanitize_json;
+use crate::log_sanitize::sanitize_json;
 use crate::voice::{VOICE_CLIENT, VoiceError, read_bounded_body};
 use crate::*;
 use bytes::Bytes;

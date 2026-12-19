@@ -1,4 +1,4 @@
-use crate::log_fields::{
+use crate::log_sanitize::{
     MAX_JSON_CHARS, MAX_TEXT_CHARS, mask_secret, sanitize_json, sanitize_json_text, sanitize_text,
 };
 use serde_json::json;
@@ -44,13 +44,30 @@ fn sanitize_text_masks_assignment_credentials() {
     for (text, secret) in [
         ("password: hunter2", "hunter2"),
         ("password= hunter2", "hunter2"),
+        ("password = hunter2", "hunter2"),
+        ("api_key = shortsecret", "shortsecret"),
+        ("password : hunter2", "hunter2"),
         ("api_key: shortsecret", "shortsecret"),
         ("API key: shortsecret", "shortsecret"),
+        ("API key = shortsecret", "shortsecret"),
         ("password: \"two words\"", "two words"),
+        ("password:\"two words\"", "two words"),
+        ("password = \"two words\"", "two words"),
+        ("API key:\"two words\"", "two words"),
     ] {
         let out = sanitize_text(text);
         assert!(!out.contains(secret), "{text} -> {out}");
         assert!(out.contains("***"), "{text} -> {out}");
+    }
+    for text in [
+        r#"password:"two words""#,
+        r#"password: "two words""#,
+        r#"API key:"two words""#,
+        r#"api_key = "two words""#,
+    ] {
+        let out = sanitize_text(text);
+        assert!(!out.contains("two"), "{text} -> {out}");
+        assert!(!out.contains("words"), "{text} -> {out}");
     }
 }
 
