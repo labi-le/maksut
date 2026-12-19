@@ -132,11 +132,11 @@ fn sanitize_text_with_mode(text: &str, max: usize, mode: TextMask) -> String {
             let Some(before) = text.get(offset..pos) else {
                 break;
             };
-            push_checked_fragment(&mut out, before, mode);
+            push_checked_fragment(&mut out, before, mode, max);
             let Some(prefix) = text.get(pos..assignment.prefix_end) else {
                 break;
             };
-            push_assignment_prefix(&mut out, prefix, mode);
+            push_assignment_prefix(&mut out, prefix, mode, max);
             if let Some(value) = assignment.value {
                 out.push_str(&mask_value(value, mode));
                 if let Some(quote) = assignment.closing {
@@ -149,7 +149,7 @@ fn sanitize_text_with_mode(text: &str, max: usize, mode: TextMask) -> String {
             out.push_str(&mode.apply(masked));
             offset = token_end;
         } else {
-            push_fragment(&mut out, token);
+            push_fragment(&mut out, token, max);
             offset = token_end;
         }
         if out.chars().count() >= max {
@@ -192,34 +192,44 @@ fn trim_token_punctuation(word: &str) -> &str {
 }
 
 /// Appends free-text fragments with whitespace, bidi, and control characters
-/// collapsed to one space.
-fn push_fragment(out: &mut String, fragment: &str) {
+/// collapsed to one space, capped at one character past `max`.
+///
+/// That extra character lets `cap_chars` mark truncation without copying a
+/// huge token into `out`.
+fn push_fragment(out: &mut String, fragment: &str, max: usize) {
+    let limit = max.saturating_add(1);
+    let mut count = out.chars().count();
     for ch in fragment.chars() {
+        if count >= limit {
+            break;
+        }
         if ch.is_whitespace() || is_bidi_or_control(ch) {
             if !out.is_empty() && !out.ends_with(' ') {
                 out.push(' ');
+                count = count.saturating_add(1);
             }
         } else {
             out.push(ch);
+            count = count.saturating_add(1);
         }
     }
 }
 
 /// Appends a fragment before an assignment, masking it when it carries a
 /// credential-like token.
-fn push_checked_fragment(out: &mut String, fragment: &str, mode: TextMask) {
+fn push_checked_fragment(out: &mut String, fragment: &str, mode: TextMask, max: usize) {
     let probe = trim_token_punctuation(fragment);
     let checked = if probe.is_empty() { fragment } else { probe };
     if credential_token(fragment, probe) {
         out.push_str(&mode.apply(checked));
     } else {
-        push_fragment(out, fragment);
+        push_fragment(out, fragment, max);
     }
 }
 
 /// Appends an assignment key/separator prefix, masking a credential-like key
 /// name while preserving the separator tail.
-fn push_assignment_prefix(out: &mut String, prefix: &str, mode: TextMask) {
+fn push_assignment_prefix(out: &mut String, prefix: &str, mode: TextMask, max: usize) {
     if let Some(sep) = prefix.find([':', '=']) {
         let key = prefix
             .get(..sep)
@@ -227,12 +237,12 @@ fn push_assignment_prefix(out: &mut String, prefix: &str, mode: TextMask) {
         if !key.is_empty() && memory_guard::credential_like(key) {
             out.push_str(&mode.apply(key));
             if let Some(tail) = prefix.get(sep..) {
-                push_fragment(out, tail);
+                push_fragment(out, tail, max);
             }
             return;
         }
     }
-    push_fragment(out, prefix);
+    push_fragment(out, prefix, max);
 }
 
 /// Masks a bounded assignment value; values carrying whitespace or
@@ -253,10 +263,17 @@ fn mask_value(value: &str, mode: TextMask) -> String {
 /// token; a quoted value may still extend past `token_end`.
 fn find_assignment(text: &str, start: usize, token_end: usize) -> Option<(usize, Assignment<'_>)> {
     let segment = text.get(start..token_end)?;
-    segment.char_indices().find_map(|(skip, _)| {
+    let mut prev = text.get(..start)?.chars().next_back();
+    for (skip, ch) in segment.char_indices() {
         let pos = start.checked_add(skip)?;
-        match_assignment(text, pos).map(|assignment| (pos, assignment))
-    })
+        if !prev.is_some_and(is_key_char)
+            && let Some(assignment) = match_assignment(text, pos)
+        {
+            return Some((pos, assignment));
+        }
+        prev = Some(ch);
+    }
+    None
 }
 
 /// Matches `key`, optional quotes, `:`/`=`, and a value starting at `pos`.
