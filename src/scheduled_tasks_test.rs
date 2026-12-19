@@ -1149,6 +1149,51 @@ async fn scheduled_usage_query_failure_marks_run_error() {
 
 /// # Panics
 ///
+/// Panics when a stored scheduled preview keeps secret fragments.
+#[tokio::test]
+async fn scheduled_preview_fully_masks_assignment_secrets() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut cfg = fake_settings(dir.path(), "#!/bin/sh\n").await;
+    let api = FeatureApi::new().await;
+    cfg.chat = Some(offline_chat());
+    let task = create(&cfg.database, input(42, "сводка", "0 10 * * *", true))
+        .await
+        .unwrap();
+    let now = unix_now();
+    let run_id = scheduled_runs::insert_run(&cfg.database, task.id, "manual", "running", now, None)
+        .await
+        .unwrap();
+    let reply = ChatReply {
+        text: "api-key: ABCDEFGHIJKLMNOPQRSTUVWXYZ".to_owned(),
+        ..ChatReply::default()
+    };
+    scheduled_exec::finish_success(
+        &cfg,
+        &api.bot,
+        cfg.chat.as_ref().unwrap(),
+        &task,
+        reply,
+        "проверка",
+        scheduled_exec::RunFinish {
+            run_id,
+            cost: 0,
+            finished_at: now,
+        },
+    )
+    .await;
+    let runs = runs_for_task(&cfg.database, task.id, 10).await.unwrap();
+    assert_eq!(runs[0].status, "success");
+    assert!(!runs[0].preview.contains("ABC"), "{}", runs[0].preview);
+    assert!(!runs[0].preview.contains("XYZ"), "{}", runs[0].preview);
+    assert!(
+        runs[0].preview.contains("[redacted]"),
+        "{}",
+        runs[0].preview
+    );
+}
+
+/// # Panics
+///
 /// Panics when an empty scheduled reply is reported as a delivery failure.
 #[tokio::test]
 async fn scheduled_empty_reply_is_recorded_as_empty() {

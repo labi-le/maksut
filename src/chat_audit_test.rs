@@ -151,6 +151,26 @@ fn redaction_keeps_long_fields_above_the_log_cap() {
     assert_eq!(artifact_text.chars().count(), 250);
 }
 
+/// Long assignment secrets in public fields are fully redacted.
+///
+/// # Panics
+///
+/// Panics when a secret fragment survives or the redaction marker is missing.
+#[test]
+fn redaction_fully_masks_long_assignment_secrets() {
+    let secret = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
+    for text in [
+        format!("api-key: {secret}"),
+        format!("pass\u{200b}word: {secret}"),
+    ] {
+        let out = chat_audit_render::redact(&text, 200).unwrap();
+        assert!(!out.contains("ABC"), "{text} -> {out}");
+        assert!(!out.contains("XYZ"), "{text} -> {out}");
+        assert!(!out.contains('\u{200b}'), "{text} -> {out}");
+        assert!(out.contains("[redacted]"), "{text} -> {out}");
+    }
+}
+
 /// Credential and injection lines are dropped instead of quoted.
 #[test]
 /// # Panics
