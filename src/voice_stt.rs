@@ -23,11 +23,13 @@ const CONVERSION_SIZE_POLL: Duration = Duration::from_millis(300);
 
 /// Sends `bytes` to the transcription endpoint and extracts text and usage.
 ///
-/// An HTTP 400 on a non-WAV upload retries once with a 16 kHz mono PCM WAV
-/// conversion when its estimated size fits `voice.max_bytes`; longer audio
-/// skips the retry and keeps the fallback marker, because the `GigaAM` endpoint
-/// rejects Telegram's Ogg/Opus container and the error body was otherwise
-/// discarded.
+/// An HTTP 400 on a non-WAV upload makes one WAV-conversion fallback repost
+/// of 16 kHz mono PCM WAV when its estimated size fits `voice.max_bytes`;
+/// longer audio skips the fallback and keeps the fallback marker, because the
+/// `GigaAM` endpoint rejects Telegram's Ogg/Opus container and the error body
+/// was otherwise discarded. This is the named `voice_stt.rs` exception to the
+/// retry-driver rule: it changes the multipart payload after a specific 400
+/// rather than replaying a transient failure.
 ///
 /// # Errors
 ///
