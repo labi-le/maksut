@@ -31,8 +31,12 @@ struct Assignment<'text> {
 ///
 /// The mask has a fixed shape: three visible leading characters, three stars,
 /// two visible trailing characters for a value of 12+ characters, and a bare
-/// `***` below that. The length of the secret is never revealed.
+/// `***` below that. Control or bidi format characters collapse the whole
+/// value to `***` so a mask never exposes hidden layout characters.
 pub(crate) fn mask_secret(value: &str) -> String {
+    if value.chars().any(is_bidi_or_control) {
+        return MASK_SHORT.to_owned();
+    }
     let chars: Vec<char> = value.chars().collect();
     if chars.len() < 12 {
         return MASK_SHORT.to_owned();
@@ -152,12 +156,13 @@ fn push_fragment(out: &mut String, fragment: &str) {
     }
 }
 
-/// Masks a bounded assignment value; values carrying whitespace/control
-/// characters collapse to the shortest mask so no layout character escapes.
+/// Masks a bounded assignment value; values carrying whitespace or
+/// bidi/control characters collapse to the shortest mask so no layout
+/// character escapes.
 fn mask_value(value: &str) -> String {
     if value
         .chars()
-        .any(|ch| ch.is_whitespace() || ch.is_control())
+        .any(|ch| ch.is_whitespace() || is_bidi_or_control(ch))
     {
         MASK_SHORT.to_owned()
     } else {

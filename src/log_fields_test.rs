@@ -15,6 +15,10 @@ fn mask_secret_hides_value_and_length() {
     assert_eq!(mask_secret("abcdefghijk"), "***");
     assert_eq!(mask_secret("abcdefghijkl"), "abc***kl");
     assert_eq!(mask_secret("abcdefghijklmnop"), "abc***op");
+    assert_eq!(mask_secret("\u{202e}abcdefghijkl"), "***");
+    assert_eq!(mask_secret("abcdefghijk\u{202e}"), "***");
+    assert_eq!(mask_secret("abc\u{202e}defghijkl"), "***");
+    assert_eq!(mask_secret("abc\ndefghijkl"), "***");
 }
 
 /// Masks tokens while leaving ordinary prose intact.
@@ -74,6 +78,15 @@ fn sanitize_text_masks_assignment_credentials() {
         let out = sanitize_text(text);
         assert!(!out.contains("two"), "{text} -> {out}");
         assert!(!out.contains("words"), "{text} -> {out}");
+    }
+    for text in [
+        format!("password:\"a\u{202e}{}\"", "x".repeat(12)),
+        format!("password:\"{}a\u{202e}\"", "x".repeat(12)),
+        format!("password=a\u{202e}{}", "x".repeat(12)),
+    ] {
+        let out = sanitize_text(&text);
+        assert!(!out.contains('\u{202e}'), "{text} -> {out}");
+        assert!(out.contains("***"), "{text} -> {out}");
     }
 }
 
