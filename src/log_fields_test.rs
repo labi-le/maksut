@@ -64,6 +64,14 @@ fn sanitize_text_masks_assignment_credentials() {
         ("API key:\"two words\"", "two words"),
         ("x-api-key = shortsecret", "shortsecret"),
         ("access_token: shortsecret", "shortsecret"),
+        ("accessToken: shortsecret", "shortsecret"),
+        ("clientSecret: shortsecret", "shortsecret"),
+        ("xApiKey: shortsecret", "shortsecret"),
+        ("APIToken: shortsecret", "shortsecret"),
+        ("tokens: shortsecret", "shortsecret"),
+        ("refreshTokens: shortsecret", "shortsecret"),
+        ("proxy-authorization: shortsecret", "shortsecret"),
+        ("set-cookie: shortsecret", "shortsecret"),
         ("password=abc,def", "abc"),
         ("password=abc,def", "def"),
         ("token=abc;def", "abc"),
@@ -198,6 +206,15 @@ fn sanitize_json_masks_sensitive_fields_and_nested_strings() {
         "pass\u{200b}word": "hunter2",
         "access_token": "abcdefghijklmnopqrstuvwxyz",
         "client_secret": "shhhh",
+        "accessToken": "shortsecret",
+        "clientSecret": "shortsecret",
+        "xApiKey": "shortsecret",
+        "APIToken": "shortsecret",
+        "refreshTokens": "shortsecret",
+        "apiKeys": "shortsecret",
+        "tokens": "shortsecret",
+        "proxy-authorization": "shortsecret",
+        "set-cookie": "shortsecret",
         "db_password": "hunter2",
         "old_passwd": "hunter3",
         "options": {"Authorization": format!("Bearer {}", "a".repeat(16)), "limit": 5_u32}
@@ -210,6 +227,19 @@ fn sanitize_json_masks_sensitive_fields_and_nested_strings() {
     assert_eq!(out["password"], "***", "{out}");
     assert_eq!(out["access_token"], "abc***yz", "{out}");
     assert_eq!(out["client_secret"], "***", "{out}");
+    for key in [
+        "accessToken",
+        "clientSecret",
+        "xApiKey",
+        "APIToken",
+        "refreshTokens",
+        "apiKeys",
+        "tokens",
+        "proxy-authorization",
+        "set-cookie",
+    ] {
+        assert_eq!(out[key], "***", "{key}: {out}");
+    }
     assert_eq!(out["db_password"], "***", "{out}");
     assert_eq!(out["old_passwd"], "***", "{out}");
     assert_eq!(out["options"]["Authorization"], "Bea***aa", "{out}");

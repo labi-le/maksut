@@ -476,15 +476,23 @@ pub(crate) fn sanitize_json_text(value: &Value) -> String {
     cap_chars(&sanitize_json(value).to_string(), MAX_JSON_CHARS)
 }
 
+/// Whether `ch` is an ASCII uppercase letter.
+const fn is_upper_ascii(ch: char) -> bool {
+    ch.is_ascii_uppercase()
+}
+
 /// Whether `key` names a field whose value must be masked wholesale.
 ///
-/// Separators (`-`, `_`, `.`, whitespace) collapse to `_` and bidi/control
-/// characters are ignored, so `api-key`, `x-api-key`, `API Key`, and a key
-/// split by an invisible character match the same rules as `api_key`.
+/// Separators (`-`, `_`, `.`, whitespace) and camelCase boundaries collapse to
+/// `_`, and bidi/control characters are ignored, so `api-key`, `x-api-key`,
+/// `API Key`, `accessToken`, and a key split by an invisible character match
+/// the same rules as `api_key`.
 fn sensitive_key(key: &str) -> bool {
     let mut normalized = String::with_capacity(key.len());
     let mut separator = false;
-    for ch in key.trim().chars() {
+    let mut prev: Option<char> = None;
+    let mut chars = key.trim().chars().peekable();
+    while let Some(ch) = chars.next() {
         if is_bidi_or_control(ch) {
             continue;
         }
@@ -494,21 +502,52 @@ fn sensitive_key(key: &str) -> bool {
             }
             continue;
         }
-        if separator {
+        let camel_break = ch.is_ascii_uppercase()
+            && prev.is_some_and(|prev_ch| prev_ch.is_ascii_lowercase() || prev_ch.is_ascii_digit());
+        let acronym_break = ch.is_ascii_uppercase()
+            && prev.is_some_and(is_upper_ascii)
+            && chars.peek().is_some_and(char::is_ascii_lowercase);
+        if (separator || camel_break || acronym_break)
+            && !normalized.is_empty()
+            && !normalized.ends_with('_')
+        {
             normalized.push('_');
-            separator = false;
         }
+        separator = false;
         normalized.push(ch.to_ascii_lowercase());
+        prev = Some(ch);
     }
     let compact: String = normalized.chars().filter(|ch| *ch != '_').collect();
     matches!(
         compact.as_str(),
-        "apikey" | "authorization" | "cookie" | "password" | "passwd" | "secret" | "token"
-    ) || normalized.ends_with("_key")
-        || normalized.ends_with("_token")
-        || normalized.ends_with("_secret")
-        || normalized.ends_with("_password")
-        || normalized.ends_with("_passwd")
+        "apikey"
+            | "authorization"
+            | "cookie"
+            | "cookies"
+            | "password"
+            | "passwd"
+            | "secret"
+            | "secrets"
+            | "token"
+            | "tokens"
+    ) || [
+        "_key",
+        "_keys",
+        "_token",
+        "_tokens",
+        "_secret",
+        "_secrets",
+        "_password",
+        "_passwords",
+        "_passwd",
+        "_passwds",
+        "_authorization",
+        "_authorizations",
+        "_cookie",
+        "_cookies",
+    ]
+    .iter()
+    .any(|suffix| normalized.ends_with(suffix))
 }
 
 /// Truncates `text` to `max` characters, marking a cut with an ellipsis.
