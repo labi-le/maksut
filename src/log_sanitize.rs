@@ -234,7 +234,7 @@ fn push_assignment_prefix(out: &mut String, prefix: &str, mode: TextMask, max: u
         let key = prefix
             .get(..sep)
             .map_or("", |head| head.trim().trim_matches(['"', '\'']));
-        if !key.is_empty() && memory_guard::credential_like(key) {
+        if !key.is_empty() && credential_like_ignoring_controls(key) {
             out.push_str(&mode.apply(key));
             if let Some(tail) = prefix.get(sep..) {
                 push_fragment(out, tail, max);

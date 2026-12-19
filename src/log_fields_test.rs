@@ -121,11 +121,20 @@ fn sanitize_text_masks_credentials_around_assignments() {
         ("sk-proj-AAAA,password:x", "sk-proj-AAAA"),
         ("ghp_AAAA_token: x", "ghp_AAAA"),
         ("sk-proj-AAAA_api_key: x", "sk-proj-AAAA"),
+        (
+            "g\u{200b}hp_ABCDEFGHIJKLMNOPQRSTUVWXYZ_token: x",
+            "ABCDEFGHIJKLMNOPQRSTUVWXYZ",
+        ),
+        (
+            "sk\u{202e}-proj-ABCDEFGHIJKLMNOPQRSTUVWXYZ_api_key: x",
+            "ABCDEFGHIJKLMNOPQRSTUVWXYZ",
+        ),
     ] {
         let out = sanitize_text(text);
         assert!(!out.contains(secret), "{text} -> {out}");
         assert!(out.contains("***"), "{text} -> {out}");
         assert!(out.contains(':'), "{text} -> {out}");
+        assert!(!out.chars().any(is_bidi_or_control), "{text} -> {out}");
     }
 }
 
