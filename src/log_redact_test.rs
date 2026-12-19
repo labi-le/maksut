@@ -94,6 +94,14 @@ fn free_text_assignments_and_key_variants_are_masked() {
     assert!(!json.contains("hunter2"), "{json}");
     assert!(!json.contains('\u{202e}'), "{json}");
     assert!(json.contains("\"password\":\"[redacted]\""), "{json}");
+    let bidi_token = sanitize("ghp_\u{202e}ABCDEFGHIJKLMNOPQRSTUVWXYZ");
+    assert_eq!(bidi_token, "[redacted]");
+    for line in ["password=abc\u{202e}def done", "token=abc\u{202e}def done"] {
+        let out = sanitize(line);
+        assert!(!out.contains("abc"), "{line} -> {out}");
+        assert!(!out.contains("def"), "{line} -> {out}");
+        assert!(out.contains("[redacted]"), "{line} -> {out}");
+    }
 }
 
 /// Truncates an over-long line to the line cap plus the ellipsis.

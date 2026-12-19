@@ -1,4 +1,3 @@
-use crate::chat_text::is_bidi_or_control;
 use crate::log_sanitize::{cap_chars, sanitize_text_redacted};
 use crate::*;
 
@@ -39,11 +38,7 @@ pub(crate) fn sanitize_line(line: &str, secrets: &[String]) -> String {
     for secret in secrets.iter().filter(|secret| !secret.is_empty()) {
         text = text.replace(secret.as_str(), MASK);
     }
-    let stripped: String = text
-        .chars()
-        .map(|ch| if is_bidi_or_control(ch) { ' ' } else { ch })
-        .collect();
-    let already_masked = sanitize_text_redacted(&stripped, LINE_MAX_CHARS);
+    let already_masked = sanitize_text_redacted(&text, LINE_MAX_CHARS);
     cap_chars(&mask_credential_tokens(&already_masked), LINE_MAX_CHARS)
 }
 
