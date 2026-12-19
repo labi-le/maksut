@@ -1,5 +1,6 @@
 use crate::log_sanitize::{
     MAX_JSON_CHARS, MAX_TEXT_CHARS, mask_secret, sanitize_json, sanitize_json_text, sanitize_text,
+    sanitize_text_with_limit,
 };
 use serde_json::json;
 
@@ -117,6 +118,32 @@ fn sanitize_text_masks_credentials_around_assignments() {
         assert!(out.contains("***"), "{text} -> {out}");
         assert!(out.contains(':'), "{text} -> {out}");
     }
+}
+
+/// Bidi and control characters do not escape from ordinary prose or prefixes.
+///
+/// # Panics
+///
+/// Panics when an assertion fails.
+#[test]
+fn sanitize_text_with_limit_strips_bidi_and_controls_from_prose_and_prefixes() {
+    for text in [
+        "hello\u{202e}world",
+        "user\u{200b}name: visible",
+        "json\u{202e}\"k\":\"v\"",
+        "bell\u{0007}tail",
+    ] {
+        let out = sanitize_text_with_limit(text, 500);
+        assert!(
+            !out.chars().any(|ch| ch.is_control()
+                || matches!(ch, '\u{00AD}' | '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}' | '\u{FEFF}')),
+            "{text} -> {out}"
+        );
+    }
+    let out = sanitize_text_with_limit("pass\u{202e}word: hunter2", 500);
+    assert!(!out.contains("hunter2"), "{out}");
+    assert!(!out.contains('\u{202e}'), "{out}");
+    assert!(out.contains("***"), "{out}");
 }
 
 /// Caps the length of sanitized text.

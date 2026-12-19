@@ -143,10 +143,11 @@ fn trim_token_punctuation(word: &str) -> &str {
     })
 }
 
-/// Appends free-text fragments with all whitespace runs collapsed to one space.
+/// Appends free-text fragments with whitespace, bidi, and control characters
+/// collapsed to one space.
 fn push_fragment(out: &mut String, fragment: &str) {
     for ch in fragment.chars() {
-        if ch.is_whitespace() {
+        if ch.is_whitespace() || is_bidi_or_control(ch) {
             if !out.is_empty() && !out.ends_with(' ') {
                 out.push(' ');
             }
