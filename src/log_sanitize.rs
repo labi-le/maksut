@@ -261,7 +261,7 @@ fn match_assignment(text: &str, pos: usize) -> Option<Assignment<'_>> {
         });
     }
     let end = value_rest
-        .find(|ch: char| ch.is_whitespace() || matches!(ch, ',' | ';' | '}' | ']' | ')'))
+        .find(char::is_whitespace)
         .map_or(text.len(), |skip| value_start.saturating_add(skip));
     let value = text.get(value_start..end)?;
     Some(Assignment {

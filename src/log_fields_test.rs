@@ -56,6 +56,10 @@ fn sanitize_text_masks_assignment_credentials() {
         ("API key:\"two words\"", "two words"),
         ("x-api-key = shortsecret", "shortsecret"),
         ("access_token: shortsecret", "shortsecret"),
+        ("password=abc,def", "abc"),
+        ("password=abc,def", "def"),
+        ("token=abc;def", "abc"),
+        ("token=abc;def", "def"),
     ] {
         let out = sanitize_text(text);
         assert!(!out.contains(secret), "{text} -> {out}");
