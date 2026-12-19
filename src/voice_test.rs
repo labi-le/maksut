@@ -3,9 +3,9 @@ use crate::test_support::{
     read_bot_api_request,
 };
 use crate::voice::{
-    VoiceAttachment, VoiceError, candidate, format_block, transcribe, transcribe_bytes,
-    transcript_from_response,
+    VoiceAttachment, VoiceError, candidate, format_block, transcribe, transcript_from_response,
 };
+use crate::voice_stt::transcribe_bytes;
 use crate::*;
 use core::iter::repeat_n;
 use core::sync::atomic::{AtomicUsize, Ordering};

@@ -4,7 +4,6 @@ use crate::telegram_file_retry::{
 };
 use crate::*;
 use core::fmt;
-use reqwest::multipart::{Form, Part};
 use std::sync::LazyLock;
 use teloxide::types::Audio;
 
@@ -69,7 +68,7 @@ static VOICE_SEMAPHORE: LazyLock<Semaphore> =
 
 /// One client for attachment download and transcription; both are bounded by
 /// `voice.timeout_secs` instead of the longer model timeout.
-static VOICE_CLIENT: LazyLock<reqwest::Client> = LazyLock::new(|| {
+pub(crate) static VOICE_CLIENT: LazyLock<reqwest::Client> = LazyLock::new(|| {
     let cfg = config();
     reqwest::Client::builder()
         .connect_timeout(Duration::from_secs(cfg.telegram.connect_timeout_secs))
@@ -240,7 +239,7 @@ pub(crate) async fn transcribe(
             VoiceError::Download
         })?;
         let bytes = download(bot, attachment).await?;
-        transcribe_bytes(bytes, attachment.format, base_url, api_key).await
+        voice_stt::transcribe_bytes(bytes, attachment.format, base_url, api_key).await
     };
     let (transcript, usage) = time::timeout(Duration::from_secs(settings.timeout_secs), bounded)
         .await
@@ -397,7 +396,7 @@ fn truncate_chars(text: &str, max: usize) -> &str {
 
 /// Why a bounded body read failed.
 #[derive(Debug)]
-enum BodyReadError {
+pub(crate) enum BodyReadError {
     /// The body exceeded the configured maximum.
     TooLarge,
     /// Reading the body failed at the transport level.
@@ -498,7 +497,7 @@ async fn download_once(
 ///
 /// Returns `TooLarge` when the declared or streamed length exceeds the limit,
 /// and `Transport` when a chunk read fails.
-async fn read_bounded_body(
+pub(crate) async fn read_bounded_body(
     mut response: reqwest::Response,
     max_bytes: u64,
 ) -> Result<Vec<u8>, BodyReadError> {
@@ -517,82 +516,6 @@ async fn read_bounded_body(
         bytes.extend_from_slice(&chunk);
     }
     Ok(bytes)
-}
-
-/// Sends `bytes` to the transcription endpoint and extracts text and usage.
-///
-/// # Errors
-///
-/// Returns `Transcription` for an invalid MIME type, transport or HTTP failure,
-/// an unreadable body, or an empty transcript.
-pub(crate) async fn transcribe_bytes(
-    bytes: Vec<u8>,
-    format: &str,
-    base_url: &Url,
-    api_key: Option<&str>,
-) -> Result<(String, Option<Usage>), VoiceError> {
-    let mut endpoint = base_url.clone();
-    endpoint.set_path(&format!(
-        "{}/audio/transcriptions",
-        endpoint.path().trim_end_matches('/')
-    ));
-    let settings = &config().voice;
-    let file = Part::bytes(bytes)
-        .file_name(format!("voice.{format}"))
-        .mime_str(audio_mime(format))
-        .map_err(|error| {
-            tracing::debug!(%error, "voice transcription mime type rejected");
-            VoiceError::Transcription
-        })?;
-    let form = Form::new()
-        .text("model", settings.model.clone())
-        .part("file", file);
-    let mut request = VOICE_CLIENT.post(endpoint).multipart(form);
-    if let Some(gateway_key) = api_key {
-        request = request.bearer_auth(gateway_key);
-    }
-    let response = request.send().await.map_err(|error| {
-        tracing::debug!(%error, "voice transcription request failed");
-        VoiceError::Transcription
-    })?;
-    let code = response.status().as_u16();
-    if !response.status().is_success() {
-        tracing::warn!("Voice transcription HTTP {code}");
-        return Err(VoiceError::Transcription);
-    }
-    let max_resp = u64::try_from(config().llm.max_response_bytes).unwrap_or(u64::MAX);
-    let body = read_bounded_body(response, max_resp)
-        .await
-        .map_err(|error| {
-            tracing::debug!(?error, "voice transcription body read failed");
-            VoiceError::Transcription
-        })?;
-    let value: Value = serde_json::from_slice(&body).map_err(|error| {
-        tracing::debug!(%error, "voice transcription response is not JSON");
-        VoiceError::Transcription
-    })?;
-    let usage = Usage::from_response(&value);
-    let text = value
-        .get("text")
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .trim();
-    (!text.is_empty())
-        .then(|| (text.to_owned(), usage))
-        .ok_or(VoiceError::Transcription)
-}
-
-/// MIME type for the upload container `format`.
-fn audio_mime(format: &str) -> &'static str {
-    match format {
-        "ogg" => "audio/ogg",
-        "mp3" => "audio/mpeg",
-        "wav" => "audio/wav",
-        "flac" => "audio/flac",
-        "m4a" => "audio/mp4",
-        "webm" => "audio/webm",
-        _ => "application/octet-stream",
-    }
 }
 
 /// Accepts a plain string or the content-part array multimodal gateways return.

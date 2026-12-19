@@ -1866,6 +1866,7 @@ dependencies = [
  "aws-sdk-s3",
  "aws-smithy-http-client",
  "axum",
+ "bytes",
  "chardetng",
  "chrono",
  "dom_query",

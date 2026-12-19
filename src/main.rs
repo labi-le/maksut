@@ -218,6 +218,8 @@ mod time_fmt;
 mod tool_progress;
 /// Voice message transcription.
 mod voice;
+/// Speech-to-text request, diagnostics, and format fallback.
+mod voice_stt;
 pub(crate) use router::{Decision, Router, clamp_state, jev_available};
 /// Typing indicator keepalive.
 mod typing;
@@ -874,6 +876,8 @@ mod usage_test;
 mod user_errors_test;
 #[cfg(test)]
 mod video_convert_test;
+#[cfg(test)]
+mod voice_stt_test;
 #[cfg(test)]
 mod voice_test;
 #[cfg(test)]
