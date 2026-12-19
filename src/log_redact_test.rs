@@ -108,6 +108,27 @@ fn long_lines_are_truncated_to_the_line_cap() {
     assert!(out.ends_with('…'), "{out}");
 }
 
+/// Long credentials and assignments never expose leading/trailing fragments.
+///
+/// # Panics
+///
+/// Panics when a secret fragment survives or the marker is missing.
+#[test]
+fn long_credentials_and_assignments_keep_whole_redaction() {
+    assert_eq!(sanitize("ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZ"), "[redacted]");
+    assert_eq!(sanitize("sk-live-1234567890abcdef body"), "[redacted] body");
+    for (line, secret) in [
+        ("password: superlongsecretvalue", "superlong"),
+        ("password=superlongsecretvalue", "superlong"),
+        ("token=abcdef1234567890 rest", "abcdef1234567890"),
+        ("api_key=abcdef1234567890 rest", "abcdef1234567890"),
+    ] {
+        let out = sanitize(line);
+        assert!(!out.contains(secret), "{line} -> {out}");
+        assert!(out.contains("[redacted]"), "{line} -> {out}");
+    }
+}
+
 /// Bounds the prefix before the credential matcher runs.
 ///
 /// # Panics
