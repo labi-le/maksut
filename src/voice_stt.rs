@@ -1,4 +1,5 @@
-use crate::log_sanitize::{cap_chars, sanitize_json_redacted};
+use crate::log_sanitize::cap_chars;
+use crate::log_sanitize::json::sanitize_json_redacted;
 use crate::voice::{VOICE_CLIENT, VoiceError, read_bounded_body};
 use crate::*;
 use bytes::Bytes;

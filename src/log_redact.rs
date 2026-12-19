@@ -1,4 +1,5 @@
-use crate::log_sanitize::{cap_chars, sanitize_text_redacted};
+use crate::log_sanitize::cap_chars;
+use crate::log_sanitize::text::sanitize_text_redacted;
 use crate::*;
 
 /// One log line can be a whole multi-line upstream body interpolated into

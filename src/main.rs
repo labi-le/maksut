@@ -61,7 +61,8 @@ pub(crate) use log_fields::{
     search_failed, search_finished, search_request, search_response, telegraph_fallback,
     telegraph_finished, telegraph_start, tool_call_args, tool_finished, tool_outcome,
 };
-pub(crate) use log_sanitize::{sanitize_json_text, sanitize_text};
+pub(crate) use log_sanitize::json::sanitize_json_text;
+pub(crate) use log_sanitize::text::sanitize_text;
 pub(crate) use maksut_macros::retryable;
 pub(crate) use python_sandbox::{PythonQuota, QuotaDenied};
 use reqwest::Error;

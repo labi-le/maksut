@@ -1,8 +1,7 @@
 use crate::chat_text::is_bidi_or_control;
-use crate::log_sanitize::{
-    MAX_JSON_CHARS, MAX_TEXT_CHARS, mask_secret, sanitize_json, sanitize_json_text, sanitize_text,
-    sanitize_text_with_limit,
-};
+use crate::log_sanitize::json::{sanitize_json, sanitize_json_text};
+use crate::log_sanitize::text::{sanitize_text, sanitize_text_with_limit};
+use crate::log_sanitize::{MAX_JSON_CHARS, MAX_TEXT_CHARS, mask_secret};
 use serde_json::json;
 
 /// Masks every secret regardless of its length.

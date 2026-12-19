@@ -7,7 +7,7 @@
 use crate::Url;
 use crate::chat_audit_llm::Finding;
 use crate::improve_store::truncate_chars;
-use crate::log_sanitize::sanitize_text_redacted;
+use crate::log_sanitize::text::sanitize_text_redacted;
 use crate::media_cache::hex_lower;
 use crate::memory::{FLAG_INJECTION, FLAG_SECRET};
 use crate::memory_guard::detect_flags;
