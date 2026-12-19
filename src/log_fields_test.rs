@@ -90,6 +90,27 @@ fn sanitize_text_masks_assignment_credentials() {
     }
 }
 
+/// Masks credential-like tokens before an assignment and credential-like key
+/// names in its prefix.
+///
+/// # Panics
+///
+/// Panics when an assertion fails.
+#[test]
+fn sanitize_text_masks_credentials_around_assignments() {
+    for (text, secret) in [
+        ("ghp_AAAA,password:x", "ghp_AAAA"),
+        ("sk-proj-AAAA,password:x", "sk-proj-AAAA"),
+        ("ghp_AAAA_token: x", "ghp_AAAA"),
+        ("sk-proj-AAAA_api_key: x", "sk-proj-AAAA"),
+    ] {
+        let out = sanitize_text(text);
+        assert!(!out.contains(secret), "{text} -> {out}");
+        assert!(out.contains("***"), "{text} -> {out}");
+        assert!(out.contains(':'), "{text} -> {out}");
+    }
+}
+
 /// Caps the length of sanitized text.
 ///
 /// # Panics

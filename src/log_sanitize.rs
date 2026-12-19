@@ -97,11 +97,11 @@ pub(crate) fn sanitize_text_with_limit(text: &str, max: usize) -> String {
             let Some(before) = text.get(offset..pos) else {
                 break;
             };
-            push_fragment(&mut out, before);
+            push_checked_fragment(&mut out, before);
             let Some(prefix) = text.get(pos..assignment.prefix_end) else {
                 break;
             };
-            push_fragment(&mut out, prefix);
+            push_assignment_prefix(&mut out, prefix);
             if let Some(value) = assignment.value {
                 out.push_str(&mask_value(value));
                 if let Some(quote) = assignment.closing {
@@ -154,6 +154,36 @@ fn push_fragment(out: &mut String, fragment: &str) {
             out.push(ch);
         }
     }
+}
+
+/// Appends a fragment before an assignment, masking it when it carries a
+/// credential-like token.
+fn push_checked_fragment(out: &mut String, fragment: &str) {
+    let probe = trim_token_punctuation(fragment);
+    let checked = if probe.is_empty() { fragment } else { probe };
+    if credential_token(fragment, probe) {
+        out.push_str(&mask_secret(checked));
+    } else {
+        push_fragment(out, fragment);
+    }
+}
+
+/// Appends an assignment key/separator prefix, masking a credential-like key
+/// name while preserving the separator tail.
+fn push_assignment_prefix(out: &mut String, prefix: &str) {
+    if let Some(sep) = prefix.find([':', '=']) {
+        let key = prefix
+            .get(..sep)
+            .map_or("", |head| head.trim().trim_matches(['"', '\'']));
+        if !key.is_empty() && memory_guard::credential_like(key) {
+            out.push_str(&mask_secret(key));
+            if let Some(tail) = prefix.get(sep..) {
+                push_fragment(out, tail);
+            }
+            return;
+        }
+    }
+    push_fragment(out, prefix);
 }
 
 /// Masks a bounded assignment value; values carrying whitespace or
