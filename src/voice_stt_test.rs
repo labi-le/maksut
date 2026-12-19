@@ -1,6 +1,6 @@
 use crate::test_support::{mock_server, mock_server_with_statuses};
 use crate::voice::VoiceError;
-use crate::voice_stt::{sanitize_error_body, transcribe_bytes};
+use crate::voice_stt::{convert_to_wav, sanitize_error_body, transcribe_bytes};
 use crate::*;
 use std::process::Command as StdCommand;
 
@@ -43,7 +43,81 @@ fn write_ogg_opus_fixture(path: &Path) {
     );
 }
 
-/// A 400 on the raw Ogg/Opus upload retries with a 16 kHz mono PCM WAV file.
+/// Returns the body of the first WAV chunk with `id`.
+fn wav_chunk_body(wav: &[u8], id: [u8; 4]) -> Option<&[u8]> {
+    let mut offset = 12_usize;
+    while let Some(header) = wav.get(offset..offset.checked_add(8)?) {
+        let size = usize::try_from(u32::from_le_bytes(header.get(4..8)?.try_into().ok()?)).ok()?;
+        let body_start = offset.checked_add(8)?;
+        let body_end = body_start.checked_add(size)?;
+        let body = wav.get(body_start..body_end)?;
+        if header.get(..4)? == id.as_slice() {
+            return Some(body);
+        }
+        offset = body_end.checked_add(size & 1)?;
+    }
+    None
+}
+
+/// The retry conversion produces the 16 kHz mono signed 16-bit PCM WAV the
+/// `GigaAM` endpoint requires, not merely a WAV container.
+///
+/// # Panics
+///
+/// Panics when ffmpeg or the WAV header assertions fail.
+#[tokio::test]
+async fn wav_conversion_outputs_16khz_mono_s16le_pcm() {
+    if !ffmpeg_available() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let ogg = dir.path().join("voice.ogg");
+    write_ogg_opus_fixture(&ogg);
+    let bytes = fs::read(&ogg).unwrap();
+    let wav = convert_to_wav(&bytes, "ogg", Config::default().voice.max_bytes)
+        .await
+        .expect("Ogg converted to WAV");
+    assert_eq!(&wav[..4], b"RIFF");
+    assert_eq!(&wav[8..12], b"WAVE");
+    let fmt = wav_chunk_body(&wav, *b"fmt ").expect("fmt chunk");
+    assert!(fmt.len() >= 16, "short fmt chunk: {}", fmt.len());
+    assert_eq!(
+        u16::from_le_bytes(fmt[..2].try_into().unwrap()),
+        1,
+        "audio format must be PCM"
+    );
+    assert_eq!(
+        u16::from_le_bytes(fmt[2..4].try_into().unwrap()),
+        1,
+        "channel count must be mono"
+    );
+    assert_eq!(
+        u32::from_le_bytes(fmt[4..8].try_into().unwrap()),
+        16_000,
+        "sample rate must be 16 kHz"
+    );
+    assert_eq!(
+        u32::from_le_bytes(fmt[8..12].try_into().unwrap()),
+        32_000,
+        "byte rate must be 32 kB/s"
+    );
+    assert_eq!(
+        u16::from_le_bytes(fmt[12..14].try_into().unwrap()),
+        2,
+        "block align must be 2 bytes"
+    );
+    assert_eq!(
+        u16::from_le_bytes(fmt[14..16].try_into().unwrap()),
+        16,
+        "sample width must be 16 bits"
+    );
+    assert!(
+        wav_chunk_body(&wav, *b"data").is_some_and(|data| !data.is_empty()),
+        "WAV has no audio data"
+    );
+}
+
+/// A 400 on the raw Ogg/Opus upload retries with a converted WAV file.
 ///
 /// # Panics
 ///

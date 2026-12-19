@@ -217,8 +217,8 @@ async fn parse_transcription(
         .ok_or(VoiceError::Transcription)
 }
 
-/// Converts audio bytes to 16 kHz mono PCM WAV within `max_bytes`.
-async fn convert_to_wav(bytes: &[u8], format: &str, max_bytes: u64) -> Option<Vec<u8>> {
+/// Converts audio bytes to 16 kHz mono signed 16-bit PCM WAV within `max_bytes`.
+pub(crate) async fn convert_to_wav(bytes: &[u8], format: &str, max_bytes: u64) -> Option<Vec<u8>> {
     let (input_path, output_path) = wav_temp_paths(format!(".{format}")).await?;
     write(&input_path, bytes).await.ok()?;
     let deadline = time::Instant::now()
