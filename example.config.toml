@@ -118,7 +118,9 @@ cache_ttl_secs = 60
 #
 # The public gateway limits request bodies to 1 MiB. max_bytes defaults to
 # 960 KiB so multipart boundaries and headers stay under that limit; raise it
-# only for an endpoint without the gateway cap.
+# only for an endpoint without the gateway cap. The HTTP 400 WAV retry uses
+# 16 kHz mono PCM at 32 000 bytes/s, so the default cap only fits about 30 s;
+# longer audio skips the retry and keeps the transcription-error fallback.
 enabled = true
 base_url = "https://llm.labile.cc/v1"
 model = "stt"

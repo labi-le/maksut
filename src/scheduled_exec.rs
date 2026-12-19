@@ -1,5 +1,6 @@
 //! Isolated execution and delivery of one scheduled task run.
 
+use crate::log_sanitize::text::sanitize_text_redacted;
 use crate::scheduled_delivery::{
     deliver_attachments, deliver_sticker, finish_chat_unavailable, finish_delivery_error,
     finish_empty_error, notify_attachment_failure, record_delivered_text,
@@ -345,7 +346,7 @@ pub(crate) async fn finish_success(
         return;
     }
     let preview = if !skip_text && delivery.message_id.is_some() {
-        sanitize_text_with_limit(&reply.text, 500)
+        sanitize_text_redacted(&reply.text, 500)
     } else if sticker_delivered && attachments.sent == 0 {
         "[стикер]".to_owned()
     } else {

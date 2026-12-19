@@ -57,7 +57,8 @@ fn configured_secret_values_are_masked() {
     );
 }
 
-/// Masks tokens that look like credentials even without configuration.
+/// Masks credential-like tokens and assignment values even without
+/// configuration.
 ///
 /// # Panics
 ///
@@ -67,6 +68,43 @@ fn credential_like_tokens_are_masked() {
     assert_eq!(sanitize("db token=abc123 done"), "db [redacted] done");
     let masked = sanitize("llm error sk-live-1234567890abcdef body");
     assert_eq!(masked, "llm error [redacted] body");
+}
+
+/// Replaces free-text assignment tokens and values with `[redacted]`.
+///
+/// # Panics
+///
+/// Panics when a secret survives, the redaction marker is missing, or a
+/// bidi/control character remains.
+#[test]
+fn free_text_assignments_and_key_variants_are_masked() {
+    for (line, secret) in [
+        ("password: hunter2 done", "hunter2"),
+        ("password = hunter2 done", "hunter2"),
+        ("api-key: shortsecret done", "shortsecret"),
+        ("API Key: shortsecret done", "shortsecret"),
+        ("pass\u{200b}word: hunter2 done", "hunter2"),
+        ("api.key: shortsecret done", "shortsecret"),
+    ] {
+        let out = sanitize(line);
+        assert!(!out.contains(secret), "{line} -> {out}");
+        assert!(out.contains("[redacted]"), "{line} -> {out}");
+        assert!(!out.contains('\u{200b}'), "{line} -> {out}");
+    }
+    let json = sanitize("{\"error\":{\"message\":\"left\u{202e}right\",\"password\":\"hunter2\"}}");
+    assert!(!json.contains("hunter2"), "{json}");
+    assert!(!json.contains('\u{202e}'), "{json}");
+    assert!(json.contains("\"password\":\"[redacted]\""), "{json}");
+    let bidi_token = sanitize("ghp_\u{202e}ABCDEFGHIJKLMNOPQRSTUVWXYZ");
+    assert_eq!(bidi_token, "[redacted]");
+    let split_marker = sanitize("g\u{200b}hp_ABCDEFGHIJKLMNOPQRSTUVWXYZ");
+    assert_eq!(split_marker, "[redacted]");
+    for line in ["password=abc\u{202e}def done", "token=abc\u{202e}def done"] {
+        let out = sanitize(line);
+        assert!(!out.contains("abc"), "{line} -> {out}");
+        assert!(!out.contains("def"), "{line} -> {out}");
+        assert!(out.contains("[redacted]"), "{line} -> {out}");
+    }
 }
 
 /// Truncates an over-long line to the line cap plus the ellipsis.
@@ -79,6 +117,27 @@ fn long_lines_are_truncated_to_the_line_cap() {
     let out = sanitize(&"x".repeat(1000));
     assert_eq!(out.chars().count(), LINE_MAX_CHARS + 1);
     assert!(out.ends_with('…'), "{out}");
+}
+
+/// Long credentials and assignments never expose leading/trailing fragments.
+///
+/// # Panics
+///
+/// Panics when a secret fragment survives or the marker is missing.
+#[test]
+fn long_credentials_and_assignments_keep_whole_redaction() {
+    assert_eq!(sanitize("ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZ"), "[redacted]");
+    assert_eq!(sanitize("sk-live-1234567890abcdef body"), "[redacted] body");
+    for (line, secret) in [
+        ("password: superlongsecretvalue", "superlong"),
+        ("password=superlongsecretvalue", "superlong"),
+        ("token=abcdef1234567890 rest", "abcdef1234567890"),
+        ("api_key=abcdef1234567890 rest", "abcdef1234567890"),
+    ] {
+        let out = sanitize(line);
+        assert!(!out.contains(secret), "{line} -> {out}");
+        assert!(out.contains("[redacted]"), "{line} -> {out}");
+    }
 }
 
 /// Bounds the prefix before the credential matcher runs.

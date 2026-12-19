@@ -29,10 +29,12 @@ mod config_validate;
 mod config_validate_extras;
 /// Validation for media and download settings.
 mod config_validate_media;
-/// Structured tracing fields and text sanitization.
+/// Structured tracing fields.
 mod log_fields;
 /// Secret redaction for logged values.
 mod log_redact;
+/// Bounded sanitization for logged text and JSON values.
+mod log_sanitize;
 /// Tracing subscriber setup and log rotation.
 mod logging;
 /// Retry policy, backoff categories, and attempt helpers.
@@ -56,10 +58,11 @@ pub(crate) use log_fields::{
     chat_context, chat_reply_delivered, code_inspect_finished, content_kind, delivery_batch,
     download_failed, elapsed_ms, llm_request_built, llm_response, llm_round, media_finished,
     media_not_selected, queue_write_failed, read_url_extracted, read_url_response_type,
-    sanitize_json_text, sanitize_text, sanitize_text_with_limit, search_failed, search_finished,
-    search_request, search_response, telegraph_fallback, telegraph_finished, telegraph_start,
-    tool_call_args, tool_finished, tool_outcome,
+    search_failed, search_finished, search_request, search_response, telegraph_fallback,
+    telegraph_finished, telegraph_start, tool_call_args, tool_finished, tool_outcome,
 };
+pub(crate) use log_sanitize::json::sanitize_json_text;
+pub(crate) use log_sanitize::text::sanitize_text;
 pub(crate) use maksut_macros::retryable;
 pub(crate) use python_sandbox::{PythonQuota, QuotaDenied};
 use reqwest::Error;
@@ -218,6 +221,8 @@ mod time_fmt;
 mod tool_progress;
 /// Voice message transcription.
 mod voice;
+/// Speech-to-text request, diagnostics, and format fallback.
+mod voice_stt;
 pub(crate) use router::{Decision, Router, clamp_state, jev_available};
 /// Typing indicator keepalive.
 mod typing;
@@ -874,6 +879,8 @@ mod usage_test;
 mod user_errors_test;
 #[cfg(test)]
 mod video_convert_test;
+#[cfg(test)]
+mod voice_stt_test;
 #[cfg(test)]
 mod voice_test;
 #[cfg(test)]
