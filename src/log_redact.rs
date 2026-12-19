@@ -1,3 +1,4 @@
+use crate::chat_text::is_bidi_or_control;
 use crate::*;
 
 /// One log line can be a whole multi-line upstream body interpolated into
@@ -30,27 +31,18 @@ pub(crate) fn secret_values() -> Vec<String> {
 }
 
 /// A log line safe to hand to the model: URL query strings and credentials are
-/// replaced by [`MASK`], and the line is bounded to [`LINE_MAX_CHARS`].
+/// masked, and the line is bounded to [`LINE_MAX_CHARS`].
 pub(crate) fn sanitize_line(line: &str, secrets: &[String]) -> String {
     let bounded = head(line, RAW_LINE_MAX_CHARS).trim_end_matches(['\n', '\r']);
     let mut text = strip_url_queries(bounded);
     for secret in secrets.iter().filter(|secret| !secret.is_empty()) {
         text = text.replace(secret.as_str(), MASK);
     }
-    let masked = mask_credential_tokens(&text);
-    truncate_chars(&masked, LINE_MAX_CHARS)
-}
-
-/// Truncates text to `max` chars, appending an ellipsis when cut.
-pub(crate) fn truncate_chars(text: &str, max: usize) -> String {
-    match text.char_indices().nth(max) {
-        Some((end, _)) => {
-            let mut truncated = text.split_at(end).0.to_owned();
-            truncated.push('…');
-            truncated
-        }
-        None => text.to_owned(),
-    }
+    let stripped: String = text
+        .chars()
+        .map(|ch| if is_bidi_or_control(ch) { ' ' } else { ch })
+        .collect();
+    sanitize_text_with_limit(&stripped, LINE_MAX_CHARS)
 }
 
 /// Returns at most `max` chars of text.
@@ -99,21 +91,4 @@ fn find_url(text: &str) -> Option<(usize, usize)> {
         }),
         (found, None) | (None, found) => found,
     }
-}
-
-/// `memory_guard::credential_like` decides what looks like a credential; the
-/// whole whitespace-delimited token is replaced so no fragment of the value
-/// survives.
-fn mask_credential_tokens(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    for chunk in text.split_inclusive(char::is_whitespace) {
-        let token = chunk.trim_end_matches(char::is_whitespace);
-        if !token.is_empty() && memory_guard::credential_like(token) {
-            out.push_str(MASK);
-            out.push_str(chunk.split_at(token.len()).1);
-        } else {
-            out.push_str(chunk);
-        }
-    }
-    out
 }
