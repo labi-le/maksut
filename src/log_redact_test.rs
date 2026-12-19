@@ -70,11 +70,12 @@ fn credential_like_tokens_are_masked() {
     assert_eq!(masked, "llm error [redacted] body");
 }
 
-/// Masks free-text assignments with separator-normalized key variants.
+/// Replaces free-text assignment tokens and values with `[redacted]`.
 ///
 /// # Panics
 ///
-/// Panics when a secret survives or key syntax is dropped.
+/// Panics when a secret survives, the redaction marker is missing, or a
+/// bidi/control character remains.
 #[test]
 fn free_text_assignments_and_key_variants_are_masked() {
     for (line, secret) in [
