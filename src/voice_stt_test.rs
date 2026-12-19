@@ -176,13 +176,17 @@ async fn transcription_retries_with_wav_after_http_400() {
 /// Panics when an assertion fails.
 #[test]
 fn error_preview_masks_json_secrets_and_omits_non_json() {
-    let body = r#"{"error":{"message":"bad","api_key":"short-key","token":"tok123","password":"pw"},"note":"left\u202eright"}"#;
+    let body = r#"{"error":{"message":"bad","api_key":"short-key","api-key":"shortsecret","x-api-key":"shortsecret","API Key":"shortsecret","token":"tok123","password":"pw"},"note":"left\u202eright"}"#;
     let preview = sanitize_error_body(body.as_bytes());
     assert!(!preview.contains("short-key"), "{preview}");
+    assert!(!preview.contains("shortsecret"), "{preview}");
     assert!(!preview.contains("tok123"), "{preview}");
     assert!(!preview.contains("pw"), "{preview}");
     assert!(!preview.contains('\u{202e}'), "{preview}");
     assert!(preview.contains("\"api_key\":\"***\""), "{preview}");
+    assert!(preview.contains("\"api-key\":\"***\""), "{preview}");
+    assert!(preview.contains("\"x-api-key\":\"***\""), "{preview}");
+    assert!(preview.contains("\"API Key\":\"***\""), "{preview}");
     assert!(preview.contains("\"token\":\"***\""), "{preview}");
     assert!(preview.contains("\"password\":\"***\""), "{preview}");
 

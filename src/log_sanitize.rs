@@ -10,12 +10,6 @@ pub(crate) const MAX_TEXT_CHARS: usize = 200;
 /// Cap for a serialized JSON argument or result logged as one field.
 pub(crate) const MAX_JSON_CHARS: usize = 400;
 
-/// Keys whose free-text assignment value is masked: the credential markers
-/// plus the JSON field names that `sensitive_key` already treats as secret.
-const ASSIGNMENT_KEYS: &[&str] = &[
-    "api_key", "api-key", "apikey", "password", "passwd", "token", "cookie", "secret",
-];
-
 /// A matched sensitive-key assignment inside free text.
 struct Assignment<'text> {
     /// End of the untouched key/quote/separator prefix.
@@ -284,11 +278,13 @@ fn assignment_key_length(rest: &str, prev: Option<char>) -> Option<usize> {
     if prev.is_some_and(is_key_char) {
         return None;
     }
-    for key in ASSIGNMENT_KEYS {
-        if let Some(after) = strip_prefix_ignore_ascii_case(rest, key)
-            && !after.chars().next().is_some_and(is_key_char)
-        {
-            return rest.len().checked_sub(after.len());
+    let key_end = rest
+        .find(|candidate: char| !is_key_char(candidate))
+        .unwrap_or(rest.len());
+    if key_end > 0 {
+        let key = rest.get(..key_end)?;
+        if sensitive_key(key) {
+            return Some(key_end);
         }
     }
     let after_api = strip_prefix_ignore_ascii_case(rest, "api")?;
@@ -348,14 +344,38 @@ pub(crate) fn sanitize_json_text(value: &Value) -> String {
 }
 
 /// Whether `key` names a field whose value must be masked wholesale.
+///
+/// Separators (`-`, `_`, `.`, whitespace) collapse to `_`, so `api-key`,
+/// `x-api-key`, and `API Key` match the same rule as `api_key`.
 fn sensitive_key(key: &str) -> bool {
-    let lowered = key.to_ascii_lowercase();
+    let mut normalized = String::with_capacity(key.len());
+    let mut separator = false;
+    for ch in key.trim().chars() {
+        if matches!(ch, '-' | '_' | '.') || ch.is_whitespace() {
+            if !normalized.is_empty() {
+                separator = true;
+            }
+            continue;
+        }
+        if separator {
+            normalized.push('_');
+            separator = false;
+        }
+        normalized.push(ch.to_ascii_lowercase());
+    }
     matches!(
-        lowered.as_str(),
-        "api_key" | "apikey" | "authorization" | "cookie" | "password" | "secret" | "token"
-    ) || lowered.ends_with("_key")
-        || lowered.ends_with("_token")
-        || lowered.ends_with("_secret")
+        normalized.as_str(),
+        "api_key"
+            | "apikey"
+            | "authorization"
+            | "cookie"
+            | "password"
+            | "passwd"
+            | "secret"
+            | "token"
+    ) || normalized.ends_with("_key")
+        || normalized.ends_with("_token")
+        || normalized.ends_with("_secret")
 }
 
 /// Truncates `text` to `max` characters, marking a cut with an ellipsis.

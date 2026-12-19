@@ -54,6 +54,8 @@ fn sanitize_text_masks_assignment_credentials() {
         ("password:\"two words\"", "two words"),
         ("password = \"two words\"", "two words"),
         ("API key:\"two words\"", "two words"),
+        ("x-api-key = shortsecret", "shortsecret"),
+        ("access_token: shortsecret", "shortsecret"),
     ] {
         let out = sanitize_text(text);
         assert!(!out.contains(secret), "{text} -> {out}");
@@ -93,12 +95,18 @@ fn sanitize_json_masks_sensitive_fields_and_nested_strings() {
     let args = json!({
         "query": "обычный запрос",
         "api_key": format!("sk-proj-{}", "1".repeat(16)),
+        "api-key": "shortsecret",
+        "x-api-key": "shortsecret",
+        "API Key": "shortsecret",
         "access_token": "abcdefghijklmnopqrstuvwxyz",
         "client_secret": "shhhh",
         "options": {"Authorization": format!("Bearer {}", "a".repeat(16)), "limit": 5_u32}
     });
     let out = sanitize_json(&args);
     assert_eq!(out["api_key"], "sk-***11", "{out}");
+    assert_eq!(out["api-key"], "***", "{out}");
+    assert_eq!(out["x-api-key"], "***", "{out}");
+    assert_eq!(out["API Key"], "***", "{out}");
     assert_eq!(out["access_token"], "abc***yz", "{out}");
     assert_eq!(out["client_secret"], "***", "{out}");
     assert_eq!(out["options"]["Authorization"], "Bea***aa", "{out}");
