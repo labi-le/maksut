@@ -53,7 +53,7 @@
 
 ### Fixed
 
-- Voice messages now transcribe when the STT gateway rejects the original Ogg/Opus upload with HTTP 400: the bot retries once with a converted 16 kHz mono WAV and logs a bounded sanitized error body, reporting `[не удалось распознать голосовое]` only if the retry also fails ([#234](https://github.com/labi-le/maksut/issues/234))
+- Voice messages now transcribe when the STT gateway rejects the original Ogg/Opus upload with HTTP 400: the bot retries once with a converted 16 kHz mono WAV and logs a bounded sanitized JSON error body (non-JSON omitted), reporting `[не удалось распознать голосовое]` only if the retry also fails ([#234](https://github.com/labi-le/maksut/issues/234))
 - The owner web panel now shows a «Ничего не найдено» message when a chat or task filter matches nothing instead of an empty list; the chat and task empty states distinguish no data from no matches ([#221](https://github.com/labi-le/maksut/issues/221))
 - The owner web panel keeps keyboard focus on the same message control across the 5-second chat polling refresh instead of dropping it to the page body ([#221](https://github.com/labi-le/maksut/issues/221))
 - Chat-audit log excerpts now mask `path`, `url_path`, `chat_id`, and `user_id` inside every nested tracing span without double-wrapping already-redacted values ([#199](https://github.com/labi-le/maksut/issues/199))

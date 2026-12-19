@@ -1,5 +1,5 @@
 use crate::test_support::{mock_server, mock_server_with_statuses};
-use crate::voice_stt::transcribe_bytes;
+use crate::voice_stt::{sanitize_error_body, transcribe_bytes};
 use crate::*;
 use std::process::Command as StdCommand;
 
@@ -91,6 +91,29 @@ async fn transcription_retries_with_wav_after_http_400() {
     assert!(second.contains("WAVE"), "{second}");
     drop(requests);
     server.task.abort();
+}
+
+/// Rejected JSON error fields are masked and bidi characters cannot reorder
+/// the WARN preview; unparseable bodies are omitted rather than logged raw.
+///
+/// # Panics
+///
+/// Panics when an assertion fails.
+#[test]
+fn error_preview_masks_json_secrets_and_omits_non_json() {
+    let body = r#"{"error":{"message":"bad","api_key":"short-key","token":"tok123","password":"pw"},"note":"left\u202eright"}"#;
+    let preview = sanitize_error_body(body.as_bytes());
+    assert!(!preview.contains("short-key"), "{preview}");
+    assert!(!preview.contains("tok123"), "{preview}");
+    assert!(!preview.contains("pw"), "{preview}");
+    assert!(!preview.contains('\u{202e}'), "{preview}");
+    assert!(preview.contains("\"api_key\":\"***\""), "{preview}");
+    assert!(preview.contains("\"token\":\"***\""), "{preview}");
+    assert!(preview.contains("\"password\":\"***\""), "{preview}");
+
+    let truncated = r#"{"error":{"api_key":"short-key"}"#;
+    let omitted = sanitize_error_body(truncated.as_bytes());
+    assert_eq!(omitted, "[non-JSON response body omitted]");
 }
 
 /// Every known container maps to its matching filename and MIME type.
