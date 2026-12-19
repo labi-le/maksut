@@ -183,12 +183,24 @@ fn error_preview_masks_json_secrets_and_omits_non_json() {
     assert!(!preview.contains("tok123"), "{preview}");
     assert!(!preview.contains("pw"), "{preview}");
     assert!(!preview.contains('\u{202e}'), "{preview}");
-    assert!(preview.contains("\"api_key\":\"***\""), "{preview}");
-    assert!(preview.contains("\"api-key\":\"***\""), "{preview}");
-    assert!(preview.contains("\"x-api-key\":\"***\""), "{preview}");
-    assert!(preview.contains("\"API Key\":\"***\""), "{preview}");
-    assert!(preview.contains("\"token\":\"***\""), "{preview}");
-    assert!(preview.contains("\"password\":\"***\""), "{preview}");
+    assert!(preview.contains("\"api_key\":\"[redacted]\""), "{preview}");
+    assert!(preview.contains("\"api-key\":\"[redacted]\""), "{preview}");
+    assert!(
+        preview.contains("\"x-api-key\":\"[redacted]\""),
+        "{preview}"
+    );
+    assert!(preview.contains("\"API Key\":\"[redacted]\""), "{preview}");
+    assert!(preview.contains("\"token\":\"[redacted]\""), "{preview}");
+    assert!(preview.contains("\"password\":\"[redacted]\""), "{preview}");
+
+    let long_body = r#"{"error":{"message":"ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZ","api_key":"ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZ"}}"#;
+    let long_preview = sanitize_error_body(long_body.as_bytes());
+    assert!(!long_preview.contains("ghp"), "{long_preview}");
+    assert!(!long_preview.contains("XYZ"), "{long_preview}");
+    assert_eq!(
+        long_preview,
+        "{\"error\":{\"api_key\":\"[redacted]\",\"message\":\"[redacted]\"}}"
+    );
 
     let truncated = r#"{"error":{"api_key":"short-key"}"#;
     let omitted = sanitize_error_body(truncated.as_bytes());
@@ -207,7 +219,7 @@ fn error_preview_strips_controls_before_sensitive_key_matching() {
     assert!(!key_preview.contains("hunter2"), "{key_preview}");
     assert!(!key_preview.contains('\u{200b}'), "{key_preview}");
     assert!(
-        key_preview.contains("\"password\":\"***\""),
+        key_preview.contains("\"password\":\"[redacted]\""),
         "{key_preview}"
     );
 
@@ -215,7 +227,7 @@ fn error_preview_strips_controls_before_sensitive_key_matching() {
     let value_preview = sanitize_error_body(value_body.as_bytes());
     assert!(!value_preview.contains("hunter3"), "{value_preview}");
     assert!(!value_preview.contains('\u{200b}'), "{value_preview}");
-    assert!(value_preview.contains("***"), "{value_preview}");
+    assert!(value_preview.contains("[redacted]"), "{value_preview}");
 }
 
 /// Bidi and control characters written literally are stripped before JSON
@@ -231,7 +243,7 @@ fn error_preview_literal_format_chars() {
     assert!(!key_preview.contains("hunter2"), "{key_preview}");
     assert!(!key_preview.contains('\u{200b}'), "{key_preview}");
     assert!(
-        key_preview.contains("\"password\":\"***\""),
+        key_preview.contains("\"password\":\"[redacted]\""),
         "{key_preview}"
     );
 
@@ -239,7 +251,7 @@ fn error_preview_literal_format_chars() {
     let value_preview = sanitize_error_body(value_body.as_bytes());
     assert!(!value_preview.contains("hunter3"), "{value_preview}");
     assert!(!value_preview.contains('\u{200b}'), "{value_preview}");
-    assert!(value_preview.contains("***"), "{value_preview}");
+    assert!(value_preview.contains("[redacted]"), "{value_preview}");
 }
 
 /// Credentials written as free text inside valid JSON values are masked.
@@ -288,7 +300,7 @@ fn error_preview_preserves_json_after_free_text_mask() {
     let preview = sanitize_error_body(body.as_bytes());
     assert!(!preview.contains("hunter2"), "{preview}");
     assert!(
-        preview.contains("\"message\":\"password: ***\""),
+        preview.contains("\"message\":\"password: [redacted]\""),
         "{preview}"
     );
     assert!(

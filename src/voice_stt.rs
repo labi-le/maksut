@@ -1,4 +1,4 @@
-use crate::log_sanitize::{cap_chars, sanitize_json};
+use crate::log_sanitize::{cap_chars, sanitize_json_redacted};
 use crate::voice::{VOICE_CLIENT, VoiceError, read_bounded_body};
 use crate::*;
 use bytes::Bytes;
@@ -211,16 +211,16 @@ async fn read_error_preview(mut response: reqwest::Response) -> String {
 
 /// Sanitizes a rejected response body for the WARN preview.
 ///
-/// Valid JSON goes through the JSON sanitizer so sensitive fields are masked
-/// wholesale, while non-JSON and truncated bodies are omitted because raw
-/// `key: value` credentials could bypass the text mask. The JSON sanitizer
-/// strips bidi and control characters from decoded keys and strings before
-/// matching, and the preview is capped.
+/// Valid JSON goes through the JSON sanitizer with full `[redacted]` masking so
+/// sensitive fields cannot retain secret fragments, while non-JSON and
+/// truncated bodies are omitted because raw `key: value` credentials could
+/// bypass the text mask. The JSON sanitizer strips bidi and control characters
+/// from decoded keys and strings before matching, and the preview is capped.
 pub(crate) fn sanitize_error_body(bytes: &[u8]) -> String {
     let Ok(value) = serde_json::from_slice::<Value>(bytes) else {
         return "[non-JSON response body omitted]".to_owned();
     };
-    let cleaned = sanitize_json(&value).to_string();
+    let cleaned = sanitize_json_redacted(&value).to_string();
     cap_chars(&cleaned, ERROR_PREVIEW_CHARS)
 }
 
