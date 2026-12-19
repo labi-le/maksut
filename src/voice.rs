@@ -239,7 +239,14 @@ pub(crate) async fn transcribe(
             VoiceError::Download
         })?;
         let bytes = download(bot, attachment).await?;
-        voice_stt::transcribe_bytes(bytes, attachment.format, base_url, api_key).await
+        voice_stt::transcribe_bytes(
+            bytes,
+            attachment.format,
+            attachment.duration_secs,
+            base_url,
+            api_key,
+        )
+        .await
     };
     let (transcript, usage) = time::timeout(Duration::from_secs(settings.timeout_secs), bounded)
         .await

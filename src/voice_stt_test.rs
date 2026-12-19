@@ -1,4 +1,5 @@
 use crate::test_support::{mock_server, mock_server_with_statuses};
+use crate::voice::VoiceError;
 use crate::voice_stt::{sanitize_error_body, transcribe_bytes};
 use crate::*;
 use std::process::Command as StdCommand;
@@ -64,7 +65,7 @@ async fn transcription_retries_with_wav_after_http_400() {
         (200, r#"{"text":"привет"}"#.into()),
     ])
     .await;
-    let (text, usage) = transcribe_bytes(bytes, "ogg", &server.url, Some("test-gateway-key"))
+    let (text, usage) = transcribe_bytes(bytes, "ogg", 1, &server.url, Some("test-gateway-key"))
         .await
         .expect("HTTP 400 followed by WAV conversion retry");
     assert_eq!(text, "привет");
@@ -116,6 +117,36 @@ fn error_preview_masks_json_secrets_and_omits_non_json() {
     assert_eq!(omitted, "[non-JSON response body omitted]");
 }
 
+/// Audio longer than the converted WAV upload cap skips the retry.
+///
+/// # Panics
+///
+/// Panics when the server or assertions fail.
+#[tokio::test]
+async fn long_audio_skips_wav_retry_when_converted_bytes_exceed_upload_cap() {
+    if !ffmpeg_available() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let ogg = dir.path().join("voice.ogg");
+    write_ogg_opus_fixture(&ogg);
+    let bytes = fs::read(&ogg).unwrap();
+    let server = mock_server_with_statuses(vec![
+        (
+            400,
+            r#"{"error":{"message":"unsupported audio format"}}"#.into(),
+        ),
+        (200, r#"{"text":"привет"}"#.into()),
+    ])
+    .await;
+    let result = transcribe_bytes(bytes, "ogg", 300, &server.url, Some("test-gateway-key")).await;
+    assert!(matches!(result, Err(VoiceError::Transcription)));
+    let requests = server.requests.lock().unwrap();
+    assert_eq!(requests.len(), 1, "no WAV retry for audio over the cap");
+    drop(requests);
+    server.task.abort();
+}
+
 /// Every known container maps to its matching filename and MIME type.
 ///
 /// # Panics
@@ -132,7 +163,7 @@ async fn transcription_request_uses_container_mime_for_every_format() {
         ("webm", "audio/webm"),
     ] {
         let server = mock_server(vec![r#"{"text":"ок"}"#.into()]).await;
-        let (text, _) = transcribe_bytes(b"audio".to_vec(), format, &server.url, None)
+        let (text, _) = transcribe_bytes(b"audio".to_vec(), format, 1, &server.url, None)
             .await
             .unwrap();
         assert_eq!(text, "ок");

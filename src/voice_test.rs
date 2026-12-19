@@ -66,7 +66,7 @@ fn voice_defaults_route_to_litelm_stt() {
 async fn default_voice_upload_fits_gateway_body_limit() {
     let server = mock_server(vec![r#"{"text":"ок"}"#.into()]).await;
     let max = usize::try_from(Config::default().voice.max_bytes).unwrap();
-    let (text, usage) = transcribe_bytes(vec![0_u8; max], "ogg", &server.url, None)
+    let (text, usage) = transcribe_bytes(vec![0_u8; max], "ogg", 1, &server.url, None)
         .await
         .unwrap();
     assert_eq!(text, "ок");
@@ -293,6 +293,7 @@ async fn transcription_request_uses_gateway_key_for_stt_model() {
     let (text, usage) = transcribe_bytes(
         b"OGG".to_vec(),
         "ogg",
+        1,
         &server.url,
         Some("test-gateway-key"),
     )

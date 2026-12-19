@@ -15,14 +15,20 @@ const ERROR_BODY_BYTES: u64 = 2048;
 const ERROR_PREVIEW_CHARS: usize = 500;
 /// Sample rate and channel layout expected by the server `GigaAM` model.
 const WAV_RATE_HZ: &str = "16000";
+/// Bytes per second of 16 kHz mono signed 16-bit PCM WAV.
+const WAV_PCM_BYTES_PER_SEC: u64 = 32_000;
+/// Standard RIFF/WAVE header bytes in the converted file.
+const WAV_HEADER_BYTES: u64 = 44;
 /// Interval for checking a converting WAV against the upload byte cap.
 const CONVERSION_SIZE_POLL: Duration = Duration::from_millis(300);
 
 /// Sends `bytes` to the transcription endpoint and extracts text and usage.
 ///
 /// An HTTP 400 on a non-WAV upload retries once with a 16 kHz mono PCM WAV
-/// conversion, because the `GigaAM` endpoint rejects Telegram's Ogg/Opus
-/// container and the error body was otherwise discarded.
+/// conversion when its estimated size fits `voice.max_bytes`; longer audio
+/// skips the retry and keeps the fallback marker, because the `GigaAM` endpoint
+/// rejects Telegram's Ogg/Opus container and the error body was otherwise
+/// discarded.
 ///
 /// # Errors
 ///
@@ -31,6 +37,7 @@ const CONVERSION_SIZE_POLL: Duration = Duration::from_millis(300);
 pub(crate) async fn transcribe_bytes(
     bytes: Vec<u8>,
     format: &str,
+    duration_secs: u32,
     base_url: &Url,
     api_key: Option<&str>,
 ) -> Result<(String, Option<Usage>), VoiceError> {
@@ -55,6 +62,19 @@ pub(crate) async fn transcribe_bytes(
     let Some(original) = retry_bytes else {
         return Err(VoiceError::Transcription);
     };
+    let wav_bytes = u64::from(duration_secs)
+        .saturating_mul(WAV_PCM_BYTES_PER_SEC)
+        .saturating_add(WAV_HEADER_BYTES);
+    if wav_bytes > settings.max_bytes {
+        tracing::warn!(
+            upload_format = format,
+            duration_secs,
+            wav_bytes,
+            max_bytes = settings.max_bytes,
+            "Voice transcription WAV retry skipped: converted WAV exceeds upload cap"
+        );
+        return Err(VoiceError::Transcription);
+    }
     let Some(wav) = convert_to_wav(&original, format, settings.max_bytes).await else {
         tracing::warn!(
             upload_format = format,
