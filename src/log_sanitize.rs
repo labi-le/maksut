@@ -308,44 +308,36 @@ fn match_assignment(text: &str, pos: usize) -> Option<Assignment<'_>> {
     })
 }
 
-/// Length of a sensitive key at the start of `rest`, including the space in
-/// the two-word `API key` form; keys cannot start inside another identifier.
+/// Length of a sensitive key at the start of `rest`; keys cannot start inside
+/// another identifier.
 fn assignment_key_length(rest: &str, prev: Option<char>) -> Option<usize> {
     if prev.is_some_and(is_key_char) {
         return None;
     }
-    let key_end = rest
-        .find(|candidate: char| !is_key_char(candidate))
-        .unwrap_or(rest.len());
-    if key_end > 0 {
-        let key = rest.get(..key_end)?;
-        if sensitive_key(key) {
-            return Some(key_end);
+    let mut key_end = 0;
+    for (index, ch) in rest.char_indices().take(MAX_KEY_CHARS) {
+        if !is_key_continuation(ch) {
+            break;
         }
+        key_end = index.checked_add(ch.len_utf8())?;
     }
-    let after_api = strip_prefix_ignore_ascii_case(rest, "api")?;
-    if !after_api.chars().next().is_some_and(char::is_whitespace) {
-        return None;
+    if key_end > 0 && sensitive_key(rest.get(..key_end)?) {
+        return Some(key_end);
     }
-    let after_ws = after_api.trim_start();
-    let after_key = strip_prefix_ignore_ascii_case(after_ws, "key")?;
-    if after_key.chars().next().is_some_and(is_key_char) {
-        return None;
-    }
-    rest.len().checked_sub(after_key.len())
+    None
 }
 
-/// Whether `ch` continues a sensitive key identifier.
+/// Maximum characters scanned for a free-text assignment key.
+const MAX_KEY_CHARS: usize = 128;
+
+/// Whether `ch` continues an unquoted identifier.
 const fn is_key_char(ch: char) -> bool {
     ch.is_ascii_alphanumeric() || matches!(ch, '_' | '-')
 }
 
-/// Case-insensitive ASCII prefix stripping.
-fn strip_prefix_ignore_ascii_case<'text>(text: &'text str, prefix: &str) -> Option<&'text str> {
-    let head = text.get(..prefix.len())?;
-    head.eq_ignore_ascii_case(prefix)
-        .then(|| text.get(prefix.len()..))
-        .flatten()
+/// Whether `ch` can belong to a key that `sensitive_key` normalizes.
+fn is_key_continuation(ch: char) -> bool {
+    is_key_char(ch) || matches!(ch, '.') || ch.is_whitespace() || is_bidi_or_control(ch)
 }
 
 /// Strips bidi and control characters before logging a JSON key.

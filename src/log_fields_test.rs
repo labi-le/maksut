@@ -64,6 +64,12 @@ fn sanitize_text_masks_assignment_credentials() {
         ("password=abc,def", "def"),
         ("token=abc;def", "abc"),
         ("token=abc;def", "def"),
+        ("api.key: shortsecret", "shortsecret"),
+        ("api.key = shortsecret", "shortsecret"),
+        ("pass word: hunter2", "hunter2"),
+        ("pass\u{200b}word: hunter2", "hunter2"),
+        ("pass\u{202e}word: hunter2", "hunter2"),
+        ("secret key = hunter2", "hunter2"),
     ] {
         let out = sanitize_text(text);
         assert!(!out.contains(secret), "{text} -> {out}");
