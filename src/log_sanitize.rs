@@ -127,6 +127,23 @@ pub(super) fn sensitive_key(key: &str) -> bool {
     ]
     .iter()
     .any(|suffix| normalized.ends_with(suffix))
+        || [
+            "apikey",
+            "authorization",
+            "authorizations",
+            "cookie",
+            "cookies",
+            "password",
+            "passwords",
+            "passwd",
+            "passwds",
+            "secret",
+            "secrets",
+            "token",
+            "tokens",
+        ]
+        .iter()
+        .any(|suffix| compact.ends_with(suffix))
 }
 
 /// Truncates `text` to `max` characters, marking a cut with an ellipsis.

@@ -71,6 +71,8 @@ fn sanitize_text_masks_assignment_credentials() {
         ("refreshTokens: shortsecret", "shortsecret"),
         ("proxy-authorization: shortsecret", "shortsecret"),
         ("set-cookie: shortsecret", "shortsecret"),
+        ("dbpassword: hunter2", "hunter2"),
+        ("sessiontoken: abc", "abc"),
         ("password=abc,def", "abc"),
         ("password=abc,def", "def"),
         ("token=abc;def", "abc"),
@@ -223,6 +225,8 @@ fn sanitize_json_masks_sensitive_fields_and_nested_strings() {
         "tokens": "shortsecret",
         "proxy-authorization": "shortsecret",
         "set-cookie": "shortsecret",
+        "dbpassword": "hunter2",
+        "sessiontoken": "shortsecret",
         "db_password": "hunter2",
         "old_passwd": "hunter3",
         "options": {"Authorization": format!("Bearer {}", "a".repeat(16)), "limit": 5_u32}
@@ -245,6 +249,8 @@ fn sanitize_json_masks_sensitive_fields_and_nested_strings() {
         "tokens",
         "proxy-authorization",
         "set-cookie",
+        "dbpassword",
+        "sessiontoken",
     ] {
         assert_eq!(out[key], "***", "{key}: {out}");
     }
