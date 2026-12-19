@@ -52,20 +52,31 @@ pub(crate) async fn transcribe_bytes(
     } else {
         Some(payload.clone())
     };
-    let response = send_transcription(payload, format, &endpoint, settings, api_key).await?;
-    if response.status().is_success() {
-        return parse_transcription(response).await;
+    let first_response = send_transcription(payload, format, &endpoint, settings, api_key).await?;
+    if first_response.status().is_success() {
+        return parse_transcription(first_response).await;
     }
-    let code = log_rejection(response, format).await;
+    let wav_bytes = u64::from(duration_secs)
+        .saturating_mul(WAV_PCM_BYTES_PER_SEC)
+        .saturating_add(WAV_HEADER_BYTES);
+    let (code, body) = read_rejection(first_response).await;
+    let retry_planned = code == 400 && retry_bytes.is_some() && wav_bytes <= settings.max_bytes;
+    log_rejection(
+        code,
+        &body,
+        format,
+        if retry_planned {
+            RejectionLevel::Debug
+        } else {
+            RejectionLevel::Warn
+        },
+    );
     if code != 400 {
         return Err(VoiceError::Transcription);
     }
     let Some(original) = retry_bytes else {
         return Err(VoiceError::Transcription);
     };
-    let wav_bytes = u64::from(duration_secs)
-        .saturating_mul(WAV_PCM_BYTES_PER_SEC)
-        .saturating_add(WAV_HEADER_BYTES);
     if wav_bytes > settings.max_bytes {
         tracing::warn!(
             upload_format = format,
@@ -77,6 +88,7 @@ pub(crate) async fn transcribe_bytes(
         return Err(VoiceError::Transcription);
     }
     let Some(wav) = convert_to_wav(&original, format, settings.max_bytes).await else {
+        log_rejection(code, &body, format, RejectionLevel::Warn);
         tracing::warn!(
             upload_format = format,
             "Voice transcription WAV conversion failed"
@@ -84,11 +96,19 @@ pub(crate) async fn transcribe_bytes(
         return Err(VoiceError::Transcription);
     };
     let retry_response =
-        send_transcription(Bytes::from(wav), "wav", &endpoint, settings, api_key).await?;
+        match send_transcription(Bytes::from(wav), "wav", &endpoint, settings, api_key).await {
+            Ok(response) => response,
+            Err(error) => {
+                log_rejection(code, &body, format, RejectionLevel::Warn);
+                return Err(error);
+            }
+        };
     if retry_response.status().is_success() {
         return parse_transcription(retry_response).await;
     }
-    let _: u16 = log_rejection(retry_response, "wav").await;
+    let (retry_code, retry_body) = read_rejection(retry_response).await;
+    log_rejection(code, &body, format, RejectionLevel::Warn);
+    log_rejection(retry_code, &retry_body, "wav", RejectionLevel::Warn);
     Err(VoiceError::Transcription)
 }
 
@@ -136,16 +156,36 @@ async fn send_transcription(
     })
 }
 
-/// Logs a rejected response with a bounded, sanitized body preview.
-async fn log_rejection(response: reqwest::Response, format: &str) -> u16 {
+/// Severity for logging a rejected transcription response.
+#[derive(Clone, Copy)]
+enum RejectionLevel {
+    /// Planned retry: keep the first rejection out of durable WARN logs.
+    Debug,
+    /// Final rejection or failed fallback.
+    Warn,
+}
+
+/// Reads a rejected response status and bounded, sanitized body preview.
+async fn read_rejection(response: reqwest::Response) -> (u16, String) {
     let code = response.status().as_u16();
     let body = read_error_preview(response).await;
-    tracing::warn!(
-        upload_format = format,
-        body = %body,
-        "Voice transcription HTTP {code}"
-    );
-    code
+    (code, body)
+}
+
+/// Logs a rejected response at the selected level.
+fn log_rejection(code: u16, body: &str, format: &str, level: RejectionLevel) {
+    match level {
+        RejectionLevel::Debug => tracing::debug!(
+            upload_format = format,
+            body = %body,
+            "Voice transcription HTTP {code}"
+        ),
+        RejectionLevel::Warn => tracing::warn!(
+            upload_format = format,
+            body = %body,
+            "Voice transcription HTTP {code}"
+        ),
+    }
 }
 
 /// Reads at most [`ERROR_BODY_BYTES`] of an error response and returns its
