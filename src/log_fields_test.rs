@@ -98,6 +98,7 @@ fn sanitize_json_masks_sensitive_fields_and_nested_strings() {
         "api-key": "shortsecret",
         "x-api-key": "shortsecret",
         "API Key": "shortsecret",
+        "pass\u{200b}word": "hunter2",
         "access_token": "abcdefghijklmnopqrstuvwxyz",
         "client_secret": "shhhh",
         "options": {"Authorization": format!("Bearer {}", "a".repeat(16)), "limit": 5_u32}
@@ -107,6 +108,7 @@ fn sanitize_json_masks_sensitive_fields_and_nested_strings() {
     assert_eq!(out["api-key"], "***", "{out}");
     assert_eq!(out["x-api-key"], "***", "{out}");
     assert_eq!(out["API Key"], "***", "{out}");
+    assert_eq!(out["password"], "***", "{out}");
     assert_eq!(out["access_token"], "abc***yz", "{out}");
     assert_eq!(out["client_secret"], "***", "{out}");
     assert_eq!(out["options"]["Authorization"], "Bea***aa", "{out}");

@@ -195,6 +195,53 @@ fn error_preview_masks_json_secrets_and_omits_non_json() {
     assert_eq!(omitted, "[non-JSON response body omitted]");
 }
 
+/// Bidi and control characters are stripped before JSON sanitization.
+///
+/// # Panics
+///
+/// Panics when an assertion fails.
+#[test]
+fn error_preview_strips_controls_before_sensitive_key_matching() {
+    let key_body = r#"{"pass\u200bword":"hunter2"}"#;
+    let key_preview = sanitize_error_body(key_body.as_bytes());
+    assert!(!key_preview.contains("hunter2"), "{key_preview}");
+    assert!(!key_preview.contains('\u{200b}'), "{key_preview}");
+    assert!(
+        key_preview.contains("\"password\":\"***\""),
+        "{key_preview}"
+    );
+
+    let value_body = r#"{"error":{"message":"pass\u200bword: hunter3"}}"#;
+    let value_preview = sanitize_error_body(value_body.as_bytes());
+    assert!(!value_preview.contains("hunter3"), "{value_preview}");
+    assert!(!value_preview.contains('\u{200b}'), "{value_preview}");
+    assert!(value_preview.contains("***"), "{value_preview}");
+}
+
+/// Bidi and control characters written literally are stripped before JSON
+/// sanitization.
+///
+/// # Panics
+///
+/// Panics when an assertion fails.
+#[test]
+fn error_preview_literal_format_chars() {
+    let key_body = "{\"pass\u{200b}word\":\"hunter2\"}";
+    let key_preview = sanitize_error_body(key_body.as_bytes());
+    assert!(!key_preview.contains("hunter2"), "{key_preview}");
+    assert!(!key_preview.contains('\u{200b}'), "{key_preview}");
+    assert!(
+        key_preview.contains("\"password\":\"***\""),
+        "{key_preview}"
+    );
+
+    let value_body = "{\"error\":{\"message\":\"pass\u{200b}word: hunter3\"}}";
+    let value_preview = sanitize_error_body(value_body.as_bytes());
+    assert!(!value_preview.contains("hunter3"), "{value_preview}");
+    assert!(!value_preview.contains('\u{200b}'), "{value_preview}");
+    assert!(value_preview.contains("***"), "{value_preview}");
+}
+
 /// Credentials written as free text inside valid JSON values are masked.
 ///
 /// # Panics

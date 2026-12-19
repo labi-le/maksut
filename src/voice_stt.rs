@@ -1,4 +1,3 @@
-use crate::chat_text::is_bidi_or_control;
 use crate::log_sanitize::sanitize_json;
 use crate::voice::{VOICE_CLIENT, VoiceError, read_bounded_body};
 use crate::*;
@@ -172,17 +171,14 @@ async fn read_error_preview(mut response: reqwest::Response) -> String {
 ///
 /// Valid JSON goes through the JSON sanitizer so sensitive fields are masked
 /// wholesale, while non-JSON and truncated bodies are omitted because raw
-/// `key: value` credentials could bypass the text mask. Bidi and control
-/// characters are flattened and the preview is capped.
+/// `key: value` credentials could bypass the text mask. The JSON sanitizer
+/// strips bidi and control characters from decoded keys and strings before
+/// matching, and the preview is capped.
 pub(crate) fn sanitize_error_body(bytes: &[u8]) -> String {
     let Ok(value) = serde_json::from_slice::<Value>(bytes) else {
         return "[non-JSON response body omitted]".to_owned();
     };
-    let cleaned: String = sanitize_json(&value)
-        .to_string()
-        .chars()
-        .map(|ch| if is_bidi_or_control(ch) { ' ' } else { ch })
-        .collect();
+    let cleaned = sanitize_json(&value).to_string();
     sanitize_text_with_limit(&cleaned, ERROR_PREVIEW_CHARS)
 }
 

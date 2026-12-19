@@ -1,3 +1,4 @@
+use crate::chat_text::is_bidi_or_control;
 use crate::{Value, memory_guard};
 
 /// Two shapes only: `abc***xy` for a credential of 12+ characters, `***` below
@@ -312,16 +313,38 @@ fn strip_prefix_ignore_ascii_case<'text>(text: &'text str, prefix: &str) -> Opti
         .flatten()
 }
 
-/// Masks sensitive object fields and credential-like values inside JSON tool
-/// arguments without collapsing the whole object into one `***` blob.
+/// Strips bidi and control characters before logging a JSON key.
+fn scrub_key(key: &str) -> String {
+    if key.chars().any(is_bidi_or_control) {
+        key.chars().filter(|ch| !is_bidi_or_control(*ch)).collect()
+    } else {
+        key.to_owned()
+    }
+}
+
+/// Strips bidi and control characters before sanitizing a JSON string value.
+fn sanitize_json_string(text: &str) -> String {
+    if text.chars().any(is_bidi_or_control) {
+        let stripped: String = text.chars().filter(|ch| !is_bidi_or_control(*ch)).collect();
+        sanitize_text(&stripped)
+    } else {
+        sanitize_text(text)
+    }
+}
+
+/// Masks sensitive object fields and credential-like values inside JSON data.
+///
+/// Bidi and control characters are stripped from keys and strings before
+/// matching so they cannot split a sensitive key past the mask.
 pub(crate) fn sanitize_json(value: &Value) -> Value {
     match value {
-        Value::String(text) => Value::String(sanitize_text(text)),
+        Value::String(text) => Value::String(sanitize_json_string(text)),
         Value::Array(items) => Value::Array(items.iter().map(sanitize_json).collect()),
         Value::Object(map) => Value::Object(
             map.iter()
                 .map(|(key, entry_value)| {
-                    let field = if sensitive_key(key) {
+                    let cleaned_key = scrub_key(key);
+                    let field = if sensitive_key(&cleaned_key) {
                         Value::String(
                             entry_value
                                 .as_str()
@@ -330,7 +353,7 @@ pub(crate) fn sanitize_json(value: &Value) -> Value {
                     } else {
                         sanitize_json(entry_value)
                     };
-                    (key.clone(), field)
+                    (cleaned_key, field)
                 })
                 .collect(),
         ),
@@ -345,12 +368,16 @@ pub(crate) fn sanitize_json_text(value: &Value) -> String {
 
 /// Whether `key` names a field whose value must be masked wholesale.
 ///
-/// Separators (`-`, `_`, `.`, whitespace) collapse to `_`, so `api-key`,
-/// `x-api-key`, and `API Key` match the same rule as `api_key`.
+/// Separators (`-`, `_`, `.`, whitespace) collapse to `_` and bidi/control
+/// characters are ignored, so `api-key`, `x-api-key`, `API Key`, and a key
+/// split by an invisible character match the same rules as `api_key`.
 fn sensitive_key(key: &str) -> bool {
     let mut normalized = String::with_capacity(key.len());
     let mut separator = false;
     for ch in key.trim().chars() {
+        if is_bidi_or_control(ch) {
+            continue;
+        }
         if matches!(ch, '-' | '_' | '.') || ch.is_whitespace() {
             if !normalized.is_empty() {
                 separator = true;
@@ -363,16 +390,10 @@ fn sensitive_key(key: &str) -> bool {
         }
         normalized.push(ch.to_ascii_lowercase());
     }
+    let compact: String = normalized.chars().filter(|ch| *ch != '_').collect();
     matches!(
-        normalized.as_str(),
-        "api_key"
-            | "apikey"
-            | "authorization"
-            | "cookie"
-            | "password"
-            | "passwd"
-            | "secret"
-            | "token"
+        compact.as_str(),
+        "apikey" | "authorization" | "cookie" | "password" | "passwd" | "secret" | "token"
     ) || normalized.ends_with("_key")
         || normalized.ends_with("_token")
         || normalized.ends_with("_secret")
