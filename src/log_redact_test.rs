@@ -97,6 +97,8 @@ fn free_text_assignments_and_key_variants_are_masked() {
     assert!(json.contains("\"password\":\"[redacted]\""), "{json}");
     let bidi_token = sanitize("ghp_\u{202e}ABCDEFGHIJKLMNOPQRSTUVWXYZ");
     assert_eq!(bidi_token, "[redacted]");
+    let split_marker = sanitize("g\u{200b}hp_ABCDEFGHIJKLMNOPQRSTUVWXYZ");
+    assert_eq!(split_marker, "[redacted]");
     for line in ["password=abc\u{202e}def done", "token=abc\u{202e}def done"] {
         let out = sanitize(line);
         assert!(!out.contains("abc"), "{line} -> {out}");

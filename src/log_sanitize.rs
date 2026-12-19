@@ -162,10 +162,23 @@ fn sanitize_text_with_mode(text: &str, max: usize, mode: TextMask) -> String {
     cap_chars(&out, max)
 }
 
+/// Whether `text` is credential-like after ignoring bidi/control characters.
+///
+/// A format character inside a credential marker must not split the marker
+/// into ordinary tokens before `credential_like` inspects it.
+fn credential_like_ignoring_controls(text: &str) -> bool {
+    if text.chars().any(is_bidi_or_control) {
+        let cleaned: String = text.chars().filter(|ch| !is_bidi_or_control(*ch)).collect();
+        memory_guard::credential_like(&cleaned)
+    } else {
+        memory_guard::credential_like(text)
+    }
+}
+
 /// Whether a whitespace token or its punctuation-trimmed probe is a credential.
 fn credential_token(token: &str, probe: &str) -> bool {
-    (!probe.is_empty() && memory_guard::credential_like(probe))
-        || memory_guard::credential_like(token)
+    (!probe.is_empty() && credential_like_ignoring_controls(probe))
+        || credential_like_ignoring_controls(token)
 }
 
 /// Punctuation removed from both sides of a whitespace token before matching.

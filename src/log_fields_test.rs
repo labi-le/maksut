@@ -1,3 +1,4 @@
+use crate::chat_text::is_bidi_or_control;
 use crate::log_sanitize::{
     MAX_JSON_CHARS, MAX_TEXT_CHARS, mask_secret, sanitize_json, sanitize_json_text, sanitize_text,
     sanitize_text_with_limit,
@@ -117,6 +118,29 @@ fn sanitize_text_masks_credentials_around_assignments() {
         assert!(!out.contains(secret), "{text} -> {out}");
         assert!(out.contains("***"), "{text} -> {out}");
         assert!(out.contains(':'), "{text} -> {out}");
+    }
+}
+
+/// Credentials split by bidi/control characters still mask the whole token.
+///
+/// # Panics
+///
+/// Panics when a secret survives, a bidi/control character remains, or the
+/// mask is missing.
+#[test]
+fn sanitize_text_masks_credentials_split_by_bidi_controls() {
+    for (text, secret) in [
+        (
+            "g\u{200b}hp_ABCDEFGHIJKLMNOPQRSTUVWXYZ",
+            "ABCDEFGHIJKLMNOPQRSTUVWXYZ",
+        ),
+        ("sk\u{202e}-live-1234567890abcdef", "1234567890abcdef"),
+        ("xoxb\u{200b}-1234567890", "1234567890"),
+    ] {
+        let out = sanitize_text(text);
+        assert!(!out.contains(secret), "{text} -> {out}");
+        assert!(!out.chars().any(is_bidi_or_control), "{text} -> {out}");
+        assert!(out.contains("***"), "{text} -> {out}");
     }
 }
 
