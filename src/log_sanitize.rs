@@ -124,7 +124,7 @@ pub(crate) fn sanitize_text_with_limit(text: &str, max: usize) -> String {
     if out.ends_with(' ') {
         let _: Option<char> = out.pop();
     }
-    cap(&out, max)
+    cap_chars(&out, max)
 }
 
 /// Whether a whitespace token or its punctuation-trimmed probe is a credential.
@@ -390,7 +390,7 @@ pub(crate) fn sanitize_json(value: &Value) -> Value {
 
 /// Serializes sanitized JSON tool data and caps it to one log field.
 pub(crate) fn sanitize_json_text(value: &Value) -> String {
-    cap(&sanitize_json(value).to_string(), MAX_JSON_CHARS)
+    cap_chars(&sanitize_json(value).to_string(), MAX_JSON_CHARS)
 }
 
 /// Whether `key` names a field whose value must be masked wholesale.
@@ -427,7 +427,7 @@ fn sensitive_key(key: &str) -> bool {
 }
 
 /// Truncates `text` to `max` characters, marking a cut with an ellipsis.
-fn cap(text: &str, max: usize) -> String {
+pub(crate) fn cap_chars(text: &str, max: usize) -> String {
     let mut short: String = text.chars().take(max).collect();
     if text.chars().count() > max {
         short.push('…');

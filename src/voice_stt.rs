@@ -1,4 +1,4 @@
-use crate::log_sanitize::sanitize_json;
+use crate::log_sanitize::{cap_chars, sanitize_json};
 use crate::voice::{VOICE_CLIENT, VoiceError, read_bounded_body};
 use crate::*;
 use bytes::Bytes;
@@ -221,7 +221,7 @@ pub(crate) fn sanitize_error_body(bytes: &[u8]) -> String {
         return "[non-JSON response body omitted]".to_owned();
     };
     let cleaned = sanitize_json(&value).to_string();
-    sanitize_text_with_limit(&cleaned, ERROR_PREVIEW_CHARS)
+    cap_chars(&cleaned, ERROR_PREVIEW_CHARS)
 }
 
 /// Parses a successful transcription response.

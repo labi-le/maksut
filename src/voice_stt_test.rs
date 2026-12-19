@@ -277,6 +277,26 @@ fn error_preview_masks_free_text_credentials() {
     }
 }
 
+/// Sanitized JSON keeps its structure after a free-text masked assignment.
+///
+/// # Panics
+///
+/// Panics when an assertion fails.
+#[test]
+fn error_preview_preserves_json_after_free_text_mask() {
+    let body = r#"{"error":{"message":"password: hunter2","type":"invalid_request_error"}}"#;
+    let preview = sanitize_error_body(body.as_bytes());
+    assert!(!preview.contains("hunter2"), "{preview}");
+    assert!(
+        preview.contains("\"message\":\"password: ***\""),
+        "{preview}"
+    );
+    assert!(
+        preview.contains("\"type\":\"invalid_request_error\"}"),
+        "{preview}"
+    );
+}
+
 /// Audio longer than the converted WAV upload cap skips the retry.
 ///
 /// # Panics
