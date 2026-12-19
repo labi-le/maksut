@@ -90,7 +90,7 @@ fn free_text_assignments_and_key_variants_are_masked() {
         assert!(out.contains("[redacted]"), "{line} -> {out}");
         assert!(!out.contains('\u{200b}'), "{line} -> {out}");
     }
-    let json = sanitize(r#"{"error":{"message":"left\u{202e}right","password":"hunter2"}}"#);
+    let json = sanitize("{\"error\":{\"message\":\"left\u{202e}right\",\"password\":\"hunter2\"}}");
     assert!(!json.contains("hunter2"), "{json}");
     assert!(!json.contains('\u{202e}'), "{json}");
     assert!(json.contains("\"password\":\"[redacted]\""), "{json}");
