@@ -424,6 +424,8 @@ fn sensitive_key(key: &str) -> bool {
     ) || normalized.ends_with("_key")
         || normalized.ends_with("_token")
         || normalized.ends_with("_secret")
+        || normalized.ends_with("_password")
+        || normalized.ends_with("_passwd")
 }
 
 /// Truncates `text` to `max` characters, marking a cut with an ellipsis.

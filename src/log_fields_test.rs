@@ -47,6 +47,8 @@ fn sanitize_text_masks_tokens_but_keeps_prose() {
 fn sanitize_text_masks_assignment_credentials() {
     for (text, secret) in [
         ("password: hunter2", "hunter2"),
+        ("db_password: hunter2", "hunter2"),
+        ("old_passwd = hunter2", "hunter2"),
         ("password= hunter2", "hunter2"),
         ("password = hunter2", "hunter2"),
         ("api_key = shortsecret", "shortsecret"),
@@ -145,6 +147,8 @@ fn sanitize_json_masks_sensitive_fields_and_nested_strings() {
         "pass\u{200b}word": "hunter2",
         "access_token": "abcdefghijklmnopqrstuvwxyz",
         "client_secret": "shhhh",
+        "db_password": "hunter2",
+        "old_passwd": "hunter3",
         "options": {"Authorization": format!("Bearer {}", "a".repeat(16)), "limit": 5_u32}
     });
     let out = sanitize_json(&args);
@@ -155,6 +159,8 @@ fn sanitize_json_masks_sensitive_fields_and_nested_strings() {
     assert_eq!(out["password"], "***", "{out}");
     assert_eq!(out["access_token"], "abc***yz", "{out}");
     assert_eq!(out["client_secret"], "***", "{out}");
+    assert_eq!(out["db_password"], "***", "{out}");
+    assert_eq!(out["old_passwd"], "***", "{out}");
     assert_eq!(out["options"]["Authorization"], "Bea***aa", "{out}");
     assert_eq!(out["query"], "обычный запрос", "{out}");
     assert_eq!(out["options"]["limit"], 5_u32, "{out}");
