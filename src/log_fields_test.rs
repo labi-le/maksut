@@ -1,5 +1,6 @@
-use crate::log_fields::{
+use crate::log_sanitize::{
     MAX_JSON_CHARS, MAX_TEXT_CHARS, mask_secret, sanitize_json, sanitize_json_text, sanitize_text,
+    sanitize_text_with_limit,
 };
 use serde_json::json;
 
@@ -15,6 +16,10 @@ fn mask_secret_hides_value_and_length() {
     assert_eq!(mask_secret("abcdefghijk"), "***");
     assert_eq!(mask_secret("abcdefghijkl"), "abc***kl");
     assert_eq!(mask_secret("abcdefghijklmnop"), "abc***op");
+    assert_eq!(mask_secret("\u{202e}abcdefghijkl"), "***");
+    assert_eq!(mask_secret("abcdefghijk\u{202e}"), "***");
+    assert_eq!(mask_secret("abc\u{202e}defghijkl"), "***");
+    assert_eq!(mask_secret("abc\ndefghijkl"), "***");
 }
 
 /// Masks tokens while leaving ordinary prose intact.
@@ -32,6 +37,113 @@ fn sanitize_text_masks_tokens_but_keeps_prose() {
     assert!(out.contains("ищу"), "{out}");
     assert!(!out.contains("sk-proj"), "{out}");
     assert!(!out.contains("ghp_"), "{out}");
+}
+
+/// Masks credentials written as assignments inside free text.
+///
+/// # Panics
+///
+/// Panics when an assertion fails.
+#[test]
+fn sanitize_text_masks_assignment_credentials() {
+    for (text, secret) in [
+        ("password: hunter2", "hunter2"),
+        ("db_password: hunter2", "hunter2"),
+        ("old_passwd = hunter2", "hunter2"),
+        ("password= hunter2", "hunter2"),
+        ("password = hunter2", "hunter2"),
+        ("api_key = shortsecret", "shortsecret"),
+        ("password : hunter2", "hunter2"),
+        ("api_key: shortsecret", "shortsecret"),
+        ("API key: shortsecret", "shortsecret"),
+        ("API key = shortsecret", "shortsecret"),
+        ("password: \"two words\"", "two words"),
+        ("password:\"two words\"", "two words"),
+        ("password = \"two words\"", "two words"),
+        ("API key:\"two words\"", "two words"),
+        ("x-api-key = shortsecret", "shortsecret"),
+        ("access_token: shortsecret", "shortsecret"),
+        ("password=abc,def", "abc"),
+        ("password=abc,def", "def"),
+        ("token=abc;def", "abc"),
+        ("token=abc;def", "def"),
+        ("api.key: shortsecret", "shortsecret"),
+        ("api.key = shortsecret", "shortsecret"),
+        ("pass word: hunter2", "hunter2"),
+        ("pass\u{200b}word: hunter2", "hunter2"),
+        ("pass\u{202e}word: hunter2", "hunter2"),
+        ("secret key = hunter2", "hunter2"),
+    ] {
+        let out = sanitize_text(text);
+        assert!(!out.contains(secret), "{text} -> {out}");
+        assert!(out.contains("***"), "{text} -> {out}");
+    }
+    for text in [
+        r#"password:"two words""#,
+        r#"password: "two words""#,
+        r#"API key:"two words""#,
+        r#"api_key = "two words""#,
+    ] {
+        let out = sanitize_text(text);
+        assert!(!out.contains("two"), "{text} -> {out}");
+        assert!(!out.contains("words"), "{text} -> {out}");
+    }
+    for text in [
+        format!("password:\"a\u{202e}{}\"", "x".repeat(12)),
+        format!("password:\"{}a\u{202e}\"", "x".repeat(12)),
+        format!("password=a\u{202e}{}", "x".repeat(12)),
+    ] {
+        let out = sanitize_text(&text);
+        assert!(!out.contains('\u{202e}'), "{text} -> {out}");
+        assert!(out.contains("***"), "{text} -> {out}");
+    }
+}
+
+/// Masks credential-like tokens before an assignment and credential-like key
+/// names in its prefix.
+///
+/// # Panics
+///
+/// Panics when an assertion fails.
+#[test]
+fn sanitize_text_masks_credentials_around_assignments() {
+    for (text, secret) in [
+        ("ghp_AAAA,password:x", "ghp_AAAA"),
+        ("sk-proj-AAAA,password:x", "sk-proj-AAAA"),
+        ("ghp_AAAA_token: x", "ghp_AAAA"),
+        ("sk-proj-AAAA_api_key: x", "sk-proj-AAAA"),
+    ] {
+        let out = sanitize_text(text);
+        assert!(!out.contains(secret), "{text} -> {out}");
+        assert!(out.contains("***"), "{text} -> {out}");
+        assert!(out.contains(':'), "{text} -> {out}");
+    }
+}
+
+/// Bidi and control characters do not escape from ordinary prose or prefixes.
+///
+/// # Panics
+///
+/// Panics when an assertion fails.
+#[test]
+fn sanitize_text_with_limit_strips_bidi_and_controls_from_prose_and_prefixes() {
+    for text in [
+        "hello\u{202e}world",
+        "user\u{200b}name: visible",
+        "json\u{202e}\"k\":\"v\"",
+        "bell\u{0007}tail",
+    ] {
+        let out = sanitize_text_with_limit(text, 500);
+        assert!(
+            !out.chars().any(|ch| ch.is_control()
+                || matches!(ch, '\u{00AD}' | '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}' | '\u{FEFF}')),
+            "{text} -> {out}"
+        );
+    }
+    let out = sanitize_text_with_limit("pass\u{202e}word: hunter2", 500);
+    assert!(!out.contains("hunter2"), "{out}");
+    assert!(!out.contains('\u{202e}'), "{out}");
+    assert!(out.contains("***"), "{out}");
 }
 
 /// Caps the length of sanitized text.
@@ -56,14 +168,26 @@ fn sanitize_json_masks_sensitive_fields_and_nested_strings() {
     let args = json!({
         "query": "обычный запрос",
         "api_key": format!("sk-proj-{}", "1".repeat(16)),
+        "api-key": "shortsecret",
+        "x-api-key": "shortsecret",
+        "API Key": "shortsecret",
+        "pass\u{200b}word": "hunter2",
         "access_token": "abcdefghijklmnopqrstuvwxyz",
         "client_secret": "shhhh",
+        "db_password": "hunter2",
+        "old_passwd": "hunter3",
         "options": {"Authorization": format!("Bearer {}", "a".repeat(16)), "limit": 5_u32}
     });
     let out = sanitize_json(&args);
     assert_eq!(out["api_key"], "sk-***11", "{out}");
+    assert_eq!(out["api-key"], "***", "{out}");
+    assert_eq!(out["x-api-key"], "***", "{out}");
+    assert_eq!(out["API Key"], "***", "{out}");
+    assert_eq!(out["password"], "***", "{out}");
     assert_eq!(out["access_token"], "abc***yz", "{out}");
     assert_eq!(out["client_secret"], "***", "{out}");
+    assert_eq!(out["db_password"], "***", "{out}");
+    assert_eq!(out["old_passwd"], "***", "{out}");
     assert_eq!(out["options"]["Authorization"], "Bea***aa", "{out}");
     assert_eq!(out["query"], "обычный запрос", "{out}");
     assert_eq!(out["options"]["limit"], 5_u32, "{out}");
