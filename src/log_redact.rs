@@ -1,4 +1,5 @@
 use crate::chat_text::is_bidi_or_control;
+use crate::log_sanitize::{cap_chars, sanitize_text_redacted};
 use crate::*;
 
 /// One log line can be a whole multi-line upstream body interpolated into
@@ -42,7 +43,8 @@ pub(crate) fn sanitize_line(line: &str, secrets: &[String]) -> String {
         .chars()
         .map(|ch| if is_bidi_or_control(ch) { ' ' } else { ch })
         .collect();
-    sanitize_text_with_limit(&stripped, LINE_MAX_CHARS)
+    let already_masked = sanitize_text_redacted(&stripped, LINE_MAX_CHARS);
+    cap_chars(&mask_credential_tokens(&already_masked), LINE_MAX_CHARS)
 }
 
 /// Returns at most `max` chars of text.
@@ -91,4 +93,20 @@ fn find_url(text: &str) -> Option<(usize, usize)> {
         }),
         (found, None) | (None, found) => found,
     }
+}
+
+/// Replaces any whitespace token that still looks credential-like with the
+/// whole-line redaction marker so no token fragment survives in `read_logs`.
+fn mask_credential_tokens(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for chunk in text.split_inclusive(char::is_whitespace) {
+        let token = chunk.trim_end_matches(char::is_whitespace);
+        if !token.is_empty() && memory_guard::credential_like(token) {
+            out.push_str(MASK);
+            out.push_str(chunk.split_at(token.len()).1);
+        } else {
+            out.push_str(chunk);
+        }
+    }
+    out
 }

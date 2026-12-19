@@ -65,9 +65,9 @@ fn configured_secret_values_are_masked() {
 /// Panics when a token survives or the line differs from the expected mask.
 #[test]
 fn credential_like_tokens_are_masked() {
-    assert_eq!(sanitize("db token=abc123 done"), "db token=*** done");
+    assert_eq!(sanitize("db token=abc123 done"), "db [redacted] done");
     let masked = sanitize("llm error sk-live-1234567890abcdef body");
-    assert_eq!(masked, "llm error sk-***ef body");
+    assert_eq!(masked, "llm error [redacted] body");
 }
 
 /// Masks free-text assignments with separator-normalized key variants.
@@ -87,13 +87,13 @@ fn free_text_assignments_and_key_variants_are_masked() {
     ] {
         let out = sanitize(line);
         assert!(!out.contains(secret), "{line} -> {out}");
-        assert!(out.contains("***"), "{line} -> {out}");
+        assert!(out.contains("[redacted]"), "{line} -> {out}");
         assert!(!out.contains('\u{200b}'), "{line} -> {out}");
     }
     let json = sanitize(r#"{"error":{"message":"left\u{202e}right","password":"hunter2"}}"#);
     assert!(!json.contains("hunter2"), "{json}");
     assert!(!json.contains('\u{202e}'), "{json}");
-    assert!(json.contains("\"password\":\"***\""), "{json}");
+    assert!(json.contains("\"password\":\"[redacted]\""), "{json}");
 }
 
 /// Truncates an over-long line to the line cap plus the ellipsis.

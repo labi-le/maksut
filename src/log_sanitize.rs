@@ -66,6 +66,40 @@ pub(crate) fn sanitize_text(text: &str) -> String {
 /// the rest of that field rather than guessing where a space-containing secret
 /// ends; a quoted value masks through its closing quote.
 pub(crate) fn sanitize_text_with_limit(text: &str, max: usize) -> String {
+    sanitize_text_with_mode(text, max, TextMask::Partial)
+}
+
+/// Masks every credential or assignment value with a whole `[redacted]` token.
+///
+/// Used for log lines served by `read_logs`: a returned line must not expose a
+/// fragment of a secret, including the leading/trailing characters kept by
+/// [`mask_secret`] for ordinary log fields.
+pub(crate) fn sanitize_text_redacted(text: &str, max: usize) -> String {
+    sanitize_text_with_mode(text, max, TextMask::Full)
+}
+
+/// Replacement style for credentials and assignment values.
+#[derive(Clone, Copy)]
+enum TextMask {
+    /// Keeps the `mask_secret` shape for bounded log fields.
+    Partial,
+    /// Replaces every credential with the full `[redacted]` marker.
+    Full,
+}
+
+impl TextMask {
+    /// Masks one credential or assignment value in this style.
+    fn apply(self, value: &str) -> String {
+        match self {
+            Self::Partial => mask_secret(value),
+            Self::Full => "[redacted]".to_owned(),
+        }
+    }
+}
+
+/// Masks credentials and assignments in free text with the selected mask
+/// style and caps the result at `max`.
+fn sanitize_text_with_mode(text: &str, max: usize, mode: TextMask) -> String {
     let mut out = String::new();
     let mut mask_rest = false;
     let mut offset = 0_usize;
@@ -90,20 +124,21 @@ pub(crate) fn sanitize_text_with_limit(text: &str, max: usize) -> String {
             break;
         };
         let probe = trim_token_punctuation(token);
+        let masked = if probe.is_empty() { token } else { probe };
         if mask_rest {
-            out.push_str(&mask_secret(if probe.is_empty() { token } else { probe }));
+            out.push_str(&mode.apply(masked));
             offset = token_end;
         } else if let Some((pos, assignment)) = find_assignment(text, offset, token_end) {
             let Some(before) = text.get(offset..pos) else {
                 break;
             };
-            push_checked_fragment(&mut out, before);
+            push_checked_fragment(&mut out, before, mode);
             let Some(prefix) = text.get(pos..assignment.prefix_end) else {
                 break;
             };
-            push_assignment_prefix(&mut out, prefix);
+            push_assignment_prefix(&mut out, prefix, mode);
             if let Some(value) = assignment.value {
-                out.push_str(&mask_value(value));
+                out.push_str(&mask_value(value, mode));
                 if let Some(quote) = assignment.closing {
                     out.push(quote);
                 }
@@ -111,7 +146,7 @@ pub(crate) fn sanitize_text_with_limit(text: &str, max: usize) -> String {
             mask_rest = assignment.mask_rest;
             offset = assignment.end;
         } else if credential_token(token, probe) {
-            out.push_str(&mask_secret(if probe.is_empty() { token } else { probe }));
+            out.push_str(&mode.apply(masked));
             offset = token_end;
         } else {
             push_fragment(&mut out, token);
@@ -159,11 +194,11 @@ fn push_fragment(out: &mut String, fragment: &str) {
 
 /// Appends a fragment before an assignment, masking it when it carries a
 /// credential-like token.
-fn push_checked_fragment(out: &mut String, fragment: &str) {
+fn push_checked_fragment(out: &mut String, fragment: &str, mode: TextMask) {
     let probe = trim_token_punctuation(fragment);
     let checked = if probe.is_empty() { fragment } else { probe };
     if credential_token(fragment, probe) {
-        out.push_str(&mask_secret(checked));
+        out.push_str(&mode.apply(checked));
     } else {
         push_fragment(out, fragment);
     }
@@ -171,13 +206,13 @@ fn push_checked_fragment(out: &mut String, fragment: &str) {
 
 /// Appends an assignment key/separator prefix, masking a credential-like key
 /// name while preserving the separator tail.
-fn push_assignment_prefix(out: &mut String, prefix: &str) {
+fn push_assignment_prefix(out: &mut String, prefix: &str, mode: TextMask) {
     if let Some(sep) = prefix.find([':', '=']) {
         let key = prefix
             .get(..sep)
             .map_or("", |head| head.trim().trim_matches(['"', '\'']));
         if !key.is_empty() && memory_guard::credential_like(key) {
-            out.push_str(&mask_secret(key));
+            out.push_str(&mode.apply(key));
             if let Some(tail) = prefix.get(sep..) {
                 push_fragment(out, tail);
             }
@@ -190,14 +225,14 @@ fn push_assignment_prefix(out: &mut String, prefix: &str) {
 /// Masks a bounded assignment value; values carrying whitespace or
 /// bidi/control characters collapse to the shortest mask so no layout
 /// character escapes.
-fn mask_value(value: &str) -> String {
+fn mask_value(value: &str, mode: TextMask) -> String {
     if value
         .chars()
         .any(|ch| ch.is_whitespace() || is_bidi_or_control(ch))
     {
-        MASK_SHORT.to_owned()
+        mode.apply("")
     } else {
-        mask_secret(value)
+        mode.apply(value)
     }
 }
 
