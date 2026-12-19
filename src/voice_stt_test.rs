@@ -117,6 +117,30 @@ fn error_preview_masks_json_secrets_and_omits_non_json() {
     assert_eq!(omitted, "[non-JSON response body omitted]");
 }
 
+/// Credentials written as free text inside valid JSON values are masked.
+///
+/// # Panics
+///
+/// Panics when an assertion fails.
+#[test]
+fn error_preview_masks_free_text_credentials() {
+    for (body, secret) in [
+        (r#"{"error":{"message":"password: hunter2"}}"#, "hunter2"),
+        (
+            r#"{"error":{"message":"API key: shortsecret"}}"#,
+            "shortsecret",
+        ),
+        (
+            r#"{"error":{"message":"api_key: shortsecret"}}"#,
+            "shortsecret",
+        ),
+        (r#"{"error":{"message":"password= hunter2"}}"#, "hunter2"),
+    ] {
+        let preview = sanitize_error_body(body.as_bytes());
+        assert!(!preview.contains(secret), "{body} -> {preview}");
+    }
+}
+
 /// Audio longer than the converted WAV upload cap skips the retry.
 ///
 /// # Panics

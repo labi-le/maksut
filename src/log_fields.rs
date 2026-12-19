@@ -28,34 +28,51 @@ pub(crate) fn mask_secret(value: &str) -> String {
     format!("{head}***{tail}")
 }
 
-/// Masks credential-like tokens inside free text and caps the result.
+/// Masks credential-like tokens and assignment values inside free text and
+/// caps the result.
 ///
 /// Ordinary words and identifiers survive, so a trace line stays readable,
-/// while every token the credential detector flags is replaced as a whole.
-/// This is the `trace` backstop: raw user messages, prompts and model replies
-/// must not be logged at `info` or `debug` in the first place.
+/// while credential tokens and values after `key:`/`key=` assignments are
+/// masked. This is the `trace` backstop: raw user messages, prompts and model
+/// replies must not be logged at `info` or `debug` in the first place.
 pub(crate) fn sanitize_text(text: &str) -> String {
     sanitize_text_with_limit(text, MAX_TEXT_CHARS)
 }
 
-/// Masks credential-like tokens and caps the result at `max` characters.
+/// Masks credential-like tokens and assignment values inside free text and
+/// caps the result at `max` characters.
 ///
 /// The chat audit needs its own field and artifact limits, which are larger
-/// than a log line.
+/// than a log line. Once an assignment separates its value by whitespace, the
+/// rest of that field is masked rather than guessing where a space-containing
+/// secret ends.
 pub(crate) fn sanitize_text_with_limit(text: &str, max: usize) -> String {
     let mut out = String::new();
-    for word in text.split_whitespace() {
+    let mut mask_rest = false;
+    let mut pending = None;
+    let mut words = text.split_whitespace();
+    while let Some(word) = pending.take().or_else(|| words.next()) {
         if !out.is_empty() {
             out.push(' ');
         }
-        let probe = word.trim_matches(|ch: char| {
-            matches!(
-                ch,
-                '"' | '\'' | ',' | ':' | ';' | '{' | '}' | '[' | ']' | '(' | ')'
-            )
-        });
-        if !probe.is_empty() && memory_guard::credential_like(probe) {
+        let probe = trim_token_punctuation(word);
+        if mask_rest {
             out.push_str(&mask_secret(probe));
+        } else if is_credential(word, probe) {
+            out.push_str(&mask_secret(probe));
+            mask_rest = ends_with_assignment_separator(word);
+        } else if ends_with_key_name(word, "api") {
+            let next = words.next();
+            if let (Some(next_word), Some(mask_after)) = (next, next.and_then(api_key_continuation))
+            {
+                out.push_str(&mask_secret(probe));
+                out.push(' ');
+                out.push_str(&mask_secret(trim_token_punctuation(next_word)));
+                mask_rest = mask_after;
+            } else {
+                pending = next;
+                out.push_str(word);
+            }
         } else {
             out.push_str(word);
         }
@@ -64,6 +81,69 @@ pub(crate) fn sanitize_text_with_limit(text: &str, max: usize) -> String {
         }
     }
     cap(&out, max)
+}
+
+/// Punctuation removed from both sides of a whitespace token before matching.
+fn trim_token_punctuation(word: &str) -> &str {
+    word.trim_matches(|ch: char| {
+        matches!(
+            ch,
+            '"' | '\'' | ',' | ':' | ';' | '{' | '}' | '[' | ']' | '(' | ')'
+        )
+    })
+}
+
+/// Whether the token or its punctuation-trimmed probe looks like a credential.
+fn is_credential(word: &str, probe: &str) -> bool {
+    (!probe.is_empty() && memory_guard::credential_like(probe))
+        || memory_guard::credential_like(word)
+}
+
+/// Whether a credential token ends at its `:`/`=` separator so its value is
+/// the next whitespace token.
+fn ends_with_assignment_separator(word: &str) -> bool {
+    let trimmed = word.trim_end_matches(['"', '\'', ',', ';', '}', ']', ')']);
+    trimmed.ends_with(':') || trimmed.ends_with('=')
+}
+
+/// Matches `name` at the end of `text` only on a non-alphanumeric boundary.
+fn ends_with_key_name(text: &str, name: &str) -> bool {
+    let Some(start) = text.len().checked_sub(name.len()) else {
+        return false;
+    };
+    if !text.is_char_boundary(start)
+        || !text
+            .get(start..)
+            .is_some_and(|tail| tail.eq_ignore_ascii_case(name))
+    {
+        return false;
+    }
+    text.get(..start).is_none_or(|prefix| {
+        prefix
+            .chars()
+            .next_back()
+            .is_none_or(|ch| !ch.is_ascii_alphanumeric())
+    })
+}
+
+/// Parses `key:` / `key=` (with optional quotes) after an `api` token, returning
+/// whether the separator had no inline value so the rest of the text masks.
+fn api_key_continuation(word: &str) -> Option<bool> {
+    let trimmed = word.trim_start_matches(['"', '\'', '{', '[', '(']);
+    let after_key = strip_prefix_ignore_ascii_case(trimmed, "key")?;
+    let after_quotes = after_key.trim_start_matches(['"', '\'']);
+    let after_separator = after_quotes
+        .strip_prefix(':')
+        .or_else(|| after_quotes.strip_prefix('='))?;
+    Some(trim_token_punctuation(after_separator).is_empty())
+}
+
+/// Case-insensitive ASCII prefix stripping.
+fn strip_prefix_ignore_ascii_case<'text>(text: &'text str, prefix: &str) -> Option<&'text str> {
+    let head = text.get(..prefix.len())?;
+    head.eq_ignore_ascii_case(prefix)
+        .then(|| text.get(prefix.len()..))
+        .flatten()
 }
 
 /// Masks sensitive object fields and credential-like values inside JSON tool

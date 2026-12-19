@@ -34,6 +34,26 @@ fn sanitize_text_masks_tokens_but_keeps_prose() {
     assert!(!out.contains("ghp_"), "{out}");
 }
 
+/// Masks credentials written as assignments inside free text.
+///
+/// # Panics
+///
+/// Panics when an assertion fails.
+#[test]
+fn sanitize_text_masks_assignment_credentials() {
+    for (text, secret) in [
+        ("password: hunter2", "hunter2"),
+        ("password= hunter2", "hunter2"),
+        ("api_key: shortsecret", "shortsecret"),
+        ("API key: shortsecret", "shortsecret"),
+        ("password: \"two words\"", "two words"),
+    ] {
+        let out = sanitize_text(text);
+        assert!(!out.contains(secret), "{text} -> {out}");
+        assert!(out.contains("***"), "{text} -> {out}");
+    }
+}
+
 /// Caps the length of sanitized text.
 ///
 /// # Panics
