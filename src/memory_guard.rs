@@ -16,8 +16,20 @@ const SECRET_MARKERS: &[&str] = &[
     "api key",
 ];
 
-/// Classifies one incoming message into the memory flag bits.
+/// Strict flag classification for shared media, document, audit, and
+/// self-memory gates.
 pub(crate) fn detect_flags(text: &str) -> i64 {
+    detect_flags_with(text, credential_like)
+}
+
+/// Flag classification for stored chat messages and reply context, where URL
+/// slugs, path hashes, and config paths must stay replayable.
+pub(crate) fn detect_memory_flags(text: &str) -> i64 {
+    detect_flags_with(text, memory_credential_like)
+}
+
+/// Classifies one text into the memory flag bits using `credential`.
+fn detect_flags_with(text: &str, credential: fn(&str) -> bool) -> i64 {
     let trimmed = text.trim();
     let mut flags = 0;
     if trimmed.is_empty()
@@ -28,7 +40,7 @@ pub(crate) fn detect_flags(text: &str) -> i64 {
     {
         flags |= FLAG_JUNK;
     }
-    if memory_credential_like(trimmed) {
+    if credential(trimmed) {
         flags |= FLAG_SECRET;
     }
     if injection_attempt(trimmed) {

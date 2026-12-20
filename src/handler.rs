@@ -298,7 +298,12 @@ async fn route_message(mut turn: RoutedMessage<'_>) -> ResponseResult<()> {
         turn.flags,
     )
     .await;
-    media_ingest::spawn(turn.bot, turn.cfg, turn.message, turn.flags);
+    media_ingest::spawn(
+        turn.bot,
+        turn.cfg,
+        turn.message,
+        memory_guard::detect_flags(raw_log_text) | turn.flags,
+    );
     if owner_text_handled(&turn).await {
         return Ok(());
     }
@@ -801,10 +806,11 @@ async fn run_turn(turn: TurnInput<'_>) -> ResponseResult<()> {
     } else {
         resolved_text
     };
-    let mut flags = memory_guard::detect_flags(raw_log_text);
+    let strict_flags = memory_guard::detect_flags(raw_log_text);
+    let mut flags = memory_guard::detect_memory_flags(raw_log_text);
     if doc.text.is_some()
-        && (flags & (FLAG_INJECTION | FLAG_SECRET) != 0)
-        && (!owner || (flags & FLAG_SECRET != 0))
+        && (strict_flags & (FLAG_INJECTION | FLAG_SECRET) != 0)
+        && (!owner || (strict_flags & FLAG_SECRET != 0))
     {
         chat_doc::clear_recent_doc(message.chat.id).await;
     }

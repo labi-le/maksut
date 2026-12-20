@@ -185,22 +185,23 @@ fn memory_flags_ignore_casual_forget_and_technical_prompt_topics() {
 fn memory_flags_ignore_url_slugs_and_paths() {
     let digest = "Дайджест: [1Password hack](https://thehackernews.com/2025/12/1password-hack-began-with-fake-job.html)";
     assert_eq!(
-        memory_guard::detect_flags(digest),
+        memory_guard::detect_memory_flags(digest),
         0,
         "a long hyphenated URL slug is not a credential"
     );
     assert!(
-        memory_guard::detect_flags(
+        memory_guard::detect_memory_flags(
             "см. https://gist.github.com/user/abcdef1234567890abcdef1234567890"
         ) == 0,
         "a URL path hash is not a memory credential flag"
     );
     assert!(
-        memory_guard::detect_flags("см. https://example.com/risk-free-task-runner-2025") == 0,
+        memory_guard::detect_memory_flags("см. https://example.com/risk-free-task-runner-2025")
+            == 0,
         "a slug containing sk- is not an OpenAI key prefix"
     );
     assert!(
-        memory_guard::detect_flags(
+        memory_guard::detect_memory_flags(
             "см. https://example.com/Release2025-update-notes-for-maksut-bot"
         ) == 0,
         "a TitleCase slug part with digits is still a slug"
@@ -230,11 +231,11 @@ fn memory_flags_ignore_url_slugs_and_paths() {
         "a bare slug in prose is not a URL or file path"
     );
     assert!(
-        memory_guard::detect_flags("см. https://example.com/sk-learn-tutorial-2025") == 0,
+        memory_guard::detect_memory_flags("см. https://example.com/sk-learn-tutorial-2025") == 0,
         "an sk- URL slug is not an OpenAI key prefix"
     );
     assert!(
-        memory_guard::detect_flags("конфиг /etc/foo_sk-tool-v2") == 0,
+        memory_guard::detect_memory_flags("конфиг /etc/foo_sk-tool-v2") == 0,
         "an sk- after an underscore is not a key prefix"
     );
     assert!(
@@ -247,7 +248,7 @@ fn memory_flags_ignore_url_slugs_and_paths() {
         "мой secret-abcdefghijklmnopqrstuvwxyz123456",
     ] {
         assert_ne!(
-            memory_guard::detect_flags(secret) & FLAG_SECRET,
+            memory_guard::detect_memory_flags(secret) & FLAG_SECRET,
             0,
             "memory flags must still catch key-shaped tokens: {secret}"
         );
@@ -260,8 +261,22 @@ fn memory_flags_ignore_url_slugs_and_paths() {
         memory_guard::credential_like("my-secret-token-1234567890abcdef1234"),
         "strict egress check still masks a hyphenated token"
     );
+    for strict_text in [
+        "см. https://gist.github.com/user/abcdef1234567890abcdef1234567890",
+        "см. https://example.com/Release2025-update-notes-for-maksut-bot",
+        "см. https://example.com/sk-learn-tutorial-2025",
+        "конфиг /etc/foo_sk-tool-v2",
+    ] {
+        assert_ne!(
+            memory_guard::detect_flags(strict_text) & FLAG_SECRET,
+            0,
+            "shared media/document gates must stay strict: {strict_text}"
+        );
+    }
     assert_eq!(
-        memory_guard::detect_flags("конфиг /etc/maksut-python-sandbox-hostile-targets-v2.nix"),
+        memory_guard::detect_memory_flags(
+            "конфиг /etc/maksut-python-sandbox-hostile-targets-v2.nix"
+        ),
         0,
         "a hyphenated config path is not a credential"
     );

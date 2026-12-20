@@ -4,7 +4,7 @@ use crate::chat_media::message_has_attachment;
 use crate::chat_text::{ends_inside_fence, flatten_reply_text, shorten, truncate_text};
 use crate::config::config;
 use crate::memory::{ChatMessage, FLAG_INJECTION, FLAG_SECRET};
-use crate::memory_guard::detect_flags;
+use crate::memory_guard::detect_memory_flags;
 use crate::research::ResearchSource;
 use teloxide::types::{Message, User};
 
@@ -464,7 +464,7 @@ pub(crate) fn format_reply_context(
                 .as_deref()
                 .is_some_and(|name| name.eq_ignore_ascii_case(bot_username.trim()))
     });
-    if !own_bot && detect_flags(raw) & (FLAG_INJECTION | FLAG_SECRET) != 0 {
+    if !own_bot && detect_memory_flags(raw) & (FLAG_INJECTION | FLAG_SECRET) != 0 {
         return None;
     }
     let author = reply

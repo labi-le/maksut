@@ -1659,6 +1659,18 @@ fn emotion_and_stop_helpers_behave_deterministically() {
         format_reply_context(&foreign_flagged_reply, false, "MyBot").is_none(),
         "a foreign flagged message must stay out of reply context"
     );
+    let foreign_slug_reply: Message = serde_json::from_value(serde_json::json!({
+        "message_id": 505_i64,
+        "date": 1_700_000_505_i64,
+        "chat": {"id": -100_i64, "type": "supergroup"},
+        "from": {"id": 50_i64, "is_bot": false, "first_name": "Андрей", "username": "fvvqxi"},
+        "text": "см. https://example.com/Release2025-update-notes-for-maksut-bot"
+    }))
+    .unwrap();
+    assert!(
+        format_reply_context(&foreign_slug_reply, false, "MyBot").is_some(),
+        "a foreign URL slug must stay in reply context"
+    );
 }
 
 /// # Panics
