@@ -15,7 +15,7 @@ The transcription request is multipart audio sent to
 `{voice.base_url}/audio/transcriptions`. The public LiteLLM vhost limits request
 bodies to 1 MiB. It requires the LiteLLM gateway key; `NABERIUS_API_KEY` is only
 for LiteLLM's upstream connection to the host's GigaAM service. Configuration
-validation permits `voice.max_bytes` from 64 KiB to 20 MiB.
+validation permits `voice.max_bytes` from 64 KiB to 60 MiB.
 
 ## Decision
 

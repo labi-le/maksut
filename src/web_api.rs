@@ -10,7 +10,7 @@ use crate::web_auth::PasswordError;
 use crate::*;
 use axum::Json;
 use axum::Router;
-use axum::extract::{ConnectInfo, Path, Request, State};
+use axum::extract::{ConnectInfo, DefaultBodyLimit, Path, Request, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse as _, Response};
@@ -27,12 +27,35 @@ const LOGIN_WINDOW: Duration = Duration::from_mins(10);
 /// Bound on distinct addresses the login guard remembers.
 const LOGIN_MAX_ENTRIES: usize = 1024;
 
+/// Body ceiling for scheduled-task routes: a maximum-length prompt in its
+/// worst-case JSON escaping, plus room for the surrounding payload.
+fn task_body_limit() -> usize {
+    let scheduled = &config().scheduled;
+    let encoded = scheduled
+        .max_prompt_chars
+        .saturating_mul(6)
+        .saturating_add(4096);
+    encoded.max(config().web.max_body_bytes)
+}
+
 /// The `/api/*` surface: a public auth router plus everything behind a session.
 ///
 /// The session layer runs before any body extractor, so an unauthenticated peer
-/// is rejected from the headers alone instead of streaming up to
-/// `web.max_body_bytes` first.
+/// is rejected from the headers alone instead of streaming up to the route's
+/// body limit first.
 pub(crate) fn router(state: WebState) -> Router<WebState> {
+    let task_routes = Router::new()
+        .route(
+            "/scheduled-tasks",
+            get(web_api_tasks::list_tasks).post(web_api_tasks::create_task),
+        )
+        .route(
+            "/scheduled-tasks/{id}",
+            put(web_api_tasks::update_task).delete(web_api_tasks::delete_task),
+        )
+        .route("/scheduled-tasks/{id}/run", post(web_api_tasks::run_task))
+        .route("/scheduled-tasks/{id}/runs", get(web_api_tasks::list_runs))
+        .route_layer(DefaultBodyLimit::max(task_body_limit()));
     let protected = Router::new()
         .route("/memory", get(list_memory).post(create_memory))
         .route("/memory/{topic}", put(update_memory).delete(delete_memory))
@@ -59,16 +82,7 @@ pub(crate) fn router(state: WebState) -> Router<WebState> {
             "/chats/{chat_id}/media/{message_id}",
             get(web_api_chats::get_chat_media),
         )
-        .route(
-            "/scheduled-tasks",
-            get(web_api_tasks::list_tasks).post(web_api_tasks::create_task),
-        )
-        .route(
-            "/scheduled-tasks/{id}",
-            put(web_api_tasks::update_task).delete(web_api_tasks::delete_task),
-        )
-        .route("/scheduled-tasks/{id}/run", post(web_api_tasks::run_task))
-        .route("/scheduled-tasks/{id}/runs", get(web_api_tasks::list_runs))
+        .merge(task_routes)
         .route("/auth/password", post(change_password))
         .route("/usage/summary", get(usage_summary))
         .route_layer(middleware::from_fn_with_state(state, require_session));

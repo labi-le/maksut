@@ -286,7 +286,7 @@ fn per_attempt_timeout_must_fit_the_total() {
 #[test]
 fn garage_bounds_are_validated() {
     let mut cfg = Config::default();
-    cfg.garage.max_bytes = 61 * 1024 * 1024;
+    cfg.garage.max_bytes = 21 * 1024 * 1024;
     assert!(cfg.validate().unwrap_err().contains("garage.max_bytes"));
     cfg.garage.max_bytes = Config::default().garage.max_bytes;
     cfg.garage.bucket = "Bucket/../x".into();

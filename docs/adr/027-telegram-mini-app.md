@@ -17,8 +17,9 @@ and `compose.yaml` publishes no port for `maksut`.
 
 1. **Configuration.** Add a `[web]` section: `enabled` (default `false`),
    `listen` (default `0.0.0.0:8090`), `public_url` (optional `https` address
-   Telegram opens), `auth_max_age_secs` (default 86 400, range 60-604 800) and
-   `max_body_bytes` (default 16 KiB, range 1 KiB-1 MiB). Validation rejects an
+   Telegram opens), `auth_max_age_secs` (default 86 400, range 60-1 814 400) and
+   `max_body_bytes` (default 16 KiB, range 1 KiB-3 MiB; scheduled-task routes
+   allow a ceiling derived from `scheduled.max_prompt_chars`). Validation rejects an
    unparseable `listen`, a non-`https`, query-bearing or path-bearing
    `public_url` (every route is served at the root), and out-of-range bounds.
    The listener is plain HTTP; the container binds all
@@ -27,7 +28,8 @@ and `compose.yaml` publishes no port for `maksut`.
 2. **Server.** `axum` 0.8 with `http1`, `json`, `tokio` only. `src/web.rs` owns
    the router, state and startup; the server runs only when `web.enabled`, and
    a bind failure is logged and leaves the bot running without the Mini App.
-   Every request is bounded by `web.max_body_bytes` and a fixed timeout.
+   Every request is bounded by `web.max_body_bytes` (scheduled-task routes use
+   their prompt-derived ceiling) and a fixed timeout.
 3. **Authorization.** Only Telegram `initData` is accepted, in
    `Authorization: tma <initData>`. `src/web_auth.rs` verifies
    `HMAC-SHA256(key = HMAC-SHA256("WebAppData", bot_token), msg = data_check_string)`,
@@ -93,8 +95,8 @@ and `compose.yaml` publishes no port for `maksut`.
 | Constant | Value |
 |---|---:|
 | `web.listen` | `0.0.0.0:8090` |
-| `web.auth_max_age_secs` | 86 400 (range 60-604 800) |
-| `web.max_body_bytes` | 16 KiB (range 1 KiB-1 MiB) |
+| `web.auth_max_age_secs` | 86 400 (range 60-1 814 400) |
+| `web.max_body_bytes` | 16 KiB (range 1 KiB-3 MiB) |
 | `GET /api/memory` rows | `code.memory_max_rows` (default 50) |
 | request timeout | 10 s |
 | Qdrant mirror per write (`SELF_INDEX_BUDGET`) | 5 s |

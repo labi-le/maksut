@@ -20,8 +20,8 @@
 # fixed-width secret masking and hard character caps.
 level = "info"
 # In-process ring behind the owner-only read_logs tool: newest formatted lines
-# and their byte cap. Overflow drops the oldest records (50..=5000 lines,
-# 16384..=4194304 bytes).
+# and their byte cap. Overflow drops the oldest records (50..=15000 lines,
+# 16384..=12582912 bytes).
 ring_lines = 500
 ring_max_bytes = 262144
 

@@ -229,7 +229,7 @@ impl GarageSettings {
         {
             return Err("garage.region must be 1-64 printable ASCII characters without '/'".into());
         }
-        count("garage.max_bytes", self.max_bytes, 1024, 60 * 1024 * 1024)?;
+        count("garage.max_bytes", self.max_bytes, 1024, 20 * 1024 * 1024)?;
         count("garage.max_video_secs", self.max_video_secs, 1, 10_800)?;
         usize_count("garage.concurrency", self.concurrency, 1, 48)?;
         count("garage.timeout_secs", self.timeout_secs, 1, 900)?;
