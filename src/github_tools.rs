@@ -457,7 +457,7 @@ pub(crate) fn validate_comment<'body>(
             "комментарий длиннее {MAX_COMMENT_CHARS} символов, сократи"
         ));
     }
-    if memory_guard::credential_like(trimmed) {
+    if memory_credential::credential_like(trimmed) {
         return Err("не отправляю: в тексте похоже на секрет или токен".to_owned());
     }
     if token.is_none() {

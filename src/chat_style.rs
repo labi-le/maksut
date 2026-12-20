@@ -4,7 +4,7 @@ use crate::chat_media::message_has_attachment;
 use crate::chat_text::{ends_inside_fence, flatten_reply_text, shorten, truncate_text};
 use crate::config::config;
 use crate::memory::{ChatMessage, FLAG_INJECTION, FLAG_SECRET};
-use crate::memory_guard::detect_flags;
+use crate::memory_guard::detect_memory_flags;
 use crate::research::ResearchSource;
 use teloxide::types::{Message, User};
 
@@ -419,7 +419,11 @@ pub(crate) fn display_author_name(user: &User) -> String {
 }
 
 /// Renders the replied-to message as untrusted context for the prompt.
-pub(crate) fn format_reply_context(reply: &Message, reply_ignored: bool) -> Option<String> {
+pub(crate) fn format_reply_context(
+    reply: &Message,
+    reply_ignored: bool,
+    bot_username: &str,
+) -> Option<String> {
     if reply_ignored {
         return None;
     }
@@ -452,7 +456,16 @@ pub(crate) fn format_reply_context(reply: &Message, reply_ignored: bool) -> Opti
         }
         _ => return None,
     };
-    if detect_flags(raw) & (FLAG_INJECTION | FLAG_SECRET) != 0 {
+    let own_bot = reply.from.as_ref().is_some_and(|user| {
+        user.is_bot
+            && !bot_username.trim().is_empty()
+            && user
+                .username
+                .as_deref()
+                .is_some_and(|name| name.eq_ignore_ascii_case(bot_username.trim()))
+    });
+    let flags = detect_memory_flags(raw);
+    if flags & FLAG_SECRET != 0 || (!own_bot && flags & FLAG_INJECTION != 0) {
         return None;
     }
     let author = reply

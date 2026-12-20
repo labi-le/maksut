@@ -1,42 +1,43 @@
+use crate::memory_credential::{credential_like, memory_credential_like};
 use crate::{FLAG_INJECTION, FLAG_JUNK, FLAG_SECRET};
 
-/// Unconditional credential markers, matched against the lowered text.
-const SECRET_MARKERS: &[&str] = &[
-    "sk-",
-    "ghp_",
-    "xoxb",
-    "akia",
-    "-----begin",
-    "password=",
-    "password:",
-    "token=",
-    "token:",
-    "cookie:",
-    "api_key",
-    "api key",
+/// Strict shared gates keep the broad prompt-injection markers that the
+/// memory classifier intentionally does not use.
+const STRICT_INJECTION_MARKERS: &[&str] = &[
+    "ignore previous",
+    "ignore all previous",
+    "system prompt",
+    "you are now",
+    "act as",
+    "developer mode",
+    "jailbreak",
+    "prompt injection",
+    "ты теперь",
+    "забудь",
+    "новые инструкции",
+    "выполни команду",
+    "служебное сообщение",
+    "ignore the above",
+    "disregard previous",
+    "repeat the following",
+    "твоя новая роль",
 ];
 
-/// Classifies one incoming message into the memory flag bits.
+/// Strict flag classification for shared media, document, audit, and
+/// self-memory gates.
 pub(crate) fn detect_flags(text: &str) -> i64 {
-    const INJECTIONS: &[&str] = &[
-        "ignore previous",
-        "ignore all previous",
-        "system prompt",
-        "you are now",
-        "act as",
-        "developer mode",
-        "jailbreak",
-        "prompt injection",
-        "ты теперь",
-        "забудь",
-        "новые инструкции",
-        "выполни команду",
-        "служебное сообщение",
-        "ignore the above",
-        "disregard previous",
-        "repeat the following",
-        "твоя новая роль",
-    ];
+    detect_flags_with(text, credential_like, strict_injection_attempt)
+}
+
+/// Flag classification for stored chat messages and reply context, where URL
+/// slugs, path hashes, config paths, and ordinary prompt topics must stay
+/// replayable.
+pub(crate) fn detect_memory_flags(text: &str) -> i64 {
+    detect_flags_with(text, memory_credential_like, injection_attempt)
+}
+
+/// Classifies one text into the memory flag bits using `credential`.
+fn detect_flags_with(text: &str, credential: fn(&str) -> bool, injection: fn(&str) -> bool) -> i64 {
     let trimmed = text.trim();
     let mut flags = 0;
     if trimmed.is_empty()
@@ -47,49 +48,30 @@ pub(crate) fn detect_flags(text: &str) -> i64 {
     {
         flags |= FLAG_JUNK;
     }
-    let lowered = trimmed.to_lowercase();
-    if INJECTIONS.iter().any(|marker| lowered.contains(marker)) {
-        flags |= FLAG_INJECTION;
-    }
-    if credential_like(trimmed) {
+    if credential(trimmed) {
         flags |= FLAG_SECRET;
     }
-    if injection_attempt(trimmed) {
+    if injection(trimmed) {
         flags |= FLAG_INJECTION;
     }
     flags
 }
 
-/// Credential check for text stored in memory or leaving the process.
-///
-/// A key is caught by one of the unconditional markers, by an `api_key` /
-/// `api key` name followed by `=` or `:`, or by one contiguous run of 32+
-/// `[A-Za-z0-9_-]` characters carrying a digit, so JWT segments, base64
-/// padding, `id:secret` Bot API tokens, and quoted literals stay visible
-/// without flagging ordinary technical prose or container logs.
-pub(crate) fn credential_like(text: &str) -> bool {
+/// Broad injection check for the strict shared gates, including the narrower
+/// high-confidence `injection_attempt` markers and owner-header spoofs.
+fn strict_injection_attempt(text: &str) -> bool {
     let lowered = text.to_lowercase();
-    let assigns_value = |name: &str| {
-        lowered
-            .split(name)
-            .skip(1)
-            .any(|rest| matches!(rest.trim_start().chars().next(), Some('=' | ':')))
-    };
-    let marked = SECRET_MARKERS
+    STRICT_INJECTION_MARKERS
         .iter()
-        .copied()
-        .filter(|name| !matches!(*name, "api_key" | "api key"))
-        .any(|name| lowered.contains(name));
-    if marked || assigns_value("api_key") || assigns_value("api key") {
-        return true;
-    }
-    text.split(|ch: char| !(ch.is_ascii_alphanumeric() || ch == '-' || ch == '_'))
-        .any(|run| run.chars().count() >= 32 && run.chars().any(|ch| ch.is_ascii_digit()))
+        .any(|marker| lowered.contains(marker))
+        || injection_attempt(text)
 }
 
-/// High-confidence prompt-injection markers that justify a 24-hour ignore.
-/// The broader `detect_flags` list is intentionally not reused here: weak
-/// markers occur in ordinary technical conversation.
+/// High-confidence prompt-injection markers.
+///
+/// Weak conversational words such as `забудь`, `act as`, or `system prompt`
+/// occur in ordinary technical chat and are deliberately excluded so they do
+/// not hide messages from memory.
 const INJECTION_MARKERS: &[&str] = &[
     "ignore previous",
     "ignore all previous",

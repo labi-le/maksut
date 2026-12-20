@@ -68,6 +68,11 @@ fn credential_like_tokens_are_masked() {
     assert_eq!(sanitize("db token=abc123 done"), "db [redacted] done");
     let masked = sanitize("llm error sk-live-1234567890abcdef body");
     assert_eq!(masked, "llm error [redacted] body");
+    assert_eq!(
+        sanitize("GET https://api.example.com/0123456789abcdef0123456789abcdef ok"),
+        "GET [redacted] ok",
+        "strict log redaction still masks a long lowercase token in a URL path"
+    );
 }
 
 /// Replaces free-text assignment tokens and values with `[redacted]`.

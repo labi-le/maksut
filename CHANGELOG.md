@@ -55,6 +55,9 @@
 
 ### Fixed
 
+- Casual messages containing `забудь` and technical discussions of system prompts or prompt injection are no longer flagged as `FLAG_INJECTION` in chat memory, so they stay in memory, search, and reply context ([#242](https://github.com/labi-le/maksut/issues/242))
+- Messages with long hyphenated URL slugs, URL path hashes, or hyphenated config paths are no longer flagged as `FLAG_SECRET`, so they stay in chat memory, search, and reply context ([#242](https://github.com/labi-le/maksut/issues/242))
+- Replying to the bot's own message now keeps that message in reply context even when its text looks like a prompt injection; messages carrying secret-like tokens stay out of reply context ([#242](https://github.com/labi-le/maksut/issues/242))
 - Chat memory archives now keep emoji and other Unicode symbols that were missing from the old bitmap font instead of replacing them with `?`, so they appear in the prompt memory block and the owner web panel ([#243](https://github.com/labi-le/maksut/issues/243))
 - Long scheduled digests no longer push older chat context out of `load_memory`: each replayed message is capped at 1,000 characters and the default `memory.recent_max_chars` is 12,000 ([#241](https://github.com/labi-le/maksut/issues/241))
 - Old sticker and photo descriptions (`flags = 4`, `FLAG_JUNK` media rows) now age out of recent memory during compaction instead of piling up uncompacted and crowding text messages out of `load_memory`; they are marked compacted without being folded into the chat summary ([#240](https://github.com/labi-le/maksut/issues/240))

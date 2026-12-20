@@ -343,6 +343,8 @@ mod improve_commands;
 mod improve_store;
 /// Self-improvement views.
 mod improve_views;
+/// Credential scanner shared by memory flagging and egress sanitizers.
+mod memory_credential;
 /// Memory injection guard.
 mod memory_guard;
 /// Self-improvement pipeline.
