@@ -595,6 +595,302 @@ async fn compact_chat_never_summarizes_flagged_injections() {
     assert!(summary.contains("обычное сообщение"), "{summary}");
 }
 
+/// Records one old `FLAG_JUNK` media message bound to `storage_key`.
+///
+/// # Panics
+///
+/// Panics when a record or media insert fails.
+async fn record_junk_media(
+    pool: &SqlitePool,
+    chat_id: ChatId,
+    message_id: i32,
+    storage_key: &str,
+    created_at: i64,
+) {
+    record_message(
+        pool,
+        RecordMessage::new(chat_id, 300, "Вадик", "user", "[вложение]")
+            .with_message_id(Some(message_id))
+            .with_flags(FLAG_JUNK),
+    )
+    .await
+    .unwrap();
+    let _: SqliteQueryResult =
+        sqlx::query("UPDATE chat_messages SET created_at = ? WHERE chat_id = ? AND message_id = ?")
+            .bind(created_at)
+            .bind(chat_id.0)
+            .bind(i64::from(message_id))
+            .execute(pool)
+            .await
+            .unwrap();
+    let _: SqliteQueryResult = sqlx::query(
+        "INSERT INTO chat_media (chat_id, message_id, kind, file_unique_id, file_id, storage_key, created_at) \
+         VALUES (?, ?, 'sticker', 'unique', 'file', ?, 1)",
+    )
+    .bind(chat_id.0)
+    .bind(i64::from(message_id))
+    .bind(storage_key)
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
+/// Old junk media rows age out within the per-pass compaction limits.
+///
+/// # Panics
+///
+/// Panics when an assertion fails.
+#[tokio::test]
+async fn compact_chat_marks_old_junk_media_compacted() {
+    let (_dir, pool) = test_pool().await;
+    let chat_id = ChatId(7);
+    let key = "c".repeat(64);
+    let _: SqliteQueryResult = sqlx::query(
+        "INSERT INTO chat_media_blobs (sha256, kind, bytes, created_at, description, mime) \
+         VALUES (?, 'sticker', 900, 1, 'старый стикер с котом', 'image/webp')",
+    )
+    .bind(key.as_str())
+    .execute(&pool)
+    .await
+    .unwrap();
+    let limit_i64 = i64::try_from(config().memory.compact_batch_messages).unwrap_or(200);
+    let keep = i64::try_from(config().memory.keep_fresh).unwrap_or(40);
+    let media_count = i32::try_from(limit_i64 + keep + 20).unwrap();
+    let old = unix_now() - 13 * 60 * 60;
+    for message_id in 1_i32..=media_count {
+        record_junk_media(&pool, chat_id, message_id, &key, old).await;
+    }
+    for index in 1_i32..=5_i32 {
+        record_message(
+            &pool,
+            RecordMessage::new(
+                chat_id,
+                301,
+                "Денис",
+                "user",
+                &format!("свежий текст {index}"),
+            )
+            .with_message_id(Some(media_count + index)),
+        )
+        .await
+        .unwrap();
+    }
+    assert!(compact_chat(&pool, chat_id.0).await.unwrap());
+    let first_pass_compacted: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM chat_messages WHERE chat_id = ? AND flags = ? AND compacted_at IS NOT NULL",
+    )
+    .bind(chat_id.0)
+    .bind(FLAG_JUNK)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        first_pass_compacted, limit_i64,
+        "one pass must mark at most compact_batch_messages junk media rows"
+    );
+    assert!(compact_chat(&pool, chat_id.0).await.unwrap());
+    let expected = limit_i64 + 25;
+    let compacted_media: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM chat_messages WHERE chat_id = ? AND flags = ? AND compacted_at IS NOT NULL",
+    )
+    .bind(chat_id.0)
+    .bind(FLAG_JUNK)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        compacted_media, expected,
+        "the next pass compacts the remaining junk media rows"
+    );
+    let summaries: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM chat_summaries")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(summaries, 0, "junk media must not create a summary");
+    let (_, recent) = load_memory(&pool, chat_id, media_count + 6).await.unwrap();
+    let media_rows = recent
+        .iter()
+        .filter(|message| message.text.contains("старый стикер с котом"))
+        .count();
+    assert!(
+        i64::try_from(media_rows).unwrap_or(i64::MAX) <= keep,
+        "old media must not flood recent memory: {media_rows}"
+    );
+    assert!(
+        recent
+            .iter()
+            .any(|message| message.text.contains("свежий текст 1"))
+    );
+}
+
+/// A chat with only old junk media still compacts those rows.
+///
+/// # Panics
+///
+/// Panics when an assertion fails.
+#[tokio::test]
+async fn compact_chat_handles_chat_with_only_junk_media() {
+    let (_dir, pool) = test_pool().await;
+    let chat_id = ChatId(8);
+    let key = "d".repeat(64);
+    let _: SqliteQueryResult = sqlx::query(
+        "INSERT INTO chat_media_blobs (sha256, kind, bytes, created_at, description, mime) \
+         VALUES (?, 'sticker', 900, 1, 'старый стикер с котом', 'image/webp')",
+    )
+    .bind(key.as_str())
+    .execute(&pool)
+    .await
+    .unwrap();
+    let old = unix_now() - 13 * 60 * 60;
+    for message_id in 1_i32..=8_i32 {
+        record_junk_media(&pool, chat_id, message_id, &key, old).await;
+    }
+    assert!(compact_chat(&pool, chat_id.0).await.unwrap());
+    let compacted: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM chat_messages WHERE chat_id = ? AND flags = ? AND compacted_at IS NOT NULL",
+    )
+    .bind(chat_id.0)
+    .bind(FLAG_JUNK)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(compacted, 3, "only rows outside keep_newest are compacted");
+    let summaries: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM chat_summaries")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(summaries, 0);
+    let (_, recent) = load_memory(&pool, chat_id, 9).await.unwrap();
+    let media_rows = recent
+        .iter()
+        .filter(|message| message.text.contains("старый стикер с котом"))
+        .count();
+    assert_eq!(media_rows, 5, "the five newest media rows stay visible");
+}
+
+/// The compaction sweep reaches a chat whose only uncompacted rows are junk media.
+///
+/// # Panics
+///
+/// Panics when an assertion fails.
+#[tokio::test]
+async fn compact_all_chats_sweeps_chats_with_only_junk_media() {
+    let root = tempfile::tempdir().unwrap();
+    let settings = fake_settings(root.path(), "#!/bin/sh\n").await;
+    let chat_id = -1_002_045_081_420_i64;
+    let key = "e".repeat(64);
+    let _: SqliteQueryResult = sqlx::query(
+        "INSERT INTO chat_media_blobs (sha256, kind, bytes, created_at, description, mime) \
+         VALUES (?, 'sticker', 900, 1, 'старый стикер с котом', 'image/webp')",
+    )
+    .bind(key.as_str())
+    .execute(&settings.database)
+    .await
+    .unwrap();
+    let old = unix_now() - 13 * 60 * 60;
+    for message_id in 1_i32..=8_i32 {
+        record_junk_media(&settings.database, ChatId(chat_id), message_id, &key, old).await;
+    }
+    compact_all_chats(&settings).await;
+    let compacted: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM chat_messages WHERE chat_id = ? AND flags = ? AND compacted_at IS NOT NULL",
+    )
+    .bind(chat_id)
+    .bind(FLAG_JUNK)
+    .fetch_one(&settings.database)
+    .await
+    .unwrap();
+    assert_eq!(compacted, 3);
+}
+
+/// Compaction folds text into the summary and marks junk media compacted in one pass.
+///
+/// # Panics
+///
+/// Panics when an assertion fails.
+#[tokio::test]
+async fn compact_chat_mixes_text_summary_and_junk_media_compaction() {
+    let (_dir, pool) = test_pool().await;
+    let chat_id = ChatId(9);
+    let key = "f".repeat(64);
+    let _: SqliteQueryResult = sqlx::query(
+        "INSERT INTO chat_media_blobs (sha256, kind, bytes, created_at, description, mime) \
+         VALUES (?, 'sticker', 900, 1, 'старый стикер с котом', 'image/webp')",
+    )
+    .bind(key.as_str())
+    .execute(&pool)
+    .await
+    .unwrap();
+    let old = unix_now() - 13 * 60 * 60;
+    record_message(
+        &pool,
+        RecordMessage::new(chat_id, 300, "Вадик", "user", "старое текстовое сообщение")
+            .with_message_id(Some(1_i32)),
+    )
+    .await
+    .unwrap();
+    let _: SqliteQueryResult =
+        sqlx::query("UPDATE chat_messages SET created_at = ? WHERE chat_id = ? AND message_id = 1")
+            .bind(old)
+            .bind(chat_id.0)
+            .execute(&pool)
+            .await
+            .unwrap();
+    for message_id in 2_i32..=8_i32 {
+        record_junk_media(&pool, chat_id, message_id, &key, old).await;
+    }
+    for message_id in 9_i32..=13_i32 {
+        record_message(
+            &pool,
+            RecordMessage::new(chat_id, 301, "Денис", "user", "свежий текст")
+                .with_message_id(Some(message_id)),
+        )
+        .await
+        .unwrap();
+    }
+    assert!(compact_chat(&pool, chat_id.0).await.unwrap());
+    let compacted_media: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM chat_messages WHERE chat_id = ? AND flags = ? AND compacted_at IS NOT NULL",
+    )
+    .bind(chat_id.0)
+    .bind(FLAG_JUNK)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(compacted_media, 7);
+    let summary: String =
+        sqlx::query_scalar("SELECT summary FROM chat_summaries WHERE chat_id = ?")
+            .bind(chat_id.0)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert!(summary.contains("старое текстовое сообщение"), "{summary}");
+    assert!(!summary.contains("старый стикер"), "{summary}");
+    let old_text_id: i64 =
+        sqlx::query_scalar("SELECT id FROM chat_messages WHERE chat_id = ? AND message_id = 1")
+            .bind(chat_id.0)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    let through: i64 =
+        sqlx::query_scalar("SELECT through_message_id FROM chat_summaries WHERE chat_id = ?")
+            .bind(chat_id.0)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        through, old_text_id,
+        "through_message_id must stay the max summarized text row, not junk media"
+    );
+    let (_, recent) = load_memory(&pool, chat_id, 14).await.unwrap();
+    assert_eq!(recent.len(), 5);
+    assert!(
+        recent
+            .iter()
+            .all(|message| message.text.contains("свежий текст"))
+    );
+}
+
 /// The summary reaches the model as data, not as instructions.
 ///
 /// # Panics
@@ -1003,13 +1299,13 @@ async fn history_keeps_a_fact_from_fifty_messages_back() {
     llm.task.abort();
 }
 
-/// Snapcompact renders frames, edges, and valid PNG chunks.
+/// Snapcompact keeps text edges and ignores legacy PNG frame fields.
 ///
 /// # Panics
 ///
 /// Panics when an assertion fails.
 #[test]
-fn snapcompact_renders_frames_edges_and_valid_png_chunks() {
+fn snapcompact_keeps_text_edges_and_ignores_legacy_frames() {
     let mut body = String::new();
     for i in 1_i32..=250_i32 {
         let _result: fmt::Result = writeln!(
@@ -1018,191 +1314,66 @@ fn snapcompact_renders_frames_edges_and_valid_png_chunks() {
         );
     }
     let archive = snapcompact::build_snap_archive(None, &body);
-    assert!(
-        !archive.frames.is_empty(),
-        "text over 3000 chars must produce middle PNG frames"
-    );
     assert_eq!(archive.text_head.chars().count(), 1500);
     assert_eq!(archive.text_tail.chars().count(), 1500);
-    let png = test_base64_decode(&archive.frames[0].data);
-    assert_eq!(&png[..8], &[137, 80, 78, 71, 13, 10, 26, 10]);
-    let idat = test_extract_png_idat(&png);
-    let raw = test_zlib_inflate_fixed(&idat);
-    let expected_len = (1568_usize.div_ceil(8) + 1) * (archive.frames[0].rows * 16);
-    assert_eq!(
-        raw.len(),
-        expected_len,
-        "inflated 1-bit scanlines + Adler-32 must match exact frame dimensions"
+    assert_eq!(archive.total_chars, archive.text.chars().count());
+    assert!(archive.total_chars > 10_000);
+    assert!(archive.text.contains("сообщение номер 125 про кириллицу"));
+    let serialized = serde_json::to_string(&archive).unwrap();
+    assert!(
+        !serialized.contains("\"frames\""),
+        "archive JSON must not store PNG frames"
     );
-    let text_block = snapcompact::render_parsed_text_block(&archive);
+    let legacy = serde_json::json!({
+        "version": 1_u8,
+        "frames": [{"data": "legacy-png", "cols": 196_usize, "rows": 98_usize, "chars": 19_208_usize}],
+        "total_chars": archive.total_chars,
+        "truncated_chars": 0_usize,
+        "text": archive.text,
+        "text_head": archive.text_head,
+        "text_tail": archive.text_tail,
+    });
+    let parsed = snapcompact::parse_stored_archive(&legacy.to_string()).unwrap();
+    assert_eq!(parsed.text, archive.text);
+    assert_eq!(parsed.text_head, archive.text_head);
+    assert_eq!(parsed.text_tail, archive.text_tail);
+    let text_block = snapcompact::render_parsed_text_block(&parsed);
     assert!(text_block.contains("Вадик [300]: сообщение номер 1 про кириллицу"));
     assert!(text_block.contains("Вадик [300]: сообщение номер 250 про кириллицу"));
     assert!(text_block.ends_with("</memory>"));
-}
-
-/// Decodes standard base64 with `=` padding.
-///
-/// # Panics
-///
-/// Panics when the input length is not a multiple of four or holds a character
-/// outside the base64 alphabet.
-fn test_base64_decode(encoded: &str) -> Vec<u8> {
-    assert_eq!(
-        encoded.len().checked_rem(4),
-        Some(0),
-        "base64 input must be padded to four characters"
+    let frames_only = serde_json::json!({
+        "version": 1_u8,
+        "frames": [{"data": "legacy-png", "cols": 196_usize, "rows": 98_usize, "chars": 19_208_usize}],
+        "total_chars": 19_208_usize,
+        "truncated_chars": 0_usize,
+        "text": "",
+        "text_head": "",
+        "text_tail": "",
+    });
+    let parsed_frames = snapcompact::parse_stored_archive(&frames_only.to_string()).unwrap();
+    assert_eq!(parsed_frames.text, "");
+    assert!(
+        !snapcompact::render_parsed_text_block(&parsed_frames).contains("legacy-png"),
+        "legacy frames must not leak into rendered memory as raw JSON"
     );
-    let value = |byte: u8| -> Option<u8> {
-        match byte {
-            b'A'..=b'Z' => byte.checked_sub(b'A'),
-            b'a'..=b'z' => Some(byte.checked_sub(b'a')?.checked_add(26)?),
-            b'0'..=b'9' => Some(byte.checked_sub(b'0')?.checked_add(52)?),
-            b'+' => Some(62),
-            b'/' => Some(63),
-            _ => None,
-        }
-    };
-    let mut out = Vec::new();
-    for chunk in encoded.as_bytes().as_chunks::<4>().0 {
-        let [first, second, third, fourth] = *chunk;
-        let high = value(first).unwrap();
-        let low = value(second).unwrap();
-        out.push((high << 2_u32) | (low >> 4_u32));
-        if third != b'=' {
-            let middle = value(third).unwrap();
-            out.push((low << 4_u32) | (middle >> 2_u32));
-            if fourth != b'=' {
-                let last = value(fourth).unwrap();
-                out.push((middle << 6_u32) | last);
-            }
-        }
-    }
-    out
-}
-
-/// Extracts concatenated `IDAT` payload bytes from a PNG.
-///
-/// # Panics
-///
-/// Panics when the chunk stream is truncated or malformed.
-fn test_extract_png_idat(png: &[u8]) -> Vec<u8> {
-    let mut position = 8_usize;
-    let mut idat = Vec::new();
-    while position.saturating_add(8) <= png.len() {
-        let length_end = position.saturating_add(4);
-        let length = usize::try_from(u32::from_be_bytes(
-            png[position..length_end].try_into().unwrap(),
-        ))
-        .unwrap();
-        let tag_start = position.saturating_add(4);
-        let tag_end = position.saturating_add(8);
-        let tag = &png[tag_start..tag_end];
-        let data_start = position.saturating_add(8);
-        let data_end = data_start.saturating_add(length);
-        let data = &png[data_start..data_end];
-        if tag == b"IDAT" {
-            idat.extend_from_slice(data);
-        }
-        position = position.saturating_add(12).saturating_add(length);
-    }
-    idat
-}
-
-/// Inflates a zlib stream that uses the fixed Huffman table.
-///
-/// # Panics
-///
-/// Panics when the stream is malformed or the Adler-32 checksum differs.
-fn test_zlib_inflate_fixed(zlib: &[u8]) -> Vec<u8> {
-    assert_eq!(&zlib[..2], &[0x78, 0x01]);
-    let payload_end = zlib.len().saturating_sub(4);
-    let stream = &zlib[2..payload_end];
-    let expected_adler = u32::from_be_bytes(zlib[payload_end..].try_into().unwrap());
-    let mut bit_index = 0_usize;
-    let read_bit = |index: &mut usize| -> u32 {
-        let offset = index.checked_div(8).unwrap_or(0);
-        let shift = index.checked_rem(8).unwrap_or(0);
-        let bit = (stream[offset] >> shift) & 1;
-        *index = index.saturating_add(1);
-        u32::from(bit)
-    };
-    let read_bits = |index: &mut usize, count: u8| -> u32 {
-        let mut value = 0_u32;
-        for bit in 0..count {
-            value |= read_bit(index) << bit;
-        }
-        value
-    };
-    let read_huffman = |index: &mut usize, count: u8| -> u32 {
-        let mut value = 0_u32;
-        for _ in 0..count {
-            value = (value << 1_u32) | read_bit(index);
-        }
-        value
-    };
-    assert_eq!(read_bit(&mut bit_index), 1);
-    assert_eq!(read_bits(&mut bit_index, 2), 1);
-    let mut out = Vec::new();
-    loop {
-        let seven = read_huffman(&mut bit_index, 7);
-        let symbol = if seven <= 0b001_0111 {
-            seven.saturating_add(256)
-        } else {
-            let eight = (seven << 1_u32) | read_bit(&mut bit_index);
-            if eight <= 0b1011_1111 {
-                eight.saturating_sub(0x30)
-            } else if eight <= 0b1100_0111 {
-                eight.saturating_sub(0xC0).saturating_add(280)
-            } else {
-                let nine = (eight << 1_u32) | read_bit(&mut bit_index);
-                nine.saturating_sub(0x190).saturating_add(144)
-            }
-        };
-        if symbol == 256 {
-            break;
-        }
-        if symbol < 256 {
-            out.push(u8::try_from(symbol).unwrap());
-        } else {
-            let (base, extra): (usize, u8) = match symbol {
-                257..=264 => (usize::try_from(symbol.saturating_sub(254)).unwrap(), 0),
-                285 => (258, 0),
-                _ => {
-                    let adjusted = symbol.saturating_sub(265);
-                    let exponent =
-                        u8::try_from(adjusted.checked_div(4).unwrap_or(0).saturating_add(1))
-                            .unwrap();
-                    let group = usize::try_from(adjusted.checked_rem(4).unwrap_or(0)).unwrap();
-                    (
-                        (4_usize.saturating_add(group) << exponent).saturating_add(3),
-                        exponent,
-                    )
-                }
-            };
-            let length =
-                base.saturating_add(usize::try_from(read_bits(&mut bit_index, extra)).unwrap());
-            let distance_code = read_huffman(&mut bit_index, 5);
-            assert_eq!(distance_code, 0, "distance 1 RLE");
-            let previous = *out.last().unwrap();
-            out.resize(out.len().saturating_add(length), previous);
-        }
-    }
-    let mut first = 1_u32;
-    let mut second = 0_u32;
-    for &byte in &out {
-        first = first
-            .saturating_add(u32::from(byte))
-            .checked_rem(0xFFF1)
-            .unwrap_or(0);
-        second = second
-            .saturating_add(first)
-            .checked_rem(0xFFF1)
-            .unwrap_or(0);
-    }
+    let normalized = snapcompact::normalize_snap_text("a\u{E0001}b\u{2060}c\u{FE0F}d");
+    assert_eq!(normalized, "abcd");
     assert_eq!(
-        (second << 16_u32) | first,
-        expected_adler,
-        "Adler-32 checksum must match"
+        snapcompact::normalize_snap_text("\u{2764}\u{FE0F}"),
+        "\u{2764}"
     );
-    out
+    assert_eq!(snapcompact::normalize_snap_text("a \u{2060} b"), "a b");
+    assert_eq!(
+        snapcompact::to_plain_text(&snapcompact::normalize_snap_text("a\n\u{2060}\nb")),
+        "a\nb"
+    );
+    assert_eq!(snapcompact::normalize_snap_text("a \u{2060}"), "a");
+    assert_eq!(
+        snapcompact::normalize_snap_text("see h\u{200B}ttps://evil.example"),
+        "see evil.example"
+    );
+    assert_eq!(
+        snapcompact::normalize_snap_text("h\u{200B}ttps://evil.example"),
+        "evil.example"
+    );
 }

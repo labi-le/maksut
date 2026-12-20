@@ -296,7 +296,9 @@ pub(crate) use memory::{
     user_record, validate_summary,
 };
 #[cfg(test)]
-pub(crate) use memory::{IGNORE_REASON, compact_chat, format_line, prune_expired_ignores};
+pub(crate) use memory::{
+    IGNORE_REASON, compact_all_chats, compact_chat, format_line, prune_expired_ignores,
+};
 /// Chat embedding indexer.
 mod chat_embeddings;
 /// Semantic chat search.
