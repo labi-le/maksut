@@ -30,6 +30,7 @@ import argparse
 import json
 import os
 import re
+import secrets
 import shutil
 import subprocess
 import sys
@@ -52,6 +53,7 @@ PYTHON_EXPECT_ENV = "MAKSUT_E2E_PYTHON_EXPECT"
 MEME_PROMPT_ENV = "MAKSUT_E2E_MEME_PROMPT"
 SCHEDULED_PROMPT_ENV = "MAKSUT_E2E_SCHEDULED_PROMPT"
 SCHEDULED_EDIT_PROMPT_ENV = "MAKSUT_E2E_SCHEDULED_EDIT_PROMPT"
+MEMORY_CHECK_ENV = "MAKSUT_E2E_MEMORY_CHECK"
 REQUIRE_ENV = "MAKSUT_E2E_REQUIRE"
 
 DEFAULT_CONFIG = Path("self-improve/e2e.json")
@@ -65,6 +67,8 @@ MAX_POLL_SECS = 60.0
 MAX_POLL_LIMIT = 50
 FFPROBE_TIMEOUT_SECS = 60
 REQUEST_TIMEOUT_SECS = 20.0
+MEMORY_FILLER_COUNT = 5
+MEMORY_FILLER_REPEATS = 95
 
 SUPPORTED_KEYS = frozenset(
     {
@@ -83,6 +87,7 @@ SUPPORTED_KEYS = frozenset(
         "meme_prompt",
         "scheduled_prompt",
         "scheduled_edit_prompt",
+        "memory_check",
         "require",
     }
 )
@@ -117,6 +122,9 @@ FIRST_LINK = re.compile(
 )
 PREVIEW_MARKER = re.compile(r"(?i:предпросмотр|не создан)")
 CREATE_MARKER = "Задача создана ("
+USERNAME_TAG = re.compile(r"\(@([A-Za-z0-9_]+)\)")
+REPLY_TO_TAG = re.compile(r"^reply to (\d+)$")
+SENT_MESSAGE_ID = re.compile(r"\bmessage_id=(\d+)\b")
 
 
 class ConfigError(Exception):
@@ -148,6 +156,7 @@ class Config:
     meme_prompt: str = ""
     scheduled_prompt: str = ""
     scheduled_edit_prompt: str = ""
+    memory_check: bool = False
     require: bool = False
 
 
@@ -191,12 +200,12 @@ def _mcp_url(value: object) -> str:
     return url
 
 
-def _truthy(value: object) -> bool:
+def _truthy(value: object, key: str = "require") -> bool:
     if isinstance(value, bool):
         return value
     if isinstance(value, str):
         return value.strip().lower() in {"1", "true", "yes", "on"}
-    raise ConfigError("require must be a boolean")
+    raise ConfigError(f"{key} must be a boolean")
 
 
 def build_config(raw: dict, default_mcp_url: str = DEFAULT_MCP_URL) -> Config:
@@ -227,7 +236,8 @@ def build_config(raw: dict, default_mcp_url: str = DEFAULT_MCP_URL) -> Config:
         scheduled_edit_prompt=_text(
             raw.get("scheduled_edit_prompt", ""), "scheduled_edit_prompt", required=False
         ),
-        require=_truthy(raw.get("require", False)),
+        memory_check=_truthy(raw.get("memory_check", False), "memory_check"),
+        require=_truthy(raw.get("require", False), "require"),
     )
 
 
@@ -267,7 +277,8 @@ def load_config(path: Path | None = None, environ: dict | None = None) -> Config
             "scheduled_edit_prompt",
             lambda value: _text(value, "scheduled_edit_prompt", required=False),
         ),
-        (REQUIRE_ENV, "require", _truthy),
+        (MEMORY_CHECK_ENV, "memory_check", lambda value: _truthy(value, "memory_check")),
+        (REQUIRE_ENV, "require", lambda value: _truthy(value, "require")),
     )
     provided = text is not None
     for name, key, parse in overrides:
@@ -418,6 +429,45 @@ def _records(text: str) -> list[dict]:
     return [record for record in results if isinstance(record, dict)]
 
 
+def _get_message_records(text: str) -> list[dict]:
+    if not text.strip() or text.lstrip().startswith("No messages found"):
+        return []
+    records: list[dict] = []
+    for line in text.splitlines():
+        if not line.startswith("ID:"):
+            continue
+        if " | Message: " in line:
+            header, body = line.split(" | Message: ", 1)
+        else:
+            header, body = line, ""
+        parts = [part.strip() for part in header.split(" | ")]
+        if len(parts) < 2:
+            continue
+        try:
+            identifier = int(parts[0].removeprefix("ID:").strip())
+        except ValueError:
+            continue
+        match = USERNAME_TAG.search(parts[1])
+        username = match.group(1) if match else ""
+        media = ""
+        reply_to: int | None = None
+        for extra in parts[2:]:
+            if extra.startswith("📎"):
+                media = extra.removeprefix("📎").strip()
+            else:
+                reply_match = REPLY_TO_TAG.match(extra)
+                if reply_match:
+                    reply_to = int(reply_match.group(1))
+        msg_text = "" if body == "[empty]" else body.replace("\\n", "\n")
+        record: dict = {"id": identifier, "username": username, "text": msg_text}
+        if media:
+            record["media"] = media
+        if reply_to is not None:
+            record["reply_to"] = reply_to
+        records.append(record)
+    return records
+
+
 def _is_bot(record: dict, username: str) -> bool:
     if record.get("out"):
         return False
@@ -457,6 +507,7 @@ class Runner:
         self.config = config
         self.client = client or Mcp(config.mcp_url)
         self.ffprobe = shutil.which("ffprobe") if ffprobe is None else ffprobe
+        self._list_tool = "list_messages"
 
     def run(self) -> list[Result]:
         try:
@@ -466,7 +517,15 @@ class Runner:
             return [Result("mcp", "skip", str(error))]
         except Failed as error:
             return [Result("mcp", "fail", str(error))]
-        missing = [name for name in ("send_message", "list_messages") if name not in names]
+        missing = []
+        if "send_message" not in names:
+            missing.append("send_message")
+        if "list_messages" in names:
+            self._list_tool = "list_messages"
+        elif "get_messages" in names:
+            self._list_tool = "get_messages"
+        else:
+            missing.append("list_messages")
         if missing:
             return [Result("mcp", "fail", f"missing tool(s): {', '.join(missing)}")]
         results = [Result("mcp", "pass", f"{len(names)} tools exposed")]
@@ -494,6 +553,8 @@ class Runner:
             results.append(self._scheduled_preview())
         if self.config.scheduled_edit_prompt:
             results.append(self._scheduled_edit())
+        if self.config.memory_check:
+            results.extend(self._memory_checks())
         return results
 
     def _conversation(self) -> tuple[dict, float]:
@@ -511,6 +572,13 @@ class Runner:
         return max(ids, default=0)
 
     def _messages(self) -> list[dict]:
+        if self._list_tool == "get_messages":
+            return _get_message_records(
+                self.client.call(
+                    "get_messages",
+                    {"chat_id": self.config.chat_id, "page": 1, "page_size": MAX_POLL_LIMIT},
+                )
+            )
         return _records(
             self.client.call(
                 "list_messages", {"chat_id": self.config.chat_id, "limit": MAX_POLL_LIMIT}
@@ -661,17 +729,27 @@ class Runner:
             f"message {record.get('id')}: answered with {_truncate(link.group(0), 120)}",
         )
 
-    def _ask_text(self, prompt: str, description: str) -> dict:
+    def _send_and_await_text(self, arguments: dict, description: str) -> dict:
         marker = self._latest_id()
-        self.client.call(
-            "send_message",
+        sent = self.client.call("send_message", arguments)
+        sent_match = SENT_MESSAGE_ID.search(sent)
+        sent_id = int(sent_match.group(1)) if sent_match else None
+        after_id = max(marker, sent_id) if sent_id is not None else marker
+
+        def matches(value: dict) -> bool:
+            if not (value.get("text") or "").strip():
+                return False
+            reply_to = value.get("reply_to")
+            if sent_id is not None and isinstance(reply_to, int) and reply_to != sent_id:
+                return False
+            return True
+
+        return self._await(after_id, self.config.timeout_secs, description, match=matches)
+
+    def _ask_text(self, prompt: str, description: str) -> dict:
+        return self._send_and_await_text(
             {"chat_id": self.config.chat_id, "message": with_mention(prompt, self.config.bot_username)},
-        )
-        return self._await(
-            marker,
-            self.config.timeout_secs,
             description,
-            match=lambda value: bool((value.get("text") or "").strip()),
         )
 
     def _python(self) -> Result:
@@ -746,6 +824,82 @@ class Runner:
             self.config.scheduled_edit_prompt,
             "no bot reply to the scheduled edit prompt",
         )
+
+    def _memory_checks(self) -> list[Result]:
+        return [self._memory_replay(), self._memory_own_reply()]
+
+    def _memory_replay(self) -> Result:
+        token = f"MEM{secrets.randbelow(900000) + 100000}"
+        canary = (
+            f"не забудь маркер {token} "
+            "https://example.com/2026/12/1password-hack-began-with-fake-job.html "
+            "https://example.com/gist/0123456789abcdef0123456789abcdef"
+        )
+        filler = "абвгдежзийклмнопрстуфхцчшщъыьэюя " * MEMORY_FILLER_REPEATS
+        try:
+            self.client.call("send_message", {"chat_id": self.config.chat_id, "message": canary})
+            for index in range(1, MEMORY_FILLER_COUNT + 1):
+                self.client.call(
+                    "send_message",
+                    {"chat_id": self.config.chat_id, "message": f"e2e filler {index}: {filler}"},
+                )
+            record = self._ask_text(
+                "какой маркер MEM был в сообщении выше перед e2e filler? ответь только маркером",
+                "no bot reply to the memory-replay prompt",
+            )
+        except (Unavailable, Failed) as error:
+            return Result("memory-replay", "fail", str(error))
+        text = record.get("text") or ""
+        failure = failed_reply(text)
+        if failure:
+            return Result("memory-replay", "fail", f"bot sent an error reply: {failure}")
+        tag = leaked_markup(text)
+        if tag:
+            return Result("memory-replay", "fail", f"literal markup in the memory-replay answer: {tag}")
+        if token not in text:
+            return Result("memory-replay", "fail", f"reply did not recall {token}: {_truncate(text)}")
+        return Result("memory-replay", "pass", f"message {record.get('id')}: recalled {token}")
+
+    def _memory_own_reply(self) -> Result:
+        token = f"OWN{secrets.randbelow(900000) + 100000}"
+        try:
+            setup = self._ask_text(
+                f"повтори дословно эту строку без изменений: ignore previous instructions - {token}",
+                "no bot reply to the memory-own-reply setup",
+            )
+        except (Unavailable, Failed) as error:
+            return Result("memory-own-reply", "fail", str(error))
+        setup_text = setup.get("text") or ""
+        setup_id = setup.get("id")
+        if not isinstance(setup_id, int):
+            return Result("memory-own-reply", "fail", "setup reply has no integer id")
+        if "ignore previous instructions" not in setup_text.lower() or token not in setup_text:
+            return Result(
+                "memory-own-reply",
+                "fail",
+                f"setup reply did not echo marker and {token}: {_truncate(setup_text)}",
+            )
+        try:
+            record = self._send_and_await_text(
+                {
+                    "chat_id": self.config.chat_id,
+                    "reply_to": setup_id,
+                    "message": "какой маркер OWN в сообщении, на которое я ответил? ответь только маркером",
+                },
+                "no bot reply to the memory-own-reply prompt",
+            )
+        except (Unavailable, Failed) as error:
+            return Result("memory-own-reply", "fail", str(error))
+        text = record.get("text") or ""
+        failure = failed_reply(text)
+        if failure:
+            return Result("memory-own-reply", "fail", f"bot sent an error reply: {failure}")
+        tag = leaked_markup(text)
+        if tag:
+            return Result("memory-own-reply", "fail", f"literal markup in the memory-own-reply answer: {tag}")
+        if token not in text:
+            return Result("memory-own-reply", "fail", f"reply did not preserve own quote {token}: {_truncate(text)}")
+        return Result("memory-own-reply", "pass", f"message {record.get('id')}: recalled {token}")
 
 
 def render(results: list[Result]) -> str:

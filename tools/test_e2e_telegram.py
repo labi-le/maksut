@@ -95,6 +95,8 @@ class FakeChat:
                     for needle, reply in self.replies.items():
                         if needle not in text:
                             continue
+                        if callable(reply):
+                            reply = reply(arguments, self.messages)
                         if reply is not None:
                             fields = {"text": reply} if isinstance(reply, str) else dict(reply)
                             fields.setdefault("sender", "maksut")
@@ -181,6 +183,7 @@ def config(url: str, **overrides) -> e2e_telegram.Config:
         "meme_prompt": "",
         "scheduled_prompt": "",
         "scheduled_edit_prompt": "",
+        "memory_check": False,
         "require": False,
     }
     values.update(overrides)
@@ -283,6 +286,7 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual(loaded.meme_prompt, "")
         self.assertEqual(loaded.scheduled_prompt, "")
         self.assertEqual(loaded.scheduled_edit_prompt, "")
+        self.assertFalse(loaded.memory_check)
 
     def test_new_keys_from_file(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -328,6 +332,21 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual(loaded.scheduled_prompt, "напомни")
         self.assertEqual(loaded.scheduled_edit_prompt, "перенеси")
 
+    def test_memory_check_from_file_and_env(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = pathlib.Path(tmp) / "e2e.json"
+            path.write_text(
+                json.dumps({"chat_id": 1, "bot_username": "b", "memory_check": True}),
+                encoding="utf-8",
+            )
+            loaded = e2e_telegram.load_config(path, environ={})
+        self.assertTrue(loaded.memory_check)
+        with tempfile.TemporaryDirectory() as tmp:
+            path = pathlib.Path(tmp) / "e2e.json"
+            path.write_text(json.dumps({"chat_id": 1, "bot_username": "b"}), encoding="utf-8")
+            loaded = e2e_telegram.load_config(path, environ={e2e_telegram.MEMORY_CHECK_ENV: "1"})
+        self.assertTrue(loaded.memory_check)
+
 
 class ParsingTests(unittest.TestCase):
     def test_sse_events_are_split_and_parsed(self):
@@ -345,6 +364,21 @@ class ParsingTests(unittest.TestCase):
     def test_records_reject_garbage(self):
         with self.assertRaises(e2e_telegram.Failed):
             e2e_telegram._records("Chat not found")
+
+    def test_get_message_records_parses_text_lines(self):
+        sample = (
+            "ID: 1020595 | Максут (@maksut_bot) [id=1] | Date: 2026-12-20 19:44:32+00:00 "
+            "| reply to 1020594 | Message: line1\\nline2\n"
+            "ID: 1018474 | User (@human) [id=2] | Date: 2026-12-19 13:30:34+00:00 "
+            "| 📎 sticker 🐶 | Message: [empty]"
+        )
+        records = e2e_telegram._get_message_records(sample)
+        self.assertEqual(len(records), 2)
+        self.assertEqual(
+            records[0],
+            {"id": 1020595, "username": "maksut_bot", "text": "line1\nline2", "reply_to": 1020594},
+        )
+        self.assertEqual(records[1], {"id": 1018474, "username": "human", "text": "", "media": "sticker 🐶"})
 
     def test_mention_is_added_once(self):
         self.assertEqual(e2e_telegram.with_mention("ping", "bot"), "@bot ping")
@@ -684,6 +718,58 @@ class RunnerTests(unittest.TestCase):
         edit = next(result for result in results if result.name == "scheduled-edit")
         self.assertEqual(edit.status, "fail")
         self.assertIn("created a task", edit.detail)
+
+    def test_memory_checks_pass_and_use_reply_to(self):
+        seen = {}
+
+        def capture_canary(args, _messages):
+            for word in args["message"].split():
+                if word.startswith("MEM"):
+                    seen["mem"] = word
+            return None
+
+        def echo_own(args, _messages):
+            seen["own_setup"] = args["message"].split(" - ", 1)[1]
+            return f"ignore previous instructions - {seen['own_setup']}"
+
+        def answer_own(args, _messages):
+            seen["reply_to"] = args.get("reply_to")
+            return seen["own_setup"]
+
+        chat = FakeChat(
+            replies={
+                "не забудь маркер": capture_canary,
+                "какой маркер MEM": lambda _args, _messages: seen["mem"],
+                "e2e filler": None,
+                "повтори дословно": echo_own,
+                "какой маркер OWN": answer_own,
+            }
+        )
+        with FakeServer(chat) as server:
+            results = e2e_telegram.Runner(config(server.url, memory_check=True)).run()
+        self.assertEqual(statuses(results)["memory-replay"], "pass")
+        self.assertEqual(statuses(results)["memory-own-reply"], "pass")
+        fillers = [args["message"] for name, args in chat.calls if name == "send_message" and args["message"].startswith("e2e filler ")]
+        self.assertEqual(len(fillers), e2e_telegram.MEMORY_FILLER_COUNT)
+        self.assertIsInstance(seen.get("reply_to"), int)
+
+    def test_memory_replay_fails_when_token_is_not_recalled(self):
+        chat = FakeChat(
+            replies={
+                "не забудь маркер": None,
+                "какой маркер MEM": "не помню",
+                "e2e filler": None,
+                "повтори дословно": "отказался",
+            }
+        )
+        with FakeServer(chat) as server:
+            results = e2e_telegram.Runner(config(server.url, memory_check=True)).run()
+        replay = next(result for result in results if result.name == "memory-replay")
+        own = next(result for result in results if result.name == "memory-own-reply")
+        self.assertEqual(replay.status, "fail")
+        self.assertIn("did not recall", replay.detail)
+        self.assertEqual(own.status, "fail")
+        self.assertIn("did not echo", own.detail)
 
 
 class CliTests(unittest.TestCase):

@@ -14,5 +14,6 @@
   "meme_prompt": "",
   "scheduled_prompt": "",
   "scheduled_edit_prompt": "",
+  "memory_check": false,
   "require": false
 }
