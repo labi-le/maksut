@@ -308,11 +308,17 @@ fn word_like_part(part: &str) -> bool {
     let has_upper = part.chars().any(|ch| ch.is_ascii_uppercase());
     let has_lower = part.chars().any(|ch| ch.is_ascii_lowercase());
     if has_upper && has_lower {
-        return part
+        let title_case = part
             .chars()
             .next()
             .is_some_and(|ch| ch.is_ascii_uppercase())
-            && part.chars().skip(1).all(|ch| ch.is_ascii_lowercase());
+            && part
+                .chars()
+                .skip(1)
+                .all(|ch| ch.is_ascii_lowercase() || ch.is_ascii_digit());
+        if !title_case {
+            return false;
+        }
     }
     let mut transitions = 0_u8;
     let mut previous_digit = None;

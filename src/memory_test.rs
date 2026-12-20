@@ -200,6 +200,12 @@ fn memory_flags_ignore_url_slugs_and_paths() {
         "a slug containing sk- is not an OpenAI key prefix"
     );
     assert!(
+        !memory_guard::credential_like(
+            "https://example.com/Release2025-update-notes-for-maksut-bot"
+        ),
+        "a TitleCase slug part with digits is still a slug"
+    );
+    assert!(
         memory_guard::credential_like("https://example.com/?sig=0123456789abcdef0123456789abcdef"),
         "query credentials are still detected"
     );
