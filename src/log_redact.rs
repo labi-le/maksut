@@ -97,7 +97,7 @@ fn mask_credential_tokens(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for chunk in text.split_inclusive(char::is_whitespace) {
         let token = chunk.trim_end_matches(char::is_whitespace);
-        if !token.is_empty() && memory_guard::credential_like(token) {
+        if !token.is_empty() && memory_credential::credential_like(token) {
             out.push_str(MASK);
             out.push_str(chunk.split_at(token.len()).1);
         } else {

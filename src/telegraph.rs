@@ -2,7 +2,7 @@
 
 use crate::addressing::{BOT_NAME_FORMS, strip_name, trim_name_edges};
 use crate::chat_text::{fence_open_ticks, is_fence_close, shorten};
-use crate::memory_guard::credential_like;
+use crate::memory_credential::credential_like;
 use crate::permitted_ipv4;
 use crate::prelude::*;
 use crate::{telegraph_fallback, telegraph_finished, telegraph_start};

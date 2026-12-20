@@ -1,5 +1,5 @@
 use crate::chat_text::is_bidi_or_control;
-use crate::memory_guard;
+use crate::memory_credential;
 
 use super::{MAX_TEXT_CHARS, TextMask, cap_chars, sensitive_key};
 
@@ -121,9 +121,9 @@ pub(super) fn sanitize_text_with_mode(text: &str, max: usize, mode: TextMask) ->
 fn credential_like_ignoring_controls(text: &str) -> bool {
     if text.chars().any(is_bidi_or_control) {
         let cleaned: String = text.chars().filter(|ch| !is_bidi_or_control(*ch)).collect();
-        memory_guard::credential_like(&cleaned)
+        memory_credential::credential_like(&cleaned)
     } else {
-        memory_guard::credential_like(text)
+        memory_credential::credential_like(text)
     }
 }
 

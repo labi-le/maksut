@@ -385,11 +385,13 @@ fn memory_flags_ignore_url_slugs_and_paths() {
         );
     }
     assert!(
-        memory_guard::credential_like("https://api.example.com/0123456789abcdef0123456789abcdef"),
+        memory_credential::credential_like(
+            "https://api.example.com/0123456789abcdef0123456789abcdef"
+        ),
         "strict egress check still masks a lowercase URL path token"
     );
     assert!(
-        memory_guard::credential_like("my-secret-token-1234567890abcdef1234"),
+        memory_credential::credential_like("my-secret-token-1234567890abcdef1234"),
         "strict egress check still masks a hyphenated token"
     );
     for strict_text in [
