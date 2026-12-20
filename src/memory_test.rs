@@ -371,7 +371,7 @@ async fn record_junk_media(
     .unwrap();
 }
 
-/// Old junk media rows are marked compacted instead of flooding recent memory.
+/// Old junk media rows age out within the per-pass compaction limits.
 ///
 /// # Panics
 ///
@@ -389,8 +389,11 @@ async fn compact_chat_marks_old_junk_media_compacted() {
     .execute(&pool)
     .await
     .unwrap();
+    let limit_i64 = i64::try_from(config().memory.compact_batch_messages).unwrap_or(200);
+    let keep = i64::try_from(config().memory.keep_fresh).unwrap_or(40);
+    let media_count = i32::try_from(limit_i64 + keep + 20).unwrap();
     let old = unix_now() - 13 * 60 * 60;
-    for message_id in 1_i32..=205_i32 {
+    for message_id in 1_i32..=media_count {
         record_junk_media(&pool, chat_id, message_id, &key, old).await;
     }
     for index in 1_i32..=5_i32 {
@@ -403,14 +406,26 @@ async fn compact_chat_marks_old_junk_media_compacted() {
                 "user",
                 &format!("свежий текст {index}"),
             )
-            .with_message_id(Some(205_i32 + index)),
+            .with_message_id(Some(media_count + index)),
         )
         .await
         .unwrap();
     }
     assert!(compact_chat(&pool, chat_id.0).await.unwrap());
-    let keep = i64::try_from(config().memory.keep_fresh).unwrap_or(40);
-    let expected = 205 - (keep - 5);
+    let first_pass_compacted: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM chat_messages WHERE chat_id = ? AND flags = ? AND compacted_at IS NOT NULL",
+    )
+    .bind(chat_id.0)
+    .bind(FLAG_JUNK)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        first_pass_compacted, limit_i64,
+        "one pass must mark at most compact_batch_messages junk media rows"
+    );
+    assert!(compact_chat(&pool, chat_id.0).await.unwrap());
+    let expected = limit_i64 + 25;
     let compacted_media: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM chat_messages WHERE chat_id = ? AND flags = ? AND compacted_at IS NOT NULL",
     )
@@ -421,14 +436,14 @@ async fn compact_chat_marks_old_junk_media_compacted() {
     .unwrap();
     assert_eq!(
         compacted_media, expected,
-        "junk media outside the newest keep window must be marked compacted"
+        "the next pass compacts the remaining junk media rows"
     );
     let summaries: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM chat_summaries")
         .fetch_one(&pool)
         .await
         .unwrap();
     assert_eq!(summaries, 0, "junk media must not create a summary");
-    let (_, recent) = load_memory(&pool, chat_id, 211).await.unwrap();
+    let (_, recent) = load_memory(&pool, chat_id, media_count + 6).await.unwrap();
     let media_rows = recent
         .iter()
         .filter(|message| message.text.contains("старый стикер с котом"))

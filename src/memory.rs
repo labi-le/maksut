@@ -561,6 +561,33 @@ fn compact_batch(candidates: Vec<CompactRow>) -> (String, Vec<i64>) {
     (log, selected)
 }
 
+/// Picks junk-media rows that fit beside an existing compaction batch;
+/// only their ids are returned because they are marked compacted, not logged.
+fn junk_batch(candidates: Vec<CompactRow>, existing: usize, used_chars: usize) -> Vec<i64> {
+    let limit_messages = config().memory.compact_batch_messages;
+    let limit_chars = config().memory.compact_batch_chars;
+    let mut chars = used_chars;
+    let mut ids = Vec::new();
+    for (id, author_id, author_name, role, text, _created_at, _flags) in candidates {
+        if existing.saturating_add(ids.len()) >= limit_messages {
+            break;
+        }
+        let trimmed_text: String = text
+            .chars()
+            .take(config().memory.compact_message_chars)
+            .collect();
+        let shown_id = if role == "assistant" { 0 } else { author_id };
+        let line = format_line(&author_name, shown_id, &trimmed_text);
+        let cost = line.chars().count().saturating_add(1);
+        if (!ids.is_empty() || existing > 0) && chars.saturating_add(cost) > limit_chars {
+            break;
+        }
+        chars = chars.saturating_add(cost);
+        ids.push(id);
+    }
+    ids
+}
+
 /// Folds the oldest eligible messages of `chat_id` into the chat summary;
 /// returns whether anything was compacted.
 ///
@@ -570,7 +597,8 @@ fn compact_batch(candidates: Vec<CompactRow>) -> (String, Vec<i64>) {
 pub(crate) async fn compact_chat(pool: &SqlitePool, chat_id: i64) -> Result<bool, String> {
     // Junk media rows are replayed by `load_memory` with their descriptions, so
     // they share the keep window and age out via `compacted_at`; only text rows
-    // enter the summary.
+    // enter the summary. Both branches share the per-pass batch limits, leaving
+    // the rest for later passes.
     let rows: Vec<CompactRow> = sqlx::query_as(
         "SELECT m.id, m.author_id, m.author_name, m.role, m.text, m.created_at, m.flags \
          FROM chat_messages m \
@@ -616,7 +644,11 @@ pub(crate) async fn compact_chat(pool: &SqlitePool, chat_id: i64) -> Result<bool
     };
     let through = selected.iter().copied().max().unwrap_or(0);
     let mut marked = selected;
-    marked.extend(junk_candidates.into_iter().map(|row| row.0));
+    let junk_ids = junk_batch(junk_candidates, marked.len(), log.chars().count());
+    marked.extend(junk_ids);
+    if marked.is_empty() {
+        return Ok(false);
+    }
     let mut tx = pool
         .begin()
         .await
