@@ -56,41 +56,16 @@ pub(crate) fn credential_like(text: &str) -> bool {
     let marked = SECRET_MARKERS
         .iter()
         .copied()
-        .filter(|name| !matches!(*name, "api_key" | "api key"))
-        .any(|name| {
-            if name == "sk-" {
-                contains_sk_prefix(&lowered)
-            } else {
-                lowered.contains(name)
-            }
-        });
+        .filter(|name| !matches!(*name, "api_key" | "api key" | "sk-"))
+        .any(|name| lowered.contains(name));
     if marked || assigns_value("api_key") || assigns_value("api key") {
         return true;
     }
     has_credential_run(text)
 }
 
-/// `sk-` is the only marker made of ordinary letters and a hyphen, so it must
-/// start a word: `risk-free` and `task-runner` are slugs, not key prefixes.
-fn contains_sk_prefix(lowered: &str) -> bool {
-    let mut offset = 0;
-    while let Some(found) = lowered.get(offset..).and_then(|rest| rest.find("sk-")) {
-        let start = offset.saturating_add(found);
-        let boundary = start == 0
-            || lowered
-                .get(..start)
-                .and_then(|prefix| prefix.chars().next_back())
-                .is_none_or(|previous| !previous.is_ascii_alphanumeric());
-        if boundary {
-            return true;
-        }
-        offset = start.saturating_add(3);
-    }
-    false
-}
-
-/// Reports whether `text` contains a contiguous key-shaped run outside the
-/// ordinary URL path hash cases.
+/// Reports whether `text` contains a key-shaped run, including an `sk-`
+/// prefix outside slugged URL/path runs.
 fn has_credential_run(text: &str) -> bool {
     let mut url_part = None;
     let mut run_start = None;
@@ -109,7 +84,10 @@ fn has_credential_run(text: &str) -> bool {
         {
             let in_url_path = matches!(url_part, Some(UrlPart::Path));
             let slug_context = is_path_context(text, start, index, in_url_path);
-            if run_looks_like_credential(run, in_url_path, slug_context) {
+            let slug_like = slug_context && looks_like_slug(run);
+            if (starts_with_sk_prefix(run) && !slug_like)
+                || run_looks_like_credential(run, in_url_path, slug_like)
+            {
                 return true;
             }
         }
@@ -129,7 +107,16 @@ fn has_credential_run(text: &str) -> bool {
         return false;
     };
     let slug_context = is_path_context(text, start, text.len(), in_url_path);
-    run_looks_like_credential(run, in_url_path, slug_context)
+    let slug_like = slug_context && looks_like_slug(run);
+    (starts_with_sk_prefix(run) && !slug_like)
+        || run_looks_like_credential(run, in_url_path, slug_like)
+}
+
+/// Matches the OpenAI-style prefix only at the start of a run, so slugs such
+/// as `risk-free` and `sk-learn-tutorial-2025` stay unflagged.
+fn starts_with_sk_prefix(run: &str) -> bool {
+    run.get(..3)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("sk-"))
 }
 
 /// Whether a run sits inside a URL path or next to a filesystem path delimiter.
@@ -232,12 +219,12 @@ const fn url_ends_at(ch: char) -> bool {
 
 /// Whether one `[A-Za-z0-9_-]` run is key-shaped rather than a slug, path, or
 /// URL path hash.
-fn run_looks_like_credential(run: &str, in_url_path: bool, slug_context: bool) -> bool {
+fn run_looks_like_credential(run: &str, in_url_path: bool, slug_like: bool) -> bool {
     let char_count = run.chars().count();
     if char_count < 32 || !run.chars().any(|ch| ch.is_ascii_digit()) {
         return false;
     }
-    if slug_context && looks_like_slug(run) {
+    if slug_like {
         return false;
     }
     if in_url_path

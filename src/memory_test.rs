@@ -229,6 +229,18 @@ fn memory_flags_ignore_url_slugs_and_paths() {
         memory_guard::credential_like("1password-hack-began-with-fake-job."),
         "a bare slug in prose is not a URL or file path"
     );
+    assert!(
+        !memory_guard::credential_like("https://example.com/sk-learn-tutorial-2025"),
+        "an sk- URL slug is not an OpenAI key prefix"
+    );
+    assert!(
+        !memory_guard::credential_like("/etc/foo_sk-tool-v2"),
+        "an sk- after an underscore is not a key prefix"
+    );
+    assert!(
+        memory_guard::credential_like("sk-proj-AAAA"),
+        "an actual sk- prefix is still detected"
+    );
     assert_eq!(
         memory_guard::detect_flags("конфиг /etc/maksut-python-sandbox-hostile-targets-v2.nix"),
         0,
