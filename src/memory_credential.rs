@@ -61,6 +61,8 @@ fn has_secret_marker_or_assignment(text: &str, include_sk_prefix: bool) -> bool 
 fn has_memory_credential_run(text: &str) -> bool {
     let mut url_part = None;
     let mut run_start = None;
+    let mut bare_host_start = 0;
+    let mut bare_state = BareUrlState::Host;
     for (index, ch) in text.char_indices() {
         if url_part.is_none() && starts_url(text, index) {
             url_part = Some(UrlPart::Scheme);
@@ -75,7 +77,7 @@ fn has_memory_credential_run(text: &str) -> bool {
             && let Some(run) = text.get(start..index)
         {
             let in_url_path = matches!(url_part, Some(UrlPart::Path))
-                || (url_part.is_none() && is_bare_url_path(text, start));
+                || (url_part.is_none() && bare_state == BareUrlState::Path);
             let slug_context = is_path_context(text, start, index, in_url_path);
             let slug_like = slug_context && looks_like_slug(run);
             if (starts_with_sk_prefix(run) && !slug_like)
@@ -91,6 +93,24 @@ fn has_memory_credential_run(text: &str) -> bool {
                 url_part.map(|part| next_url_part(part, ch))
             };
         }
+        if ends_url_token(ch) {
+            bare_host_start = index.saturating_add(ch.len_utf8());
+            bare_state = BareUrlState::Host;
+        } else {
+            bare_state = match bare_state {
+                BareUrlState::Host if matches!(ch, '?' | '#' | '@') => BareUrlState::Dead,
+                BareUrlState::Host if ch == '/' => {
+                    if text.get(bare_host_start..index).is_some_and(is_domain_host) {
+                        BareUrlState::Path
+                    } else {
+                        BareUrlState::Dead
+                    }
+                }
+                BareUrlState::Host => BareUrlState::Host,
+                BareUrlState::Path if matches!(ch, '?' | '#') => BareUrlState::Dead,
+                BareUrlState::Path | BareUrlState::Dead => bare_state,
+            };
+        }
     }
     let Some(start) = run_start else {
         return false;
@@ -99,15 +119,16 @@ fn has_memory_credential_run(text: &str) -> bool {
         return false;
     };
     let in_url_path = matches!(url_part, Some(UrlPart::Path))
-        || (url_part.is_none() && is_bare_url_path(text, start));
+        || (url_part.is_none() && bare_state == BareUrlState::Path);
     let slug_context = is_path_context(text, start, text.len(), in_url_path);
     let slug_like = slug_context && looks_like_slug(run);
     (starts_with_sk_prefix(run) && !slug_like)
         || run_looks_like_credential(run, in_url_path, slug_like)
 }
 
-/// Matches the OpenAI-style prefix only at the start of a run, so mid-word
-/// `risk-free`/`task-runner` never match. A run such as
+/// Matches an OpenAI-style prefix only at the start of a run.
+///
+/// Mid-word `risk-free`/`task-runner` never match. A run such as
 /// `sk-learn-tutorial-2025` is exempted only when the caller classifies it as
 /// a slugged URL/path; a bare `sk-...` token stays flagged.
 fn starts_with_sk_prefix(run: &str) -> bool {
@@ -213,26 +234,16 @@ const fn url_ends_at(ch: char) -> bool {
         )
 }
 
-/// Whether `start` sits in the path of a scheme-less `host.tld/...` URL.
-fn is_bare_url_path(text: &str, start: usize) -> bool {
-    let Some(prefix) = text.get(..start) else {
-        return false;
-    };
-    let token_start = prefix
-        .char_indices()
-        .rev()
-        .find(|(_, ch)| ends_url_token(*ch))
-        .map_or(0, |(index, ch)| index + ch.len_utf8());
-    let Some(head) = text.get(token_start..start) else {
-        return false;
-    };
-    let Some((host, path)) = head.split_once('/') else {
-        return false;
-    };
-    if path.contains(['?', '#']) || host.contains(['?', '#', '@']) {
-        return false;
-    }
-    is_domain_host(host)
+/// Whether the scanner is in the host, path, or invalidated part of a
+/// scheme-less `host.tld/...` URL token.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum BareUrlState {
+    /// Host before the first slash.
+    Host,
+    /// Path after a valid dotted host and slash.
+    Path,
+    /// Token invalidated as a path URL by a query, fragment, or bad host.
+    Dead,
 }
 
 /// Whether `head` delimiters end a bare URL token in prose or markup.
