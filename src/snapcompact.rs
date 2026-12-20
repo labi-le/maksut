@@ -35,8 +35,9 @@ pub(crate) struct SnapArchive {
 /// Normalizes a transcript segment for snapcompact.
 ///
 /// Collapses horizontal whitespace runs, converts line breaks to `█` (`U+2588`),
-/// strips URL schemes and bidi/control characters, and folds common punctuation
-/// into plain ASCII equivalents.
+/// strips URL schemes and bidi/control characters, neutralizes invisible
+/// format/tag codepoints, and folds common punctuation into plain ASCII
+/// equivalents.
 pub(crate) fn normalize_snap_text(raw: &str) -> String {
     let cleaned = strip_url_schemes(raw);
     let mut out = String::with_capacity(cleaned.len());
@@ -57,11 +58,45 @@ pub(crate) fn normalize_snap_text(raw: &str) -> String {
             (pending_newline, pending_space) = (false, false);
             match fold_char(ch) {
                 Some(folded) => out.push_str(folded),
+                None if is_invisible_format(ch) => out.push('?'),
                 None => out.push(ch),
             }
         }
     }
     out
+}
+
+/// Whether `ch` is an invisible Unicode format, tag, variation-selector, or
+/// other default-ignorable character that must not survive archive storage.
+fn is_invisible_format(ch: char) -> bool {
+    matches!(
+        u32::from(ch),
+        0x00AD
+            | 0x034F
+            | 0x0600..=0x0605
+            | 0x061C
+            | 0x06DD
+            | 0x070F
+            | 0x0890..=0x0891
+            | 0x08E2
+            | 0x115F..=0x1160
+            | 0x17B4..=0x17B5
+            | 0x180B..=0x180F
+            | 0x200B..=0x200F
+            | 0x202A..=0x202E
+            | 0x2060..=0x206F
+            | 0x3164
+            | 0xFE00..=0xFE0F
+            | 0xFEFF
+            | 0xFFA0
+            | 0xFFF0..=0xFFFB
+            | 0x110BD
+            | 0x110CD
+            | 0x13430..=0x1343F
+            | 0x1BCA0..=0x1BCA3
+            | 0x1D173..=0x1D17A
+            | 0xE0000..=0xE0FFF
+    )
 }
 
 /// Maps a punctuation character to a plain-text replacement.

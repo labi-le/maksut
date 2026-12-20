@@ -858,4 +858,6 @@ fn snapcompact_keeps_text_edges_and_ignores_legacy_frames() {
     assert!(text_block.contains("Вадик [300]: сообщение номер 1 про кириллицу"));
     assert!(text_block.contains("Вадик [300]: сообщение номер 250 про кириллицу"));
     assert!(text_block.ends_with("</memory>"));
+    let normalized = snapcompact::normalize_snap_text("a\u{E0001}b\u{2060}c\u{FE0F}d");
+    assert_eq!(normalized, "a?b?c?d");
 }
