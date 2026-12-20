@@ -55,6 +55,7 @@
 
 ### Fixed
 
+- Chat memory archives now keep emoji and other Unicode symbols that were missing from the old bitmap font instead of replacing them with `?`, so they appear in the prompt memory block and the owner web panel ([#243](https://github.com/labi-le/maksut/issues/243))
 - Long scheduled digests no longer push older chat context out of `load_memory`: each replayed message is capped at 1,000 characters and the default `memory.recent_max_chars` is 12,000 ([#241](https://github.com/labi-le/maksut/issues/241))
 - Old sticker and photo descriptions (`flags = 4`, `FLAG_JUNK` media rows) now age out of recent memory during compaction instead of piling up uncompacted and crowding text messages out of `load_memory`; they are marked compacted without being folded into the chat summary ([#240](https://github.com/labi-le/maksut/issues/240))
 - `read_logs`, scheduled-task result previews and chat-audit issues now mask `password`/`token` assignments in free text, separator-normalized key variants (`api-key`, `API Key`, dotted or bidi-split keys), and bidi/control characters in JSON instead of exposing them; STT error previews keep their JSON structure after a masked value ([#234](https://github.com/labi-le/maksut/issues/234))

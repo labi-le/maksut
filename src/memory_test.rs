@@ -1112,13 +1112,13 @@ async fn history_keeps_a_fact_from_fifty_messages_back() {
     llm.task.abort();
 }
 
-/// Snapcompact renders frames, edges, and valid PNG chunks.
+/// Snapcompact keeps text edges and ignores legacy PNG frame fields.
 ///
 /// # Panics
 ///
 /// Panics when an assertion fails.
 #[test]
-fn snapcompact_renders_frames_edges_and_valid_png_chunks() {
+fn snapcompact_keeps_text_edges_and_ignores_legacy_frames() {
     let mut body = String::new();
     for i in 1_i32..=250_i32 {
         let _result: fmt::Result = writeln!(
@@ -1127,191 +1127,66 @@ fn snapcompact_renders_frames_edges_and_valid_png_chunks() {
         );
     }
     let archive = snapcompact::build_snap_archive(None, &body);
-    assert!(
-        !archive.frames.is_empty(),
-        "text over 3000 chars must produce middle PNG frames"
-    );
     assert_eq!(archive.text_head.chars().count(), 1500);
     assert_eq!(archive.text_tail.chars().count(), 1500);
-    let png = test_base64_decode(&archive.frames[0].data);
-    assert_eq!(&png[..8], &[137, 80, 78, 71, 13, 10, 26, 10]);
-    let idat = test_extract_png_idat(&png);
-    let raw = test_zlib_inflate_fixed(&idat);
-    let expected_len = (1568_usize.div_ceil(8) + 1) * (archive.frames[0].rows * 16);
-    assert_eq!(
-        raw.len(),
-        expected_len,
-        "inflated 1-bit scanlines + Adler-32 must match exact frame dimensions"
+    assert_eq!(archive.total_chars, archive.text.chars().count());
+    assert!(archive.total_chars > 10_000);
+    assert!(archive.text.contains("сообщение номер 125 про кириллицу"));
+    let serialized = serde_json::to_string(&archive).unwrap();
+    assert!(
+        !serialized.contains("\"frames\""),
+        "archive JSON must not store PNG frames"
     );
-    let text_block = snapcompact::render_parsed_text_block(&archive);
+    let legacy = serde_json::json!({
+        "version": 1_u8,
+        "frames": [{"data": "legacy-png", "cols": 196_usize, "rows": 98_usize, "chars": 19_208_usize}],
+        "total_chars": archive.total_chars,
+        "truncated_chars": 0_usize,
+        "text": archive.text,
+        "text_head": archive.text_head,
+        "text_tail": archive.text_tail,
+    });
+    let parsed = snapcompact::parse_stored_archive(&legacy.to_string()).unwrap();
+    assert_eq!(parsed.text, archive.text);
+    assert_eq!(parsed.text_head, archive.text_head);
+    assert_eq!(parsed.text_tail, archive.text_tail);
+    let text_block = snapcompact::render_parsed_text_block(&parsed);
     assert!(text_block.contains("Вадик [300]: сообщение номер 1 про кириллицу"));
     assert!(text_block.contains("Вадик [300]: сообщение номер 250 про кириллицу"));
     assert!(text_block.ends_with("</memory>"));
-}
-
-/// Decodes standard base64 with `=` padding.
-///
-/// # Panics
-///
-/// Panics when the input length is not a multiple of four or holds a character
-/// outside the base64 alphabet.
-fn test_base64_decode(encoded: &str) -> Vec<u8> {
-    assert_eq!(
-        encoded.len().checked_rem(4),
-        Some(0),
-        "base64 input must be padded to four characters"
+    let frames_only = serde_json::json!({
+        "version": 1_u8,
+        "frames": [{"data": "legacy-png", "cols": 196_usize, "rows": 98_usize, "chars": 19_208_usize}],
+        "total_chars": 19_208_usize,
+        "truncated_chars": 0_usize,
+        "text": "",
+        "text_head": "",
+        "text_tail": "",
+    });
+    let parsed_frames = snapcompact::parse_stored_archive(&frames_only.to_string()).unwrap();
+    assert_eq!(parsed_frames.text, "");
+    assert!(
+        !snapcompact::render_parsed_text_block(&parsed_frames).contains("legacy-png"),
+        "legacy frames must not leak into rendered memory as raw JSON"
     );
-    let value = |byte: u8| -> Option<u8> {
-        match byte {
-            b'A'..=b'Z' => byte.checked_sub(b'A'),
-            b'a'..=b'z' => Some(byte.checked_sub(b'a')?.checked_add(26)?),
-            b'0'..=b'9' => Some(byte.checked_sub(b'0')?.checked_add(52)?),
-            b'+' => Some(62),
-            b'/' => Some(63),
-            _ => None,
-        }
-    };
-    let mut out = Vec::new();
-    for chunk in encoded.as_bytes().as_chunks::<4>().0 {
-        let [first, second, third, fourth] = *chunk;
-        let high = value(first).unwrap();
-        let low = value(second).unwrap();
-        out.push((high << 2_u32) | (low >> 4_u32));
-        if third != b'=' {
-            let middle = value(third).unwrap();
-            out.push((low << 4_u32) | (middle >> 2_u32));
-            if fourth != b'=' {
-                let last = value(fourth).unwrap();
-                out.push((middle << 6_u32) | last);
-            }
-        }
-    }
-    out
-}
-
-/// Extracts concatenated `IDAT` payload bytes from a PNG.
-///
-/// # Panics
-///
-/// Panics when the chunk stream is truncated or malformed.
-fn test_extract_png_idat(png: &[u8]) -> Vec<u8> {
-    let mut position = 8_usize;
-    let mut idat = Vec::new();
-    while position.saturating_add(8) <= png.len() {
-        let length_end = position.saturating_add(4);
-        let length = usize::try_from(u32::from_be_bytes(
-            png[position..length_end].try_into().unwrap(),
-        ))
-        .unwrap();
-        let tag_start = position.saturating_add(4);
-        let tag_end = position.saturating_add(8);
-        let tag = &png[tag_start..tag_end];
-        let data_start = position.saturating_add(8);
-        let data_end = data_start.saturating_add(length);
-        let data = &png[data_start..data_end];
-        if tag == b"IDAT" {
-            idat.extend_from_slice(data);
-        }
-        position = position.saturating_add(12).saturating_add(length);
-    }
-    idat
-}
-
-/// Inflates a zlib stream that uses the fixed Huffman table.
-///
-/// # Panics
-///
-/// Panics when the stream is malformed or the Adler-32 checksum differs.
-fn test_zlib_inflate_fixed(zlib: &[u8]) -> Vec<u8> {
-    assert_eq!(&zlib[..2], &[0x78, 0x01]);
-    let payload_end = zlib.len().saturating_sub(4);
-    let stream = &zlib[2..payload_end];
-    let expected_adler = u32::from_be_bytes(zlib[payload_end..].try_into().unwrap());
-    let mut bit_index = 0_usize;
-    let read_bit = |index: &mut usize| -> u32 {
-        let offset = index.checked_div(8).unwrap_or(0);
-        let shift = index.checked_rem(8).unwrap_or(0);
-        let bit = (stream[offset] >> shift) & 1;
-        *index = index.saturating_add(1);
-        u32::from(bit)
-    };
-    let read_bits = |index: &mut usize, count: u8| -> u32 {
-        let mut value = 0_u32;
-        for bit in 0..count {
-            value |= read_bit(index) << bit;
-        }
-        value
-    };
-    let read_huffman = |index: &mut usize, count: u8| -> u32 {
-        let mut value = 0_u32;
-        for _ in 0..count {
-            value = (value << 1_u32) | read_bit(index);
-        }
-        value
-    };
-    assert_eq!(read_bit(&mut bit_index), 1);
-    assert_eq!(read_bits(&mut bit_index, 2), 1);
-    let mut out = Vec::new();
-    loop {
-        let seven = read_huffman(&mut bit_index, 7);
-        let symbol = if seven <= 0b001_0111 {
-            seven.saturating_add(256)
-        } else {
-            let eight = (seven << 1_u32) | read_bit(&mut bit_index);
-            if eight <= 0b1011_1111 {
-                eight.saturating_sub(0x30)
-            } else if eight <= 0b1100_0111 {
-                eight.saturating_sub(0xC0).saturating_add(280)
-            } else {
-                let nine = (eight << 1_u32) | read_bit(&mut bit_index);
-                nine.saturating_sub(0x190).saturating_add(144)
-            }
-        };
-        if symbol == 256 {
-            break;
-        }
-        if symbol < 256 {
-            out.push(u8::try_from(symbol).unwrap());
-        } else {
-            let (base, extra): (usize, u8) = match symbol {
-                257..=264 => (usize::try_from(symbol.saturating_sub(254)).unwrap(), 0),
-                285 => (258, 0),
-                _ => {
-                    let adjusted = symbol.saturating_sub(265);
-                    let exponent =
-                        u8::try_from(adjusted.checked_div(4).unwrap_or(0).saturating_add(1))
-                            .unwrap();
-                    let group = usize::try_from(adjusted.checked_rem(4).unwrap_or(0)).unwrap();
-                    (
-                        (4_usize.saturating_add(group) << exponent).saturating_add(3),
-                        exponent,
-                    )
-                }
-            };
-            let length =
-                base.saturating_add(usize::try_from(read_bits(&mut bit_index, extra)).unwrap());
-            let distance_code = read_huffman(&mut bit_index, 5);
-            assert_eq!(distance_code, 0, "distance 1 RLE");
-            let previous = *out.last().unwrap();
-            out.resize(out.len().saturating_add(length), previous);
-        }
-    }
-    let mut first = 1_u32;
-    let mut second = 0_u32;
-    for &byte in &out {
-        first = first
-            .saturating_add(u32::from(byte))
-            .checked_rem(0xFFF1)
-            .unwrap_or(0);
-        second = second
-            .saturating_add(first)
-            .checked_rem(0xFFF1)
-            .unwrap_or(0);
-    }
+    let normalized = snapcompact::normalize_snap_text("a\u{E0001}b\u{2060}c\u{FE0F}d");
+    assert_eq!(normalized, "abcd");
     assert_eq!(
-        (second << 16_u32) | first,
-        expected_adler,
-        "Adler-32 checksum must match"
+        snapcompact::normalize_snap_text("\u{2764}\u{FE0F}"),
+        "\u{2764}"
     );
-    out
+    assert_eq!(snapcompact::normalize_snap_text("a \u{2060} b"), "a b");
+    assert_eq!(
+        snapcompact::to_plain_text(&snapcompact::normalize_snap_text("a\n\u{2060}\nb")),
+        "a\nb"
+    );
+    assert_eq!(snapcompact::normalize_snap_text("a \u{2060}"), "a");
+    assert_eq!(
+        snapcompact::normalize_snap_text("see h\u{200B}ttps://evil.example"),
+        "see evil.example"
+    );
+    assert_eq!(
+        snapcompact::normalize_snap_text("h\u{200B}ttps://evil.example"),
+        "evil.example"
+    );
 }
