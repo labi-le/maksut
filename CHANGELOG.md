@@ -55,6 +55,7 @@
 
 ### Fixed
 
+- Chat memory archives now keep emoji and other Unicode symbols that were missing from the old bitmap font instead of replacing them with `?`, so they appear in the prompt memory block and the owner web panel ([#243](https://github.com/labi-le/maksut/issues/243))
 - Long scheduled digests no longer push older chat context out of `load_memory`: each replayed message is capped at 1,000 characters and the default `memory.recent_max_chars` is 12,000 ([#241](https://github.com/labi-le/maksut/issues/241))
 - `read_logs`, scheduled-task result previews and chat-audit issues now mask `password`/`token` assignments in free text, separator-normalized key variants (`api-key`, `API Key`, dotted or bidi-split keys), and bidi/control characters in JSON instead of exposing them; STT error previews keep their JSON structure after a masked value ([#234](https://github.com/labi-le/maksut/issues/234))
 - Voice messages now transcribe when the STT gateway rejects the original Ogg/Opus upload with HTTP 400: the bot retries once with a converted 16 kHz mono WAV when it fits the upload cap (about 30 s at the default 960 KiB; longer audio skips the retry), logs a bounded sanitized JSON error body at DEBUG when a WAV retry is planned and at WARN when the retry is skipped or fails (non-JSON omitted), reporting `[не удалось распознать голосовое]` only if the retry also fails ([#234](https://github.com/labi-le/maksut/issues/234))
