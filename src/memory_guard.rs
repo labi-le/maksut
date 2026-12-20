@@ -142,7 +142,8 @@ fn has_memory_credential_run(text: &str) -> bool {
         if let Some(start) = run_start.take()
             && let Some(run) = text.get(start..index)
         {
-            let in_url_path = matches!(url_part, Some(UrlPart::Path));
+            let in_url_path = matches!(url_part, Some(UrlPart::Path))
+                || (url_part.is_none() && is_bare_url_path(text, start));
             let slug_context = is_path_context(text, start, index, in_url_path);
             let slug_like = slug_context && looks_like_slug(run);
             if (starts_with_sk_prefix(run) && !slug_like)
@@ -159,13 +160,14 @@ fn has_memory_credential_run(text: &str) -> bool {
             };
         }
     }
-    let in_url_path = matches!(url_part, Some(UrlPart::Path));
     let Some(start) = run_start else {
         return false;
     };
     let Some(run) = text.get(start..) else {
         return false;
     };
+    let in_url_path = matches!(url_part, Some(UrlPart::Path))
+        || (url_part.is_none() && is_bare_url_path(text, start));
     let slug_context = is_path_context(text, start, text.len(), in_url_path);
     let slug_like = slug_context && looks_like_slug(run);
     (starts_with_sk_prefix(run) && !slug_like)
@@ -277,6 +279,46 @@ const fn url_ends_at(ch: char) -> bool {
             ch,
             ')' | ']' | '}' | '>' | '"' | '\'' | '<' | '`' | ',' | ';'
         )
+}
+
+/// Whether `start` sits in the path of a scheme-less `host.tld/...` URL.
+fn is_bare_url_path(text: &str, start: usize) -> bool {
+    let Some(prefix) = text.get(..start) else {
+        return false;
+    };
+    let token_start = prefix
+        .char_indices()
+        .rev()
+        .find(|(_, ch)| ends_url_token(*ch))
+        .map_or(0, |(index, ch)| index + ch.len_utf8());
+    let Some(head) = text.get(token_start..start) else {
+        return false;
+    };
+    let Some((host, path)) = head.split_once('/') else {
+        return false;
+    };
+    if path.contains(['?', '#']) || host.contains(['?', '#', '@']) {
+        return false;
+    }
+    is_domain_host(host)
+}
+
+/// Whether `head` delimiters end a bare URL token in prose or markup.
+const fn ends_url_token(ch: char) -> bool {
+    url_ends_at(ch) || matches!(ch, '(' | '[' | '{')
+}
+
+/// Whether `host` looks like a dotted domain name rather than a local path.
+fn is_domain_host(host: &str) -> bool {
+    host.contains('.')
+        && host.split('.').all(|label| {
+            !label.is_empty()
+                && !label.starts_with('-')
+                && !label.ends_with('-')
+                && label
+                    .chars()
+                    .all(|ch| ch.is_ascii_alphanumeric() || ch == '-')
+        })
 }
 
 /// Whether one `[A-Za-z0-9_-]` run is key-shaped rather than a slug, path, or

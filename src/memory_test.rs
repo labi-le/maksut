@@ -292,6 +292,25 @@ fn memory_flags_ignore_url_slugs_and_paths() {
         "a URL path hash is not a memory credential flag"
     );
     assert!(
+        memory_guard::detect_memory_flags(
+            "см. gist.github.com/user/abcdef1234567890abcdef1234567890"
+        ) == 0,
+        "a scheme-less URL path hash is not a memory credential flag"
+    );
+    assert_ne!(
+        memory_guard::detect_memory_flags(
+            "см. gist.github.com/user?sig=0123456789abcdef0123456789abcdef"
+        ) & FLAG_SECRET,
+        0,
+        "a scheme-less URL query secret stays flagged"
+    );
+    assert_ne!(
+        memory_guard::detect_memory_flags("см. /tmp/abcdef1234567890abcdef1234567890")
+            & FLAG_SECRET,
+        0,
+        "a filesystem path hash stays flagged"
+    );
+    assert!(
         memory_guard::detect_memory_flags("см. https://example.com/risk-free-task-runner-2025")
             == 0,
         "a slug containing sk- is not an OpenAI key prefix"
