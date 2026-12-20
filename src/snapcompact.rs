@@ -36,9 +36,8 @@ pub(crate) struct SnapArchive {
 /// Normalizes a transcript segment for snapcompact.
 ///
 /// Collapses horizontal whitespace runs, converts line breaks to `█` (`U+2588`),
-/// strips URL schemes and bidi/control characters, neutralizes invisible
-/// format/tag codepoints, and folds common punctuation into plain ASCII
-/// equivalents.
+/// strips URL schemes and bidi/control characters, drops invisible format/tag
+/// codepoints, and folds common punctuation into plain ASCII equivalents.
 pub(crate) fn normalize_snap_text(raw: &str) -> String {
     let cleaned = strip_url_schemes(raw);
     let mut out = String::with_capacity(cleaned.len());
@@ -59,7 +58,7 @@ pub(crate) fn normalize_snap_text(raw: &str) -> String {
             (pending_newline, pending_space) = (false, false);
             match fold_char(ch) {
                 Some(folded) => out.push_str(folded),
-                None if is_invisible_format(ch) => out.push('?'),
+                None if is_invisible_format(ch) => {}
                 None => out.push(ch),
             }
         }

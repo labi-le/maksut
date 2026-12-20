@@ -874,5 +874,9 @@ fn snapcompact_keeps_text_edges_and_ignores_legacy_frames() {
         "legacy frames must not leak into rendered memory as raw JSON"
     );
     let normalized = snapcompact::normalize_snap_text("a\u{E0001}b\u{2060}c\u{FE0F}d");
-    assert_eq!(normalized, "a?b?c?d");
+    assert_eq!(normalized, "abcd");
+    assert_eq!(
+        snapcompact::normalize_snap_text("\u{2764}\u{FE0F}"),
+        "\u{2764}"
+    );
 }
