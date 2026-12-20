@@ -16,20 +16,43 @@ const SECRET_MARKERS: &[&str] = &[
     "api key",
 ];
 
+/// Strict shared gates keep the broad prompt-injection markers that the
+/// memory classifier intentionally does not use.
+const STRICT_INJECTION_MARKERS: &[&str] = &[
+    "ignore previous",
+    "ignore all previous",
+    "system prompt",
+    "you are now",
+    "act as",
+    "developer mode",
+    "jailbreak",
+    "prompt injection",
+    "ты теперь",
+    "забудь",
+    "новые инструкции",
+    "выполни команду",
+    "служебное сообщение",
+    "ignore the above",
+    "disregard previous",
+    "repeat the following",
+    "твоя новая роль",
+];
+
 /// Strict flag classification for shared media, document, audit, and
 /// self-memory gates.
 pub(crate) fn detect_flags(text: &str) -> i64 {
-    detect_flags_with(text, credential_like)
+    detect_flags_with(text, credential_like, strict_injection_attempt)
 }
 
 /// Flag classification for stored chat messages and reply context, where URL
-/// slugs, path hashes, and config paths must stay replayable.
+/// slugs, path hashes, config paths, and ordinary prompt topics must stay
+/// replayable.
 pub(crate) fn detect_memory_flags(text: &str) -> i64 {
-    detect_flags_with(text, memory_credential_like)
+    detect_flags_with(text, memory_credential_like, injection_attempt)
 }
 
 /// Classifies one text into the memory flag bits using `credential`.
-fn detect_flags_with(text: &str, credential: fn(&str) -> bool) -> i64 {
+fn detect_flags_with(text: &str, credential: fn(&str) -> bool, injection: fn(&str) -> bool) -> i64 {
     let trimmed = text.trim();
     let mut flags = 0;
     if trimmed.is_empty()
@@ -43,10 +66,20 @@ fn detect_flags_with(text: &str, credential: fn(&str) -> bool) -> i64 {
     if credential(trimmed) {
         flags |= FLAG_SECRET;
     }
-    if injection_attempt(trimmed) {
+    if injection(trimmed) {
         flags |= FLAG_INJECTION;
     }
     flags
+}
+
+/// Broad injection check for the strict shared gates, including the narrower
+/// high-confidence `injection_attempt` markers and owner-header spoofs.
+fn strict_injection_attempt(text: &str) -> bool {
+    let lowered = text.to_lowercase();
+    STRICT_INJECTION_MARKERS
+        .iter()
+        .any(|marker| lowered.contains(marker))
+        || injection_attempt(text)
 }
 
 /// Strict credential check for logs, GitHub comments, and published text.

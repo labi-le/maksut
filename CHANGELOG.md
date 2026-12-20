@@ -55,7 +55,7 @@
 
 ### Fixed
 
-- Casual messages containing `забудь` and technical discussions of system prompts or prompt injection are no longer flagged as `FLAG_INJECTION`, so they stay in chat memory, search, and reply context ([#242](https://github.com/labi-le/maksut/issues/242))
+- Casual messages containing `забудь` and technical discussions of system prompts or prompt injection are no longer flagged as `FLAG_INJECTION` in chat memory, so they stay in memory, search, and reply context ([#242](https://github.com/labi-le/maksut/issues/242))
 - Messages with long hyphenated URL slugs, URL path hashes, or hyphenated config paths are no longer flagged as `FLAG_SECRET`, so they stay in chat memory, search, and reply context ([#242](https://github.com/labi-le/maksut/issues/242))
 - Replying to the bot's own message now keeps that message in reply context even when its text looks like an injection or a long identifier ([#242](https://github.com/labi-le/maksut/issues/242))
 - Long scheduled digests no longer push older chat context out of `load_memory`: each replayed message is capped at 1,000 characters and the default `memory.recent_max_chars` is 12,000 ([#241](https://github.com/labi-le/maksut/issues/241))
