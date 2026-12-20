@@ -283,28 +283,38 @@ fn memory_flags_ignore_url_slugs_and_paths() {
         ) == 0,
         "a TitleCase slug part with digits is still a slug"
     );
-    assert!(
-        memory_guard::credential_like("https://example.com/?sig=0123456789abcdef0123456789abcdef"),
+    assert_ne!(
+        memory_guard::detect_memory_flags(
+            "https://example.com/?sig=0123456789abcdef0123456789abcdef"
+        ) & FLAG_SECRET,
+        0,
         "query credentials are still detected"
     );
-    assert!(
-        memory_guard::credential_like("см. https://example.com,0123456789abcdef0123456789abcdef"),
+    assert_ne!(
+        memory_guard::detect_memory_flags(
+            "см. https://example.com,0123456789abcdef0123456789abcdef"
+        ) & FLAG_SECRET,
+        0,
         "a comma ends the URL so the following token is still checked"
     );
-    assert!(
-        memory_guard::credential_like("secret_abcdefghijklmnopqrstuvwxyz123456"),
+    assert_ne!(
+        memory_guard::detect_memory_flags("secret_abcdefghijklmnopqrstuvwxyz123456") & FLAG_SECRET,
+        0,
         "an underscore-joined secret is not a slug"
     );
-    assert!(
-        memory_guard::credential_like("sk_live_abcdefghijklmnopqrstuvwxyz1234"),
+    assert_ne!(
+        memory_guard::detect_memory_flags("sk_live_abcdefghijklmnopqrstuvwxyz1234") & FLAG_SECRET,
+        0,
         "a Stripe live key is not a slug"
     );
-    assert!(
-        memory_guard::credential_like("secret-abcdefghijklmnopqrstuvwxyz123456"),
+    assert_ne!(
+        memory_guard::detect_memory_flags("secret-abcdefghijklmnopqrstuvwxyz123456") & FLAG_SECRET,
+        0,
         "a hyphenated secret has a long key part"
     );
-    assert!(
-        memory_guard::credential_like("1password-hack-began-with-fake-job."),
+    assert_ne!(
+        memory_guard::detect_memory_flags("1password-hack-began-with-fake-job.") & FLAG_SECRET,
+        0,
         "a bare slug in prose is not a URL or file path"
     );
     assert!(
@@ -320,8 +330,9 @@ fn memory_flags_ignore_url_slugs_and_paths() {
         memory_guard::detect_memory_flags("конфиг /etc/foo_sk-tool-v2") == 0,
         "an sk- after an underscore is not a key prefix"
     );
-    assert!(
-        memory_guard::credential_like("sk-proj-AAAA"),
+    assert_ne!(
+        memory_guard::detect_memory_flags("sk-proj-AAAA") & FLAG_SECRET,
+        0,
         "an actual sk- prefix is still detected"
     );
     for secret in [
