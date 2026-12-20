@@ -858,6 +858,21 @@ fn snapcompact_keeps_text_edges_and_ignores_legacy_frames() {
     assert!(text_block.contains("Вадик [300]: сообщение номер 1 про кириллицу"));
     assert!(text_block.contains("Вадик [300]: сообщение номер 250 про кириллицу"));
     assert!(text_block.ends_with("</memory>"));
+    let frames_only = serde_json::json!({
+        "version": 1_u8,
+        "frames": [{"data": "legacy-png", "cols": 196_usize, "rows": 98_usize, "chars": 19_208_usize}],
+        "total_chars": 19_208_usize,
+        "truncated_chars": 0_usize,
+        "text": "",
+        "text_head": "",
+        "text_tail": "",
+    });
+    let parsed_frames = snapcompact::parse_stored_archive(&frames_only.to_string()).unwrap();
+    assert_eq!(parsed_frames.text, "");
+    assert!(
+        !snapcompact::render_parsed_text_block(&parsed_frames).contains("legacy-png"),
+        "legacy frames must not leak into rendered memory as raw JSON"
+    );
     let normalized = snapcompact::normalize_snap_text("a\u{E0001}b\u{2060}c\u{FE0F}d");
     assert_eq!(normalized, "a?b?c?d");
 }

@@ -4,6 +4,7 @@
 use crate::chat_text::{is_bidi_or_control, strip_url_schemes};
 use crate::config::config;
 use crate::elapsed_ms;
+use serde::de::IgnoredAny;
 use serde::{Deserialize, Serialize};
 use tokio::time::Instant;
 
@@ -66,6 +67,14 @@ pub(crate) fn normalize_snap_text(raw: &str) -> String {
     out
 }
 
+/// Probe for legacy archives that stored only PNG frames and no text.
+#[derive(Deserialize)]
+struct LegacyFramesProbe {
+    /// Legacy base64 PNG pages; payloads are skipped without allocation.
+    #[serde(default)]
+    frames: Vec<IgnoredAny>,
+}
+
 /// Whether `ch` is an invisible Unicode format, tag, variation-selector, or
 /// other default-ignorable character that must not survive archive storage.
 fn is_invisible_format(ch: char) -> bool {
@@ -124,6 +133,11 @@ pub(crate) fn to_plain_text(normalized: &str) -> String {
     normalized.replace(NEWLINE_GLYPH, "\n")
 }
 
+/// Whether a legacy archive JSON payload carries stored PNG frames.
+fn legacy_frames_present(raw: &str) -> bool {
+    serde_json::from_str::<LegacyFramesProbe>(raw).is_ok_and(|probe| !probe.frames.is_empty())
+}
+
 /// Parses a stored `chat_summaries.summary` value: either a JSON-serialized
 /// `SnapArchive` or a legacy plain-text summary.
 pub(crate) fn parse_stored_archive(raw: &str) -> Option<SnapArchive> {
@@ -136,7 +150,7 @@ pub(crate) fn parse_stored_archive(raw: &str) -> Option<SnapArchive> {
             let has_text = !archive.text.is_empty()
                 || !archive.text_head.is_empty()
                 || !archive.text_tail.is_empty();
-            if has_text {
+            if has_text || legacy_frames_present(trimmed) {
                 return Some(archive);
             }
         }
