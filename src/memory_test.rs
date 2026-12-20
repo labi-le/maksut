@@ -190,19 +190,19 @@ fn memory_flags_ignore_url_slugs_and_paths() {
         "a long hyphenated URL slug is not a credential"
     );
     assert!(
-        !memory_guard::credential_like(
-            "https://gist.github.com/user/abcdef1234567890abcdef1234567890"
-        ),
-        "a URL path hash is not a credential"
+        memory_guard::detect_flags(
+            "см. https://gist.github.com/user/abcdef1234567890abcdef1234567890"
+        ) == 0,
+        "a URL path hash is not a memory credential flag"
     );
     assert!(
-        !memory_guard::credential_like("https://example.com/risk-free-task-runner-2025"),
+        memory_guard::detect_flags("см. https://example.com/risk-free-task-runner-2025") == 0,
         "a slug containing sk- is not an OpenAI key prefix"
     );
     assert!(
-        !memory_guard::credential_like(
-            "https://example.com/Release2025-update-notes-for-maksut-bot"
-        ),
+        memory_guard::detect_flags(
+            "см. https://example.com/Release2025-update-notes-for-maksut-bot"
+        ) == 0,
         "a TitleCase slug part with digits is still a slug"
     );
     assert!(
@@ -230,16 +230,35 @@ fn memory_flags_ignore_url_slugs_and_paths() {
         "a bare slug in prose is not a URL or file path"
     );
     assert!(
-        !memory_guard::credential_like("https://example.com/sk-learn-tutorial-2025"),
+        memory_guard::detect_flags("см. https://example.com/sk-learn-tutorial-2025") == 0,
         "an sk- URL slug is not an OpenAI key prefix"
     );
     assert!(
-        !memory_guard::credential_like("/etc/foo_sk-tool-v2"),
+        memory_guard::detect_flags("конфиг /etc/foo_sk-tool-v2") == 0,
         "an sk- after an underscore is not a key prefix"
     );
     assert!(
         memory_guard::credential_like("sk-proj-AAAA"),
         "an actual sk- prefix is still detected"
+    );
+    for secret in [
+        "мой secret_abcdefghijklmnopqrstuvwxyz123456",
+        "мой sk_live_abcdefghijklmnopqrstuvwxyz1234",
+        "мой secret-abcdefghijklmnopqrstuvwxyz123456",
+    ] {
+        assert_ne!(
+            memory_guard::detect_flags(secret) & FLAG_SECRET,
+            0,
+            "memory flags must still catch key-shaped tokens: {secret}"
+        );
+    }
+    assert!(
+        memory_guard::credential_like("https://api.example.com/0123456789abcdef0123456789abcdef"),
+        "strict egress check still masks a lowercase URL path token"
+    );
+    assert!(
+        memory_guard::credential_like("my-secret-token-1234567890abcdef1234"),
+        "strict egress check still masks a hyphenated token"
     );
     assert_eq!(
         memory_guard::detect_flags("конфиг /etc/maksut-python-sandbox-hostile-targets-v2.nix"),

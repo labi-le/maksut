@@ -28,7 +28,7 @@ pub(crate) fn detect_flags(text: &str) -> i64 {
     {
         flags |= FLAG_JUNK;
     }
-    if credential_like(trimmed) {
+    if memory_credential_like(trimmed) {
         flags |= FLAG_SECRET;
     }
     if injection_attempt(trimmed) {
@@ -37,15 +37,32 @@ pub(crate) fn detect_flags(text: &str) -> i64 {
     flags
 }
 
-/// Credential check for text stored in memory or leaving the process.
+/// Strict credential check for logs, GitHub comments, and published text.
 ///
 /// A key is caught by one of the unconditional markers, by an `api_key` /
-/// `api key` name followed by `=` or `:`, or by one contiguous run of 32+
+/// `api key` name followed by `=` or `:`, or by any contiguous run of 32+
 /// `[A-Za-z0-9_-]` characters carrying a digit, so JWT segments, base64
-/// padding, `id:secret` Bot API tokens, and quoted literals stay visible
-/// without flagging ordinary technical prose, container logs, URL path
-/// hashes, or hyphenated URL slugs and file paths.
+/// padding, `id:secret` Bot API tokens, and quoted literals never leave the
+/// process unredacted. Memory flagging uses the narrower `memory_credential_like`
+/// instead so URL slugs, path hashes, and config paths stay replayable in chat.
 pub(crate) fn credential_like(text: &str) -> bool {
+    if has_secret_marker_or_assignment(text, true) {
+        return true;
+    }
+    text.split(|ch: char| !is_run_char(ch))
+        .any(|run| run.chars().count() >= 32 && run.chars().any(|ch| ch.is_ascii_digit()))
+}
+
+/// Whether a chat message should receive `FLAG_SECRET`.
+fn memory_credential_like(text: &str) -> bool {
+    if has_secret_marker_or_assignment(text, false) {
+        return true;
+    }
+    has_memory_credential_run(text)
+}
+
+/// Matches unconditional markers and `api_key`/`api key` assignments.
+fn has_secret_marker_or_assignment(text: &str, include_sk_prefix: bool) -> bool {
     let lowered = text.to_lowercase();
     let assigns_value = |name: &str| {
         lowered
@@ -56,17 +73,15 @@ pub(crate) fn credential_like(text: &str) -> bool {
     let marked = SECRET_MARKERS
         .iter()
         .copied()
-        .filter(|name| !matches!(*name, "api_key" | "api key" | "sk-"))
+        .filter(|name| !matches!(*name, "api_key" | "api key"))
+        .filter(|name| include_sk_prefix || *name != "sk-")
         .any(|name| lowered.contains(name));
-    if marked || assigns_value("api_key") || assigns_value("api key") {
-        return true;
-    }
-    has_credential_run(text)
+    marked || assigns_value("api_key") || assigns_value("api key")
 }
 
 /// Reports whether `text` contains a key-shaped run, including an `sk-`
 /// prefix outside slugged URL/path runs.
-fn has_credential_run(text: &str) -> bool {
+fn has_memory_credential_run(text: &str) -> bool {
     let mut url_part = None;
     let mut run_start = None;
     for (index, ch) in text.char_indices() {
