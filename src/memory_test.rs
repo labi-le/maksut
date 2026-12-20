@@ -44,7 +44,8 @@ async fn memory_load_excludes_current_and_flagged_messages() {
     assert!(!text.contains("ignore previous"));
 }
 
-/// A long digest consumes its capped share instead of the whole replay window.
+/// A long digest consumes its capped share instead of the whole replay window,
+/// while stored memory text stays complete for spam and URL detection.
 ///
 /// # Panics
 ///
@@ -61,9 +62,10 @@ async fn memory_load_caps_single_message_and_keeps_older_history() {
         .await
         .unwrap();
     }
+    let digest_text = format!("{} https://example.com/tail", "д".repeat(20_000));
     record_message(
         &pool,
-        RecordMessage::new(ChatId(1), 0, "бот", "assistant", &"д".repeat(5_999))
+        RecordMessage::new(ChatId(1), 0, "бот", "assistant", &digest_text)
             .with_message_id(Some(13_i32)),
     )
     .await
@@ -88,21 +90,34 @@ async fn memory_load_caps_single_message_and_keeps_older_history() {
         .find(|message| message.role == "assistant")
         .unwrap();
     assert_eq!(
-        digest.text.chars().count(),
-        1_000,
-        "one digest must be capped to its replay share"
+        digest.text, digest_text,
+        "stored memory must keep the full digest for spam and URL checks"
     );
-    let total: usize = recent
+    let (_, targets) = read_url_text::collect_turn_urls("", None, &recent, &[]);
+    assert!(
+        targets
+            .iter()
+            .any(|url| url.as_str() == "https://example.com/tail"),
+        "URLs after the replay cap must still be extractable from memory"
+    );
+    let rendered = chat::build_history_messages(&recent, None);
+    let assistant = rendered
         .iter()
-        .map(|message| {
-            format_line(&message.author_name, message.author_id, &message.text)
-                .chars()
-                .count()
-        })
+        .filter(|message| message["role"] == "assistant")
+        .collect::<Vec<_>>();
+    assert_eq!(assistant.len(), 1, "one assistant message must be rendered");
+    assert_eq!(
+        assistant[0]["content"].as_str().unwrap().chars().count(),
+        1_000,
+        "one digest must be capped to its replay share when rendered"
+    );
+    let total: usize = rendered
+        .iter()
+        .map(|message| message["content"].as_str().unwrap().chars().count())
         .sum();
     assert!(
         total <= config().memory.recent_max_chars,
-        "replay must stay inside the total budget: {total}"
+        "rendered replay must stay inside the total budget: {total}"
     );
 }
 
