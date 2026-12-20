@@ -879,4 +879,10 @@ fn snapcompact_keeps_text_edges_and_ignores_legacy_frames() {
         snapcompact::normalize_snap_text("\u{2764}\u{FE0F}"),
         "\u{2764}"
     );
+    assert_eq!(snapcompact::normalize_snap_text("a \u{2060} b"), "a b");
+    assert_eq!(
+        snapcompact::to_plain_text(&snapcompact::normalize_snap_text("a\n\u{2060}\nb")),
+        "a\nb"
+    );
+    assert_eq!(snapcompact::normalize_snap_text("a \u{2060}"), "a");
 }

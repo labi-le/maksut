@@ -44,6 +44,9 @@ pub(crate) fn normalize_snap_text(raw: &str) -> String {
     let mut pending_space = false;
     let mut pending_newline = false;
     for ch in cleaned.chars() {
+        if is_invisible_format(ch) {
+            continue;
+        }
         if matches!(ch, '\n' | '\r' | NEWLINE_GLYPH) {
             pending_newline |= !out.is_empty();
             pending_space = false;
@@ -58,7 +61,6 @@ pub(crate) fn normalize_snap_text(raw: &str) -> String {
             (pending_newline, pending_space) = (false, false);
             match fold_char(ch) {
                 Some(folded) => out.push_str(folded),
-                None if is_invisible_format(ch) => {}
                 None => out.push(ch),
             }
         }
