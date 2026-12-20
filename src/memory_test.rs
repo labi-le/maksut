@@ -44,6 +44,68 @@ async fn memory_load_excludes_current_and_flagged_messages() {
     assert!(!text.contains("ignore previous"));
 }
 
+/// A long digest consumes its capped share instead of the whole replay window.
+///
+/// # Panics
+///
+/// Panics when an assertion fails.
+#[tokio::test]
+async fn memory_load_caps_single_message_and_keeps_older_history() {
+    let (_dir, pool) = test_pool().await;
+    for id in 1..=12_i32 {
+        record_message(
+            &pool,
+            RecordMessage::new(ChatId(1), 10, "a", "user", &format!("старое {id}"))
+                .with_message_id(Some(id)),
+        )
+        .await
+        .unwrap();
+    }
+    record_message(
+        &pool,
+        RecordMessage::new(ChatId(1), 0, "бот", "assistant", &"д".repeat(5_999))
+            .with_message_id(Some(13_i32)),
+    )
+    .await
+    .unwrap();
+    for id in 14..=21_i32 {
+        record_message(
+            &pool,
+            RecordMessage::new(ChatId(1), 10, "a", "user", &format!("свежее {id}"))
+                .with_message_id(Some(id)),
+        )
+        .await
+        .unwrap();
+    }
+    let (_, recent) = load_memory(&pool, ChatId(1), 22).await.unwrap();
+    assert!(
+        recent.iter().any(|message| message.text == "старое 1"),
+        "older history must survive a long digest: selected={}",
+        recent.len()
+    );
+    let digest = recent
+        .iter()
+        .find(|message| message.role == "assistant")
+        .unwrap();
+    assert_eq!(
+        digest.text.chars().count(),
+        1_000,
+        "one digest must be capped to its replay share"
+    );
+    let total: usize = recent
+        .iter()
+        .map(|message| {
+            format_line(&message.author_name, message.author_id, &message.text)
+                .chars()
+                .count()
+        })
+        .sum();
+    assert!(
+        total <= config().memory.recent_max_chars,
+        "replay must stay inside the total budget: {total}"
+    );
+}
+
 /// Router history keeps the recent packet and drops the current message and
 /// flagged rows.
 ///
