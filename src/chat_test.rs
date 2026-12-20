@@ -1647,6 +1647,18 @@ fn emotion_and_stop_helpers_behave_deterministically() {
         format_reply_context(&own_bot_reply, false, "MyBot").is_some(),
         "the bot's own message must still be quoted when replying to it"
     );
+    let own_bot_secret_reply: Message = serde_json::from_value(serde_json::json!({
+        "message_id": 506_i64,
+        "date": 1_700_000_506_i64,
+        "chat": {"id": -100_i64, "type": "supergroup"},
+        "from": {"id": 999_i64, "is_bot": true, "first_name": "Maksut", "username": "MyBot"},
+        "text": "sk-abcdefghijklmnopqrstuvwxyz0123456789"
+    }))
+    .unwrap();
+    assert!(
+        format_reply_context(&own_bot_secret_reply, false, "MyBot").is_none(),
+        "the bot's own message with a secret must stay out of reply context"
+    );
     let foreign_flagged_reply: Message = serde_json::from_value(serde_json::json!({
         "message_id": 504_i64,
         "date": 1_700_000_504_i64,

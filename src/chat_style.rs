@@ -464,7 +464,8 @@ pub(crate) fn format_reply_context(
                 .as_deref()
                 .is_some_and(|name| name.eq_ignore_ascii_case(bot_username.trim()))
     });
-    if !own_bot && detect_memory_flags(raw) & (FLAG_INJECTION | FLAG_SECRET) != 0 {
+    let flags = detect_memory_flags(raw);
+    if flags & FLAG_SECRET != 0 || (!own_bot && flags & FLAG_INJECTION != 0) {
         return None;
     }
     let author = reply
