@@ -806,6 +806,16 @@ summary::first-line {
   margin-top: 6px;
 }
 
+.messages-more {
+  display: flex;
+  justify-content: center;
+  padding: 12px 0 4px;
+}
+
+.messages-more .hint {
+  margin: 0;
+}
+
 
 .topics > li.task-row {
   min-width: 0;

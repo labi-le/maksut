@@ -888,7 +888,7 @@ defaults!(ScheduledSettings {
     enabled: true,
     max_tasks_per_chat: 5,
     min_interval_minutes: 30,
-    max_prompt_chars: 500,
+    max_prompt_chars: 10 * 1024,
     task_spend_cap_usd: 0.20,
     chat_spend_cap_usd: 0.50,
     max_tool_rounds: 64,

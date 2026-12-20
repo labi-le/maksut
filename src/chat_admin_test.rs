@@ -159,7 +159,9 @@ async fn chat_memory_renders_summary_and_messages() {
     .await
     .unwrap();
 
-    let view = chat_admin::chat_memory(&pool, id).await.unwrap();
+    let view = chat_admin::chat_memory_page(&pool, id, None, chat_admin::MESSAGE_LIMIT)
+        .await
+        .unwrap();
     let summary = view.summary.unwrap();
     assert_eq!(summary.text, "старая сводка");
     assert_eq!(summary.updated_at, 5);
@@ -211,7 +213,9 @@ async fn chat_memory_exposes_stored_media() {
     .await
     .unwrap();
 
-    let view = chat_admin::chat_memory(&pool, id).await.unwrap();
+    let view = chat_admin::chat_memory_page(&pool, id, None, chat_admin::MESSAGE_LIMIT)
+        .await
+        .unwrap();
     let photo = view
         .messages
         .iter()
@@ -409,4 +413,61 @@ async fn remember_chat_upserts_one_row() {
         rows,
         vec![("Новое имя".to_owned(), "supergroup".to_owned())]
     );
+}
+
+/// Cursor pagination returns older pages in descending id order and skips the summary.
+///
+/// # Panics
+///
+/// Panics when the fixture or an assertion fails.
+#[tokio::test]
+async fn chat_memory_page_paginates_with_before_id_and_has_more() {
+    let (_dir, pool) = test_pool().await;
+    let id = -910_116_i64;
+    for idx in 1_i32..=5_i32 {
+        let text = format!("msg-{idx}");
+        record_message(
+            &pool,
+            RecordMessage::new(chat(id), 1, "Owner", "user", &text),
+        )
+        .await
+        .unwrap();
+    }
+    let _inserted: SqliteQueryResult = sqlx::query(
+        "INSERT INTO chat_summaries (chat_id, summary, through_message_id, updated_at) VALUES (?, 'сводка', 0, 5)",
+    )
+    .bind(id)
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let first = chat_admin::chat_memory_page(&pool, id, None, 2)
+        .await
+        .unwrap();
+    assert!(first.summary.is_some());
+    assert!(first.has_more);
+    let first_texts: Vec<&str> = first.messages.iter().map(|row| row.text.as_str()).collect();
+    assert_eq!(first_texts, vec!["msg-5", "msg-4"]);
+
+    let cursor = first.messages.last().unwrap().id;
+    let second = chat_admin::chat_memory_page(&pool, id, Some(cursor), 2)
+        .await
+        .unwrap();
+    assert!(second.summary.is_none());
+    assert!(second.has_more);
+    let second_texts: Vec<&str> = second
+        .messages
+        .iter()
+        .map(|row| row.text.as_str())
+        .collect();
+    assert_eq!(second_texts, vec!["msg-3", "msg-2"]);
+
+    let cursor2 = second.messages.last().unwrap().id;
+    let third = chat_admin::chat_memory_page(&pool, id, Some(cursor2), 2)
+        .await
+        .unwrap();
+    assert!(third.summary.is_none());
+    assert!(!third.has_more);
+    let third_texts: Vec<&str> = third.messages.iter().map(|row| row.text.as_str()).collect();
+    assert_eq!(third_texts, vec!["msg-1"]);
 }

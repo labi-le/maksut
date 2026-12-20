@@ -81,6 +81,8 @@ class AssetTests(ServerTestCase):
             "/chats.js": ("chats.js", "text/javascript; charset=utf-8"),
             "/tasks.js": ("tasks.js", "text/javascript; charset=utf-8"),
             "/chat-view.js": ("chat-view.js", "text/javascript; charset=utf-8"),
+            "/chat-messages.js": ("chat-messages.js", "text/javascript; charset=utf-8"),
+            "/chat-message-row.js": ("chat-message-row.js", "text/javascript; charset=utf-8"),
             "/message-text.js": ("message-text.js", "text/javascript; charset=utf-8"),
             "/media-lightbox.js": ("media-lightbox.js", "text/javascript; charset=utf-8"),
             "/style.css": ("style.css", "text/css; charset=utf-8"),
@@ -321,6 +323,20 @@ class MockRouteTests(ServerTestCase):
         memory = self.json_body((status, {}, body))
         self.assertEqual(memory["summary"]["text"], "Сводка чата A")
         self.assertEqual(memory["messages"][0]["author_name"], "Владелец")
+        self.assertFalse(memory["has_more"])
+
+        status, _, body = self.call(
+            "GET", "/api/chats/1001/memory?before_id=103&limit=1", cookie=self.cookie
+        )
+        self.assertEqual(status, 200)
+        paged = self.json_body((status, {}, body))
+        self.assertIsNone(paged["summary"])
+        self.assertEqual(len(paged["messages"]), 1)
+        self.assertTrue(paged["has_more"])
+        status, _, _ = self.call(
+            "GET", "/api/chats/1001/memory?before_id=0", cookie=self.cookie
+        )
+        self.assertEqual(status, 400)
 
         status, _, body = self.call(
             "PUT",

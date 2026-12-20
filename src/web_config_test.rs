@@ -772,7 +772,7 @@ fn web_section_defaults_and_validation() {
     assert!(stale.validate().is_err());
 
     let mut huge = default;
-    huge.web.max_body_bytes = 2 * 1024 * 1024;
+    huge.web.max_body_bytes = 3 * 1024 * 1024 + 1;
     assert!(huge.validate().is_err());
 }
 

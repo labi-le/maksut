@@ -23,6 +23,10 @@ const CHATS_JS: &str = include_str!("web_assets/chats.js");
 const TASKS_JS: &str = include_str!("web_assets/tasks.js");
 /// Shared chat list cache and chat-memory renderer.
 const CHAT_VIEW_JS: &str = include_str!("web_assets/chat-view.js");
+/// Message list state, cursor pagination, and polling.
+const CHAT_MESSAGES_JS: &str = include_str!("web_assets/chat-messages.js");
+/// Message row and media attachment renderer.
+const CHAT_MESSAGE_ROW_JS: &str = include_str!("web_assets/chat-message-row.js");
 /// Inline code and link rendering for stored message text.
 const MESSAGE_TEXT_JS: &str = include_str!("web_assets/message-text.js");
 /// Full-screen media overlay.
@@ -73,6 +77,16 @@ pub(crate) async fn tasks_js() -> Response {
 /// Serves the shared chat-memory view module.
 pub(crate) async fn chat_view_js() -> Response {
     asset(CHAT_VIEW_JS, "text/javascript; charset=utf-8")
+}
+
+/// Serves the chat messages pagination module.
+pub(crate) async fn chat_messages_js() -> Response {
+    asset(CHAT_MESSAGES_JS, "text/javascript; charset=utf-8")
+}
+
+/// Serves the chat message row renderer module.
+pub(crate) async fn chat_message_row_js() -> Response {
+    asset(CHAT_MESSAGE_ROW_JS, "text/javascript; charset=utf-8")
 }
 
 /// Serves the message text renderer module.

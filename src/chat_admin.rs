@@ -9,7 +9,7 @@ use crate::*;
 
 /// Upper bound on one chat listing.
 pub(crate) const CHAT_LIMIT: i64 = 200;
-/// Upper bound on the messages returned for one chat.
+/// Upper bound on the messages returned in one page for a chat.
 pub(crate) const MESSAGE_LIMIT: i64 = 100;
 
 /// One known chat with its router settings and memory counters.
@@ -84,13 +84,15 @@ pub(crate) struct ChatMessageView {
     pub media: Option<MediaView>,
 }
 
-/// The summary and recent messages of one chat.
+/// The summary (on the first page) and one page of messages for one chat.
 #[derive(Clone, Debug)]
 pub(crate) struct ChatMemoryView {
     /// Stored summary, when the chat has one.
     pub summary: Option<SummaryView>,
     /// Newest messages first.
     pub messages: Vec<ChatMessageView>,
+    /// Whether older messages exist before the last item in `messages`.
+    pub has_more: bool,
 }
 
 /// Why a summary replacement did not land.
@@ -202,38 +204,52 @@ pub(crate) async fn list_chat_overviews(
         .collect())
 }
 
-/// Loads the summary and the newest messages of one chat, newest first.
+/// Raw SQLite row projected into [`ChatMessageView`].
+type MessageRow = (
+    i64,
+    i64,
+    String,
+    String,
+    String,
+    i64,
+    i64,
+    Option<i64>,
+    Option<String>,
+    String,
+    String,
+    i64,
+    i64,
+);
+
+/// Fetches up to `fetch_limit` raw message rows for one chat, newest first.
 ///
 /// # Errors
 ///
-/// Returns the SQLite error when a query fails.
-pub(crate) async fn chat_memory(
+/// Returns the SQLite error when the query fails.
+async fn fetch_message_rows(
     pool: &SqlitePool,
     chat_id: i64,
-) -> Result<ChatMemoryView, sqlx::Error> {
-    let summary: Option<(String, i64, i64)> = sqlx::query_as(
-        "SELECT summary, updated_at, LENGTH(summary) FROM chat_summaries WHERE chat_id = ?",
-    )
-    .bind(chat_id)
-    .fetch_optional(pool)
-    .await?;
-    let messages: Vec<ChatMessageView> = {
-        type MessageRow = (
-            i64,
-            i64,
-            String,
-            String,
-            String,
-            i64,
-            i64,
-            Option<i64>,
-            Option<String>,
-            String,
-            String,
-            i64,
-            i64,
-        );
-        let rows: Vec<MessageRow> = sqlx::query_as(
+    before_id: Option<i64>,
+    fetch_limit: i64,
+) -> Result<Vec<MessageRow>, sqlx::Error> {
+    if let Some(cursor) = before_id {
+        sqlx::query_as(
+            "SELECT m.id, m.author_id, m.author_name, m.role, m.text, m.flags, \
+                    m.created_at, m.compacted_at, c.kind, COALESCE(b.mime, ''), \
+                    COALESCE(b.description, ''), COALESCE(b.bytes, 0), \
+                    CASE WHEN c.storage_key <> '' AND b.sha256 IS NOT NULL THEN 1 ELSE 0 END \
+             FROM chat_messages m \
+             LEFT JOIN chat_media c ON c.chat_id = m.chat_id AND c.message_id = m.message_id \
+             LEFT JOIN chat_media_blobs b ON b.sha256 = c.storage_key \
+             WHERE m.chat_id = ? AND m.id < ? ORDER BY m.id DESC LIMIT ?",
+        )
+        .bind(chat_id)
+        .bind(cursor)
+        .bind(fetch_limit)
+        .fetch_all(pool)
+        .await
+    } else {
+        sqlx::query_as(
             "SELECT m.id, m.author_id, m.author_name, m.role, m.text, m.flags, \
                     m.created_at, m.compacted_at, c.kind, COALESCE(b.mime, ''), \
                     COALESCE(b.description, ''), COALESCE(b.bytes, 0), \
@@ -244,52 +260,90 @@ pub(crate) async fn chat_memory(
              WHERE m.chat_id = ? ORDER BY m.id DESC LIMIT ?",
         )
         .bind(chat_id)
-        .bind(MESSAGE_LIMIT)
+        .bind(fetch_limit)
         .fetch_all(pool)
-        .await?;
-        rows.into_iter()
-            .map(
-                |(
-                    id,
-                    author_id,
-                    author_name,
-                    role,
-                    text,
-                    flags,
-                    created_at,
-                    compacted_at,
-                    media_kind,
-                    media_mime,
-                    media_description,
-                    media_bytes,
-                    media_available,
-                )| ChatMessageView {
-                    id,
-                    author_id,
-                    author_name,
-                    role,
-                    text,
-                    flags,
-                    created_at,
-                    compacted_at,
-                    media: media_kind.map(|kind| MediaView {
-                        kind,
-                        mime: media_mime,
-                        description: media_description,
-                        bytes: media_bytes,
-                        available: media_available != 0,
-                    }),
-                },
-            )
-            .collect()
+        .await
+    }
+}
+
+/// Maps one raw SQLite message row into [`ChatMessageView`].
+fn map_message_row(
+    (
+        id,
+        author_id,
+        author_name,
+        role,
+        text,
+        flags,
+        created_at,
+        compacted_at,
+        media_kind,
+        media_mime,
+        media_description,
+        media_bytes,
+        media_available,
+    ): MessageRow,
+) -> ChatMessageView {
+    ChatMessageView {
+        id,
+        author_id,
+        author_name,
+        role,
+        text,
+        flags,
+        created_at,
+        compacted_at,
+        media: media_kind.map(|kind| MediaView {
+            kind,
+            mime: media_mime,
+            description: media_description,
+            bytes: media_bytes,
+            available: media_available != 0,
+        }),
+    }
+}
+
+/// Loads one page of messages for a chat, newest first.
+///
+/// When `before_id` is `Some`, returns only messages with `id < before_id` and
+/// skips reading `chat_summaries` so scrollback does not re-transfer a large
+/// summary on every page.
+///
+/// # Errors
+///
+/// Returns the SQLite error when a query fails.
+pub(crate) async fn chat_memory_page(
+    pool: &SqlitePool,
+    chat_id: i64,
+    before_id: Option<i64>,
+    limit: i64,
+) -> Result<ChatMemoryView, sqlx::Error> {
+    let page_limit = limit.clamp(1, MESSAGE_LIMIT);
+    let summary: Option<(String, i64, i64)> = if before_id.is_none() {
+        sqlx::query_as(
+            "SELECT summary, updated_at, LENGTH(summary) FROM chat_summaries WHERE chat_id = ?",
+        )
+        .bind(chat_id)
+        .fetch_optional(pool)
+        .await?
+    } else {
+        None
     };
+    let fetch_limit = page_limit.saturating_add(1);
+    let mut rows = fetch_message_rows(pool, chat_id, before_id, fetch_limit).await?;
+    let page_cap = usize::try_from(page_limit).unwrap_or(usize::MAX);
+    let has_more = rows.len() > page_cap;
+    if has_more {
+        rows.truncate(page_cap);
+    }
     Ok(ChatMemoryView {
         summary: summary.map(|(raw, updated_at, chars)| SummaryView {
             text: summary_text(&raw),
             updated_at,
             chars,
         }),
-        messages,
+        messages: rows.into_iter().map(map_message_row).collect(),
+        has_more,
     })
 }
 

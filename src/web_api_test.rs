@@ -985,6 +985,8 @@ base-uri 'none'; form-action 'none'; frame-ancestors 'self'"
         "/chats.js",
         "/tasks.js",
         "/chat-view.js",
+        "/chat-messages.js",
+        "/chat-message-row.js",
         "/message-text.js",
         "/media-lightbox.js",
     ] {
@@ -1434,6 +1436,115 @@ async fn chat_memory_lists_summary_and_messages() {
     assert_eq!(messages[0]["text"], "привет");
     assert_eq!(messages[0]["compacted"], false);
     assert_eq!(messages[0]["forgotten"], false);
+    assert_eq!(body["has_more"], false);
+}
+
+/// # Panics
+///
+/// When cursor pagination or query validation returns an unexpected response.
+#[tokio::test]
+async fn chat_memory_paginates_with_before_id_and_validates_query() {
+    let chat_id = -910_023_i64;
+    let (_dir, state, _first_id) = seeded_chat(chat_id).await;
+    for idx in 2_i32..=4_i32 {
+        let text = format!("сообщение {idx}");
+        record_message(
+            &state.settings.database,
+            RecordMessage::new(ChatId(chat_id), 1, "Owner", "user", &text),
+        )
+        .await
+        .unwrap();
+    }
+    let auth = auth_cookie(&state).await;
+
+    let first = call(
+        state.clone(),
+        request(
+            "GET",
+            &format!("/api/chats/{chat_id}/memory?limit=2"),
+            Some(&auth),
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(first.status(), StatusCode::OK);
+    let first_body = json(first).await;
+    assert_eq!(first_body["has_more"], true);
+    assert_eq!(first_body["summary"]["text"], "старая сводка");
+    let first_msgs = first_body["messages"].as_array().unwrap();
+    assert_eq!(first_msgs.len(), 2);
+    assert_eq!(first_msgs[0]["text"], "сообщение 4");
+    assert_eq!(first_msgs[1]["text"], "сообщение 3");
+    let before_id = first_msgs[1]["id"].as_i64().unwrap();
+
+    let second = call(
+        state.clone(),
+        request(
+            "GET",
+            &format!("/api/chats/{chat_id}/memory?before_id={before_id}&limit=2"),
+            Some(&auth),
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(second.status(), StatusCode::OK);
+    let second_body = json(second).await;
+    assert_eq!(second_body["has_more"], false);
+    assert!(second_body["summary"].is_null());
+    let second_msgs = second_body["messages"].as_array().unwrap();
+    assert_eq!(second_msgs.len(), 2);
+    assert_eq!(second_msgs[0]["text"], "сообщение 2");
+    assert_eq!(second_msgs[1]["text"], "привет");
+
+    let bad_before = call(
+        state.clone(),
+        request(
+            "GET",
+            &format!("/api/chats/{chat_id}/memory?before_id=0"),
+            Some(&auth),
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(bad_before.status(), StatusCode::BAD_REQUEST);
+
+    let bad_limit = call(
+        state.clone(),
+        request(
+            "GET",
+            &format!("/api/chats/{chat_id}/memory?limit=0"),
+            Some(&auth),
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(bad_limit.status(), StatusCode::BAD_REQUEST);
+
+    let malformed_before = call(
+        state.clone(),
+        request(
+            "GET",
+            &format!("/api/chats/{chat_id}/memory?before_id=abc"),
+            Some(&auth),
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(malformed_before.status(), StatusCode::BAD_REQUEST);
+    assert!(json(malformed_before).await["error"].is_string());
+
+    let malformed_limit = call(
+        state,
+        request(
+            "GET",
+            &format!("/api/chats/{chat_id}/memory?limit=abc"),
+            Some(&auth),
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(malformed_limit.status(), StatusCode::BAD_REQUEST);
+    assert!(json(malformed_limit).await["error"].is_string());
 }
 
 /// # Panics

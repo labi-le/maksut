@@ -4,6 +4,7 @@
 
 ### Added
 
+- The owner web panel's chat message history now loads older messages automatically on scroll via cursor pagination (`GET /api/chats/{chat_id}/memory?before_id=...`), preserving loaded history across live polling.
 - Voice messages now use the server's GigaAM v4 model through LiteLLM with the same gateway key as chat, and `voice.max_bytes` defaults to 960 KiB so voice uploads fit the 1 MiB gateway request limit; the Speaches sidecar is removed from deployment.
 - Expanded the live Telegram e2e checks (`tools/e2e_telegram.py`) with `python` (deterministic token), `meme` (non-sticker media downloaded from a Telegram channel via `read_url`), and `scheduled-preview`/`scheduled-edit` (conversational schedule draft revision without creation), configurable through `python_prompt`/`python_expect`, `meme_prompt`, `scheduled_prompt` and `scheduled_edit_prompt`
 - The owner web panel now has a «Задачи» tab for scheduled chat tasks: create and edit a five-field cron schedule with a prompt, daily task/chat spend caps, enable/disable/delete, inspect upcoming runs and the last result, and start a manual run that answers asynchronously without moving the schedule; scheduled turns run in isolated owner context and respect disabled chats and locks (PR1 of [#203](https://github.com/labi-le/maksut/issues/203))
@@ -33,6 +34,7 @@
 
 ### Changed
 
+- Scheduled task prompts are now capped at 10 KB (10240 characters) through `scheduled.max_prompt_chars`, up from 500
 - The bot can now read up to 25 links per reply by default (`chat.read_url_calls_per_reply` was 5) ([#227](https://github.com/labi-le/maksut/issues/227))
 - The owner web panel now uses a desktop sidebar shell on a graphite dark default with `prefers-color-scheme: light` overrides, compact `32 px` desktop controls (`44 px` on touch), flat grouped settings rows with dirty-gated saves, split-view chats, collapsible task editors, a media lightbox with top-bar controls and side navigation arrows, quieter ghost/danger row buttons (`Забыть`, `Сбросить`, `Удалить`), and a bottom-left sidebar widget showing total USD LLM spend across all chats for the current day and 7-day window (`GET /api/usage/summary`)
 - The `python` tool can now be called in the same turn after reading external sources (`web_search`, `read_url`, GitHub issue/search, `chat_search`, `send_chat_media` or `transcribe_image`) instead of being hidden and refused until the next user request; research mode still hides it, and the sandbox limits stay unchanged ([#223](https://github.com/labi-le/maksut/issues/223))

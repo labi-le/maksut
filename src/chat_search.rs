@@ -417,7 +417,7 @@ async fn qdrant_hits(
             json!(i64::from(current_message_id)),
         ));
     }
-    let limit = request.limit.saturating_mul(3).clamp(1, 50);
+    let limit = request.limit.saturating_mul(3).clamp(1, 180);
     let hits = client
         .query(
             &vector,

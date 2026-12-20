@@ -6,7 +6,8 @@ use crate::web_api::error;
 use crate::*;
 use axum::Json;
 use axum::body::{Body, Bytes};
-use axum::extract::{Path, State};
+use axum::extract::rejection::QueryRejection;
+use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse as _, Response};
 use std::sync::LazyLock;
@@ -233,7 +234,7 @@ struct SummaryWire {
 }
 
 #[derive(serde::Serialize)]
-/// The summary and recent messages of one chat.
+/// The summary (on the first page) and one page of messages for one chat.
 struct ChatMemoryWire {
     /// Chat identifier.
     chat_id: i64,
@@ -241,6 +242,8 @@ struct ChatMemoryWire {
     summary: Option<SummaryWire>,
     /// Newest messages first.
     messages: Vec<ChatMessageWire>,
+    /// Whether older messages remain before the last returned message.
+    has_more: bool,
 }
 
 #[derive(serde::Serialize)]
@@ -325,16 +328,51 @@ impl ChatMemoryWire {
                 .into_iter()
                 .map(ChatMessageWire::from_row)
                 .collect(),
+            has_more: view.has_more,
         }
     }
 }
 
-/// Returns the summary and newest messages of one chat.
+#[derive(serde::Deserialize)]
+/// Optional cursor and page size for `GET /api/chats/{chat_id}/memory`.
+pub(crate) struct ChatMemoryQuery {
+    /// Return only messages older than this `chat_messages.id`.
+    #[serde(default)]
+    before_id: Option<i64>,
+    /// Positive page size; values above `MESSAGE_LIMIT` are clamped.
+    #[serde(default)]
+    limit: Option<i64>,
+}
+
+/// Returns the summary and one page of messages of one chat.
 pub(crate) async fn get_chat_memory(
     State(state): State<WebState>,
     Path(chat_id): Path<i64>,
+    raw_query: Result<Query<ChatMemoryQuery>, QueryRejection>,
 ) -> Response {
-    match chat_admin::chat_memory(&state.settings.database, chat_id).await {
+    let Ok(Query(query)) = raw_query else {
+        return error(StatusCode::BAD_REQUEST, "некорректные параметры запроса");
+    };
+    if let Some(before_id) = query.before_id
+        && before_id <= 0
+    {
+        return error(
+            StatusCode::BAD_REQUEST,
+            "before_id должен быть положительным числом",
+        );
+    }
+    if let Some(limit) = query.limit
+        && limit <= 0
+    {
+        return error(
+            StatusCode::BAD_REQUEST,
+            "limit должен быть положительным числом",
+        );
+    }
+    let limit = query.limit.unwrap_or(chat_admin::MESSAGE_LIMIT);
+    match chat_admin::chat_memory_page(&state.settings.database, chat_id, query.before_id, limit)
+        .await
+    {
         Ok(view) => Json(ChatMemoryWire::from_view(chat_id, view)).into_response(),
         Err(failure) => {
             tracing::warn!(%failure, "chat memory read failed");

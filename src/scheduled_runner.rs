@@ -21,7 +21,7 @@ use tokio::sync::{Mutex as TokioMutex, OwnedSemaphorePermit};
 /// Global concurrency limiter shared by scheduled and manual runs.
 pub(crate) static SLOTS: LazyLock<Arc<Semaphore>> = LazyLock::new(|| {
     Arc::new(Semaphore::new(
-        config().scheduled.max_concurrency.clamp(1, 16),
+        config().scheduled.max_concurrency.clamp(1, 48),
     ))
 });
 /// One manual run holds this permit from queueing until completion, bounding

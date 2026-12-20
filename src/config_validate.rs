@@ -121,12 +121,12 @@ impl LogSettings {
                 LOG_LEVELS.join(", ")
             ));
         }
-        usize_count("log.ring_lines", self.ring_lines, 50, 5_000)?;
+        usize_count("log.ring_lines", self.ring_lines, 50, 15_000)?;
         usize_count(
             "log.ring_max_bytes",
             self.ring_max_bytes,
             0x4000,
-            0x0040_0000,
+            0x00C0_0000,
         )
     }
 }
@@ -169,25 +169,25 @@ impl TelegramSettings {
             "telegram.connect_timeout_secs",
             self.connect_timeout_secs,
             1,
-            60,
+            180,
         )?;
         count(
             "telegram.request_timeout_secs",
             self.request_timeout_secs,
             1,
-            3600,
+            10_800,
         )?;
         count(
             "telegram.pool_idle_timeout_secs",
             self.pool_idle_timeout_secs,
             1,
-            3600,
+            10_800,
         )?;
         count(
             "telegram.tcp_keepalive_secs",
             self.tcp_keepalive_secs,
             1,
-            3600,
+            10_800,
         )?;
         // Telegram's own upload ceiling; a larger value would fail every send.
         count(
@@ -233,14 +233,14 @@ impl ChatSettings {
             "chat.typing_keepalive_secs",
             self.typing_keepalive_secs,
             1,
-            60,
+            180,
         )?;
-        count("chat.cooldown_ms", self.cooldown_ms, 0, 60_000)?;
+        count("chat.cooldown_ms", self.cooldown_ms, 0, 180_000)?;
         count(
             "chat.followup_window_secs",
             self.followup_window_secs,
             1,
-            86_400,
+            259_200,
         )?;
         usize_count("chat.reply_max_chars", self.reply_max_chars, 100, 4096)?;
         usize_count("chat.rich_max_chars", self.rich_max_chars, 100, 0x8000)?;
@@ -248,19 +248,19 @@ impl ChatSettings {
             "chat.research_body_chars",
             self.research_body_chars,
             100,
-            100_000,
+            300_000,
         )?;
         usize_count(
             "chat.research_sources_chars",
             self.research_sources_chars,
             100,
-            100_000,
+            300_000,
         )?;
         usize_count(
             "chat.research_max_chars",
             self.research_max_chars,
             100,
-            100_000,
+            300_000,
         )?;
         if self.research_max_chars < self.research_body_chars {
             return Err("chat.research_max_chars must be at least chat.research_body_chars".into());
@@ -272,7 +272,7 @@ impl ChatSettings {
     ///
     /// Returns an error naming the offending key when a value is out of range.
     fn validate_capacity(&self) -> Result<(), String> {
-        usize_count("chat.concurrency", self.concurrency, 1, 64)?;
+        usize_count("chat.concurrency", self.concurrency, 1, 192)?;
         usize_count("chat.max_active_chats", self.max_active_chats, 1, 1_000_000)?;
         usize_count("chat.max_pace_entries", self.max_pace_entries, 1, 1_000_000)?;
         usize_count("chat.max_chat_locks", self.max_chat_locks, 1, 1_000_000)?;
@@ -286,29 +286,29 @@ impl ChatSettings {
             "chat.discovered_url_ttl_secs",
             self.discovered_url_ttl_secs,
             1,
-            86_400,
+            259_200,
         )?;
         usize_count(
             "chat.discovered_urls_per_chat",
             self.discovered_urls_per_chat,
             1,
-            1024,
+            3072,
         )?;
         count(
             "chat.profile_cache_ttl_secs",
             self.profile_cache_ttl_secs,
             1,
-            86_400,
+            259_200,
         )?;
         usize_count(
             "chat.profile_cache_max_entries",
             self.profile_cache_max_entries,
             1,
-            0x0001_0000,
+            0x0003_0000,
         )?;
-        count("chat.image_max_bytes", self.image_max_bytes, 1, 50_000_000)?;
-        usize_count("chat.image_concurrency", self.image_concurrency, 1, 64)?;
-        count("chat.image_timeout_secs", self.image_timeout_secs, 1, 600)?;
+        count("chat.image_max_bytes", self.image_max_bytes, 1, 150_000_000)?;
+        usize_count("chat.image_concurrency", self.image_concurrency, 1, 192)?;
+        count("chat.image_timeout_secs", self.image_timeout_secs, 1, 1800)?;
         Ok(())
     }
 
@@ -373,7 +373,7 @@ impl ChatSettings {
             ),
             ("chat.python_calls_per_reply", self.python_calls_per_reply),
         ] {
-            usize_count(key, value, 1, 64)?;
+            usize_count(key, value, 1, 192)?;
         }
         Ok(())
     }
@@ -392,13 +392,13 @@ impl LlmSettings {
             "llm.request_timeout_secs",
             self.request_timeout_secs,
             1,
-            600,
+            1800,
         )?;
         usize_count(
             "llm.max_response_bytes",
             self.max_response_bytes,
             1024,
-            4 * 1024 * 1024,
+            12 * 1024 * 1024,
         )?;
         // An unknown tier would otherwise become `ReasoningMode::Fixed(<typo>)`
         // and make the provider reject every first attempt.
@@ -445,14 +445,14 @@ impl ReasoningSettings {
         if default > max {
             return Err("llm.reasoning.default must not exceed llm.reasoning.max".into());
         }
-        count("llm.reasoning.timeout_ms", self.timeout_ms, 100, 10_000)?;
+        count("llm.reasoning.timeout_ms", self.timeout_ms, 100, 30_000)?;
         usize_count(
             "llm.reasoning.max_response_bytes",
             self.max_response_bytes,
             1024,
-            1024 * 1024,
+            3 * 1024 * 1024,
         )?;
-        usize_count("llm.reasoning.concurrency", self.concurrency, 1, 64)?;
+        usize_count("llm.reasoning.concurrency", self.concurrency, 1, 192)?;
         if !self.min_confidence.is_finite() || !(0.0_f64..=1.0_f64).contains(&self.min_confidence) {
             return Err("llm.reasoning.min_confidence must be between 0 and 1".to_owned());
         }
@@ -470,21 +470,21 @@ impl SearchSettings {
         if let Some(url) = &self.url {
             non_empty("search.url", url)?;
         }
-        count("search.http_timeout_secs", self.http_timeout_secs, 1, 300)?;
-        usize_count("search.max_bytes", self.max_bytes, 1024, 16 * 1024 * 1024)?;
-        usize_count("search.result_chars", self.result_chars, 100, 100_000)?;
-        count("search.auto_deadline_secs", self.auto_deadline_secs, 1, 300)?;
+        count("search.http_timeout_secs", self.http_timeout_secs, 1, 900)?;
+        usize_count("search.max_bytes", self.max_bytes, 1024, 48 * 1024 * 1024)?;
+        usize_count("search.result_chars", self.result_chars, 100, 300_000)?;
+        count("search.auto_deadline_secs", self.auto_deadline_secs, 1, 900)?;
         count(
             "search.public_soft_deadline_secs",
             self.public_soft_deadline_secs,
             1,
-            300,
+            900,
         )?;
         count(
             "search.public_hard_deadline_secs",
             self.public_hard_deadline_secs,
             1,
-            300,
+            900,
         )?;
         if self.public_soft_deadline_secs > self.public_hard_deadline_secs {
             return Err(

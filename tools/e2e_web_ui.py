@@ -54,6 +54,8 @@ ASSET_ROUTES = {
     "/chats.js": ("chats.js", "text/javascript; charset=utf-8"),
     "/tasks.js": ("tasks.js", "text/javascript; charset=utf-8"),
     "/chat-view.js": ("chat-view.js", "text/javascript; charset=utf-8"),
+    "/chat-messages.js": ("chat-messages.js", "text/javascript; charset=utf-8"),
+    "/chat-message-row.js": ("chat-message-row.js", "text/javascript; charset=utf-8"),
     "/message-text.js": ("message-text.js", "text/javascript; charset=utf-8"),
     "/media-lightbox.js": ("media-lightbox.js", "text/javascript; charset=utf-8"),
     "/style.css": ("style.css", "text/css; charset=utf-8"),
@@ -67,6 +69,7 @@ CHECK_NAMES = (
     "config-dirty-filter",
     "tasks-collapse",
     "chats-race",
+    "chats-pagination",
     "lightbox-and-light",
     "console-clean",
 )
@@ -1187,6 +1190,25 @@ def _handle_api(self: MockServer, handler: MockHandler, method: str, path: str, 
         if chat_id is None:
             handler.send_json({"error": "chat_id должен быть числом"}, status=400)
             return
+        before_raw = query.get("before_id", [None])[0]
+        limit_raw = query.get("limit", [None])[0]
+        before_id = None
+        if before_raw is not None:
+            before_id = _parse_int(before_raw)
+            if before_id is None or before_id <= 0:
+                handler.send_json(
+                    {"error": "before_id должен быть положительным числом"}, status=400
+                )
+                return
+        limit = 100
+        if limit_raw is not None:
+            parsed_limit = _parse_int(limit_raw)
+            if parsed_limit is None or parsed_limit <= 0:
+                handler.send_json(
+                    {"error": "limit должен быть положительным числом"}, status=400
+                )
+                return
+            limit = min(parsed_limit, 100)
         with self.lock:
             delay = self.chat_memory_delays.pop(chat_id, None)
             self.chat_memory_started.append(chat_id)
@@ -1197,7 +1219,20 @@ def _handle_api(self: MockServer, handler: MockHandler, method: str, path: str, 
                 self.chat_memories.get(chat_id, {"summary": None, "messages": []})
             )
             self.chat_memory_completed.append(chat_id)
-        handler.send_json({"chat_id": chat_id, **memory})
+        messages = memory.get("messages", [])
+        if before_id is not None:
+            messages = [item for item in messages if item["id"] < before_id]
+        has_more = len(messages) > limit
+        page_messages = messages[:limit]
+        summary = None if before_id is not None else memory.get("summary")
+        handler.send_json(
+            {
+                "chat_id": chat_id,
+                "summary": summary,
+                "messages": page_messages,
+                "has_more": has_more,
+            }
+        )
         return
 
     if route == "put_chat_memory":
@@ -2266,6 +2301,63 @@ def check_chats_race(page: Page, server: MockServer, base_url: str) -> str:
     return "rapid chat A to B switch keeps B summary after slow A response"
 
 
+def check_chats_pagination(page: Page, server: MockServer, base_url: str) -> str:
+    server.reset()
+    total = 125
+    with server.lock:
+        server.chat_memories[1001]["messages"] = [
+            _message(
+                msg_id,
+                1,
+                "Владелец",
+                "user",
+                f"История #{msg_id}",
+                1700000000 + msg_id,
+            )
+            for msg_id in range(total, 0, -1)
+        ]
+        for chat in server.chats:
+            if chat["chat_id"] == 1001:
+                chat["messages_total"] = total
+                chat["messages_active"] = total
+    _open_logged_in(
+        page, server, base_url, width=1365, height=900, scheme="dark", fragment="#chats"
+    )
+    page.wait_for(
+        """(() => {
+  const rows = document.querySelectorAll('#chat-memory-view li.message');
+  const more = document.querySelector('#chat-memory-view .messages-more');
+  return rows.length === 100 && Boolean(more && !more.hidden);
+})()""",
+        timeout=5.0,
+        description="initial 100 messages with load-more footer",
+    )
+    page.evaluate(
+        """(() => {
+  const more = document.querySelector('#chat-memory-view .messages-more');
+  more.scrollIntoView({ behavior: 'instant', block: 'end' });
+})()"""
+    )
+    page.wait_for(
+        f"""(() => {{
+  const rows = document.querySelectorAll('#chat-memory-view li.message');
+  const more = document.querySelector('#chat-memory-view .messages-more');
+  return rows.length === {total} && Boolean(more && more.hidden);
+}})()""",
+        timeout=5.0,
+        description="all 125 messages loaded on scroll",
+    )
+    oldest_text = page.evaluate(
+        """(() => {
+  const rows = document.querySelectorAll('#chat-memory-view li.message .body');
+  return rows.length ? rows[rows.length - 1].textContent : '';
+})()"""
+    )
+    if oldest_text != "История #1":
+        raise CheckFailed(f"expected oldest message 'История #1', got {oldest_text!r}")
+    return "scrolling to bottom auto-loads remaining 25 messages (100 -> 125) and hides footer"
+
+
 def check_lightbox_and_light(page: Page, server: MockServer, base_url: str) -> str:
     server.reset()
     _open_logged_in(
@@ -2470,6 +2562,7 @@ CHECKS = {
     "config-dirty-filter": check_config_dirty_filter,
     "tasks-collapse": check_tasks_collapse,
     "chats-race": check_chats_race,
+    "chats-pagination": check_chats_pagination,
     "lightbox-and-light": check_lightbox_and_light,
     "console-clean": check_console_clean,
 }

@@ -252,7 +252,7 @@ fn voice_bounds_are_validated() {
     assert!(error_bytes.contains("voice.max_bytes"), "{error_bytes}");
 
     let mut cfg_duration = Config::default();
-    cfg_duration.voice.max_duration_secs = 1801;
+    cfg_duration.voice.max_duration_secs = 5401;
     let error_duration = cfg_duration.validate().unwrap_err();
     assert!(
         error_duration.contains("voice.max_duration_secs"),

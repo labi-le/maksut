@@ -14,16 +14,16 @@ impl VoiceSettings {
     /// Returns the first malformed or out-of-range setting.
     pub(crate) fn validate(&self) -> Result<(), String> {
         drop(parse_http_endpoint(&self.base_url, "voice.base_url")?);
-        count("voice.timeout_secs", self.timeout_secs, 5, 120)?;
-        count("voice.max_bytes", self.max_bytes, 0x0001_0000, 20_971_520)?;
-        count("voice.max_duration_secs", self.max_duration_secs, 5, 1800)?;
+        count("voice.timeout_secs", self.timeout_secs, 5, 360)?;
+        count("voice.max_bytes", self.max_bytes, 0x0001_0000, 62_914_560)?;
+        count("voice.max_duration_secs", self.max_duration_secs, 5, 5400)?;
         usize_count(
             "voice.max_transcript_chars",
             self.max_transcript_chars,
             100,
-            8000,
+            24_000,
         )?;
-        usize_count("voice.concurrency", self.concurrency, 1, 16)
+        usize_count("voice.concurrency", self.concurrency, 1, 48)
     }
 }
 
@@ -49,8 +49,13 @@ impl WebSettings {
                 return Err("web.public_url must not carry a path prefix".into());
             }
         }
-        count("web.auth_max_age_secs", self.auth_max_age_secs, 60, 604_800)?;
-        usize_count("web.max_body_bytes", self.max_body_bytes, 1024, 0x0010_0000)
+        count(
+            "web.auth_max_age_secs",
+            self.auth_max_age_secs,
+            60,
+            1_814_400,
+        )?;
+        usize_count("web.max_body_bytes", self.max_body_bytes, 1024, 0x0030_0000)
     }
 }
 
@@ -65,16 +70,16 @@ impl CodeSettings {
             "code.max_file_bytes",
             self.max_file_bytes,
             1024,
-            16 * 1024 * 1024,
+            48 * 1024 * 1024,
         )?;
-        usize_count("code.max_output_chars", self.max_output_chars, 100, 200_000)?;
-        usize_count("code.max_matches", self.max_matches, 1, 1000)?;
-        usize_count("code.max_line_chars", self.max_line_chars, 20, 4096)?;
-        signed("code.memory_max_rows", self.memory_max_rows, 1, 1000)?;
-        usize_count("code.memory_max_chars", self.memory_max_chars, 100, 20_000)?;
-        usize_count("code.topic_max_chars", self.topic_max_chars, 10, 500)?;
-        usize_count("code.fact_max_chars", self.fact_max_chars, 10, 2000)?;
-        usize_count("code.url_max_chars", self.url_max_chars, 32, 4096)
+        usize_count("code.max_output_chars", self.max_output_chars, 100, 600_000)?;
+        usize_count("code.max_matches", self.max_matches, 1, 3000)?;
+        usize_count("code.max_line_chars", self.max_line_chars, 20, 12_288)?;
+        signed("code.memory_max_rows", self.memory_max_rows, 1, 3000)?;
+        usize_count("code.memory_max_chars", self.memory_max_chars, 100, 60_000)?;
+        usize_count("code.topic_max_chars", self.topic_max_chars, 10, 1500)?;
+        usize_count("code.fact_max_chars", self.fact_max_chars, 10, 6000)?;
+        usize_count("code.url_max_chars", self.url_max_chars, 32, 12_288)
     }
 }
 
@@ -85,45 +90,50 @@ impl ImproveSettings {
     ///
     /// Returns the first out-of-range setting.
     pub(crate) fn validate(&self) -> Result<(), String> {
-        usize_count("improve.goal_max_chars", self.goal_max_chars, 100, 20_000)?;
+        usize_count("improve.goal_max_chars", self.goal_max_chars, 100, 60_000)?;
         usize_count(
             "improve.feedback_max_chars",
             self.feedback_max_chars,
             100,
-            100_000,
+            300_000,
         )?;
         usize_count(
             "improve.previous_spec_max_chars",
             self.previous_spec_max_chars,
             100,
-            200_000,
+            600_000,
         )?;
         usize_count(
             "improve.previous_review_max_chars",
             self.previous_review_max_chars,
             100,
-            200_000,
+            600_000,
         )?;
-        usize_count("improve.status_max_chars", self.status_max_chars, 100, 4096)?;
+        usize_count(
+            "improve.status_max_chars",
+            self.status_max_chars,
+            100,
+            12_288,
+        )?;
         usize_count(
             "improve.result_goal_max_chars",
             self.result_goal_max_chars,
             100,
-            20_000,
+            60_000,
         )?;
         usize_count(
             "improve.result_summary_max_chars",
             self.result_summary_max_chars,
             100,
-            10_000,
+            30_000,
         )?;
-        usize_count("improve.result_files", self.result_files, 1, 100)?;
-        usize_count("improve.result_tasks", self.result_tasks, 1, 100)?;
+        usize_count("improve.result_files", self.result_files, 1, 300)?;
+        usize_count("improve.result_tasks", self.result_tasks, 1, 300)?;
         usize_count(
             "improve.result_max_chars",
             self.result_max_chars,
             100,
-            100_000,
+            300_000,
         )
     }
 }
@@ -139,13 +149,13 @@ impl CookieSettings {
             "cookies.max_jar_bytes",
             self.max_jar_bytes,
             1024,
-            64 * 1024 * 1024,
+            192 * 1024 * 1024,
         )?;
         usize_count(
             "cookies.max_header_bytes",
             self.max_header_bytes,
             256,
-            0x0001_0000,
+            0x0003_0000,
         )
     }
 }
@@ -161,13 +171,13 @@ impl ImageFetchSettings {
             "image_fetch.max_pinned_clients",
             self.max_pinned_clients,
             1,
-            10_000,
+            30_000,
         )?;
         count(
             "image_fetch.pinned_client_ttl_secs",
             self.pinned_client_ttl_secs,
             1,
-            86_400,
+            259_200,
         )
     }
 }
@@ -183,15 +193,20 @@ impl ScheduledSettings {
             "scheduled.max_tasks_per_chat",
             self.max_tasks_per_chat,
             1,
-            100,
+            300,
         )?;
         count(
             "scheduled.min_interval_minutes",
             u64::from(self.min_interval_minutes),
             1,
-            1440,
+            4320,
         )?;
-        usize_count("scheduled.max_prompt_chars", self.max_prompt_chars, 1, 5000)?;
+        usize_count(
+            "scheduled.max_prompt_chars",
+            self.max_prompt_chars,
+            1,
+            10 * 1024,
+        )?;
         for (key, value) in [
             ("scheduled.task_spend_cap_usd", self.task_spend_cap_usd),
             ("scheduled.chat_spend_cap_usd", self.chat_spend_cap_usd),
@@ -200,10 +215,10 @@ impl ScheduledSettings {
                 return Err(format!("{key} must be between 0 and 1000"));
             }
         }
-        usize_count("scheduled.max_tool_rounds", self.max_tool_rounds, 1, 256)?;
-        usize_count("scheduled.max_search_calls", self.max_search_calls, 0, 32)?;
-        usize_count("scheduled.max_concurrency", self.max_concurrency, 1, 16)?;
-        usize_count("scheduled.history_limit", self.history_limit, 1, 500)?;
+        usize_count("scheduled.max_tool_rounds", self.max_tool_rounds, 1, 768)?;
+        usize_count("scheduled.max_search_calls", self.max_search_calls, 0, 96)?;
+        usize_count("scheduled.max_concurrency", self.max_concurrency, 1, 48)?;
+        usize_count("scheduled.history_limit", self.history_limit, 1, 1500)?;
         count("scheduled.retention_days", self.retention_days, 1, 3650)
     }
 }
@@ -215,7 +230,7 @@ impl CleanupSettings {
     ///
     /// Returns an error when `cleanup.max_age_secs` is out of range.
     pub(crate) fn validate(&self) -> Result<(), String> {
-        count("cleanup.max_age_secs", self.max_age_secs, 60, 2_592_000)
+        count("cleanup.max_age_secs", self.max_age_secs, 60, 7_776_000)
     }
 }
 
@@ -262,14 +277,14 @@ impl GithubSettings {
             return Err("github.repo must be owner/name".into());
         }
         drop(parse_http_endpoint(&self.api_base, "github.api_base")?);
-        count("github.timeout_secs", self.timeout_secs, 1, 60)?;
+        count("github.timeout_secs", self.timeout_secs, 1, 180)?;
         usize_count(
             "github.max_response_bytes",
             self.max_response_bytes,
             1024,
-            4 * 1024 * 1024,
+            12 * 1024 * 1024,
         )?;
-        count("github.cache_ttl_secs", self.cache_ttl_secs, 1, 3600)
+        count("github.cache_ttl_secs", self.cache_ttl_secs, 1, 10_800)
     }
 }
 
@@ -308,13 +323,13 @@ impl RetryPolicy {
             &format!("{prefix}.base_backoff_ms"),
             self.base_backoff_ms,
             1,
-            60_000,
+            180_000,
         )?;
         count(
             &format!("{prefix}.max_backoff_ms"),
             self.max_backoff_ms,
             1,
-            120_000,
+            360_000,
         )?;
         if self.max_backoff_ms < self.base_backoff_ms {
             return Err(format!(
@@ -342,7 +357,7 @@ impl RetryPolicy {
             ));
         }
         if let Some(window) = self.attempt_window_ms {
-            count(&format!("{prefix}.attempt_window_ms"), window, 1, 120_000)?;
+            count(&format!("{prefix}.attempt_window_ms"), window, 1, 360_000)?;
         }
         Ok(())
     }
@@ -356,14 +371,14 @@ impl RouterSettings {
     /// Returns the first malformed endpoint or out-of-range setting.
     pub(crate) fn validate(&self) -> Result<(), String> {
         non_empty("router.jev_model", &self.jev_model)?;
-        count("router.jev_timeout_ms", self.jev_timeout_ms, 50, 10_000)?;
+        count("router.jev_timeout_ms", self.jev_timeout_ms, 50, 30_000)?;
         usize_count(
             "router.jev_max_response_bytes",
             self.jev_max_response_bytes,
             1024,
-            1024 * 1024,
+            3 * 1024 * 1024,
         )?;
-        usize_count("router.jev_concurrency", self.jev_concurrency, 1, 64)?;
+        usize_count("router.jev_concurrency", self.jev_concurrency, 1, 192)?;
         if !self.jev_min_confidence.is_finite()
             || !(0.0_f64..=1.0_f64).contains(&self.jev_min_confidence)
         {
@@ -387,13 +402,13 @@ impl ChatAuditSettings {
             return Err("chat_audit.chat_id must be set when chat_audit.enabled = true".to_owned());
         }
         count("chat_audit.hour", u64::from(self.hour), 0, 23)?;
-        count("chat_audit.lookback_hours", self.lookback_hours, 1, 720)?;
-        usize_count("chat_audit.min_incidents", self.min_incidents, 0, 1000)?;
+        count("chat_audit.lookback_hours", self.lookback_hours, 1, 2160)?;
+        usize_count("chat_audit.min_incidents", self.min_incidents, 0, 3000)?;
         usize_count(
             "chat_audit.max_digest_chars",
             self.max_digest_chars,
             1000,
-            200_000,
+            600_000,
         )
     }
 }
@@ -410,7 +425,7 @@ impl PythonSandboxSettings {
             "python_sandbox.request_timeout_secs",
             self.request_timeout_secs,
             2,
-            60,
+            180,
         )?;
         // The supervisor hard caps are 32 KiB code and 32 KiB combined output;
         // configuration may lower them but not widen the contract.
@@ -430,13 +445,13 @@ impl PythonSandboxSettings {
             "python_sandbox.user_cooldown_secs",
             self.user_cooldown_secs,
             0,
-            3600,
+            10_800,
         )?;
         count(
             "python_sandbox.chat_cooldown_secs",
             self.chat_cooldown_secs,
             0,
-            3600,
+            10_800,
         )?;
         usize_count(
             "python_sandbox.max_rate_entries",
