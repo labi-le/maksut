@@ -614,9 +614,9 @@ pub(crate) async fn compact_chat(pool: &SqlitePool, chat_id: i64) -> Result<bool
         let archive = snapcompact::build_snap_archive(previous.as_ref(), &log);
         Some(serde_json::to_string(&archive).map_err(|error| format!("serialize: {error}"))?)
     };
+    let through = selected.iter().copied().max().unwrap_or(0);
     let mut marked = selected;
     marked.extend(junk_candidates.into_iter().map(|row| row.0));
-    let through = marked.iter().copied().max().unwrap_or(0);
     let mut tx = pool
         .begin()
         .await

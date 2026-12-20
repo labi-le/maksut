@@ -587,6 +587,22 @@ async fn compact_chat_mixes_text_summary_and_junk_media_compaction() {
             .unwrap();
     assert!(summary.contains("старое текстовое сообщение"), "{summary}");
     assert!(!summary.contains("старый стикер"), "{summary}");
+    let old_text_id: i64 =
+        sqlx::query_scalar("SELECT id FROM chat_messages WHERE chat_id = ? AND message_id = 1")
+            .bind(chat_id.0)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    let through: i64 =
+        sqlx::query_scalar("SELECT through_message_id FROM chat_summaries WHERE chat_id = ?")
+            .bind(chat_id.0)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        through, old_text_id,
+        "through_message_id must stay the max summarized text row, not junk media"
+    );
     let (_, recent) = load_memory(&pool, chat_id, 14).await.unwrap();
     assert_eq!(recent.len(), 5);
     assert!(
