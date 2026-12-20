@@ -44,7 +44,7 @@ pub(crate) fn detect_flags(text: &str) -> i64 {
 /// `[A-Za-z0-9_-]` characters carrying a digit, so JWT segments, base64
 /// padding, `id:secret` Bot API tokens, and quoted literals stay visible
 /// without flagging ordinary technical prose, container logs, URL path
-/// hashes, or hyphen/underscore separated slugs and file paths.
+/// hashes, or hyphenated URL slugs and file paths.
 pub(crate) fn credential_like(text: &str) -> bool {
     let lowered = text.to_lowercase();
     let assigns_value = |name: &str| {
@@ -106,9 +106,12 @@ fn has_credential_run(text: &str) -> bool {
         }
         if let Some(start) = run_start.take()
             && let Some(run) = text.get(start..index)
-            && run_looks_like_credential(run, matches!(url_part, Some(UrlPart::Path)))
         {
-            return true;
+            let in_url_path = matches!(url_part, Some(UrlPart::Path));
+            let slug_context = is_path_context(text, start, index, in_url_path);
+            if run_looks_like_credential(run, in_url_path, slug_context) {
+                return true;
+            }
         }
         if url_part.is_some() {
             url_part = if url_ends_at(ch) {
@@ -118,10 +121,33 @@ fn has_credential_run(text: &str) -> bool {
             };
         }
     }
-    let in_path = matches!(url_part, Some(UrlPart::Path));
-    run_start
-        .and_then(|start| text.get(start..))
-        .is_some_and(|run| run_looks_like_credential(run, in_path))
+    let in_url_path = matches!(url_part, Some(UrlPart::Path));
+    let Some(start) = run_start else {
+        return false;
+    };
+    let Some(run) = text.get(start..) else {
+        return false;
+    };
+    let slug_context = is_path_context(text, start, text.len(), in_url_path);
+    run_looks_like_credential(run, in_url_path, slug_context)
+}
+
+/// Whether a run sits inside a URL path or next to a filesystem path delimiter.
+fn is_path_context(text: &str, start: usize, end: usize, in_url_path: bool) -> bool {
+    if in_url_path {
+        return true;
+    }
+    let before = text
+        .get(..start)
+        .and_then(|prefix| prefix.chars().next_back());
+    let after = text.get(end..).and_then(|suffix| suffix.chars().next());
+    let extension = text.get(end..).is_some_and(|suffix| {
+        suffix
+            .strip_prefix('.')
+            .and_then(|rest| rest.chars().next())
+            .is_some_and(|ch| ch.is_ascii_alphanumeric())
+    });
+    matches!(before, Some('/' | '\\')) || matches!(after, Some('/' | '\\')) || extension
 }
 
 /// Which part of an `http(s)` URL the scanner is currently inside.
@@ -206,12 +232,12 @@ const fn url_ends_at(ch: char) -> bool {
 
 /// Whether one `[A-Za-z0-9_-]` run is key-shaped rather than a slug, path, or
 /// URL path hash.
-fn run_looks_like_credential(run: &str, in_url_path: bool) -> bool {
+fn run_looks_like_credential(run: &str, in_url_path: bool, slug_context: bool) -> bool {
     let char_count = run.chars().count();
     if char_count < 32 || !run.chars().any(|ch| ch.is_ascii_digit()) {
         return false;
     }
-    if looks_like_slug(run) {
+    if slug_context && looks_like_slug(run) {
         return false;
     }
     if in_url_path
@@ -250,14 +276,14 @@ fn is_uuid_like(run: &str) -> bool {
         .all(|part| part.chars().all(|ch| ch.is_ascii_hexdigit()))
 }
 
-/// Slugs and config paths split into word-like parts around `-`/`_`.
+/// Slugs and config paths split into hyphenated word-like parts.
 fn looks_like_slug(run: &str) -> bool {
-    if is_uuid_like(run) || !run.contains(['-', '_']) {
+    if is_uuid_like(run) || !run.contains('-') || run.contains('_') {
         return false;
     }
     let mut parts = 0_usize;
     let mut has_word_part = false;
-    for part in run.split(['-', '_']) {
+    for part in run.split('-') {
         if !word_like_part(part) {
             return false;
         }
@@ -267,10 +293,13 @@ fn looks_like_slug(run: &str) -> bool {
     parts >= 2 && has_word_part
 }
 
+/// Longest part accepted as a word inside a hyphenated slug or path.
+const MAX_SLUG_PART_CHARS: usize = 24;
+
 /// A slug part is alphabetic with at most one digit/letter transition, a short
 /// numeric segment, or a TitleCase/all-caps acronym word.
 fn word_like_part(part: &str) -> bool {
-    if part.is_empty() {
+    if part.is_empty() || part.chars().count() > MAX_SLUG_PART_CHARS {
         return false;
     }
     if part.chars().all(|ch| ch.is_ascii_digit()) {

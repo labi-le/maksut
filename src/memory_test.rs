@@ -183,7 +183,7 @@ fn memory_flags_ignore_casual_forget_and_technical_prompt_topics() {
 /// Panics when an assertion fails.
 #[test]
 fn memory_flags_ignore_url_slugs_and_paths() {
-    let digest = "Дайджест: [1password-hack-began-with-fake-job](https://thehackernews.com/2025/12/1password-hack-began-with-fake-job.html)";
+    let digest = "Дайджест: [1Password hack](https://thehackernews.com/2025/12/1password-hack-began-with-fake-job.html)";
     assert_eq!(
         memory_guard::detect_flags(digest),
         0,
@@ -206,6 +206,22 @@ fn memory_flags_ignore_url_slugs_and_paths() {
     assert!(
         memory_guard::credential_like("см. https://example.com,0123456789abcdef0123456789abcdef"),
         "a comma ends the URL so the following token is still checked"
+    );
+    assert!(
+        memory_guard::credential_like("secret_abcdefghijklmnopqrstuvwxyz123456"),
+        "an underscore-joined secret is not a slug"
+    );
+    assert!(
+        memory_guard::credential_like("sk_live_abcdefghijklmnopqrstuvwxyz1234"),
+        "a Stripe live key is not a slug"
+    );
+    assert!(
+        memory_guard::credential_like("secret-abcdefghijklmnopqrstuvwxyz123456"),
+        "a hyphenated secret has a long key part"
+    );
+    assert!(
+        memory_guard::credential_like("1password-hack-began-with-fake-job."),
+        "a bare slug in prose is not a URL or file path"
     );
     assert_eq!(
         memory_guard::detect_flags("конфиг /etc/maksut-python-sandbox-hostile-targets-v2.nix"),
