@@ -456,7 +456,7 @@ pub(crate) async fn resolve_chat_input(
     };
     let reply_context = message
         .reply_to_message()
-        .and_then(|reply| format_reply_context(reply, reply_ignored));
+        .and_then(|reply| format_reply_context(reply, reply_ignored, &cfg.bot_username));
     let direct_media = media.filter(|_| !followup || has_current_media || has_reply_photo);
     let pending_media = match direct_media {
         Some(img) => {

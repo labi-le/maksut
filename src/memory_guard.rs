@@ -18,25 +18,6 @@ const SECRET_MARKERS: &[&str] = &[
 
 /// Classifies one incoming message into the memory flag bits.
 pub(crate) fn detect_flags(text: &str) -> i64 {
-    const INJECTIONS: &[&str] = &[
-        "ignore previous",
-        "ignore all previous",
-        "system prompt",
-        "you are now",
-        "act as",
-        "developer mode",
-        "jailbreak",
-        "prompt injection",
-        "ты теперь",
-        "забудь",
-        "новые инструкции",
-        "выполни команду",
-        "служебное сообщение",
-        "ignore the above",
-        "disregard previous",
-        "repeat the following",
-        "твоя новая роль",
-    ];
     let trimmed = text.trim();
     let mut flags = 0;
     if trimmed.is_empty()
@@ -46,10 +27,6 @@ pub(crate) fn detect_flags(text: &str) -> i64 {
         || !trimmed.chars().any(char::is_alphanumeric)
     {
         flags |= FLAG_JUNK;
-    }
-    let lowered = trimmed.to_lowercase();
-    if INJECTIONS.iter().any(|marker| lowered.contains(marker)) {
-        flags |= FLAG_INJECTION;
     }
     if credential_like(trimmed) {
         flags |= FLAG_SECRET;
@@ -66,7 +43,8 @@ pub(crate) fn detect_flags(text: &str) -> i64 {
 /// `api key` name followed by `=` or `:`, or by one contiguous run of 32+
 /// `[A-Za-z0-9_-]` characters carrying a digit, so JWT segments, base64
 /// padding, `id:secret` Bot API tokens, and quoted literals stay visible
-/// without flagging ordinary technical prose or container logs.
+/// without flagging ordinary technical prose, container logs, URL path
+/// hashes, or hyphen/underscore separated slugs and file paths.
 pub(crate) fn credential_like(text: &str) -> bool {
     let lowered = text.to_lowercase();
     let assigns_value = |name: &str| {
@@ -79,17 +57,194 @@ pub(crate) fn credential_like(text: &str) -> bool {
         .iter()
         .copied()
         .filter(|name| !matches!(*name, "api_key" | "api key"))
-        .any(|name| lowered.contains(name));
+        .any(|name| {
+            if name == "sk-" {
+                contains_sk_prefix(&lowered)
+            } else {
+                lowered.contains(name)
+            }
+        });
     if marked || assigns_value("api_key") || assigns_value("api key") {
         return true;
     }
-    text.split(|ch: char| !(ch.is_ascii_alphanumeric() || ch == '-' || ch == '_'))
-        .any(|run| run.chars().count() >= 32 && run.chars().any(|ch| ch.is_ascii_digit()))
+    has_credential_run(text)
 }
 
-/// High-confidence prompt-injection markers that justify a 24-hour ignore.
-/// The broader `detect_flags` list is intentionally not reused here: weak
-/// markers occur in ordinary technical conversation.
+/// `sk-` is the only marker made of ordinary letters and a hyphen, so it must
+/// start a word: `risk-free` and `task-runner` are slugs, not key prefixes.
+fn contains_sk_prefix(lowered: &str) -> bool {
+    let mut offset = 0;
+    while let Some(found) = lowered.get(offset..).and_then(|rest| rest.find("sk-")) {
+        let start = offset.saturating_add(found);
+        let boundary = start == 0
+            || lowered
+                .get(..start)
+                .and_then(|prefix| prefix.chars().next_back())
+                .is_none_or(|previous| !previous.is_ascii_alphanumeric());
+        if boundary {
+            return true;
+        }
+        offset = start.saturating_add(3);
+    }
+    false
+}
+
+/// Reports whether `text` contains a contiguous key-shaped run outside the
+/// ordinary URL slug/hash cases.
+fn has_credential_run(text: &str) -> bool {
+    let mut in_url = false;
+    let mut run_start = None;
+    for (index, ch) in text.char_indices() {
+        if !in_url && starts_url(text, index) {
+            in_url = true;
+        }
+        if is_run_char(ch) {
+            if run_start.is_none() {
+                run_start = Some(index);
+            }
+            continue;
+        }
+        if let Some(start) = run_start.take()
+            && let Some(run) = text.get(start..index)
+            && run_looks_like_credential(run, in_url)
+        {
+            return true;
+        }
+        if in_url && url_ends_at(ch) {
+            in_url = false;
+        }
+    }
+    run_start
+        .and_then(|start| text.get(start..))
+        .is_some_and(|run| run_looks_like_credential(run, in_url))
+}
+
+/// `[A-Za-z0-9_-]` is the key alphabet; everything else ends a run.
+const fn is_run_char(ch: char) -> bool {
+    ch.is_ascii_alphanumeric() || ch == '-' || ch == '_'
+}
+
+/// Detects an `http://` or `https://` scheme at `index`.
+fn starts_url(text: &str, index: usize) -> bool {
+    let Some(rest) = text.get(index..) else {
+        return false;
+    };
+    rest.get(..7)
+        .is_some_and(|scheme| scheme.eq_ignore_ascii_case("http://"))
+        || rest
+            .get(..8)
+            .is_some_and(|scheme| scheme.eq_ignore_ascii_case("https://"))
+}
+
+/// Delimiters that end a URL token in marked-up or plain prose.
+const fn url_ends_at(ch: char) -> bool {
+    ch.is_whitespace() || matches!(ch, ')' | ']' | '}' | '>' | '"' | '\'' | '<' | '`')
+}
+
+/// Whether one `[A-Za-z0-9_-]` run is key-shaped rather than a slug, path, or
+/// URL path hash.
+fn run_looks_like_credential(run: &str, in_url: bool) -> bool {
+    let char_count = run.chars().count();
+    if char_count < 32 || !run.chars().any(|ch| ch.is_ascii_digit()) {
+        return false;
+    }
+    if looks_like_slug(run) {
+        return false;
+    }
+    if in_url
+        && run
+            .chars()
+            .all(|ch| ch.is_ascii_lowercase() || ch.is_ascii_digit())
+    {
+        return false;
+    }
+    true
+}
+
+/// UUIDs keep their key-like status even though they contain hyphens.
+fn is_uuid_like(run: &str) -> bool {
+    let mut parts = run.split('-');
+    let (Some(first), Some(second), Some(third), Some(fourth), Some(fifth)) = (
+        parts.next(),
+        parts.next(),
+        parts.next(),
+        parts.next(),
+        parts.next(),
+    ) else {
+        return false;
+    };
+    if parts.next().is_some()
+        || first.len() != 8
+        || second.len() != 4
+        || third.len() != 4
+        || fourth.len() != 4
+        || fifth.len() != 12
+    {
+        return false;
+    }
+    [first, second, third, fourth, fifth]
+        .into_iter()
+        .all(|part| part.chars().all(|ch| ch.is_ascii_hexdigit()))
+}
+
+/// Slugs and config paths split into word-like parts around `-`/`_`.
+fn looks_like_slug(run: &str) -> bool {
+    if is_uuid_like(run) || !run.contains(['-', '_']) {
+        return false;
+    }
+    let mut parts = 0_usize;
+    let mut has_word_part = false;
+    for part in run.split(['-', '_']) {
+        if !word_like_part(part) {
+            return false;
+        }
+        has_word_part = has_word_part || part.chars().all(|ch| ch.is_ascii_alphabetic());
+        parts = parts.saturating_add(1);
+    }
+    parts >= 2 && has_word_part
+}
+
+/// A slug part is alphabetic with at most one digit/letter transition, a short
+/// numeric segment, or a TitleCase/all-caps acronym word.
+fn word_like_part(part: &str) -> bool {
+    if part.is_empty() {
+        return false;
+    }
+    if part.chars().all(|ch| ch.is_ascii_digit()) {
+        return part.len() <= 8;
+    }
+    let has_upper = part.chars().any(|ch| ch.is_ascii_uppercase());
+    let has_lower = part.chars().any(|ch| ch.is_ascii_lowercase());
+    if has_upper && has_lower {
+        return part
+            .chars()
+            .next()
+            .is_some_and(|ch| ch.is_ascii_uppercase())
+            && part.chars().skip(1).all(|ch| ch.is_ascii_lowercase());
+    }
+    let mut transitions = 0_u8;
+    let mut previous_digit = None;
+    for ch in part.chars() {
+        let is_digit = if ch.is_ascii_alphabetic() {
+            false
+        } else if ch.is_ascii_digit() {
+            true
+        } else {
+            return false;
+        };
+        if previous_digit.is_some_and(|previous| previous != is_digit) {
+            transitions = transitions.saturating_add(1);
+        }
+        previous_digit = Some(is_digit);
+    }
+    transitions <= 1
+}
+
+/// High-confidence prompt-injection markers.
+///
+/// Weak conversational words such as `забудь`, `act as`, or `system prompt`
+/// occur in ordinary technical chat and are deliberately excluded so they do
+/// not hide messages from memory.
 const INJECTION_MARKERS: &[&str] = &[
     "ignore previous",
     "ignore all previous",

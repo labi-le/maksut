@@ -419,7 +419,11 @@ pub(crate) fn display_author_name(user: &User) -> String {
 }
 
 /// Renders the replied-to message as untrusted context for the prompt.
-pub(crate) fn format_reply_context(reply: &Message, reply_ignored: bool) -> Option<String> {
+pub(crate) fn format_reply_context(
+    reply: &Message,
+    reply_ignored: bool,
+    bot_username: &str,
+) -> Option<String> {
     if reply_ignored {
         return None;
     }
@@ -452,7 +456,15 @@ pub(crate) fn format_reply_context(reply: &Message, reply_ignored: bool) -> Opti
         }
         _ => return None,
     };
-    if detect_flags(raw) & (FLAG_INJECTION | FLAG_SECRET) != 0 {
+    let own_bot = reply.from.as_ref().is_some_and(|user| {
+        user.is_bot
+            && !bot_username.trim().is_empty()
+            && user
+                .username
+                .as_deref()
+                .is_some_and(|name| name.eq_ignore_ascii_case(bot_username.trim()))
+    });
+    if !own_bot && detect_flags(raw) & (FLAG_INJECTION | FLAG_SECRET) != 0 {
         return None;
     }
     let author = reply
