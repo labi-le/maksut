@@ -512,8 +512,8 @@ pub(crate) fn validate_summary(summary: &str) -> Result<String, String> {
 }
 
 /// A `chat_messages` row read for compaction:
-/// `(id, author_id, author_name, role, text, created_at)`.
-type CompactRow = (i64, i64, String, String, String, i64);
+/// `(id, author_id, author_name, role, text, created_at, flags)`.
+type CompactRow = (i64, i64, String, String, String, i64, i64);
 
 /// Rows outside the newest-`keep` window that are past the compaction cutoff.
 fn compact_candidates(rows: Vec<CompactRow>, now: i64) -> Vec<CompactRow> {
@@ -537,7 +537,7 @@ fn compact_candidates(rows: Vec<CompactRow>, now: i64) -> Vec<CompactRow> {
 fn compact_batch(candidates: Vec<CompactRow>) -> (String, Vec<i64>) {
     let mut selected = Vec::new();
     let mut log = String::new();
-    for (id, author_id, author_name, role, text, _created_at) in candidates {
+    for (id, author_id, author_name, role, text, _created_at, _flags) in candidates {
         let trimmed_text: String = text
             .chars()
             .take(config().memory.compact_message_chars)
@@ -568,8 +568,16 @@ fn compact_batch(candidates: Vec<CompactRow>) -> (String, Vec<i64>) {
 ///
 /// Returns a database or serialization failure description.
 pub(crate) async fn compact_chat(pool: &SqlitePool, chat_id: i64) -> Result<bool, String> {
+    // Junk media rows are replayed by `load_memory` with their descriptions, so
+    // they share the keep window and age out via `compacted_at`; only text rows
+    // enter the summary.
     let rows: Vec<CompactRow> = sqlx::query_as(
-        "SELECT id, author_id, author_name, role, text, created_at FROM chat_messages WHERE chat_id = ? AND compacted_at IS NULL AND flags = 0 ORDER BY id DESC LIMIT ?",
+        "SELECT m.id, m.author_id, m.author_name, m.role, m.text, m.created_at, m.flags \
+         FROM chat_messages m \
+         LEFT JOIN chat_media c ON c.chat_id = m.chat_id AND c.message_id = m.message_id \
+         WHERE m.chat_id = ? AND m.compacted_at IS NULL \
+           AND (m.flags = 0 OR (m.flags = 4 AND c.message_id IS NOT NULL)) \
+         ORDER BY m.id DESC LIMIT ?",
     )
     .bind(chat_id)
     .bind(config().memory.load_limit)
@@ -585,37 +593,47 @@ pub(crate) async fn compact_chat(pool: &SqlitePool, chat_id: i64) -> Result<bool
         return Ok(false);
     }
     candidates.reverse();
-    let (log, selected) = compact_batch(candidates);
-    if selected.is_empty() {
+    let (text_candidates, junk_candidates): (Vec<_>, Vec<_>) =
+        candidates.into_iter().partition(|row| row.6 == 0);
+    let (log, selected) = compact_batch(text_candidates);
+    if selected.is_empty() && junk_candidates.is_empty() {
         return Ok(false);
     }
-    let previous_raw: Option<(String,)> =
-        sqlx::query_as("SELECT summary FROM chat_summaries WHERE chat_id = ?")
-            .bind(chat_id)
-            .fetch_optional(pool)
-            .await
-            .map_err(|error| format!("database: {error}"))?;
-    let previous = previous_raw
-        .as_ref()
-        .and_then(|(raw,)| snapcompact::parse_stored_archive(raw));
-    let archive = snapcompact::build_snap_archive(previous.as_ref(), &log);
-    let summary = serde_json::to_string(&archive).map_err(|error| format!("serialize: {error}"))?;
-    let through = *selected.iter().max().unwrap_or(&0);
+    let summary_json = if selected.is_empty() {
+        None
+    } else {
+        let previous_raw: Option<(String,)> =
+            sqlx::query_as("SELECT summary FROM chat_summaries WHERE chat_id = ?")
+                .bind(chat_id)
+                .fetch_optional(pool)
+                .await
+                .map_err(|error| format!("database: {error}"))?;
+        let previous = previous_raw
+            .as_ref()
+            .and_then(|(raw,)| snapcompact::parse_stored_archive(raw));
+        let archive = snapcompact::build_snap_archive(previous.as_ref(), &log);
+        Some(serde_json::to_string(&archive).map_err(|error| format!("serialize: {error}"))?)
+    };
+    let mut marked = selected;
+    marked.extend(junk_candidates.into_iter().map(|row| row.0));
+    let through = marked.iter().copied().max().unwrap_or(0);
     let mut tx = pool
         .begin()
         .await
         .map_err(|error| format!("database: {error}"))?;
-    let _written: SqliteQueryResult = sqlx::query(
-        "INSERT INTO chat_summaries (chat_id, summary, through_message_id, updated_at) VALUES (?, ?, ?, ?) ON CONFLICT(chat_id) DO UPDATE SET summary = excluded.summary, through_message_id = excluded.through_message_id, updated_at = excluded.updated_at",
-    )
-    .bind(chat_id)
-    .bind(&summary)
-    .bind(through)
-    .bind(now)
-    .execute(&mut *tx)
-    .await
-    .map_err(|error| format!("database: {error}"))?;
-    for chunk in selected.chunks(100) {
+    if let Some(summary) = summary_json.as_ref() {
+        let _written: SqliteQueryResult = sqlx::query(
+            "INSERT INTO chat_summaries (chat_id, summary, through_message_id, updated_at) VALUES (?, ?, ?, ?) ON CONFLICT(chat_id) DO UPDATE SET summary = excluded.summary, through_message_id = excluded.through_message_id, updated_at = excluded.updated_at",
+        )
+        .bind(chat_id)
+        .bind(summary)
+        .bind(through)
+        .bind(now)
+        .execute(&mut *tx)
+        .await
+        .map_err(|error| format!("database: {error}"))?;
+    }
+    for chunk in marked.chunks(100) {
         let placeholders = iter::repeat_n("?", chunk.len())
             .collect::<Vec<_>>()
             .join(",");
@@ -654,10 +672,14 @@ async fn sweep_memory(cfg: &Settings) {
     }
 }
 
-/// Compacts every chat that still has uncompacted messages.
-async fn compact_all_chats(cfg: &Settings) {
+/// Compacts every chat that still has replayable uncompacted messages.
+pub(crate) async fn compact_all_chats(cfg: &Settings) {
     let chats: Vec<i64> = sqlx::query_scalar(
-        "SELECT DISTINCT chat_id FROM chat_messages WHERE compacted_at IS NULL AND flags = 0",
+        "SELECT DISTINCT m.chat_id FROM chat_messages m \
+         WHERE m.compacted_at IS NULL \
+           AND (m.flags = 0 OR (m.flags = 4 AND EXISTS ( \
+               SELECT 1 FROM chat_media c \
+               WHERE c.chat_id = m.chat_id AND c.message_id = m.message_id)))",
     )
     .fetch_all(&cfg.database)
     .await

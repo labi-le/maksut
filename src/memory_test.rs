@@ -331,6 +331,271 @@ async fn compact_chat_never_summarizes_flagged_injections() {
     assert!(summary.contains("обычное сообщение"), "{summary}");
 }
 
+/// Records one old `FLAG_JUNK` media message bound to `storage_key`.
+///
+/// # Panics
+///
+/// Panics when a record or media insert fails.
+async fn record_junk_media(
+    pool: &SqlitePool,
+    chat_id: ChatId,
+    message_id: i32,
+    storage_key: &str,
+    created_at: i64,
+) {
+    record_message(
+        pool,
+        RecordMessage::new(chat_id, 300, "Вадик", "user", "[вложение]")
+            .with_message_id(Some(message_id))
+            .with_flags(FLAG_JUNK),
+    )
+    .await
+    .unwrap();
+    let _: SqliteQueryResult =
+        sqlx::query("UPDATE chat_messages SET created_at = ? WHERE chat_id = ? AND message_id = ?")
+            .bind(created_at)
+            .bind(chat_id.0)
+            .bind(i64::from(message_id))
+            .execute(pool)
+            .await
+            .unwrap();
+    let _: SqliteQueryResult = sqlx::query(
+        "INSERT INTO chat_media (chat_id, message_id, kind, file_unique_id, file_id, storage_key, created_at) \
+         VALUES (?, ?, 'sticker', 'unique', 'file', ?, 1)",
+    )
+    .bind(chat_id.0)
+    .bind(i64::from(message_id))
+    .bind(storage_key)
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
+/// Old junk media rows are marked compacted instead of flooding recent memory.
+///
+/// # Panics
+///
+/// Panics when an assertion fails.
+#[tokio::test]
+async fn compact_chat_marks_old_junk_media_compacted() {
+    let (_dir, pool) = test_pool().await;
+    let chat_id = ChatId(7);
+    let key = "c".repeat(64);
+    let _: SqliteQueryResult = sqlx::query(
+        "INSERT INTO chat_media_blobs (sha256, kind, bytes, created_at, description, mime) \
+         VALUES (?, 'sticker', 900, 1, 'старый стикер с котом', 'image/webp')",
+    )
+    .bind(key.as_str())
+    .execute(&pool)
+    .await
+    .unwrap();
+    let old = unix_now() - 13 * 60 * 60;
+    for message_id in 1_i32..=205_i32 {
+        record_junk_media(&pool, chat_id, message_id, &key, old).await;
+    }
+    for index in 1_i32..=5_i32 {
+        record_message(
+            &pool,
+            RecordMessage::new(
+                chat_id,
+                301,
+                "Денис",
+                "user",
+                &format!("свежий текст {index}"),
+            )
+            .with_message_id(Some(205_i32 + index)),
+        )
+        .await
+        .unwrap();
+    }
+    assert!(compact_chat(&pool, chat_id.0).await.unwrap());
+    let keep = i64::try_from(config().memory.keep_fresh).unwrap_or(40);
+    let expected = 205 - (keep - 5);
+    let compacted_media: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM chat_messages WHERE chat_id = ? AND flags = ? AND compacted_at IS NOT NULL",
+    )
+    .bind(chat_id.0)
+    .bind(FLAG_JUNK)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        compacted_media, expected,
+        "junk media outside the newest keep window must be marked compacted"
+    );
+    let summaries: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM chat_summaries")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(summaries, 0, "junk media must not create a summary");
+    let (_, recent) = load_memory(&pool, chat_id, 211).await.unwrap();
+    let media_rows = recent
+        .iter()
+        .filter(|message| message.text.contains("старый стикер с котом"))
+        .count();
+    assert!(
+        i64::try_from(media_rows).unwrap_or(i64::MAX) <= keep,
+        "old media must not flood recent memory: {media_rows}"
+    );
+    assert!(
+        recent
+            .iter()
+            .any(|message| message.text.contains("свежий текст 1"))
+    );
+}
+
+/// A chat with only old junk media still compacts those rows.
+///
+/// # Panics
+///
+/// Panics when an assertion fails.
+#[tokio::test]
+async fn compact_chat_handles_chat_with_only_junk_media() {
+    let (_dir, pool) = test_pool().await;
+    let chat_id = ChatId(8);
+    let key = "d".repeat(64);
+    let _: SqliteQueryResult = sqlx::query(
+        "INSERT INTO chat_media_blobs (sha256, kind, bytes, created_at, description, mime) \
+         VALUES (?, 'sticker', 900, 1, 'старый стикер с котом', 'image/webp')",
+    )
+    .bind(key.as_str())
+    .execute(&pool)
+    .await
+    .unwrap();
+    let old = unix_now() - 13 * 60 * 60;
+    for message_id in 1_i32..=8_i32 {
+        record_junk_media(&pool, chat_id, message_id, &key, old).await;
+    }
+    assert!(compact_chat(&pool, chat_id.0).await.unwrap());
+    let compacted: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM chat_messages WHERE chat_id = ? AND flags = ? AND compacted_at IS NOT NULL",
+    )
+    .bind(chat_id.0)
+    .bind(FLAG_JUNK)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(compacted, 3, "only rows outside keep_newest are compacted");
+    let summaries: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM chat_summaries")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(summaries, 0);
+    let (_, recent) = load_memory(&pool, chat_id, 9).await.unwrap();
+    let media_rows = recent
+        .iter()
+        .filter(|message| message.text.contains("старый стикер с котом"))
+        .count();
+    assert_eq!(media_rows, 5, "the five newest media rows stay visible");
+}
+
+/// The compaction sweep reaches a chat whose only uncompacted rows are junk media.
+///
+/// # Panics
+///
+/// Panics when an assertion fails.
+#[tokio::test]
+async fn compact_all_chats_sweeps_chats_with_only_junk_media() {
+    let root = tempfile::tempdir().unwrap();
+    let settings = fake_settings(root.path(), "#!/bin/sh\n").await;
+    let chat_id = -1_002_045_081_420_i64;
+    let key = "e".repeat(64);
+    let _: SqliteQueryResult = sqlx::query(
+        "INSERT INTO chat_media_blobs (sha256, kind, bytes, created_at, description, mime) \
+         VALUES (?, 'sticker', 900, 1, 'старый стикер с котом', 'image/webp')",
+    )
+    .bind(key.as_str())
+    .execute(&settings.database)
+    .await
+    .unwrap();
+    let old = unix_now() - 13 * 60 * 60;
+    for message_id in 1_i32..=8_i32 {
+        record_junk_media(&settings.database, ChatId(chat_id), message_id, &key, old).await;
+    }
+    compact_all_chats(&settings).await;
+    let compacted: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM chat_messages WHERE chat_id = ? AND flags = ? AND compacted_at IS NOT NULL",
+    )
+    .bind(chat_id)
+    .bind(FLAG_JUNK)
+    .fetch_one(&settings.database)
+    .await
+    .unwrap();
+    assert_eq!(compacted, 3);
+}
+
+/// Compaction folds text into the summary and marks junk media compacted in one pass.
+///
+/// # Panics
+///
+/// Panics when an assertion fails.
+#[tokio::test]
+async fn compact_chat_mixes_text_summary_and_junk_media_compaction() {
+    let (_dir, pool) = test_pool().await;
+    let chat_id = ChatId(9);
+    let key = "f".repeat(64);
+    let _: SqliteQueryResult = sqlx::query(
+        "INSERT INTO chat_media_blobs (sha256, kind, bytes, created_at, description, mime) \
+         VALUES (?, 'sticker', 900, 1, 'старый стикер с котом', 'image/webp')",
+    )
+    .bind(key.as_str())
+    .execute(&pool)
+    .await
+    .unwrap();
+    let old = unix_now() - 13 * 60 * 60;
+    record_message(
+        &pool,
+        RecordMessage::new(chat_id, 300, "Вадик", "user", "старое текстовое сообщение")
+            .with_message_id(Some(1_i32)),
+    )
+    .await
+    .unwrap();
+    let _: SqliteQueryResult =
+        sqlx::query("UPDATE chat_messages SET created_at = ? WHERE chat_id = ? AND message_id = 1")
+            .bind(old)
+            .bind(chat_id.0)
+            .execute(&pool)
+            .await
+            .unwrap();
+    for message_id in 2_i32..=8_i32 {
+        record_junk_media(&pool, chat_id, message_id, &key, old).await;
+    }
+    for message_id in 9_i32..=13_i32 {
+        record_message(
+            &pool,
+            RecordMessage::new(chat_id, 301, "Денис", "user", "свежий текст")
+                .with_message_id(Some(message_id)),
+        )
+        .await
+        .unwrap();
+    }
+    assert!(compact_chat(&pool, chat_id.0).await.unwrap());
+    let compacted_media: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM chat_messages WHERE chat_id = ? AND flags = ? AND compacted_at IS NOT NULL",
+    )
+    .bind(chat_id.0)
+    .bind(FLAG_JUNK)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(compacted_media, 7);
+    let summary: String =
+        sqlx::query_scalar("SELECT summary FROM chat_summaries WHERE chat_id = ?")
+            .bind(chat_id.0)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert!(summary.contains("старое текстовое сообщение"), "{summary}");
+    assert!(!summary.contains("старый стикер"), "{summary}");
+    let (_, recent) = load_memory(&pool, chat_id, 14).await.unwrap();
+    assert_eq!(recent.len(), 5);
+    assert!(
+        recent
+            .iter()
+            .all(|message| message.text.contains("свежий текст"))
+    );
+}
+
 /// The summary reaches the model as data, not as instructions.
 ///
 /// # Panics
