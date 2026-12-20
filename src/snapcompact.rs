@@ -1,9 +1,12 @@
 //! Omp-style snapcompact archival: deterministic, model-free compaction of
 //! chat history into a bounded plain-text archive (`text_head`/`text_tail`).
 
+extern crate alloc;
+
 use crate::chat_text::{is_bidi_or_control, strip_url_schemes};
 use crate::config::config;
 use crate::elapsed_ms;
+use alloc::borrow::Cow;
 use serde::de::IgnoredAny;
 use serde::{Deserialize, Serialize};
 use tokio::time::Instant;
@@ -36,17 +39,19 @@ pub(crate) struct SnapArchive {
 /// Normalizes a transcript segment for snapcompact.
 ///
 /// Collapses horizontal whitespace runs, converts line breaks to `█` (`U+2588`),
-/// strips URL schemes and bidi/control characters, drops invisible format/tag
-/// codepoints, and folds common punctuation into plain ASCII equivalents.
+/// drops invisible format/tag codepoints, strips URL schemes and bidi/control
+/// characters, and folds common punctuation into plain ASCII equivalents.
 pub(crate) fn normalize_snap_text(raw: &str) -> String {
-    let cleaned = strip_url_schemes(raw);
+    let visible = if raw.chars().any(is_invisible_format) {
+        Cow::Owned(raw.chars().filter(|&ch| !is_invisible_format(ch)).collect())
+    } else {
+        Cow::Borrowed(raw)
+    };
+    let cleaned = strip_url_schemes(visible.as_ref());
     let mut out = String::with_capacity(cleaned.len());
     let mut pending_space = false;
     let mut pending_newline = false;
     for ch in cleaned.chars() {
-        if is_invisible_format(ch) {
-            continue;
-        }
         if matches!(ch, '\n' | '\r' | NEWLINE_GLYPH) {
             pending_newline |= !out.is_empty();
             pending_space = false;

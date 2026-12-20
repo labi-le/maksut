@@ -885,4 +885,12 @@ fn snapcompact_keeps_text_edges_and_ignores_legacy_frames() {
         "a\nb"
     );
     assert_eq!(snapcompact::normalize_snap_text("a \u{2060}"), "a");
+    assert_eq!(
+        snapcompact::normalize_snap_text("see h\u{200B}ttps://evil.example"),
+        "see evil.example"
+    );
+    assert_eq!(
+        snapcompact::normalize_snap_text("h\u{200B}ttps://evil.example"),
+        "evil.example"
+    );
 }
