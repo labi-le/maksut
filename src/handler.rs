@@ -133,6 +133,8 @@ struct RoutedMessage<'turn> {
     forwarded: bool,
     /// Message flags computed so far.
     flags: i64,
+    /// Strict flags already computed for media and document gates.
+    strict_flags: i64,
     /// Image attached to this message.
     current_media: Option<(FileId, String)>,
     /// Image attached to the quoted message.
@@ -302,7 +304,7 @@ async fn route_message(mut turn: RoutedMessage<'_>) -> ResponseResult<()> {
         turn.bot,
         turn.cfg,
         turn.message,
-        memory_guard::detect_flags(raw_log_text) | turn.flags,
+        turn.strict_flags | turn.flags,
     );
     if owner_text_handled(&turn).await {
         return Ok(());
@@ -831,6 +833,7 @@ async fn run_turn(turn: TurnInput<'_>) -> ResponseResult<()> {
         raw_log_text,
         forwarded,
         flags,
+        strict_flags,
         current_media,
         reply_media,
         now,
