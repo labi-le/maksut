@@ -199,6 +199,14 @@ fn memory_flags_ignore_url_slugs_and_paths() {
         !memory_guard::credential_like("https://example.com/risk-free-task-runner-2025"),
         "a slug containing sk- is not an OpenAI key prefix"
     );
+    assert!(
+        memory_guard::credential_like("https://example.com/?sig=0123456789abcdef0123456789abcdef"),
+        "query credentials are still detected"
+    );
+    assert!(
+        memory_guard::credential_like("см. https://example.com,0123456789abcdef0123456789abcdef"),
+        "a comma ends the URL so the following token is still checked"
+    );
     assert_eq!(
         memory_guard::detect_flags("конфиг /etc/maksut-python-sandbox-hostile-targets-v2.nix"),
         0,

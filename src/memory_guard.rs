@@ -90,13 +90,13 @@ fn contains_sk_prefix(lowered: &str) -> bool {
 }
 
 /// Reports whether `text` contains a contiguous key-shaped run outside the
-/// ordinary URL slug/hash cases.
+/// ordinary URL path hash cases.
 fn has_credential_run(text: &str) -> bool {
-    let mut in_url = false;
+    let mut url_part = None;
     let mut run_start = None;
     for (index, ch) in text.char_indices() {
-        if !in_url && starts_url(text, index) {
-            in_url = true;
+        if url_part.is_none() && starts_url(text, index) {
+            url_part = Some(UrlPart::Scheme);
         }
         if is_run_char(ch) {
             if run_start.is_none() {
@@ -106,17 +106,76 @@ fn has_credential_run(text: &str) -> bool {
         }
         if let Some(start) = run_start.take()
             && let Some(run) = text.get(start..index)
-            && run_looks_like_credential(run, in_url)
+            && run_looks_like_credential(run, matches!(url_part, Some(UrlPart::Path)))
         {
             return true;
         }
-        if in_url && url_ends_at(ch) {
-            in_url = false;
+        if url_part.is_some() {
+            url_part = if url_ends_at(ch) {
+                None
+            } else {
+                url_part.map(|part| next_url_part(part, ch))
+            };
         }
     }
+    let in_path = matches!(url_part, Some(UrlPart::Path));
     run_start
         .and_then(|start| text.get(start..))
-        .is_some_and(|run| run_looks_like_credential(run, in_url))
+        .is_some_and(|run| run_looks_like_credential(run, in_path))
+}
+
+/// Which part of an `http(s)` URL the scanner is currently inside.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum UrlPart {
+    /// Scheme characters before `:`.
+    Scheme,
+    /// Slashes after `:`: the second one enters the authority.
+    Slashes(u8),
+    /// Host and optional userinfo before the first `/`, `?`, or `#`.
+    Authority,
+    /// Path after the host; only here are lowercase path hashes exempt.
+    Path,
+    /// Query or fragment; tokens here can still be credentials.
+    QueryOrFragment,
+}
+
+/// Advances the URL component state over one non-run character.
+const fn next_url_part(part: UrlPart, ch: char) -> UrlPart {
+    match part {
+        UrlPart::Scheme => {
+            if ch == ':' {
+                UrlPart::Slashes(0)
+            } else {
+                part
+            }
+        }
+        UrlPart::Slashes(count) => {
+            if ch == '/' && count >= 1 {
+                UrlPart::Authority
+            } else if ch == '/' {
+                UrlPart::Slashes(1)
+            } else {
+                part
+            }
+        }
+        UrlPart::Authority => {
+            if ch == '/' {
+                UrlPart::Path
+            } else if ch == '?' || ch == '#' {
+                UrlPart::QueryOrFragment
+            } else {
+                part
+            }
+        }
+        UrlPart::Path => {
+            if ch == '?' || ch == '#' {
+                UrlPart::QueryOrFragment
+            } else {
+                part
+            }
+        }
+        UrlPart::QueryOrFragment => part,
+    }
 }
 
 /// `[A-Za-z0-9_-]` is the key alphabet; everything else ends a run.
@@ -138,12 +197,16 @@ fn starts_url(text: &str, index: usize) -> bool {
 
 /// Delimiters that end a URL token in marked-up or plain prose.
 const fn url_ends_at(ch: char) -> bool {
-    ch.is_whitespace() || matches!(ch, ')' | ']' | '}' | '>' | '"' | '\'' | '<' | '`')
+    ch.is_whitespace()
+        || matches!(
+            ch,
+            ')' | ']' | '}' | '>' | '"' | '\'' | '<' | '`' | ',' | ';'
+        )
 }
 
 /// Whether one `[A-Za-z0-9_-]` run is key-shaped rather than a slug, path, or
 /// URL path hash.
-fn run_looks_like_credential(run: &str, in_url: bool) -> bool {
+fn run_looks_like_credential(run: &str, in_url_path: bool) -> bool {
     let char_count = run.chars().count();
     if char_count < 32 || !run.chars().any(|ch| ch.is_ascii_digit()) {
         return false;
@@ -151,7 +214,7 @@ fn run_looks_like_credential(run: &str, in_url: bool) -> bool {
     if looks_like_slug(run) {
         return false;
     }
-    if in_url
+    if in_url_path
         && run
             .chars()
             .all(|ch| ch.is_ascii_lowercase() || ch.is_ascii_digit())
