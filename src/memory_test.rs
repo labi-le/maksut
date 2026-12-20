@@ -311,6 +311,11 @@ fn memory_flags_ignore_url_slugs_and_paths() {
         memory_guard::detect_memory_flags("см. https://example.com/sk-learn-tutorial-2025") == 0,
         "an sk- URL slug is not an OpenAI key prefix"
     );
+    assert_ne!(
+        memory_guard::detect_memory_flags("sk-learn-tutorial-2025") & FLAG_SECRET,
+        0,
+        "a bare sk- token outside URL/path context stays flagged"
+    );
     assert!(
         memory_guard::detect_memory_flags("конфиг /etc/foo_sk-tool-v2") == 0,
         "an sk- after an underscore is not a key prefix"

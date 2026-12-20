@@ -139,8 +139,10 @@ fn has_memory_credential_run(text: &str) -> bool {
         || run_looks_like_credential(run, in_url_path, slug_like)
 }
 
-/// Matches the OpenAI-style prefix only at the start of a run, so slugs such
-/// as `risk-free` and `sk-learn-tutorial-2025` stay unflagged.
+/// Matches the OpenAI-style prefix only at the start of a run, so mid-word
+/// `risk-free`/`task-runner` never match. A run such as
+/// `sk-learn-tutorial-2025` is exempted only when the caller classifies it as
+/// a slugged URL/path; a bare `sk-...` token stays flagged.
 fn starts_with_sk_prefix(run: &str) -> bool {
     run.get(..3)
         .is_some_and(|prefix| prefix.eq_ignore_ascii_case("sk-"))
