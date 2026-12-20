@@ -1,4 +1,4 @@
-use crate::memory::load_router_history;
+use crate::memory::{load_router_history, replay_text};
 use crate::router::history_needed;
 use crate::*;
 use core::fmt::Write as _;
@@ -518,22 +518,19 @@ fn build_memory_text(
 }
 
 /// Renders recent chat history as completion messages, marking the owner's own
-/// lines so the model can tell them apart from other participants.
-fn build_history_messages(recent: &[ChatMessage], owner_id: Option<i64>) -> Vec<Value> {
+/// lines so the model can tell them apart from other participants. Each
+/// message is cut to its replay share outside the stored text.
+pub(crate) fn build_history_messages(recent: &[ChatMessage], owner_id: Option<i64>) -> Vec<Value> {
     recent
         .iter()
         .map(|message| {
             let assistant = message.role == "assistant";
+            let text = replay_text(&message.text);
             let content = if assistant {
-                message.text.clone()
+                text.to_owned()
             } else {
                 let is_owner = owner_id == Some(message.author_id);
-                format_line_with_owner(
-                    &message.author_name,
-                    message.author_id,
-                    is_owner,
-                    &message.text,
-                )
+                format_line_with_owner(&message.author_name, message.author_id, is_owner, text)
             };
             json!({"role": if assistant { "assistant" } else { "user" }, "content": content})
         })

@@ -274,6 +274,18 @@ pub(crate) async fn record_message(
     Ok(())
 }
 
+/// Characters kept from one replayed message before it counts against the
+/// whole replay budget, so a scheduled digest cannot flush older history.
+const REPLAY_MESSAGE_MAX_CHARS: usize = 1_000;
+
+/// Cuts one message to its replay share without copying.
+pub(crate) fn replay_text(text: &str) -> &str {
+    match text.char_indices().nth(REPLAY_MESSAGE_MAX_CHARS) {
+        Some((index, _)) => text.get(..index).unwrap_or(text),
+        None => text,
+    }
+}
+
 /// Loads the chat summary and the newest messages that fit the replay budget,
 /// oldest first.
 ///
@@ -313,11 +325,14 @@ pub(crate) async fn load_memory(
             ),
             None => text,
         };
-        let line = format_line(&author_name, author_id, &search_text);
-        chars = chars.saturating_add(line.chars().count());
-        if chars > config().memory.recent_max_chars && !selected.is_empty() {
+        let line = format_line(&author_name, author_id, replay_text(&search_text));
+        let line_chars = line.chars().count();
+        if chars.saturating_add(line_chars) > config().memory.recent_max_chars
+            && !selected.is_empty()
+        {
             break;
         }
+        chars = chars.saturating_add(line_chars);
         selected.push(ChatMessage {
             author_id,
             author_name,
