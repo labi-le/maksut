@@ -489,7 +489,12 @@ async fn download_once(
             TelegramFileFault::Permanent
         })?;
     let response = VOICE_CLIENT.get(url).send().await.map_err(|error| {
-        tracing::debug!(%error, "voice download request failed");
+        tracing::debug!(
+            timeout = error.is_timeout(),
+            connect = error.is_connect(),
+            body = error.is_body(),
+            "voice download request failed"
+        );
         transport(policy)
     })?;
     let status = response.status();
@@ -522,7 +527,12 @@ pub(crate) async fn read_bounded_body(
     }
     let mut bytes = Vec::new();
     while let Some(chunk) = response.chunk().await.map_err(|error| {
-        tracing::debug!(%error, "voice body chunk read failed");
+        tracing::debug!(
+            timeout = error.is_timeout(),
+            connect = error.is_connect(),
+            body = error.is_body(),
+            "voice body chunk read failed"
+        );
         BodyReadError::Transport
     })? {
         let next_len = u64::try_from(bytes.len().saturating_add(chunk.len())).unwrap_or(u64::MAX);

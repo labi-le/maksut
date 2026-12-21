@@ -320,7 +320,12 @@ async fn download_bytes_once(
             TelegramFileFault::Permanent
         })?;
     let mut response = IMAGE_CLIENT.get(url).send().await.map_err(|error| {
-        tracing::debug!(%error, "chat attachment download request failed");
+        tracing::debug!(
+            timeout = error.is_timeout(),
+            connect = error.is_connect(),
+            body = error.is_body(),
+            "chat attachment download request failed"
+        );
         transport(policy)
     })?;
     let status = response.status();
@@ -332,7 +337,12 @@ async fn download_bytes_once(
     }
     let mut bytes = Vec::new();
     while let Some(chunk) = response.chunk().await.map_err(|error| {
-        tracing::debug!(%error, "chat attachment chunk read failed");
+        tracing::debug!(
+            timeout = error.is_timeout(),
+            connect = error.is_connect(),
+            body = error.is_body(),
+            "chat attachment chunk read failed"
+        );
         transport(policy)
     })? {
         let next_len = u64::try_from(bytes.len().saturating_add(chunk.len())).unwrap_or(u64::MAX);

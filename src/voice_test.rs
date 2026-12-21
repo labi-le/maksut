@@ -1,3 +1,4 @@
+use crate::chat_media::download_image;
 use crate::qdrant::QdrantClient;
 use crate::test_support::{
     AsyncWriteExt as _, MockServer, body_of, fake_settings, mock_server, mock_server_with_statuses,
@@ -10,7 +11,12 @@ use crate::voice_stt::transcribe_bytes;
 use crate::*;
 use core::iter::repeat_n;
 use core::sync::atomic::{AtomicUsize, Ordering};
+use std::io::{Error as IoError, Result as IoResult};
+use std::sync::Mutex;
 use tokio::net::TcpListener;
+use tracing::subscriber;
+use tracing_subscriber::filter::LevelFilter;
+use tracing_subscriber::fmt::MakeWriter;
 
 /// Decodes a Telegram message fixture.
 ///
@@ -1125,6 +1131,281 @@ async fn voice_download_does_not_retry_a_permanent_failure() {
     );
     assert_eq!(fixture.file_requests.load(Ordering::SeqCst), 1);
     assert_eq!(stt.requests.lock().unwrap().len(), 0);
+    fixture.task.abort();
+    stt.task.abort();
+}
+
+const DOWNLOAD_TOKEN: &str = "123456:SyntheticDownloadTokenMarker";
+const DOWNLOAD_TOKEN_SECRET: &str = "SyntheticDownloadTokenMarker";
+const DOWNLOAD_FILE_PATH: &str = "secret-download-dir/private-attachment.bin";
+
+#[derive(Clone, Default)]
+struct DownloadLogSink(Arc<Mutex<Vec<u8>>>);
+
+struct DownloadLogWriter(Arc<Mutex<Vec<u8>>>);
+
+impl Write for DownloadLogWriter {
+    fn write(&mut self, buf: &[u8]) -> IoResult<usize> {
+        self.0
+            .lock()
+            .map_err(|error| IoError::other(format!("log sink mutex poisoned: {error}")))?
+            .extend_from_slice(buf);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> IoResult<()> {
+        Ok(())
+    }
+}
+
+impl<'writer> MakeWriter<'writer> for DownloadLogSink {
+    type Writer = DownloadLogWriter;
+
+    fn make_writer(&'writer self) -> Self::Writer {
+        DownloadLogWriter(Arc::clone(&self.0))
+    }
+}
+
+impl DownloadLogSink {
+    fn text(&self) -> String {
+        String::from_utf8(self.0.lock().unwrap().clone()).unwrap()
+    }
+}
+
+fn capture_debug_logs(sink: &DownloadLogSink) -> subscriber::DefaultGuard {
+    let subscriber = tracing_subscriber::fmt()
+        .with_max_level(LevelFilter::DEBUG)
+        .with_ansi(false)
+        .with_writer(sink.clone())
+        .finish();
+    subscriber::set_default(subscriber)
+}
+
+#[derive(Clone, Copy, Debug)]
+enum FileFailure {
+    CloseBeforeResponse,
+    TruncatedBody,
+}
+
+struct FailingFileDownloadFixture {
+    bot: Bot,
+    file_requests: Arc<AtomicUsize>,
+    task: JoinHandle<()>,
+}
+
+/// # Panics
+///
+/// Panics when the listener cannot bind or reports its address.
+async fn failing_file_download_fixture(failure: FileFailure) -> FailingFileDownloadFixture {
+    let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let file_requests = Arc::new(AtomicUsize::new(0));
+    let files = Arc::clone(&file_requests);
+    let task = tokio::spawn(async move {
+        loop {
+            let Ok((mut stream, _)) = listener.accept().await else {
+                return;
+            };
+            let (head, _) = read_bot_api_request(&mut stream).await;
+            let path = head
+                .split_whitespace()
+                .nth(1)
+                .unwrap_or_default()
+                .to_owned();
+            if path.to_ascii_lowercase().ends_with("getfile") {
+                let body = serde_json::json!({
+                    "ok": true,
+                    "result": {
+                        "file_id": "file-1",
+                        "file_unique_id": "unique-1",
+                        "file_size": 3,
+                        "file_path": DOWNLOAD_FILE_PATH
+                    }
+                })
+                .to_string();
+                let body_length = body.len();
+                let reply = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {body_length}\r\nConnection: close\r\n\r\n{body}"
+                );
+                stream.write_all(reply.as_bytes()).await.unwrap();
+            } else {
+                let _: usize = files.fetch_add(1, Ordering::SeqCst);
+                match failure {
+                    FileFailure::CloseBeforeResponse => drop(stream),
+                    FileFailure::TruncatedBody => {
+                        let reply = "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: 64\r\nConnection: close\r\n\r\nOGG";
+                        stream.write_all(reply.as_bytes()).await.unwrap();
+                        drop(stream);
+                    }
+                }
+            }
+        }
+    });
+    FailingFileDownloadFixture {
+        bot: Bot::new(DOWNLOAD_TOKEN)
+            .set_api_url(Url::parse(&format!("http://{address}/")).unwrap()),
+        file_requests,
+        task,
+    }
+}
+
+fn assert_safe_download_logs(logs: &str, event: &str) {
+    let event_line = logs
+        .lines()
+        .find(|line| line.contains(event))
+        .unwrap_or_else(|| panic!("download failure event {event:?} missing from logs: {logs}"));
+    assert!(
+        event_line.contains("timeout=")
+            && event_line.contains("connect=")
+            && event_line.contains("body="),
+        "download failure log must carry static transport flags: {logs}"
+    );
+    assert!(
+        !logs.contains(DOWNLOAD_TOKEN_SECRET) && !logs.contains(DOWNLOAD_FILE_PATH),
+        "download failure log must not expose token or file path: {logs}"
+    );
+}
+
+/// # Panics
+///
+/// Panics when a closed image socket logs a token or file path, or misses its event.
+#[tokio::test(flavor = "current_thread")]
+async fn image_request_failure_logs_static_flags_without_token_or_path() {
+    let sink = DownloadLogSink::default();
+    let guard = capture_debug_logs(&sink);
+    let fixture = failing_file_download_fixture(FileFailure::CloseBeforeResponse).await;
+    let image = download_image(&fixture.bot, &FileId("file-1".into()), "image/png").await;
+    drop(guard);
+    assert!(
+        image.is_none(),
+        "closed file socket must fail the image download"
+    );
+    assert!(
+        fixture.file_requests.load(Ordering::SeqCst) > 0,
+        "the file request must reach the socket"
+    );
+    assert_safe_download_logs(&sink.text(), "chat attachment download request failed");
+    fixture.task.abort();
+}
+
+/// # Panics
+///
+/// Panics when a closed raw file socket logs a token or file path, or misses its event.
+#[tokio::test(flavor = "current_thread")]
+async fn document_request_failure_logs_static_flags_without_token_or_path() {
+    let sink = DownloadLogSink::default();
+    let guard = capture_debug_logs(&sink);
+    let fixture = failing_file_download_fixture(FileFailure::CloseBeforeResponse).await;
+    let bytes = download_raw_file(&fixture.bot, &FileId("file-1".into()), 1024).await;
+    drop(guard);
+    assert!(
+        bytes.is_none(),
+        "closed file socket must fail the raw file download"
+    );
+    assert!(
+        fixture.file_requests.load(Ordering::SeqCst) > 0,
+        "the file request must reach the socket"
+    );
+    assert_safe_download_logs(&sink.text(), "chat attachment download request failed");
+    fixture.task.abort();
+}
+
+/// # Panics
+///
+/// Panics when a truncated image body logs a token or file path, or misses its event.
+#[tokio::test(flavor = "current_thread")]
+async fn image_truncated_body_logs_static_flags_without_token_or_path() {
+    let sink = DownloadLogSink::default();
+    let guard = capture_debug_logs(&sink);
+    let fixture = failing_file_download_fixture(FileFailure::TruncatedBody).await;
+    let image = download_image(&fixture.bot, &FileId("file-1".into()), "image/png").await;
+    drop(guard);
+    assert!(
+        image.is_none(),
+        "truncated file body must fail the image download"
+    );
+    assert!(
+        fixture.file_requests.load(Ordering::SeqCst) > 0,
+        "the file request must reach the socket"
+    );
+    assert_safe_download_logs(&sink.text(), "chat attachment chunk read failed");
+    fixture.task.abort();
+}
+
+/// # Panics
+///
+/// Panics when a truncated raw file body logs a token or file path, or misses its event.
+#[tokio::test(flavor = "current_thread")]
+async fn document_truncated_body_logs_static_flags_without_token_or_path() {
+    let sink = DownloadLogSink::default();
+    let guard = capture_debug_logs(&sink);
+    let fixture = failing_file_download_fixture(FileFailure::TruncatedBody).await;
+    let bytes = download_raw_file(&fixture.bot, &FileId("file-1".into()), 1024).await;
+    drop(guard);
+    assert!(
+        bytes.is_none(),
+        "truncated file body must fail the raw file download"
+    );
+    assert!(
+        fixture.file_requests.load(Ordering::SeqCst) > 0,
+        "the file request must reach the socket"
+    );
+    assert_safe_download_logs(&sink.text(), "chat attachment chunk read failed");
+    fixture.task.abort();
+}
+
+/// # Panics
+///
+/// Panics when a closed voice socket logs a token or file path, or misses its event.
+#[tokio::test(flavor = "current_thread")]
+async fn voice_request_failure_logs_static_flags_without_token_or_path() {
+    let sink = DownloadLogSink::default();
+    let guard = capture_debug_logs(&sink);
+    let fixture = failing_file_download_fixture(FileFailure::CloseBeforeResponse).await;
+    let stt = mock_server(Vec::new()).await;
+    let error = transcribe(
+        &fixture.bot,
+        &download_attachment(),
+        &stt.url,
+        Some("test-gateway-key"),
+    )
+    .await
+    .expect_err("closed file socket must fail the voice download");
+    drop(guard);
+    assert!(matches!(error, VoiceError::Download), "{error}");
+    assert!(
+        stt.requests.lock().unwrap().is_empty(),
+        "failed download must not call STT"
+    );
+    assert_safe_download_logs(&sink.text(), "voice download request failed");
+    fixture.task.abort();
+    stt.task.abort();
+}
+
+/// # Panics
+///
+/// Panics when a truncated voice body logs a token or file path, or misses its event.
+#[tokio::test(flavor = "current_thread")]
+async fn voice_truncated_body_logs_static_flags_without_token_or_path() {
+    let sink = DownloadLogSink::default();
+    let guard = capture_debug_logs(&sink);
+    let fixture = failing_file_download_fixture(FileFailure::TruncatedBody).await;
+    let stt = mock_server(Vec::new()).await;
+    let error = transcribe(
+        &fixture.bot,
+        &download_attachment(),
+        &stt.url,
+        Some("test-gateway-key"),
+    )
+    .await
+    .expect_err("truncated file body must fail the voice download");
+    drop(guard);
+    assert!(matches!(error, VoiceError::Download), "{error}");
+    assert!(
+        stt.requests.lock().unwrap().is_empty(),
+        "failed download must not call STT"
+    );
+    assert_safe_download_logs(&sink.text(), "voice body chunk read failed");
     fixture.task.abort();
     stt.task.abort();
 }
