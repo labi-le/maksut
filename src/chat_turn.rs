@@ -30,6 +30,14 @@ impl TurnMode {
     }
 }
 
+/// Resolved inbound text handed from the handler to the chat pipeline.
+pub(crate) struct InboundText<'turn> {
+    /// Text after voice and document resolution.
+    pub text: &'turn str,
+    /// Whether raw user text/caption was blank and resolution added no meaningful content.
+    pub original_prompt_blank: bool,
+}
+
 /// One inbound chat message plus who sent it.
 pub(crate) struct ChatTurn<'turn> {
     /// Chat the message arrived in.
@@ -48,6 +56,8 @@ pub(crate) struct ChatTurn<'turn> {
     pub owner: bool,
     /// Text the turn answers.
     pub prompt: &'turn str,
+    /// Whether the original user prompt was blank before media/error substitutions.
+    pub original_prompt_blank: bool,
     /// Attached image, when the message carries one.
     pub image: Option<&'turn ChatImage>,
     /// Tier resolved by the `auto` judge before the model slot was taken.

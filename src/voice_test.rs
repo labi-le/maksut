@@ -1,5 +1,6 @@
+use crate::qdrant::QdrantClient;
 use crate::test_support::{
-    AsyncWriteExt as _, body_of, fake_settings, mock_server, mock_server_with_statuses,
+    AsyncWriteExt as _, MockServer, body_of, fake_settings, mock_server, mock_server_with_statuses,
     read_bot_api_request,
 };
 use crate::voice::{
@@ -1126,4 +1127,244 @@ async fn voice_download_does_not_retry_a_permanent_failure() {
     assert_eq!(stt.requests.lock().unwrap().len(), 0);
     fixture.task.abort();
     stt.task.abort();
+}
+
+fn recall_chat(base_url: &Url, qdrant: QdrantClient) -> ChatConfig {
+    let mut chat = ChatConfig::new(
+        base_url.clone(),
+        "secret".into(),
+        "model".into(),
+        base_url.clone(),
+        SearchProvider::DuckDuckGo,
+        None,
+    );
+    chat.qdrant = Some(qdrant);
+    chat.proactive_recall = true;
+    chat.embeddings_enabled = true;
+    chat
+}
+
+fn recall_qdrant_client(server: &MockServer) -> QdrantClient {
+    QdrantClient::new(
+        server.url.clone(),
+        "test_memory".into(),
+        Duration::from_secs(2),
+        1024 * 1024,
+    )
+}
+
+fn recall_embeddings_body() -> String {
+    let mut vector = vec![0.0_f32; 384];
+    if let Some(slot) = vector.get_mut(0) {
+        *slot = 1.0_f32;
+    }
+    serde_json::json!({"data": [{"index": 0, "embedding": vector}]}).to_string()
+}
+
+fn empty_qdrant_points() -> String {
+    serde_json::json!({"result": {"points": []}}).to_string()
+}
+
+fn recall_completion() -> String {
+    r#"{"choices":[{"message":{"role":"assistant","content":"слышал"}}]}"#.into()
+}
+
+/// # Panics
+///
+/// Panics when a blank-message voice failure triggers proactive recall.
+#[cfg(unix)]
+#[tokio::test]
+async fn blank_voice_failure_skips_proactive_recall() {
+    let root = tempfile::tempdir().unwrap();
+    let mut settings = fake_settings(root.path(), "#!/bin/sh\n").await;
+    let api = feature_support::FeatureApi::new().await;
+    let stt = mock_server_with_statuses(vec![(500, String::new())]).await;
+    let llm = mock_server(vec![recall_completion()]).await;
+    let qdrant = mock_server(Vec::new()).await;
+    settings.voice_base_url = stt.url.clone();
+    settings.chat = Some(recall_chat(&llm.url, recall_qdrant_client(&qdrant)));
+    let cfg = Arc::new(settings);
+    let message = message(serde_json::json!({
+        "message_id": 81_i64,
+        "date": 1_700_000_000_i64,
+        "chat": {"id": 8_101_i64, "type": "private"},
+        "from": {"id": 1_i64, "is_bot": false, "first_name": "Owner"},
+        "voice": {
+            "file_id": "voice-file",
+            "file_unique_id": "unique-voice",
+            "duration": 5_i64,
+            "mime_type": "audio/ogg"
+        }
+    }));
+    time::timeout(
+        Duration::from_secs(10),
+        Box::pin(handle_message(api.bot.clone(), message, Arc::clone(&cfg))),
+    )
+    .await
+    .expect("voice turn stalled")
+    .unwrap();
+    let requests = llm.requests.lock().unwrap().clone();
+    assert_eq!(
+        requests.len(),
+        1,
+        "blank failed voice turn must make only the chat completion request"
+    );
+    assert!(
+        requests[0].starts_with("POST /chat/completions"),
+        "{}",
+        requests[0]
+    );
+    let body = body_of(&requests[0]);
+    let last = body["messages"]
+        .as_array()
+        .and_then(|messages| messages.last())
+        .and_then(|part| part["content"].as_str())
+        .unwrap_or_default();
+    assert!(last.contains(voice::UNRECOGNISED), "{last}");
+    assert!(
+        qdrant.requests.lock().unwrap().is_empty(),
+        "blank failed voice turn must not query Qdrant"
+    );
+    stt.task.abort();
+    llm.task.abort();
+    qdrant.task.abort();
+}
+
+/// # Panics
+///
+/// Panics when a successful transcription of a blank message skips recall.
+#[cfg(unix)]
+#[tokio::test]
+async fn blank_successful_voice_transcription_runs_proactive_recall() {
+    let root = tempfile::tempdir().unwrap();
+    let mut settings = fake_settings(root.path(), "#!/bin/sh\n").await;
+    let api = feature_support::FeatureApi::new().await;
+    let stt = mock_server(vec![r#"{"text":"привет из голосового"}"#.into()]).await;
+    let llm = mock_server(vec![recall_embeddings_body(), recall_completion()]).await;
+    let qdrant = mock_server(vec![empty_qdrant_points()]).await;
+    settings.voice_base_url = stt.url.clone();
+    settings.chat = Some(recall_chat(&llm.url, recall_qdrant_client(&qdrant)));
+    let cfg = Arc::new(settings);
+    let message = message(serde_json::json!({
+        "message_id": 82_i64,
+        "date": 1_700_000_000_i64,
+        "chat": {"id": 8_102_i64, "type": "private"},
+        "from": {"id": 1_i64, "is_bot": false, "first_name": "Owner"},
+        "voice": {
+            "file_id": "voice-file",
+            "file_unique_id": "unique-voice",
+            "duration": 5_i64,
+            "mime_type": "audio/ogg"
+        }
+    }));
+    time::timeout(
+        Duration::from_secs(10),
+        Box::pin(handle_message(api.bot.clone(), message, Arc::clone(&cfg))),
+    )
+    .await
+    .expect("voice turn stalled")
+    .unwrap();
+    let requests = llm.requests.lock().unwrap().clone();
+    assert_eq!(
+        requests.len(),
+        2,
+        "successful transcript must run recall then chat completion"
+    );
+    assert!(
+        requests[0].starts_with("POST /embeddings"),
+        "{}",
+        requests[0]
+    );
+    assert!(
+        requests[1].starts_with("POST /chat/completions"),
+        "{}",
+        requests[1]
+    );
+    assert_eq!(
+        qdrant.requests.lock().unwrap().len(),
+        1,
+        "successful transcript must run one Qdrant recall query"
+    );
+    let body = body_of(&requests[1]);
+    let last = body["messages"]
+        .as_array()
+        .and_then(|messages| messages.last())
+        .and_then(|part| part["content"].as_str())
+        .unwrap_or_default();
+    assert!(
+        last.contains("[голосовое 5с]: привет из голосового"),
+        "{last}"
+    );
+    stt.task.abort();
+    llm.task.abort();
+    qdrant.task.abort();
+}
+
+/// # Panics
+///
+/// Panics when an explicit caption with a failed voice note skips recall.
+#[cfg(unix)]
+#[tokio::test]
+async fn failed_voice_with_explicit_caption_runs_proactive_recall() {
+    let root = tempfile::tempdir().unwrap();
+    let mut settings = fake_settings(root.path(), "#!/bin/sh\n").await;
+    let api = feature_support::FeatureApi::new().await;
+    let stt = mock_server_with_statuses(vec![(500, String::new())]).await;
+    let llm = mock_server(vec![recall_embeddings_body(), recall_completion()]).await;
+    let qdrant = mock_server(vec![empty_qdrant_points()]).await;
+    settings.voice_base_url = stt.url.clone();
+    settings.chat = Some(recall_chat(&llm.url, recall_qdrant_client(&qdrant)));
+    let cfg = Arc::new(settings);
+    let message = message(serde_json::json!({
+        "message_id": 83_i64,
+        "date": 1_700_000_000_i64,
+        "chat": {"id": 8_103_i64, "type": "private"},
+        "from": {"id": 1_i64, "is_bot": false, "first_name": "Owner"},
+        "caption": "что тут сказано?",
+        "voice": {
+            "file_id": "voice-file",
+            "file_unique_id": "unique-voice",
+            "duration": 5_i64,
+            "mime_type": "audio/ogg"
+        }
+    }));
+    time::timeout(
+        Duration::from_secs(10),
+        Box::pin(handle_message(api.bot.clone(), message, Arc::clone(&cfg))),
+    )
+    .await
+    .expect("voice turn stalled")
+    .unwrap();
+    let requests = llm.requests.lock().unwrap().clone();
+    assert_eq!(
+        requests.len(),
+        2,
+        "explicit caption must still run recall when voice transcription fails"
+    );
+    assert!(
+        requests[0].starts_with("POST /embeddings"),
+        "{}",
+        requests[0]
+    );
+    assert!(
+        requests[1].starts_with("POST /chat/completions"),
+        "{}",
+        requests[1]
+    );
+    assert_eq!(
+        qdrant.requests.lock().unwrap().len(),
+        1,
+        "explicit caption must query Qdrant once"
+    );
+    let body = body_of(&requests[1]);
+    let last = body["messages"]
+        .as_array()
+        .and_then(|messages| messages.last())
+        .and_then(|part| part["content"].as_str())
+        .unwrap_or_default();
+    assert!(last.contains("что тут сказано?"), "{last}");
+    assert!(last.contains(voice::UNRECOGNISED), "{last}");
+    stt.task.abort();
+    llm.task.abort();
+    qdrant.task.abort();
 }

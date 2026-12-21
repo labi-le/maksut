@@ -271,7 +271,10 @@ async fn ignore_injection(turn: &RoutedMessage<'_>, log_text: &str) -> bool {
 /// # Errors
 ///
 /// Returns the Telegram error surfaced by the message handlers.
-async fn route_message(mut turn: RoutedMessage<'_>) -> ResponseResult<()> {
+async fn route_message(
+    mut turn: RoutedMessage<'_>,
+    original_prompt_blank: bool,
+) -> ResponseResult<()> {
     let raw_log_text = turn.raw_log_text;
     let log_body = turn
         .forwarded
@@ -309,7 +312,7 @@ async fn route_message(mut turn: RoutedMessage<'_>) -> ResponseResult<()> {
     if owner_text_handled(&turn).await {
         return Ok(());
     }
-    reply_or_link(&turn).await
+    reply_or_link(&turn, original_prompt_blank).await
 }
 
 /// Records and reports messages that must be skipped before routing.
@@ -376,7 +379,10 @@ async fn owner_text_handled(turn: &RoutedMessage<'_>) -> bool {
 /// # Errors
 ///
 /// Returns the Telegram error surfaced by the message handlers.
-async fn reply_or_link(turn: &RoutedMessage<'_>) -> ResponseResult<()> {
+async fn reply_or_link(
+    turn: &RoutedMessage<'_>,
+    original_prompt_blank: bool,
+) -> ResponseResult<()> {
     let Some(url) = first_link(turn.typed) else {
         if reply_with_sticker(turn.bot, turn.message, turn.cfg, turn.typed).await {
             tracing::debug!(reason = "owner sticker", "message handled");
@@ -389,7 +395,10 @@ async fn reply_or_link(turn: &RoutedMessage<'_>) -> ResponseResult<()> {
             turn.cfg,
             turn.sender,
             turn.sender_name,
-            turn.resolved_text,
+            InboundText {
+                text: turn.resolved_text,
+                original_prompt_blank,
+            },
             turn.reply_ignored,
         )
         .await;
@@ -784,6 +793,7 @@ async fn run_turn(turn: TurnInput<'_>) -> ResponseResult<()> {
     )
     .await;
     let resolved_text = doc.text.as_deref().unwrap_or(after_voice);
+    let original_prompt_blank = !has_meaningful_input(typed, &voice, &doc);
     let has_sticker = message.sticker().is_some();
     tracing::debug!(
         voice = voice.text.is_some(),
@@ -821,26 +831,44 @@ async fn run_turn(turn: TurnInput<'_>) -> ResponseResult<()> {
     {
         flags |= FLAG_JUNK;
     }
-    route_message(RoutedMessage {
-        bot,
-        message,
-        cfg,
-        sender,
-        sender_name,
-        typed,
-        resolved_text,
-        injection_text: injection_text.as_ref(),
-        raw_log_text,
-        forwarded,
-        flags,
-        strict_flags,
-        current_media,
-        reply_media,
-        now,
-        sender_ignored,
-        reply_ignored,
-    })
+    route_message(
+        RoutedMessage {
+            bot,
+            message,
+            cfg,
+            sender,
+            sender_name,
+            typed,
+            resolved_text,
+            injection_text: injection_text.as_ref(),
+            raw_log_text,
+            forwarded,
+            flags,
+            strict_flags,
+            current_media,
+            reply_media,
+            now,
+            sender_ignored,
+            reply_ignored,
+        },
+        original_prompt_blank,
+    )
     .await
+}
+
+/// Whether raw input or resolved voice/document content carried meaningful text.
+fn has_meaningful_input(typed: &str, voice: &voice::VoiceTurn, doc: &chat_doc::DocTurn) -> bool {
+    !typed.trim().is_empty()
+        || (!voice.failure_notice
+            && voice
+                .text
+                .as_deref()
+                .is_some_and(|text| !text.trim().is_empty()))
+        || (!doc.failure_notice
+            && doc
+                .text
+                .as_deref()
+                .is_some_and(|text| !text.trim().is_empty()))
 }
 
 /// Handles one incoming Telegram message.

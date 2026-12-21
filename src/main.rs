@@ -103,7 +103,7 @@ mod chat;
 pub(crate) use chat::{chat_reply_with_proposal, reply_with_chat};
 /// Chat turn and reply types.
 mod chat_turn;
-pub(crate) use chat_turn::{ChatReply, ChatTurn, TurnMode};
+pub(crate) use chat_turn::{ChatReply, ChatTurn, InboundText, TurnMode};
 /// Delivery of chat replies.
 mod chat_delivery;
 pub(crate) use chat_delivery::{
@@ -301,6 +301,12 @@ pub(crate) use memory::{
 };
 /// Chat embedding indexer.
 mod chat_embeddings;
+/// Proactive chat-history recall retrieval.
+mod chat_recall;
+/// Proactive chat-history recall query planning.
+mod chat_recall_plan;
+/// Proactive chat-history recall row rendering.
+mod chat_recall_render;
 /// Semantic chat search.
 mod chat_search;
 /// Chat search query parsing.
@@ -738,6 +744,12 @@ mod chat_embeddings_test;
 mod chat_incidents_test;
 #[cfg(test)]
 mod chat_profile_test;
+#[cfg(test)]
+mod chat_recall_orchestration_test;
+#[cfg(test)]
+mod chat_recall_plan_test;
+#[cfg(test)]
+mod chat_recall_test;
 #[cfg(test)]
 mod chat_settings_test;
 

@@ -1,5 +1,8 @@
 use crate::chat_embeddings::{coverage, embed_texts, index_pending, reindex_with};
 use crate::chat_search::{SearchRequest, parse_search_request, search, search_with};
+use crate::chat_search_query::{
+    display_day_bounds, display_day_bounds_with, display_day_bounds_with_offsets,
+};
 use crate::qdrant::QdrantClient;
 use crate::test_support::*;
 use crate::*;
@@ -511,6 +514,100 @@ async fn reindex_reports_coverage() {
     assert_eq!(report["pending"], json!(0_i64));
     server.task.abort();
     qdrant.task.abort();
+}
+
+/// # Panics
+///
+/// Panics when date bounds disagree with the display offset.
+#[test]
+fn display_day_bounds_follow_display_offset_and_reject_invalid_dates() {
+    assert_eq!(
+        display_day_bounds_with("1970-01-02", 3 * 3600),
+        Some((86_400 - 10_800, 172_800 - 10_800)),
+        "a positive display offset shifts both UTC midnights"
+    );
+    assert_eq!(
+        display_day_bounds_with("1970-01-02", 0),
+        Some((86_400, 172_800)),
+        "UTC keeps the civil-day boundaries"
+    );
+    assert_eq!(
+        display_day_bounds_with("1970-01-02", -5 * 3600),
+        Some((86_400 + 18_000, 172_800 + 18_000)),
+        "a negative display offset shifts both UTC midnights"
+    );
+    assert_eq!(
+        display_day_bounds_with("2026-02-30", 0),
+        None,
+        "invalid calendar dates have no bounds"
+    );
+    assert_eq!(
+        display_day_bounds("2026-02-30"),
+        None,
+        "production parser rejects invalid calendar dates"
+    );
+    let (start, end) = display_day_bounds("1970-01-02").unwrap();
+    assert!(
+        start < end,
+        "production bounds always form a non-empty display day"
+    );
+    let (local_start, local_end) = display_day_bounds_with("1970-01-02", 3 * 3600).unwrap();
+    assert_eq!(
+        local_start, 75_600,
+        "display-zone start is the local midnight"
+    );
+    assert_eq!(
+        local_end, 162_000,
+        "display-zone end is the next local midnight"
+    );
+    assert!(
+        local_start <= 75_600 && 75_600 < local_end,
+        "the first second of the display day is included"
+    );
+    assert!(
+        local_start <= 161_999 && 161_999 < local_end,
+        "the last second of the display day is included"
+    );
+    assert!(
+        !(local_start <= 162_000 && 162_000 < local_end),
+        "the next display-zone day boundary is excluded"
+    );
+}
+
+/// # Panics
+///
+/// Panics when a differing next-midnight offset does not shift the day end.
+#[test]
+fn display_day_bounds_transition_day_uses_both_midnight_offsets() {
+    let (start, end) = display_day_bounds_with_offsets("2026-03-29", 3_600, 7_200).unwrap();
+    assert_eq!(
+        start, 1_774_738_800_i64,
+        "start uses the offset at the start UTC midnight"
+    );
+    assert_eq!(
+        end, 1_774_821_600_i64,
+        "end uses the offset at the next UTC midnight"
+    );
+    let before_start = 1_774_738_799_i64;
+    let first = 1_774_738_800_i64;
+    let last = 1_774_821_599_i64;
+    let next = 1_774_821_600_i64;
+    assert!(
+        !(start <= before_start && before_start < end),
+        "the instant before the display day is excluded"
+    );
+    assert!(
+        start <= first && first < end,
+        "the display day includes its first second"
+    );
+    assert!(
+        start <= last && last < end,
+        "the display day includes its last second"
+    );
+    assert!(
+        !(start <= next && next < end),
+        "the next display day starts at the exclusive end"
+    );
 }
 
 /// # Panics

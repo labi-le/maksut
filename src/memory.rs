@@ -23,6 +23,8 @@ pub(crate) const IGNORE_REASON: &str = "prompt_injection";
 /// One stored message as memory replay sees it.
 #[derive(Clone)]
 pub(crate) struct ChatMessage {
+    /// SQLite row id of the message.
+    pub id: i64,
     /// Telegram id of the author, `0` for assistant turns.
     pub author_id: i64,
     /// Display name of the author.
@@ -297,14 +299,22 @@ pub(crate) async fn load_memory(
     chat_id: ChatId,
     current_id: i32,
 ) -> Result<(Option<String>, Vec<ChatMessage>), sqlx::Error> {
-    type MemoryRow = (i64, String, String, String, Option<String>, Option<String>);
+    type MemoryRow = (
+        i64,
+        i64,
+        String,
+        String,
+        String,
+        Option<String>,
+        Option<String>,
+    );
     let summary: Option<(String,)> =
         sqlx::query_as("SELECT summary FROM chat_summaries WHERE chat_id = ?")
             .bind(chat_id.0)
             .fetch_optional(pool)
             .await?;
     let rows: Vec<MemoryRow> = sqlx::query_as(
-        "SELECT CASE WHEN m.role = 'assistant' THEN 0 ELSE m.author_id END, m.author_name, m.role, m.text, c.kind, b.description \
+        "SELECT m.id, CASE WHEN m.role = 'assistant' THEN 0 ELSE m.author_id END, m.author_name, m.role, m.text, c.kind, b.description \
          FROM chat_messages m LEFT JOIN chat_media c ON c.chat_id = m.chat_id AND c.message_id = m.message_id \
          LEFT JOIN chat_media_blobs b ON b.sha256 = c.storage_key \
          WHERE m.chat_id = ? AND m.compacted_at IS NULL AND (m.flags & 16) = 0 \
@@ -316,7 +326,7 @@ pub(crate) async fn load_memory(
     .fetch_all(pool)
     .await?;
     let (mut selected, mut chars, history) = (Vec::new(), 0_usize, rows.len());
-    for (author_id, author_name, role, text, mkind, desc) in rows {
+    for (id, author_id, author_name, role, text, mkind, desc) in rows {
         let search_text = match mkind.as_deref() {
             Some(kind) => media_describe::compose_media_search_text(
                 kind,
@@ -334,6 +344,7 @@ pub(crate) async fn load_memory(
         }
         chars = chars.saturating_add(line_chars);
         selected.push(ChatMessage {
+            id,
             author_id,
             author_name,
             role,

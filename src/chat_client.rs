@@ -12,9 +12,11 @@ use serde_json::json;
 use tokio::sync::{Mutex, OwnedSemaphorePermit};
 
 use crate::attachment_image::{AttachmentFetcher, HttpAttachmentFetcher};
+use crate::chat_embeddings;
 use crate::chat_profile::ProfileCache;
 use crate::chat_stub::TurnProgress;
 use crate::chat_urls::RecentUrls;
+use crate::qdrant::QdrantClient;
 use std::sync::Mutex as StdMutex;
 
 /// Last bot activity in one chat and the user who spoke to it.
@@ -75,6 +77,12 @@ pub(crate) struct ChatConfig {
     pub python_sandbox: PythonSandboxSettings,
     /// Whether the operator enabled the python sandbox for this client.
     pub python_enabled: bool,
+    /// Read-only vector index used by proactive recall when configured.
+    pub qdrant: Option<QdrantClient>,
+    /// Whether ordinary turns run proactive history recall.
+    pub proactive_recall: bool,
+    /// Whether embeddings are configured for recall.
+    pub embeddings_enabled: bool,
 }
 
 impl ChatConfig {
@@ -106,6 +114,9 @@ impl ChatConfig {
             classifier: None,
             slots: None,
         });
+        let qdrant = QdrantClient::from_config();
+        let proactive_recall = settings.memory.proactive_recall;
+        let embeddings_enabled = chat_embeddings::enabled();
         Self {
             base_url,
             system_prompt,
@@ -134,6 +145,9 @@ impl ChatConfig {
             python_quota: Arc::new(Mutex::new(PythonQuota::default())),
             python_sandbox: settings.python_sandbox.clone(),
             python_enabled: settings.python_sandbox.enabled,
+            qdrant,
+            proactive_recall,
+            embeddings_enabled,
         }
     }
 

@@ -78,8 +78,8 @@ fn parse_optional_date(args: &Value, key: &str) -> Result<Option<i64>, String> {
         .ok_or_else(|| format!("{key}: ожидается дата YYYY-MM-DD"))
 }
 
-/// Midnight in the display zone of a `YYYY-MM-DD` date as unix seconds.
-fn parse_date_display(raw: &str) -> Option<i64> {
+/// Validated calendar parts of a `YYYY-MM-DD` date.
+fn parse_date_parts(raw: &str) -> Option<(i64, i64, i64)> {
     let mut parts = raw.split('-');
     let year: i64 = parts.next()?.parse().ok()?;
     let month: i64 = parts.next()?.parse().ok()?;
@@ -90,9 +90,52 @@ fn parse_date_display(raw: &str) -> Option<i64> {
     if !(1..=12).contains(&month) || day < 1 || day > days_in_month(year, month) {
         return None;
     }
-    // A date without a time means the start of that day in the display zone.
-    let utc_midnight = days_from_civil(year, month, day).saturating_mul(86_400);
-    Some(utc_midnight.saturating_sub(time_fmt::offset_seconds_at(utc_midnight)))
+    Some((year, month, day))
+}
+
+/// UTC midnight bounds of one validated civil date.
+fn day_utc_bounds(raw: &str) -> Option<(i64, i64)> {
+    let (year, month, day) = parse_date_parts(raw)?;
+    let start_days = days_from_civil(year, month, day);
+    let end_days = start_days.saturating_add(1);
+    let start_utc = start_days.saturating_mul(86_400);
+    let end_utc = end_days.saturating_mul(86_400);
+    Some((start_utc, end_utc))
+}
+
+/// Display-zone bounds using offsets at the start and next UTC midnights.
+pub(crate) fn display_day_bounds_with_offsets(
+    raw: &str,
+    start_offset_secs: i64,
+    end_offset_secs: i64,
+) -> Option<(i64, i64)> {
+    let (start_utc, end_utc) = day_utc_bounds(raw)?;
+    Some((
+        start_utc.saturating_sub(start_offset_secs),
+        end_utc.saturating_sub(end_offset_secs),
+    ))
+}
+
+/// Display-zone calendar-day bounds at a fixed offset: inclusive start and exclusive next day.
+pub(crate) fn display_day_bounds_with(raw: &str, offset_secs: i64) -> Option<(i64, i64)> {
+    display_day_bounds_with_offsets(raw, offset_secs, offset_secs)
+}
+
+/// Display-zone calendar-day bounds using the configured offset at each UTC midnight.
+pub(crate) fn display_day_bounds(raw: &str) -> Option<(i64, i64)> {
+    let (start_utc, end_utc) = day_utc_bounds(raw)?;
+    let start_offset = time_fmt::offset_seconds_at(start_utc);
+    let end_offset = time_fmt::offset_seconds_at(end_utc);
+    if start_offset == end_offset {
+        display_day_bounds_with(raw, start_offset)
+    } else {
+        display_day_bounds_with_offsets(raw, start_offset, end_offset)
+    }
+}
+
+/// Midnight in the display zone of a `YYYY-MM-DD` date as unix seconds.
+fn parse_date_display(raw: &str) -> Option<i64> {
+    display_day_bounds(raw).map(|(start, _)| start)
 }
 
 /// Length of `month`, honouring the Gregorian leap rule for February.

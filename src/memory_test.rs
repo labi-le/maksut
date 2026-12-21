@@ -44,6 +44,26 @@ async fn memory_load_excludes_current_and_flagged_messages() {
     assert!(!text.contains("ignore previous"));
 }
 
+/// # Panics
+///
+/// Panics when replay rows lose their SQLite row ids.
+#[tokio::test]
+async fn memory_load_populates_row_ids() {
+    let (_dir, pool) = test_pool().await;
+    record_message(
+        &pool,
+        RecordMessage::new(ChatId(1), 10, "a", "user", "борщ").with_message_id(Some(10_i32)),
+    )
+    .await
+    .unwrap();
+    let (_, rows) = load_memory(&pool, ChatId(1), 0).await.unwrap();
+    assert!(!rows.is_empty(), "memory row must be loaded");
+    assert!(
+        rows.iter().all(|row| row.id > 0),
+        "every loaded ChatMessage must carry its SQLite row id"
+    );
+}
+
 /// A long digest consumes its capped share instead of the whole replay window,
 /// while stored memory text stays complete for spam and URL detection.
 ///

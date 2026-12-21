@@ -519,6 +519,8 @@ pub(crate) struct MemorySettings {
     pub search_max_chars: usize,
     /// Recent messages included in a search.
     pub search_recent_messages: usize,
+    /// Whether ordinary chat turns proactively retrieve older history.
+    pub proactive_recall: bool,
     /// Qdrant URL; empty disables the vector index.
     pub qdrant_url: String,
     /// Qdrant collection name.
@@ -1042,6 +1044,7 @@ defaults!(MemorySettings {
     search_chunk_chars: 400,
     search_max_chars: 4000,
     search_recent_messages: 5,
+    proactive_recall: true,
     qdrant_url: String::new(),
     qdrant_collection: "maksut_memory".into(),
     qdrant_timeout_secs: 5,

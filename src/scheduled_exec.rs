@@ -238,6 +238,7 @@ async fn run_turn(
         reply_user_id: None,
         owner: true,
         prompt,
+        original_prompt_blank: prompt.trim().is_empty(),
         image: None,
         effort: None,
         followup: false,

@@ -210,6 +210,10 @@ async fn turn_reports_an_unreadable_document_instead_of_silence() {
     }))
     .unwrap();
     let doc_turn = turn(&bot, &message, &cfg, "что в файле", true, false, false).await;
+    assert!(
+        doc_turn.failure_notice,
+        "an unsupported document must be marked as a failure notice"
+    );
     let text = doc_turn.text.expect("attachment notice reaches the prompt");
     assert!(text.contains("что в файле"), "{text}");
     assert!(text.contains("[файл report.pdf,"), "{text}");

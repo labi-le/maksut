@@ -99,6 +99,8 @@ pub(crate) struct DocTurn {
     pub text: Option<String>,
     /// Whether the text came from another user and must be treated as data.
     pub quoted: bool,
+    /// Whether the document contribution is a failure notice rather than extracted content.
+    pub failure_notice: bool,
 }
 
 /// Most recent document per chat with its arrival time.
@@ -351,6 +353,7 @@ const fn no_document() -> DocTurn {
     DocTurn {
         text: None,
         quoted: false,
+        failure_notice: false,
     }
 }
 
@@ -441,8 +444,8 @@ pub(crate) async fn turn(
     };
     let from_reply = cand.from_reply;
     let foreign = from_reply || (cand.author_id.is_some() && cand.author_id != sender_id);
-    let body = match notice_reason(&cand) {
-        Some(reason) => attachment_notice(&cand, reason),
+    let (body, failure_notice) = match notice_reason(&cand) {
+        Some(reason) => (attachment_notice(&cand, reason), true),
         None => render_downloaded(bot, cand).await,
     };
     if foreign && !from_reply && (detect_flags(&body) & (FLAG_INJECTION | FLAG_SECRET)) != 0 {
@@ -456,6 +459,7 @@ pub(crate) async fn turn(
     DocTurn {
         text: Some(merged),
         quoted: foreign,
+        failure_notice,
     }
 }
 
@@ -463,13 +467,18 @@ pub(crate) async fn turn(
 ///
 /// The candidate moves into the blocking task; only the small fallback notice
 /// is cloned, because the rendered block replaces it on success.
-async fn render_downloaded(bot: &Bot, cand: DocCandidate) -> String {
+async fn render_downloaded(bot: &Bot, cand: DocCandidate) -> (String, bool) {
     let Some(bytes) = download_raw_file(bot, &cand.file_id, DOC_MAX_BYTES).await else {
-        return attachment_notice(&cand, NoticeReason::Unreadable);
+        return (attachment_notice(&cand, NoticeReason::Unreadable), true);
     };
     let notice = attachment_notice(&cand, NoticeReason::Unreadable);
     let backup = notice.clone();
-    spawn_blocking(move || render(&cand, &bytes).unwrap_or(notice))
-        .await
-        .unwrap_or(backup)
+    match spawn_blocking(move || render(&cand, &bytes)).await {
+        Ok(Some(rendered)) => (rendered, false),
+        Ok(None) => (backup, true),
+        Err(error) => {
+            tracing::debug!(%error, "document render task failed");
+            (backup, true)
+        }
+    }
 }

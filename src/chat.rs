@@ -1,3 +1,4 @@
+use crate::chat_recall::{RECALL_DATA_INSTRUCTION, RecallOutcome, recall_for_turn};
 use crate::memory::{load_router_history, replay_text};
 use crate::router::history_needed;
 use crate::*;
@@ -17,14 +18,14 @@ pub(crate) async fn reply_with_chat(
     cfg: &Settings,
     sender: &User,
     sender_name: &str,
-    text: &str,
+    input_text: InboundText<'_>,
     reply_ignored: bool,
 ) {
     let Some(chat) = cfg.chat.as_ref() else {
         return;
     };
     let Some((input, router_mode, decision)) =
-        resolve_admitted_turn(cfg, chat, message, text, reply_ignored).await
+        resolve_admitted_turn(cfg, chat, message, input_text.text, reply_ignored).await
     else {
         return;
     };
@@ -79,6 +80,7 @@ pub(crate) async fn reply_with_chat(
         reply_user_id: chat_profile::reply_author_id(message, reply_ignored),
         owner,
         prompt: effective_prompt,
+        original_prompt_blank: input_text.original_prompt_blank,
         image: downloaded_image.as_ref(),
         effort: turn_effort,
         followup: input.followup,
@@ -334,8 +336,33 @@ pub(crate) async fn chat_reply_with_proposal(
     let Some((prompt, memory)) = prepare_turn(chat, pool, turn).await? else {
         return Ok(ChatReply::default());
     };
-    let (rendered, read_url_targets) =
-        assemble_prompt(chat, pool, catalog, turn, prompt, memory, proposal).await;
+    let replay_ids: Vec<i64> = memory.1.iter().map(|message| message.id).collect();
+    let recall = recall_for_turn(chat, pool, turn, prompt, &replay_ids).await;
+    let recall_text = if matches!(
+        &recall.outcome,
+        RecallOutcome::Hit {
+            candidates: _,
+            selected: _,
+            chars: _
+        }
+    ) {
+        recall.text.as_deref()
+    } else {
+        None
+    };
+    let (rendered, read_url_targets) = assemble_prompt(
+        chat,
+        pool,
+        catalog,
+        turn,
+        prompt,
+        memory,
+        PromptExtras {
+            recall: recall_text,
+            proposal,
+        },
+    )
+    .await;
     let allow_sticker =
         !turn.mode.is_scheduled() && (explicit_sticker_request(prompt) || turn.mode.is_sticker());
     let allow_feature = explicit_feature_request(prompt);
@@ -361,6 +388,14 @@ pub(crate) async fn chat_reply_with_proposal(
     run_chat_rounds(chat, &ctx, turn, prompt, rendered, state).await
 }
 
+/// Optional recall data and feature proposal for prompt assembly.
+struct PromptExtras<'extras> {
+    /// Separate user-role recall JSON content, when retrieval selected rows.
+    recall: Option<&'extras str>,
+    /// Pending feature proposal awaiting approval.
+    proposal: Option<&'extras FeatureProposal>,
+}
+
 /// Builds every prompt message for the turn and remembers the URLs it saw.
 async fn assemble_prompt(
     chat: &ChatConfig,
@@ -369,8 +404,9 @@ async fn assemble_prompt(
     turn: &ChatTurn<'_>,
     prompt: &str,
     memory: (Option<String>, Vec<ChatMessage>),
-    proposal: Option<&FeatureProposal>,
+    extras: PromptExtras<'_>,
 ) -> (RenderedPrompt, Vec<Url>) {
+    let PromptExtras { recall, proposal } = extras;
     let (summary, recent) = memory;
     let self_memory = if turn.mode.is_scheduled() {
         None
@@ -380,7 +416,11 @@ async fn assemble_prompt(
             .ok()
             .flatten()
     };
-    let system_prompt = build_system_prompt(chat, catalog, turn, prompt, proposal).await;
+    let mut system_prompt = build_system_prompt(chat, catalog, turn, prompt, proposal).await;
+    if recall.is_some() {
+        system_prompt.push_str("\n\n");
+        system_prompt.push_str(RECALL_DATA_INSTRUCTION);
+    }
     let mut messages = vec![json!({"role": "system", "content": system_prompt})];
     if !turn.owner {
         let notice = non_owner_system_notice(
@@ -408,6 +448,9 @@ async fn assemble_prompt(
                 .then_some(i64::try_from(turn.user_id.0).unwrap_or(i64::MAX))
         });
     messages.extend(build_history_messages(&recent, owner_id));
+    if let Some(recall_message) = recall {
+        messages.push(json!({"role": "user", "content": recall_message}));
+    }
     let remembered_urls = if turn.mode.is_scheduled() {
         Vec::new()
     } else {
@@ -517,9 +560,10 @@ fn build_memory_text(
     memory_text
 }
 
-/// Renders recent chat history as completion messages, marking the owner's own
-/// lines so the model can tell them apart from other participants. Each
-/// message is cut to its replay share outside the stored text.
+/// Renders recent chat history as completion messages, marking the owner's own lines.
+///
+/// The model can tell owner lines from other participants. Each message is cut
+/// to its replay share outside the stored text.
 pub(crate) fn build_history_messages(recent: &[ChatMessage], owner_id: Option<i64>) -> Vec<Value> {
     recent
         .iter()

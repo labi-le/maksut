@@ -278,6 +278,8 @@ pub(crate) struct VoiceBlock {
     pub text: String,
     /// Whether the transcript belongs to a replied message.
     pub from_reply: bool,
+    /// Whether the text is the static transcription-failure notice.
+    pub failure_notice: bool,
 }
 
 /// Cheap predicate for `handle_message`'s early return.
@@ -327,15 +329,15 @@ pub(crate) async fn transcription(
         .as_ref()
         .filter(|chat| voice_uses_chat_origin(&chat.base_url, &cfg.voice_base_url))
         .map(|chat| chat.api_key.as_str());
-    let (text, usage) =
+    let (text, usage, failure_notice) =
         match transcribe(bot, &candidate.attachment, &cfg.voice_base_url, api_key).await {
-            Ok(pair) => pair,
+            Ok(pair) => (pair.0, pair.1, false),
             Err(error) => {
                 tracing::warn!("Voice transcription failed: {error}");
                 if matches!(candidate.attachment.label, "видео" | "видеокружок") {
                     return None;
                 }
-                (UNRECOGNISED.to_owned(), None)
+                (UNRECOGNISED.to_owned(), None, true)
             }
         };
     if let Some(sender) = message.from.as_ref() {
@@ -350,6 +352,7 @@ pub(crate) async fn transcription(
     Some(VoiceBlock {
         text,
         from_reply: candidate.from_reply,
+        failure_notice,
     })
 }
 
@@ -360,6 +363,8 @@ pub(crate) struct VoiceTurn {
     pub text: Option<String>,
     /// Whether the transcript quotes a replied message.
     pub quoted: bool,
+    /// Whether the text is the static transcription-failure notice.
+    pub failure_notice: bool,
 }
 
 /// Prepares the turn text: the sender's own transcript, or the quoted one,
@@ -377,9 +382,13 @@ pub(crate) async fn turn(
     let quoted = block
         .as_ref()
         .is_some_and(|voice_block| voice_block.from_reply);
+    let failure_notice = block
+        .as_ref()
+        .is_some_and(|voice_block| voice_block.failure_notice);
     VoiceTurn {
         text: append_transcript(typed, block),
         quoted,
+        failure_notice,
     }
 }
 

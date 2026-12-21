@@ -1,4 +1,5 @@
 use crate::feature_support::*;
+use crate::qdrant::QdrantClient;
 use crate::router::history_needed;
 use crate::*;
 use test_support::*;
@@ -2135,4 +2136,165 @@ async fn router_mode_turns_an_unaddressed_group_message_into_a_candidate() {
     assert_eq!(bare_input.address, addressing::AddressKind::None);
     assert_eq!(bare_input.router_history, "");
     assert!(history_needed(&bare_input, false));
+}
+
+fn doc_recall_chat(base_url: &Url, qdrant: QdrantClient) -> ChatConfig {
+    let mut chat = ChatConfig::new(
+        base_url.clone(),
+        "secret".into(),
+        "model".into(),
+        base_url.clone(),
+        SearchProvider::DuckDuckGo,
+        None,
+    );
+    chat.qdrant = Some(qdrant);
+    chat.proactive_recall = true;
+    chat.embeddings_enabled = true;
+    chat
+}
+
+fn doc_recall_qdrant_client(server: &MockServer) -> QdrantClient {
+    QdrantClient::new(
+        server.url.clone(),
+        "test_memory".into(),
+        Duration::from_secs(2),
+        1024 * 1024,
+    )
+}
+
+fn doc_recall_embeddings_body() -> String {
+    let mut vector = vec![0.0_f32; 384];
+    if let Some(slot) = vector.get_mut(0) {
+        *slot = 1.0_f32;
+    }
+    serde_json::json!({"data": [{"index": 0, "embedding": vector}]}).to_string()
+}
+
+fn doc_empty_qdrant_points() -> String {
+    serde_json::json!({"result": {"points": []}}).to_string()
+}
+
+/// # Panics
+///
+/// Panics when the document fixture is not a valid Telegram message.
+fn unsupported_pdf_message(caption: Option<&str>) -> Message {
+    let mut payload = serde_json::json!({
+        "message_id": 301_i64,
+        "date": 1_700_000_000_i64,
+        "chat": {"id": 8_201_i64, "type": "private"},
+        "from": {"id": 1_i64, "is_bot": false, "first_name": "Owner"},
+        "document": {
+            "file_id": "pdf-doc",
+            "file_unique_id": "pdf-doc-unique",
+            "file_name": "report.pdf",
+            "mime_type": "application/pdf",
+            "file_size": 2048_i64
+        }
+    });
+    if let Some(caption_text) = caption {
+        payload["caption"] = serde_json::json!(caption_text);
+    }
+    serde_json::from_value(payload).unwrap()
+}
+
+/// # Panics
+///
+/// Panics when a blank-message document failure triggers proactive recall.
+#[cfg(unix)]
+#[tokio::test]
+async fn blank_document_failure_skips_proactive_recall() {
+    let root = tempfile::tempdir().unwrap();
+    let mut settings = fake_settings(root.path(), "#!/bin/sh\n").await;
+    let api = FeatureApi::new().await;
+    let llm = mock_server(vec![handler_text_response("понял")]).await;
+    let qdrant = mock_server(Vec::new()).await;
+    settings.chat = Some(doc_recall_chat(&llm.url, doc_recall_qdrant_client(&qdrant)));
+    let cfg = Arc::new(settings);
+    dispatch(&api.bot, &cfg, unsupported_pdf_message(None)).await;
+    let requests = llm.requests.lock().unwrap().clone();
+    assert_eq!(
+        requests.len(),
+        1,
+        "blank failed document turn must make only the chat completion request"
+    );
+    assert!(
+        requests[0].starts_with("POST /chat/completions"),
+        "{}",
+        requests[0]
+    );
+    let body = body_of(&requests[0]);
+    let last = body["messages"]
+        .as_array()
+        .and_then(|messages| messages.last())
+        .and_then(|part| part["content"].as_str())
+        .unwrap_or_default();
+    assert!(
+        last.contains("содержимое не извлечено: формат не поддерживается"),
+        "{last}"
+    );
+    assert!(
+        qdrant.requests.lock().unwrap().is_empty(),
+        "blank failed document turn must not query Qdrant"
+    );
+    llm.task.abort();
+    qdrant.task.abort();
+}
+
+/// # Panics
+///
+/// Panics when an explicit caption with a document failure skips proactive recall.
+#[cfg(unix)]
+#[tokio::test]
+async fn document_failure_with_explicit_caption_runs_proactive_recall() {
+    let root = tempfile::tempdir().unwrap();
+    let mut settings = fake_settings(root.path(), "#!/bin/sh\n").await;
+    let api = FeatureApi::new().await;
+    let llm = mock_server(vec![
+        doc_recall_embeddings_body(),
+        handler_text_response("понял"),
+    ])
+    .await;
+    let qdrant = mock_server(vec![doc_empty_qdrant_points()]).await;
+    settings.chat = Some(doc_recall_chat(&llm.url, doc_recall_qdrant_client(&qdrant)));
+    let cfg = Arc::new(settings);
+    dispatch(
+        &api.bot,
+        &cfg,
+        unsupported_pdf_message(Some("что это за файл")),
+    )
+    .await;
+    let requests = llm.requests.lock().unwrap().clone();
+    assert_eq!(
+        requests.len(),
+        2,
+        "explicit caption must still run recall when document extraction fails"
+    );
+    assert!(
+        requests[0].starts_with("POST /embeddings"),
+        "{}",
+        requests[0]
+    );
+    assert!(
+        requests[1].starts_with("POST /chat/completions"),
+        "{}",
+        requests[1]
+    );
+    assert_eq!(
+        qdrant.requests.lock().unwrap().len(),
+        1,
+        "explicit caption must query Qdrant once"
+    );
+    let body = body_of(&requests[1]);
+    let last = body["messages"]
+        .as_array()
+        .and_then(|messages| messages.last())
+        .and_then(|part| part["content"].as_str())
+        .unwrap_or_default();
+    assert!(last.contains("что это за файл"), "{last}");
+    assert!(
+        last.contains("содержимое не извлечено: формат не поддерживается"),
+        "{last}"
+    );
+    llm.task.abort();
+    qdrant.task.abort();
 }

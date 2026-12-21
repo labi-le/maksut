@@ -4,6 +4,7 @@
 
 ### Added
 
+- Ordinary chat turns now proactively recall up to five older messages from the current chat before answering (default on; `memory.proactive_recall = false` restores the previous prompt), injecting them as a separate untrusted JSON data message before the current question; retrieval is bounded to 2 seconds, degrades to the normal prompt on errors, and skips author filtering with a logged fallback on chats too large to scan completely ([ADR 033](docs/adr/033-proactive-chat-recall.md)).
 - The owner web panel's chat message history now loads older messages automatically on scroll via cursor pagination (`GET /api/chats/{chat_id}/memory?before_id=...`), preserving loaded history across live polling.
 - Voice messages now use the server's GigaAM v4 model through LiteLLM with the same gateway key as chat, and `voice.max_bytes` defaults to 960 KiB so voice uploads fit the 1 MiB gateway request limit; the Speaches sidecar is removed from deployment.
 - Expanded the live Telegram e2e checks (`tools/e2e_telegram.py`) with `python` (deterministic token), `meme` (non-sticker media downloaded from a Telegram channel via `read_url`), and `scheduled-preview`/`scheduled-edit` (conversational schedule draft revision without creation), configurable through `python_prompt`/`python_expect`, `meme_prompt`, `scheduled_prompt` and `scheduled_edit_prompt`

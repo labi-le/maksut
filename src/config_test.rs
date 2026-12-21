@@ -10,6 +10,27 @@ fn defaults_validate() {
 
 /// # Panics
 ///
+/// Panics when proactive recall defaults differ from the approved default.
+#[test]
+fn proactive_recall_defaults_on_and_can_be_disabled() {
+    assert!(
+        config().memory.proactive_recall,
+        "proactive recall must default to true"
+    );
+    let parsed: MemorySettings = toml::from_str("proactive_recall = false").unwrap();
+    assert!(
+        !parsed.proactive_recall,
+        "proactive_recall = false must disable the feature"
+    );
+    let disabled = Config::parse("[memory]\nproactive_recall = false\n").unwrap();
+    assert!(
+        !disabled.memory.proactive_recall,
+        "config parsing must accept the opt-out key"
+    );
+}
+
+/// # Panics
+///
 /// Panics when an assertion fails.
 #[test]
 fn log_ring_bounds_are_enforced() {
