@@ -1,4 +1,6 @@
-use crate::chat_embeddings::{coverage, embed_texts, index_pending, reindex_with};
+use crate::chat_embeddings::{
+    coverage, embed_texts, embed_texts_bulk, index_pending, reindex_with,
+};
 use crate::chat_search::{SearchRequest, parse_search_request, search, search_with};
 use crate::chat_search_query::{
     display_day_bounds, display_day_bounds_with, display_day_bounds_with_offsets,
@@ -99,6 +101,139 @@ async fn embeddings_do_not_retry_a_rejected_request() {
     );
     assert_eq!(server.requests.lock().unwrap().len(), 1);
     server.task.abort();
+}
+
+/// # Panics
+///
+/// Panics when a mock request or assertion fails.
+#[tokio::test]
+async fn bulk_embeddings_are_serialized_across_background_tasks() {
+    let server = timed_mock_server(vec![
+        (Duration::from_millis(150), embeddings_body(&[axis(0)])),
+        (Duration::from_millis(150), embeddings_body(&[axis(1)])),
+    ])
+    .await;
+    let chat = chat_config(&server.url);
+    let left_input = ["left".to_owned()];
+    let right_input = ["right".to_owned()];
+    let started = time::Instant::now();
+    let (left, right) = tokio::join!(
+        embed_texts_bulk(&chat, &left_input),
+        embed_texts_bulk(&chat, &right_input)
+    );
+    let elapsed = started.elapsed();
+    assert_eq!(left.unwrap().len(), 1);
+    assert_eq!(right.unwrap().len(), 1);
+    assert!(
+        elapsed >= Duration::from_millis(250),
+        "bulk embeddings overlapped: {elapsed:?}"
+    );
+    assert_eq!(server.requests.lock().unwrap().len(), 2);
+    server.task.abort();
+}
+
+/// # Panics
+///
+/// Panics when a mock request or assertion fails.
+#[tokio::test]
+async fn failed_bulk_embedding_releases_gate() {
+    let server =
+        mock_server_with_statuses(vec![(400, "{}".into()), (200, embeddings_body(&[axis(0)]))])
+            .await;
+    let chat = chat_config(&server.url);
+    drop(
+        embed_texts_bulk(&chat, &["bad".to_owned()])
+            .await
+            .unwrap_err(),
+    );
+    let vectors = time::timeout(
+        Duration::from_secs(1),
+        embed_texts_bulk(&chat, &["good".to_owned()]),
+    )
+    .await
+    .expect("bulk gate was not released after an embedding error")
+    .unwrap();
+    assert_eq!(vectors.len(), 1);
+    assert_eq!(server.requests.lock().unwrap().len(), 2);
+    server.task.abort();
+}
+
+/// # Panics
+///
+/// Panics when a mock request or assertion fails.
+#[tokio::test]
+async fn cancelled_bulk_embedding_releases_gate() {
+    let server = timed_mock_server(vec![
+        (Duration::from_millis(300), embeddings_body(&[axis(0)])),
+        (Duration::ZERO, embeddings_body(&[axis(1)])),
+    ])
+    .await;
+    let chat = chat_config(&server.url);
+    let holder_chat = chat.clone();
+    let holder =
+        tokio::spawn(async move { embed_texts_bulk(&holder_chat, &["held".to_owned()]).await });
+    wait_for_requests(&server, 1).await;
+    holder.abort();
+    assert!(holder.await.unwrap_err().is_cancelled());
+    let vectors = time::timeout(
+        Duration::from_secs(2),
+        embed_texts_bulk(&chat, &["after-cancel".to_owned()]),
+    )
+    .await
+    .expect("bulk gate was not released after cancellation")
+    .unwrap();
+    assert_eq!(vectors.len(), 1);
+    assert_eq!(server.requests.lock().unwrap().len(), 2);
+    server.task.abort();
+}
+
+/// # Panics
+///
+/// Panics when a mock request or assertion fails.
+#[tokio::test]
+async fn foreground_embedding_bypasses_bulk_gate() {
+    let server = timed_mock_server(vec![
+        (Duration::from_millis(500), embeddings_body(&[axis(0)])),
+        (Duration::ZERO, embeddings_body(&[axis(1)])),
+    ])
+    .await;
+    let chat = chat_config(&server.url);
+    let bulk_chat = chat.clone();
+    let bulk =
+        tokio::spawn(async move { embed_texts_bulk(&bulk_chat, &["bulk".to_owned()]).await });
+    wait_for_requests(&server, 1).await;
+    let started = time::Instant::now();
+    let vectors = time::timeout(
+        Duration::from_millis(300),
+        embed_texts(&chat, &["foreground".to_owned()]),
+    )
+    .await
+    .expect("foreground embedding waited behind the bulk gate")
+    .unwrap();
+    assert_eq!(vectors.len(), 1);
+    assert!(started.elapsed() < Duration::from_millis(300));
+    assert!(!bulk.is_finished());
+    assert_eq!(bulk.await.unwrap().unwrap().len(), 1);
+    server.task.abort();
+}
+
+/// # Panics
+///
+/// Panics when the mock server does not receive the expected request.
+async fn wait_for_requests(server: &MockServer, expected: usize) {
+    let deadline = time::Instant::now()
+        .checked_add(Duration::from_secs(2))
+        .expect("test deadline");
+    loop {
+        if server.requests.lock().unwrap().len() >= expected {
+            return;
+        }
+        assert!(
+            time::Instant::now() < deadline,
+            "mock server did not receive {expected} requests"
+        );
+        time::sleep(Duration::from_millis(5)).await;
+    }
 }
 
 /// # Panics

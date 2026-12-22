@@ -49,8 +49,14 @@ class FakeChat:
         self.replies = replies
         self.calls: list[tuple[str, dict]] = []
         self.messages: list[dict] = []
+        self.poll_hooks: list = []
+        self.sent_ids: list[int] = []
         self._next_id = 100
         self._lock = threading.Lock()
+
+    @property
+    def last_sent_id(self) -> int:
+        return self.sent_ids[-1]
 
     def post(self, payload: dict) -> tuple[int, dict | None]:
         method = payload.get("method")
@@ -90,7 +96,9 @@ class FakeChat:
         with self._lock:
             if name == "send_message":
                 text = arguments["message"]
-                self._message(sender="owner", username="owner", out=True, text=text)
+                outbound = self._message(sender="owner", username="owner", out=True, text=text)
+                sent_id = outbound["id"]
+                self.sent_ids.append(sent_id)
                 if isinstance(self.replies, dict):
                     for needle, reply in self.replies.items():
                         if needle not in text:
@@ -101,16 +109,36 @@ class FakeChat:
                             fields = {"text": reply} if isinstance(reply, str) else dict(reply)
                             fields.setdefault("sender", "maksut")
                             fields.setdefault("username", "maksut_bot")
+                            if isinstance(reply, str):
+                                fields.setdefault("reply_to", sent_id)
                             self._message(**fields)
                         return "Message sent."
                 if self.reply and self.media and self.media in text:
-                    self._message(sender="maksut", username="maksut_bot", text="", media="Video")
+                    self._message(
+                        sender="maksut",
+                        username="maksut_bot",
+                        text="",
+                        media="Video",
+                        reply_to=sent_id,
+                    )
                 elif self.reply and self.sticker and self.sticker in text:
-                    self._message(sender="maksut", username="maksut_bot", media="Sticker")
+                    self._message(
+                        sender="maksut",
+                        username="maksut_bot",
+                        media="Sticker",
+                        reply_to=sent_id,
+                    )
                 elif self.reply:
-                    self._message(sender="maksut", username="maksut_bot", text=self.reply_text)
+                    self._message(
+                        sender="maksut",
+                        username="maksut_bot",
+                        text=self.reply_text,
+                        reply_to=sent_id,
+                    )
                 return "Message sent."
             if name == "list_messages":
+                for hook in list(self.poll_hooks):
+                    hook()
                 return json.dumps({"results": self.messages})
             if name == "download_media":
                 return f"Media downloaded to {self.download}."
@@ -192,6 +220,34 @@ def config(url: str, **overrides) -> e2e_telegram.Config:
 
 def statuses(results):
     return {result.name: result.status for result in results}
+
+
+def script_tool_reply(
+    chat, final_text, *, delay_polls=3, unrelated=None, phase_text=None
+):
+    def on_send(_args, messages):
+        sent_id = messages[0]["id"]
+        stub = chat._message(
+            sender="maksut", username="maksut_bot", text="💭", reply_to=sent_id
+        )
+        if unrelated is not None:
+            chat._message(sender="maksut", username="maksut_bot", **unrelated)
+        state = {"polls": 0}
+
+        def on_poll():
+            state["polls"] += 1
+            if phase_text is not None and state["polls"] == 1:
+                stub["text"] = phase_text
+                stub["edited"] = True
+            if state["polls"] == delay_polls:
+                stub["text"] = final_text
+                stub["edited"] = True
+                chat.poll_hooks.remove(on_poll)
+
+        chat.poll_hooks.append(on_poll)
+        return None
+
+    return on_send
 
 
 def make_turn_logs(
@@ -600,6 +656,110 @@ class ParsingTests(unittest.TestCase):
         self.assertFalse(e2e_telegram._is_bot({"username": "human"}, "maksut_bot"))
         self.assertTrue(e2e_telegram._is_bot({"username": "Maksut_Bot"}, "maksut_bot"))
 
+    def test_progress_phases_are_recognized_as_non_final(self):
+        for text in (
+            "💭",
+            "Обрабатываю результаты",
+            "Формирую ответ",
+            "🔎 Ищу",
+            "🔎 Ищу: «rust»",
+            "🔎 Ищу: «rust», «teloxide» и ещё 1",
+            "🔎 Ищу «rust» в main.rs",
+            "🔎 Пробую Firecrawl",
+            "🔎 Проверяю формат",
+            "📚 Обрабатываю результаты поиска",
+            "📚 Обрабатываю результаты GitHub",
+            "📚 2/3 запроса · источников: 7",
+            "🌐 Открываю example.com",
+            "🔁 Перенаправление 1/5 на example.com",
+            "📄 Загружаю application/json",
+            "📄 Загружаю ответ",
+            "📄 Разбираю HTML",
+            "📄 Найдено совпадений: 3",
+            "📄 Проверено файлов: 10",
+            "📄 Проверено файлов: 10 · совпадений: 3",
+            "🐙 Ищу коммиты",
+            "🐙 Ищу коммиты: «deploy»",
+            "🐙 Ищу issue и PR",
+            "🐙 Ищу issue и PR: «deploy»",
+            "🐙 Открываю issue/PR #9501",
+            "💬 Читаю комментарии #9501",
+            "✍️ Публикую комментарий в #9502",
+            "🛠 Ищу на трекерах",
+            "👁 Описываю изображение",
+            "🖼 Скачиваю изображение с files.example.com",
+            "📂 Читаю src/a.rs",
+            "📂 Сканирую src",
+        ):
+            self.assertTrue(e2e_telegram.is_progress_text(text), text)
+        for text in (
+            "",
+            "нашёл: rust-lang.org",
+            "вот сайт",
+            "rust-lang.org",
+            "📚 Источники: https://www.rust-lang.org/",
+            "🔎 Нашёл: https://www.rust-lang.org/",
+            "📚 Список источников",
+            "🔎 Ищущий ответ",
+            "📄 Нашёл файл",
+            "🐙 Привет",
+        ):
+            self.assertFalse(e2e_telegram.is_progress_text(text), text)
+
+    def test_tool_turn_logs_require_terminal_and_allowed_tool(self):
+        for tool in ("web_search", "read_url", "research"):
+            trace = e2e_telegram.analyze_tool_turn_logs(
+                make_turn_logs(tools=(tool,)), "-100123", 555
+            )
+            self.assertEqual(trace.tools, (tool,))
+        quoted = (
+            "2026-12-22 08:32:08 UTC+3 INFO "
+            "handle_message{chat_id=-100123 message_id=555 user_id=1 owner=true}:"
+            "run_tool_call{chat_id=-100123 tool=\"web_search\"}: "
+            "maksut::log_fields: tool finished tool=\"web_search\" "
+            "result_bytes=10 elapsed_ms=1 outcome=\"ok\"\n"
+            "2026-12-22 08:32:09 UTC+3 INFO "
+            "handle_message{chat_id=-100123 message_id=555 user_id=1 owner=true}:"
+            "maksut::chat: chat turn finished elapsed_ms=1 outcome=\"ok\"\n"
+        )
+        trace = e2e_telegram.analyze_tool_turn_logs(quoted, "-100123", 555)
+        self.assertEqual(trace.tools, ("web_search",))
+        trace = e2e_telegram.analyze_tool_turn_logs(
+            make_turn_logs(tools=("web_search", "send_sticker")), "-100123", 555
+        )
+        self.assertEqual(trace.tools, ("web_search",))
+        trace = e2e_telegram.analyze_tool_turn_logs(
+            make_turn_logs(tools=("web_search",))
+            + make_turn_logs(tools=(), message_id=556),
+            "-100123",
+            555,
+        )
+        self.assertEqual(trace.tools, ("web_search",))
+        trace = e2e_telegram.analyze_tool_turn_logs(
+            make_turn_logs(tools=("web_search",))
+            + make_turn_logs(tools=("read_url",), message_id=556),
+            "-100123",
+            555,
+        )
+        self.assertEqual(trace.tools, ("web_search",))
+        cases = (
+            ("", 555, "empty"),
+            (make_turn_logs(tools=("web_search",), chat_id="-999"), 555, "no handler span"),
+            (make_turn_logs(tools=("web_search",)), 556, "no handler span"),
+            (make_turn_logs(tools=("web_search",), outcome="error"), 555, "terminal"),
+            (make_turn_logs(tools=("send_sticker",)), 555, "no web_search"),
+            (
+                make_turn_logs(tools=())
+                + make_turn_logs(tools=("web_search",), message_id=556),
+                555,
+                "no web_search",
+            ),
+        )
+        for logs, message_id, needle in cases:
+            with self.assertRaises(e2e_telegram.EvidenceFailed) as raised:
+                e2e_telegram.analyze_tool_turn_logs(logs, "-100123", message_id)
+            self.assertIn(needle, str(raised.exception))
+
 
 class RunnerTests(unittest.TestCase):
     def test_happy_path_uses_the_mention(self):
@@ -653,20 +813,43 @@ class RunnerTests(unittest.TestCase):
         self.assertEqual(statuses(results)["formatting"], "fail")
         self.assertIn("<b>", results[2].detail)
 
+    def _tool_config(self, url, **overrides):
+        return config(
+            url,
+            tool_prompt="найди сайт Rust",
+            evidence_container="evidence",
+            **overrides,
+        )
+
+    def _tool_evidence(self, chat, tools=("web_search",), **overrides):
+        def probe(_chat_id, _nonce, _sent_text):
+            return valid_probe(message_id=chat.last_sent_id)
+
+        def logs(_start, _end):
+            return make_turn_logs(message_id=chat.last_sent_id, tools=tools)
+
+        evidence = {"probe": probe, "logs": logs}
+        evidence.update(overrides)
+        return FakeEvidence(**evidence)
+
     def test_tool_reply_passes_with_a_link(self):
         chat = FakeChat(reply_text="нашёл: https://www.rust-lang.org/")
+        evidence = self._tool_evidence(chat)
         with FakeServer(chat) as server:
             results = e2e_telegram.Runner(
-                config(server.url, tool_prompt="найди сайт Rust")
+                self._tool_config(server.url), evidence=evidence
             ).run()
         self.assertEqual(statuses(results)["tool-reply"], "pass")
         self.assertIn("https://www.rust-lang.org/", results[-1].detail)
+        nonce = evidence.probe_calls[0][1]
+        sent_text = [args["message"] for name, args in chat.calls if name == "send_message"][-1]
+        self.assertIn(nonce, sent_text)
 
     def test_tool_reply_requires_a_link(self):
         chat = FakeChat(reply_text="вот сайт")
         with FakeServer(chat) as server:
             results = e2e_telegram.Runner(
-                config(server.url, tool_prompt="найди сайт Rust")
+                self._tool_config(server.url), evidence=self._tool_evidence(chat)
             ).run()
         self.assertEqual(statuses(results)["tool-reply"], "fail")
         self.assertIn("no link", results[-1].detail)
@@ -675,7 +858,7 @@ class RunnerTests(unittest.TestCase):
         chat = FakeChat(reply_text="Не получилось ответить, попробуй ещё раз.")
         with FakeServer(chat) as server:
             results = e2e_telegram.Runner(
-                config(server.url, tool_prompt="найди сайт Rust")
+                self._tool_config(server.url), evidence=self._tool_evidence(chat)
             ).run()
         self.assertEqual(statuses(results)["tool-reply"], "fail")
         self.assertIn("error reply", results[-1].detail)
@@ -684,10 +867,218 @@ class RunnerTests(unittest.TestCase):
         chat = FakeChat(reply_text="<｜｜DSML｜｜ calls> https://example.com")
         with FakeServer(chat) as server:
             results = e2e_telegram.Runner(
-                config(server.url, tool_prompt="найди сайт Rust")
+                self._tool_config(server.url), evidence=self._tool_evidence(chat)
             ).run()
         self.assertEqual(statuses(results)["tool-reply"], "fail")
         self.assertIn("markup", results[-1].detail)
+
+    def test_tool_reply_skips_progress_stub_until_final_edit(self):
+        chat = FakeChat()
+        chat.replies = {
+            "найди сайт Rust": script_tool_reply(chat, "нашёл: rust-lang.org")
+        }
+        with FakeServer(chat) as server:
+            results = e2e_telegram.Runner(
+                self._tool_config(server.url), evidence=self._tool_evidence(chat)
+            ).run()
+        self.assertEqual(statuses(results)["tool-reply"], "pass")
+        self.assertIn("rust-lang.org", results[-1].detail)
+
+    def test_tool_reply_rejects_terminal_no_link_after_stub_edit(self):
+        chat = FakeChat()
+        chat.replies = {
+            "найди сайт Rust": script_tool_reply(chat, "вот сайт", delay_polls=2)
+        }
+        with FakeServer(chat) as server:
+            results = e2e_telegram.Runner(
+                self._tool_config(server.url), evidence=self._tool_evidence(chat)
+            ).run()
+        tool = next(result for result in results if result.name == "tool-reply")
+        self.assertEqual(tool.status, "fail")
+        self.assertEqual(tool.detail, "the tool answer carries no link")
+
+    def test_tool_reply_fails_when_progress_stub_never_finalizes(self):
+        chat = FakeChat()
+        chat.replies = {
+            "найди сайт Rust": script_tool_reply(chat, "никогда", delay_polls=999)
+        }
+        with FakeServer(chat) as server:
+            results = e2e_telegram.Runner(
+                self._tool_config(server.url, timeout_secs=0.25),
+                evidence=self._tool_evidence(chat),
+            ).run()
+        tool = next(result for result in results if result.name == "tool-reply")
+        self.assertEqual(tool.status, "fail")
+        self.assertIn("no bot reply to the tool prompt", tool.detail)
+
+    def test_tool_reply_excludes_unrelated_reply(self):
+        chat = FakeChat()
+        chat.replies = {
+            "найди сайт Rust": script_tool_reply(
+                chat,
+                "нашёл: rust-lang.org",
+                delay_polls=2,
+                unrelated={"text": "держи, повелитель", "reply_to": 1},
+            )
+        }
+        with FakeServer(chat) as server:
+            results = e2e_telegram.Runner(
+                self._tool_config(server.url), evidence=self._tool_evidence(chat)
+            ).run()
+        self.assertEqual(statuses(results)["tool-reply"], "pass")
+
+    def test_tool_reply_does_not_accept_unrelated_link_for_no_link_final(self):
+        chat = FakeChat()
+        chat.replies = {
+            "найди сайт Rust": script_tool_reply(
+                chat,
+                "вот сайт",
+                delay_polls=2,
+                unrelated={"text": "чужой ответ https://example.com/", "reply_to": 1},
+            )
+        }
+        with FakeServer(chat) as server:
+            results = e2e_telegram.Runner(
+                self._tool_config(server.url), evidence=self._tool_evidence(chat)
+            ).run()
+        tool = next(result for result in results if result.name == "tool-reply")
+        self.assertEqual(tool.status, "fail")
+        self.assertIn("no link", tool.detail)
+
+    def test_tool_reply_skips_download_progress_phase_until_final_edit(self):
+        chat = FakeChat()
+        chat.replies = {
+            "найди сайт Rust": script_tool_reply(
+                chat,
+                "нашёл: https://www.rust-lang.org/",
+                phase_text="📄 Загружаю application/json",
+            )
+        }
+        with FakeServer(chat) as server:
+            results = e2e_telegram.Runner(
+                self._tool_config(server.url), evidence=self._tool_evidence(chat)
+            ).run()
+        tool = next(result for result in results if result.name == "tool-reply")
+        self.assertEqual(tool.status, "pass")
+        self.assertIn("https://www.rust-lang.org/", tool.detail)
+
+    def test_tool_reply_accepts_emoji_prefixed_final_answers(self):
+        for final in (
+            "📚 Источники: https://www.rust-lang.org/",
+            "🔎 Нашёл: https://www.rust-lang.org/",
+        ):
+            chat = FakeChat()
+            chat.replies = {
+                "найди сайт Rust": script_tool_reply(chat, final, delay_polls=2)
+            }
+            with FakeServer(chat) as server:
+                results = e2e_telegram.Runner(
+                    self._tool_config(server.url), evidence=self._tool_evidence(chat)
+                ).run()
+            tool = next(result for result in results if result.name == "tool-reply")
+            self.assertEqual(tool.status, "pass", final)
+            self.assertIn("rust-lang.org", tool.detail)
+
+    def test_tool_reply_requires_tool_execution_evidence(self):
+        chat = FakeChat(reply_text="нашёл: rust-lang.org")
+        with FakeServer(chat) as server:
+            results = e2e_telegram.Runner(
+                self._tool_config(server.url),
+                evidence=self._tool_evidence(chat, tools=("send_sticker",)),
+            ).run()
+        tool = next(result for result in results if result.name == "tool-reply")
+        self.assertEqual(tool.status, "fail")
+        self.assertIn("no web_search", tool.detail)
+
+    def test_tool_reply_fails_without_evidence_container(self):
+        chat = FakeChat(reply_text="нашёл: rust-lang.org")
+        with FakeServer(chat) as server:
+            results = e2e_telegram.Runner(
+                config(server.url, tool_prompt="найди сайт Rust"),
+                evidence=self._tool_evidence(chat),
+            ).run()
+        tool = next(result for result in results if result.name == "tool-reply")
+        self.assertEqual(tool.status, "fail")
+        self.assertIn("evidence_container is not configured", tool.detail)
+
+    def test_tool_reply_fails_on_unavailable_or_failed_evidence(self):
+        cases = (
+            (e2e_telegram.EvidenceUnavailable("docker unavailable"), "unavailable"),
+            (e2e_telegram.EvidenceFailed("log capture lacked terminal trace"), "failed"),
+        )
+        for error, needle in cases:
+            chat = FakeChat(reply_text="нашёл: rust-lang.org")
+            with FakeServer(chat) as server:
+                results = e2e_telegram.Runner(
+                    self._tool_config(server.url),
+                    evidence=self._tool_evidence(chat, logs_error=error),
+                ).run()
+            tool = next(result for result in results if result.name == "tool-reply")
+            self.assertEqual(tool.status, "fail")
+            self.assertIn(needle, tool.detail)
+
+    def test_tool_reply_fails_on_error_or_missing_tool_trace(self):
+        cases = ("error", "empty")
+        for mode in cases:
+            chat = FakeChat(reply_text="нашёл: rust-lang.org")
+
+            def logs(_start, _end, mode=mode, chat=chat):
+                if mode == "empty":
+                    return ""
+                return make_turn_logs(
+                    message_id=chat.last_sent_id,
+                    tools=("web_search",),
+                    outcome="error",
+                )
+
+            with FakeServer(chat) as server:
+                results = e2e_telegram.Runner(
+                    self._tool_config(server.url),
+                    evidence=self._tool_evidence(chat, logs=logs),
+                ).run()
+            tool = next(result for result in results if result.name == "tool-reply")
+            self.assertEqual(tool.status, "fail")
+            self.assertIn("terminal" if mode == "error" else "empty", tool.detail)
+
+    def test_tool_reply_fails_when_target_has_no_tool_but_unrelated_same_chat_tool_exists(self):
+        chat = FakeChat(reply_text="нашёл: rust-lang.org")
+
+        def logs(_start, _end):
+            target = chat.last_sent_id
+            return make_turn_logs(message_id=target, tools=()) + make_turn_logs(
+                message_id=target + 1, tools=("web_search",)
+            )
+
+        with FakeServer(chat) as server:
+            results = e2e_telegram.Runner(
+                self._tool_config(server.url),
+                evidence=self._tool_evidence(chat, logs=logs),
+            ).run()
+        tool = next(result for result in results if result.name == "tool-reply")
+        self.assertEqual(tool.status, "fail")
+        self.assertIn(f"message_id={chat.last_sent_id}", tool.detail)
+        self.assertIn("no web_search", tool.detail)
+
+    def test_tool_reply_passes_with_target_tool_and_unrelated_later_turn(self):
+        for later_tools in ((), ("read_url",)):
+            chat = FakeChat(reply_text="нашёл: rust-lang.org")
+
+            def logs(_start, _end, later_tools=later_tools, chat=chat):
+                target = chat.last_sent_id
+                return make_turn_logs(
+                    message_id=target, tools=("web_search",)
+                ) + make_turn_logs(
+                    message_id=target + 1, tools=later_tools
+                )
+
+            with FakeServer(chat) as server:
+                results = e2e_telegram.Runner(
+                    self._tool_config(server.url),
+                    evidence=self._tool_evidence(chat, logs=logs),
+                ).run()
+            tool = next(result for result in results if result.name == "tool-reply")
+            self.assertEqual(tool.status, "pass", later_tools)
+            self.assertIn("web_search", tool.detail)
 
     def test_media_requires_a_media_message(self):
         chat = FakeChat(media="https://example.com/clip")

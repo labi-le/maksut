@@ -1,6 +1,6 @@
 //! Per-chat selector delta indexer, publication, and background loop.
 
-use crate::chat_embeddings::{embed_texts, unit_vector};
+use crate::chat_embeddings::{embed_texts_bulk, unit_vector};
 use crate::chat_horizon::CanonicalRow;
 use crate::chat_selector_policy::{self as policy, WindowRow};
 use crate::chat_selector_publish::{PublishRequest, publish_delta};
@@ -374,7 +374,7 @@ async fn write_pending(
             texts.push(row.singleton.clone());
             texts.push(row.window.clone());
         }
-        let vectors = embed_texts(chat, &texts).await?;
+        let vectors = embed_texts_bulk(chat, &texts).await?;
         if vectors.len() != chunk.len().saturating_mul(2) {
             return Err("selector_embedding_count".into());
         }
@@ -401,15 +401,23 @@ async fn write_pending(
     Ok(())
 }
 
+/// Maximum selector rows embedded together, at two texts per row.
+pub(crate) const SELECTOR_MAX_BATCH_ROWS: usize = 8;
+
 /// Number of selector rows embedded together for a configured batch size.
 pub(crate) const fn selector_rows_per_batch(batch: usize) -> usize {
-    if batch <= 2 {
+    let rows = if batch <= 2 {
         1
     } else {
         match batch.checked_shr(1) {
             Some(value) => value,
             None => 1,
         }
+    };
+    if rows > SELECTOR_MAX_BATCH_ROWS {
+        SELECTOR_MAX_BATCH_ROWS
+    } else {
+        rows
     }
 }
 
@@ -419,7 +427,7 @@ pub(crate) const fn selector_rows_per_batch(batch: usize) -> usize {
 ///
 /// Returns an embedding, count, vector, or dimension failure string.
 async fn embed_single(chat: &ChatConfig, text: &str, dim: usize) -> Result<Vec<f32>, String> {
-    let vectors = embed_texts(chat, &[text.to_owned()]).await?;
+    let vectors = embed_texts_bulk(chat, &[text.to_owned()]).await?;
     if vectors.len() != 1 {
         return Err("selector_embedding_count".into());
     }

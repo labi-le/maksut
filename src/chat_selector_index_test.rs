@@ -1,4 +1,5 @@
 use crate::chat_admin::ForgetOutcome;
+use crate::chat_embeddings::embed_texts_bulk;
 use crate::chat_horizon::CanonicalRow;
 use crate::chat_selector_ownership as ownership;
 use crate::chat_selector_policy::sha256_hex;
@@ -10,6 +11,25 @@ use crate::*;
 use serde_json::json;
 use sqlx::sqlite::SqliteQueryResult;
 use std::collections::HashSet;
+
+const DIM: usize = 384;
+
+fn axis(index: usize) -> Vec<f32> {
+    let mut vector = vec![0.0_f32; DIM];
+    if let Some(slot) = vector.get_mut(index) {
+        *slot = 1.0;
+    }
+    vector
+}
+
+fn embeddings_body(vectors: &[Vec<f32>]) -> String {
+    let data: Vec<Value> = vectors
+        .iter()
+        .enumerate()
+        .map(|(index, vector)| json!({"index": index, "embedding": vector}))
+        .collect();
+    json!({"data": data}).to_string()
+}
 
 fn pending(message_id: i64, tag: &str) -> PendingInput {
     PendingInput {
@@ -754,10 +774,156 @@ fn selector_embedding_batch_never_exceeds_configured_bound() {
     assert_eq!(chat_selector_index::selector_rows_per_batch(2), 1);
     assert_eq!(chat_selector_index::selector_rows_per_batch(3), 1);
     assert_eq!(chat_selector_index::selector_rows_per_batch(4), 2);
-    for batch in 2..=40_usize {
-        assert!(chat_selector_index::selector_rows_per_batch(batch).saturating_mul(2) <= batch);
+    assert_eq!(chat_selector_index::selector_rows_per_batch(5), 2);
+    assert_eq!(chat_selector_index::selector_rows_per_batch(17), 8);
+    assert_eq!(chat_selector_index::selector_rows_per_batch(32), 8);
+    assert_eq!(chat_selector_index::selector_rows_per_batch(33), 8);
+    assert_eq!(chat_selector_index::selector_rows_per_batch(384), 8);
+    for batch in 2..=384_usize {
+        let rows = chat_selector_index::selector_rows_per_batch(batch);
+        assert!(rows >= 1);
+        assert!(rows.saturating_mul(2) <= batch);
+        assert!(rows.saturating_mul(2) <= 16);
     }
-    assert_eq!(chat_selector_index::selector_rows_per_batch(33), 16);
+}
+
+/// # Panics
+///
+/// Panics when a mock request or assertion fails.
+#[tokio::test]
+async fn selector_index_embeds_all_rows_in_capped_batches() {
+    let (_dir, pool) = test_pool().await;
+    for id in 1_i64..=20 {
+        insert_message(&pool, id, 1, 10, "ann", "user", &format!("row {id}"), id).await;
+    }
+    let embed = mock_server(vec![
+        embeddings_body(&vec![axis(0); 16]),
+        embeddings_body(&vec![axis(0); 16]),
+        embeddings_body(&vec![axis(0); 8]),
+    ])
+    .await;
+    let qdrant_server = mock_server(vec!["{}".to_owned(); 3]).await;
+    let collection = store::selector_collection_name();
+    let qdrant = QdrantClient::new(
+        qdrant_server.url.clone(),
+        collection,
+        Duration::from_secs(2),
+        1024 * 1024,
+    );
+    qdrant.cache_selector_ready(DIM);
+    let mut chat = ChatConfig::new(
+        embed.url.clone(),
+        "key".into(),
+        "test".into(),
+        embed.url.clone(),
+        SearchProvider::DuckDuckGo,
+        None,
+    );
+    chat.selector_qdrant = Some(qdrant.clone());
+    let outcome = chat_selector_index::index_chat_job(&chat, &pool, &qdrant, 1, "tok", 1000)
+        .await
+        .unwrap();
+    assert_eq!(outcome.changed, 20);
+    assert_eq!(outcome.pending, 20);
+    assert!(outcome.published);
+    let active = store::load_active(&pool, 1).await.unwrap();
+    assert_eq!(active.len(), 20);
+    {
+        let requests = embed.requests.lock().unwrap();
+        assert_eq!(requests.len(), 3);
+        let sizes: Vec<usize> = requests
+            .iter()
+            .map(|request| body_of(request)["input"].as_array().unwrap().len())
+            .collect();
+        assert_eq!(sizes, vec![16, 16, 8]);
+        drop(requests);
+    }
+    {
+        let requests = qdrant_server.requests.lock().unwrap();
+        assert_eq!(requests.len(), 3);
+        let counts: Vec<usize> = requests
+            .iter()
+            .map(|request| body_of(request)["points"].as_array().unwrap().len())
+            .collect();
+        assert_eq!(counts, vec![8, 8, 4]);
+        drop(requests);
+    }
+    embed.task.abort();
+    qdrant_server.task.abort();
+}
+
+/// # Panics
+///
+/// Panics when a mock request or assertion fails.
+#[tokio::test]
+async fn selector_index_waits_for_shared_bulk_gate() {
+    let (_dir, pool) = test_pool().await;
+    insert_message(&pool, 1, 1, 10, "ann", "user", "row", 10).await;
+    let embed = timed_mock_server(vec![
+        (Duration::from_millis(500), embeddings_body(&[axis(0)])),
+        (Duration::ZERO, embeddings_body(&[axis(0), axis(1)])),
+    ])
+    .await;
+    let qdrant_server = mock_server(vec!["{}".to_owned()]).await;
+    let collection = store::selector_collection_name();
+    let qdrant = QdrantClient::new(
+        qdrant_server.url.clone(),
+        collection,
+        Duration::from_secs(2),
+        1024 * 1024,
+    );
+    qdrant.cache_selector_ready(DIM);
+    let mut chat = ChatConfig::new(
+        embed.url.clone(),
+        "key".into(),
+        "test".into(),
+        embed.url.clone(),
+        SearchProvider::DuckDuckGo,
+        None,
+    );
+    chat.selector_qdrant = Some(qdrant.clone());
+    let holder_chat = chat.clone();
+    let holder =
+        tokio::spawn(async move { embed_texts_bulk(&holder_chat, &["held".to_owned()]).await });
+    wait_for_requests(&embed, 1).await;
+    let job_chat = chat.clone();
+    let job_pool = pool.clone();
+    let job_qdrant = qdrant.clone();
+    let job = tokio::spawn(async move {
+        chat_selector_index::index_chat_job(&job_chat, &job_pool, &job_qdrant, 1, "tok", 1000).await
+    });
+    time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(
+        embed.requests.lock().unwrap().len(),
+        1,
+        "selector embedding bypassed the shared bulk gate"
+    );
+    assert_eq!(holder.await.unwrap().unwrap().len(), 1);
+    let outcome = job.await.unwrap().unwrap();
+    assert!(outcome.published);
+    assert_eq!(embed.requests.lock().unwrap().len(), 2);
+    assert_eq!(store::load_active(&pool, 1).await.unwrap().len(), 1);
+    embed.task.abort();
+    qdrant_server.task.abort();
+}
+
+/// # Panics
+///
+/// Panics when the mock server does not receive the expected request.
+async fn wait_for_requests(server: &MockServer, expected: usize) {
+    let deadline = time::Instant::now()
+        .checked_add(Duration::from_secs(2))
+        .expect("test deadline");
+    loop {
+        if server.requests.lock().unwrap().len() >= expected {
+            return;
+        }
+        assert!(
+            time::Instant::now() < deadline,
+            "mock server did not receive {expected} requests"
+        );
+        time::sleep(Duration::from_millis(5)).await;
+    }
 }
 
 #[test]

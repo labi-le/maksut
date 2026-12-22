@@ -1,4 +1,4 @@
-use crate::chat_embeddings::{embed_texts, unit_vector};
+use crate::chat_embeddings::{embed_texts_bulk, unit_vector};
 use crate::qdrant::{self, Point, QdrantClient};
 use crate::*;
 use serde_json::json;
@@ -361,7 +361,7 @@ async fn embed_and_upsert_media_rows(
             chunk,
         ));
     }
-    let vectors = embed_texts(chat, &texts).await?;
+    let vectors = embed_texts_bulk(chat, &texts).await?;
     if vectors.len() != items.len() {
         return Err("embedding count mismatch".into());
     }

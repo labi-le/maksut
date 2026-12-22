@@ -15,6 +15,9 @@ use crate::qdrant::QdrantClient;
 use crate::*;
 use serde_json::json;
 
+/// Serializes background embedding batch requests against the shared TEI endpoint.
+static BULK_EMBED_GATE: Semaphore = Semaphore::const_new(1);
+
 /// Whether a non-empty embedding model is configured.
 pub(crate) fn enabled() -> bool {
     !config().memory.embedding_model.trim().is_empty()
@@ -199,6 +202,28 @@ pub(crate) async fn embed_texts(
     embedding_once(deadline, chat, &url, &payload, inputs.len(), max_bytes)
         .await
         .map_err(|failure| failure.error)
+}
+
+/// Embeds a background batch through the process-wide single-flight gate.
+///
+/// Foreground callers use [`embed_texts`] directly; the gate wait precedes the
+/// provider retry budget and drops on cancellation.
+///
+/// # Errors
+///
+/// Returns an embedding transport, provider, or parse error.
+pub(crate) async fn embed_texts_bulk(
+    chat: &ChatConfig,
+    inputs: &[String],
+) -> Result<Vec<Vec<f32>>, String> {
+    if inputs.is_empty() {
+        return Ok(Vec::new());
+    }
+    let _permit = BULK_EMBED_GATE
+        .acquire()
+        .await
+        .map_err(|_error| "embeddings gate".to_owned())?;
+    embed_texts(chat, inputs).await
 }
 
 #[retryable(plan = Llm, at_least_once)]

@@ -7,7 +7,7 @@
 //! the batch. Self facts are embedded on write and reconciled when missing or
 //! stale.
 
-use crate::chat_embeddings::{embed_texts, unit_vector};
+use crate::chat_embeddings::{embed_texts, embed_texts_bulk, unit_vector};
 use crate::qdrant::{self, Point, QdrantClient};
 use crate::*;
 use core::slice;
@@ -188,7 +188,7 @@ async fn embed_chat_rows(
             chunk,
         ));
     }
-    let vectors = embed_texts(chat, &texts)
+    let vectors = embed_texts_bulk(chat, &texts)
         .await
         .map_err(|reason| (synced, reason))?;
     if vectors.len() != truncated.len() {
@@ -410,7 +410,7 @@ async fn prepare_self_collection(
                 )
             })
             .collect();
-        let vectors = embed_texts(chat, &texts).await?;
+        let vectors = embed_texts_bulk(chat, &texts).await?;
         if vectors.len() != chunk.len() {
             return Err("embedding count mismatch".into());
         }
@@ -500,7 +500,7 @@ pub(crate) async fn sync_self_points(
                     )
                 })
                 .collect();
-            let vectors = embed_texts(chat, &texts).await?;
+            let vectors = embed_texts_bulk(chat, &texts).await?;
             if vectors.len() != chunk.len() {
                 return Err("embedding count mismatch".into());
             }

@@ -154,6 +154,42 @@ CREATE_MARKER = "Задача создана ("
 USERNAME_TAG = re.compile(r"\(@([A-Za-z0-9_]+)\)")
 REPLY_TO_TAG = re.compile(r"^reply to (\d+)$")
 SENT_MESSAGE_ID = re.compile(r"\bmessage_id=(\d+)\b")
+PROGRESS_PATTERNS = tuple(
+    re.compile(pattern)
+    for pattern in (
+        r"^💭$",
+        r"^Обрабатываю результаты$",
+        r"^Формирую ответ$",
+        r"^🔎 Ищу(?:$|: | «)",
+        r"^🔎 Пробую \S+$",
+        r"^🔎 Проверяю формат$",
+        r"^📚 Обрабатываю результаты поиска$",
+        r"^📚 Обрабатываю результаты GitHub$",
+        r"^📚 \d+/\d+ запроса · источников: \d+$",
+        r"^🌐 Открываю \S",
+        r"^🔁 Перенаправление \d+/\d+ на \S",
+        r"^📄 Загружаю \S+$",
+        r"^📄 Разбираю \S+$",
+        r"^📄 Найдено совпадений: \d+$",
+        r"^📄 Проверено файлов: \d+(?: · совпадений: \d+)?$",
+        r"^🐙 Ищу (?:коммиты|issue и PR)(?:$|: | «)",
+        r"^🐙 Открываю issue/PR #\d+$",
+        r"^💬 Читаю комментарии #\d+$",
+        r"^✍️ Публикую комментарий в #\d+$",
+        r"^🛠 Ищу на трекерах$",
+        r"^👁 Описываю изображение$",
+        r"^🖼 Скачиваю изображение с \S",
+        r"^📂 (?:Читаю|Сканирую) \S",
+    )
+)
+TOOL_EVIDENCE_TOOLS = frozenset({"web_search", "read_url", "research"})
+HANDLER_SPAN = re.compile(r"handle_message\{([^}]*)\}")
+CHAT_FIELD = re.compile(r"(?:^|\s)chat_id=(-?\d+)(?:\s|$)")
+MESSAGE_FIELD = re.compile(r"(?:^|\s)message_id=(\d+)(?:\s|$)")
+TOOL_FINISHED = re.compile(
+    r'\btool finished\b[^\n]*?\btool="?([A-Za-z0-9_]+)"?(?=\s|$)[^\n]*?\boutcome\s*=\s*"?ok"?'
+)
+TURN_FINISHED_OK = re.compile(r'\bchat turn finished\b[^\n]*?\boutcome\s*=\s*"?ok"?')
 
 
 class ConfigError(Exception):
@@ -196,6 +232,12 @@ class Result:
     name: str
     status: str
     detail: str
+
+
+@dataclass(frozen=True)
+class ToolTrace:
+    message_id: int
+    tools: tuple[str, ...]
 
 
 def _number(value: object, key: str, maximum: float) -> float:
@@ -580,6 +622,55 @@ def failed_reply(text: str) -> str | None:
     return match.group(0) if match else None
 
 
+def is_progress_text(text: str) -> bool:
+    stripped = text.strip()
+    return bool(stripped) and any(pattern.search(stripped) for pattern in PROGRESS_PATTERNS)
+
+
+def analyze_tool_turn_logs(log_text: str, chat_id: str, message_id: int) -> ToolTrace:
+    if not log_text:
+        raise EvidenceFailed("log capture is empty; tool trace is missing")
+    target = int(message_id)
+    lines: list[str] = []
+    for line in log_text.splitlines():
+        span = HANDLER_SPAN.search(line)
+        if not span:
+            continue
+        fields = span.group(1)
+        chat_match = CHAT_FIELD.search(fields)
+        if not chat_match or chat_match.group(1) != str(chat_id):
+            continue
+        message_match = MESSAGE_FIELD.search(fields)
+        if not message_match or int(message_match.group(1)) != target:
+            continue
+        lines.append(line)
+    if not lines:
+        raise EvidenceFailed(
+            f"no handler span logs for chat_id={chat_id} message_id={target}"
+        )
+    terminals = [line for line in lines if TURN_FINISHED_OK.search(line)]
+    if not terminals:
+        raise EvidenceFailed(
+            f"terminal chat turn finished trace is missing for message_id={target}"
+        )
+    if len(terminals) != 1:
+        raise EvidenceFailed(
+            f"terminal chat turn finished trace is ambiguous for message_id={target}"
+        )
+    names = set()
+    for line in lines:
+        if "tool finished" not in line:
+            continue
+        match = TOOL_FINISHED.search(line)
+        if match and match.group(1) in TOOL_EVIDENCE_TOOLS:
+            names.add(match.group(1))
+    if not names:
+        raise EvidenceFailed(
+            f"no web_search, read_url or research tool finished trace for message_id={target}"
+        )
+    return ToolTrace(message_id=target, tools=tuple(sorted(names)))
+
+
 class Runner:
     """Runs the checks in order and stops the dependent ones on a hard failure."""
 
@@ -789,17 +880,30 @@ class Runner:
         """A prompt that needs the search/read_url round must come back as a
         real answer carrying the link, not a generic failure or printed tool
         syntax."""
+        probe = f"TOL{secrets.token_hex(6).upper()}"
+        sent_text = with_mention(
+            f"{self.config.tool_prompt} (код проверки: {probe})",
+            self.config.bot_username,
+        )
+        started = int(time.time()) - 1
         try:
             marker = self._latest_id()
-            self.client.call(
+            sent = self.client.call(
                 "send_message",
-                {
-                    "chat_id": self.config.chat_id,
-                    "message": with_mention(self.config.tool_prompt, self.config.bot_username),
-                },
+                {"chat_id": self.config.chat_id, "message": sent_text},
             )
-            record = self._await(
-                marker, self.config.timeout_secs, "no bot reply to the tool prompt"
+            sent_id = self._sent_probe_id(sent, sent_text, marker)
+        except (Unavailable, Failed) as error:
+            return Result("tool-reply", "fail", str(error))
+        if sent_id is None:
+            return Result(
+                "tool-reply", "fail", "could not correlate the sent tool prompt message id"
+            )
+        try:
+            record = self._await_reply_to(
+                sent_id,
+                self.config.timeout_secs,
+                "no bot reply to the tool prompt",
             )
         except (Unavailable, Failed) as error:
             return Result("tool-reply", "fail", str(error))
@@ -813,11 +917,44 @@ class Runner:
         link = FIRST_LINK.search(text)
         if link is None:
             return Result("tool-reply", "fail", "the tool answer carries no link")
+        ended = int(time.time()) + 2
+        trace, evidence_error = self._tool_execution_evidence(
+            probe, sent_text, started, ended
+        )
+        if evidence_error is not None or trace is None:
+            return Result(
+                "tool-reply",
+                "fail",
+                evidence_error or "tool execution evidence is missing",
+            )
         return Result(
             "tool-reply",
             "pass",
-            f"message {record.get('id')}: answered with {_truncate(link.group(0), 120)}",
+            f"message {record.get('id')}: answered with {_truncate(link.group(0), 120)}; "
+            f"tools {', '.join(trace.tools)}",
         )
+
+    def _tool_execution_evidence(
+        self, nonce: str, sent_text: str, started: int, ended: int
+    ) -> tuple[ToolTrace | None, str | None]:
+        if not self.config.evidence_container:
+            return (
+                None,
+                "tool execution evidence is missing: evidence_container is not configured",
+            )
+        try:
+            evidence = self.evidence or DockerEvidence(self.config.evidence_container)
+            raw_probe = evidence.probe(self.config.chat_id, nonce, sent_text)
+            probe_row = validate_probe(raw_probe, self.config.chat_id, sent_text)
+            logs = evidence.logs_since(started, ended)
+            trace = analyze_tool_turn_logs(
+                logs, self.config.chat_id, probe_row["message_id"]
+            )
+        except EvidenceUnavailable as error:
+            return None, f"tool execution evidence is unavailable: {error}"
+        except EvidenceFailed as error:
+            return None, f"tool execution evidence failed: {error}"
+        return trace, None
 
     def _send_and_await_text(self, arguments: dict, description: str) -> dict:
         marker = self._latest_id()
@@ -827,7 +964,8 @@ class Runner:
         after_id = max(marker, sent_id) if sent_id is not None else marker
 
         def matches(value: dict) -> bool:
-            if not (value.get("text") or "").strip():
+            text = value.get("text") or ""
+            if not text.strip() or is_progress_text(text):
                 return False
             reply_to = value.get("reply_to")
             if sent_id is not None and isinstance(reply_to, int) and reply_to != sent_id:
@@ -1120,6 +1258,9 @@ class Runner:
         return [behavioral, execution]
 
     def _sent_probe_id(self, sent: str, sent_text: str, marker_id: int) -> int | None:
+        match = SENT_MESSAGE_ID.search(sent)
+        if match:
+            return int(match.group(1))
         ids = [
             record.get("id")
             for record in self._messages()
@@ -1128,12 +1269,14 @@ class Runner:
             and record.get("text") == sent_text
             and not _is_bot(record, self.config.bot_username)
         ]
-        if ids:
-            return max(ids)
-        match = SENT_MESSAGE_ID.search(sent)
-        return int(match.group(1)) if match else None
+        return max(ids) if ids else None
 
-    def _await_reply_to(self, sent_id: int, timeout: float, description: str) -> dict:
+    def _await_reply_to(
+        self,
+        sent_id: int,
+        timeout: float,
+        description: str,
+    ) -> dict:
         deadline = time.monotonic() + timeout
         last_error: str | None = None
         while True:
@@ -1144,9 +1287,10 @@ class Runner:
                         continue
                     if not _is_bot(record, self.config.bot_username):
                         continue
-                    if not (record.get("text") or "").strip():
-                        continue
                     if record.get("reply_to") != sent_id:
+                        continue
+                    text = record.get("text") or ""
+                    if not text.strip() or is_progress_text(text):
                         continue
                     return record
             except Unavailable as error:
