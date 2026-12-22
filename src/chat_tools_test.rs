@@ -51,6 +51,7 @@ async fn read_logs_rejects_a_non_owner_even_with_a_substituted_spec() {
         bot: None,
         progress: None,
         read_url_targets: &[],
+        replay_ids: &[],
     };
     let mut state = ToolState::new(false, false);
     let call = json!({"function": {"name": "read_logs", "arguments": "{}"}});
@@ -84,6 +85,7 @@ fn tool_context<'ctx>(
         bot: None,
         progress: None,
         read_url_targets: &[],
+        replay_ids: &[],
     }
 }
 
@@ -751,4 +753,48 @@ async fn validation_failures_do_not_create_a_progress_stub() {
     assert_eq!(state.github_calls, 0);
     assert_eq!(progress.message_id().await, None);
     assert!(api.snapshot().await.is_empty());
+}
+
+/// # Panics
+///
+/// Panics when selector routing, caps, or fail-closed behavior regress.
+#[tokio::test]
+async fn selector_chat_search_is_fail_closed_and_capped_once_per_reply() {
+    let (_dir, pool) = test_pool().await;
+    let url = Url::parse("http://127.0.0.1:1/v1").unwrap();
+    let mut chat = ChatConfig::new(
+        url.clone(),
+        "key".into(),
+        "deepseek-v4.1-flash".into(),
+        url,
+        SearchProvider::DuckDuckGo,
+        None,
+    );
+    chat.chat_search_selector = true;
+    let stickers = StickerReplies::for_tests();
+    let catalog = StickerCatalog::for_tests(&[]);
+    let ctx = tool_context(&chat, &pool, &stickers, &catalog, false);
+    let mut state = ToolState::new(false, false);
+    let call = json!({"function": {"name": "chat_search", "arguments": "{\"query\":\"кот\"}"}});
+    let first = run_tool_call(&call, &ctx, &mut state).await;
+    assert_eq!(first, "chat_search: selector_not_configured");
+    assert_eq!(state.chat_search_selector_calls, 1);
+    assert_eq!(state.chat_search_calls, 1);
+    assert!(state.discovered_urls.is_empty());
+    let second = run_tool_call(&call, &ctx, &mut state).await;
+    assert!(second.contains("лимит селекторного поиска"), "{second}");
+    assert_eq!(state.chat_search_selector_calls, 1);
+    assert_eq!(state.chat_search_calls, 1);
+
+    let mut filtered_state = ToolState::new(false, false);
+    let filtered = json!({
+        "function": {
+            "name": "chat_search",
+            "arguments": "{\"query\":\"кот\",\"author_id\":2}"
+        }
+    });
+    let output = run_tool_call(&filtered, &ctx, &mut filtered_state).await;
+    assert_ne!(output, "chat_search: selector_not_configured");
+    assert_eq!(filtered_state.chat_search_selector_calls, 0);
+    assert_eq!(filtered_state.chat_search_calls, 1);
 }

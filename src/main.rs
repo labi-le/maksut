@@ -87,11 +87,11 @@ mod addressing;
 /// Compile-time embedded prompt catalog.
 mod prompts;
 pub(crate) use prompts::{
-    CHAT_AUDIT_PROMPT, EXPLICIT_STICKER_PROMPT, FOLLOWUP_PROMPT, INSPECT_REMINDER_PROMPT,
-    JEV_INSTRUCTIONS_PROMPT, JEV_REPLY_PROMPT, JEV_SILENT_PROMPT, JEV_STICKER_PROMPT,
-    JEV_WAIT_PROMPT, MEDIA_DESCRIBE_PROMPT, MEDIA_DIRECT_PROMPT, MEDIA_FOLLOWUP_PROMPT,
-    MEDIA_TRANSCRIBE_PROMPT, MEMORY_FOOTER_PROMPT, OWNER_CODE_PROMPT, OWNER_FEATURE_PROMPT,
-    RESEARCH_MODE_PROMPT, SPEAKER_DIRECTIVE_HEADER, STICKER_MODE_PROMPT,
+    CHAT_AUDIT_PROMPT, CHAT_SEARCH_SELECTOR_PROMPT, EXPLICIT_STICKER_PROMPT, FOLLOWUP_PROMPT,
+    INSPECT_REMINDER_PROMPT, JEV_INSTRUCTIONS_PROMPT, JEV_REPLY_PROMPT, JEV_SILENT_PROMPT,
+    JEV_STICKER_PROMPT, JEV_WAIT_PROMPT, MEDIA_DESCRIBE_PROMPT, MEDIA_DIRECT_PROMPT,
+    MEDIA_FOLLOWUP_PROMPT, MEDIA_TRANSCRIBE_PROMPT, MEMORY_FOOTER_PROMPT, OWNER_CODE_PROMPT,
+    OWNER_FEATURE_PROMPT, RESEARCH_MODE_PROMPT, SPEAKER_DIRECTIVE_HEADER, STICKER_MODE_PROMPT,
 };
 #[cfg(test)]
 pub(crate) use prompts::{
@@ -299,8 +299,12 @@ pub(crate) use memory::{
 pub(crate) use memory::{
     IGNORE_REASON, compact_all_chats, compact_chat, format_line, prune_expired_ignores,
 };
+/// Frozen BM25 candidate scorer.
+mod chat_bm25;
 /// Chat embedding indexer.
 mod chat_embeddings;
+/// Bounded canonical reads for selector search.
+mod chat_horizon;
 /// Proactive chat-history recall retrieval.
 mod chat_recall;
 /// Proactive chat-history recall query planning.
@@ -311,17 +315,52 @@ mod chat_recall_render;
 mod chat_search;
 /// Chat search query parsing.
 mod chat_search_query;
+/// Expanded selector chat search.
+mod chat_search_selector;
+/// Single-shot selector completion client.
+mod chat_search_selector_client;
+/// Canonical SQLite neighbor loading for selector candidates.
+mod chat_search_selector_neighbors;
+/// Frozen C01 selector prompt, parser, and render.
+mod chat_search_selector_policy;
+/// Frozen C01 rendered row ordering and block envelope.
+mod chat_search_selector_render;
+/// Dense and BM25 selector stream helpers.
+mod chat_search_selector_streams;
+/// Fair bounded selector chat discovery.
+mod chat_selector_discovery;
+/// Selector retired GC and orphan sweep.
+mod chat_selector_gc;
+/// Selector delta indexer and publication.
+mod chat_selector_index;
+/// Selector lifecycle, collection recovery, and cancellation.
+mod chat_selector_lifecycle;
+/// Media compatibility for selector search.
+mod chat_selector_media;
+/// Bounded selector ownership registry.
+mod chat_selector_ownership;
+/// Pure selector window policy.
+mod chat_selector_policy;
+/// Selector SQLite publication, forget, and GC helpers.
+mod chat_selector_publish;
+/// Selector state and mapping snapshots.
+mod chat_selector_snapshot;
+/// Selector SQLite mapping, allocation, and lease store.
+mod chat_selector_store;
 /// Qdrant client.
 mod qdrant;
 /// Qdrant indexing helpers.
 mod qdrant_index;
+/// Selector Qdrant operations.
+mod qdrant_selector;
 /// LLM usage accounting.
 mod usage;
 #[cfg(test)]
 pub(crate) use usage::format_cost;
 pub(crate) use usage::{
-    KIND_CHAT, KIND_CHAT_RETRY, KIND_FEATURE_TITLE, KIND_MEDIA_DESCRIBE, KIND_SCHEDULED_TASK,
-    KIND_STATUS_REPAIR, KIND_VOICE_STT, Usage, UsageQuery, UsageSite, prune, report,
+    KIND_CHAT, KIND_CHAT_RETRY, KIND_CHAT_SEARCH_SELECTOR, KIND_FEATURE_TITLE, KIND_MEDIA_DESCRIBE,
+    KIND_SCHEDULED_TASK, KIND_STATUS_REPAIR, KIND_VOICE_STT, Usage, UsageQuery, UsageSite, prune,
+    report,
 };
 /// Daily chat audit.
 mod chat_audit;
@@ -647,6 +686,9 @@ async fn main() -> ExitCode {
     });
     let _compactor_task: JoinHandle<()> = tokio::spawn(memory_compactor(Arc::clone(&settings)));
     let _indexer_task = tokio::spawn(chat_embeddings::chat_indexer(Arc::clone(&settings)));
+    let _selector_indexer_task = tokio::spawn(chat_selector_lifecycle::selector_indexer(
+        Arc::clone(&settings),
+    ));
     let _notifier_task: JoinHandle<()> = tokio::spawn(self_improve::improvement_notifier(
         bot.clone(),
         Arc::clone(&settings),
@@ -737,6 +779,8 @@ mod chat_audit_github_test;
 #[cfg(test)]
 mod chat_audit_test;
 #[cfg(test)]
+mod chat_bm25_test;
+#[cfg(test)]
 mod chat_doc_test;
 #[cfg(test)]
 mod chat_embeddings_test;
@@ -750,6 +794,22 @@ mod chat_recall_orchestration_test;
 mod chat_recall_plan_test;
 #[cfg(test)]
 mod chat_recall_test;
+#[cfg(test)]
+mod chat_search_selector_client_test;
+#[cfg(test)]
+mod chat_search_selector_neighbors_test;
+#[cfg(test)]
+mod chat_search_selector_policy_test;
+#[cfg(test)]
+mod chat_search_selector_test;
+#[cfg(test)]
+mod chat_selector_discovery_test;
+#[cfg(test)]
+mod chat_selector_index_test;
+#[cfg(test)]
+mod chat_selector_lifecycle_test;
+#[cfg(test)]
+mod chat_selector_policy_test;
 #[cfg(test)]
 mod chat_settings_test;
 
@@ -847,6 +907,8 @@ mod office_zip_test;
 mod process_test;
 #[cfg(test)]
 mod python_sandbox_test;
+#[cfg(test)]
+mod qdrant_selector_test;
 #[cfg(test)]
 mod qdrant_test;
 #[cfg(test)]

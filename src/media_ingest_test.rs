@@ -665,6 +665,7 @@ async fn send_chat_media_returns_archive_description() {
         bot: Some(&api.bot),
         progress: None,
         read_url_targets: &[],
+        replay_ids: &[],
         scheduled_run: false,
     };
     let mut state = ToolState::new(false, false);

@@ -63,6 +63,7 @@ fn context_with_message(fixture: &Fixture, message_id: i32) -> ToolContext<'_> {
         bot: None,
         progress: None,
         read_url_targets: &[],
+        replay_ids: &[],
     }
 }
 

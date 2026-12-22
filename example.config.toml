@@ -263,6 +263,13 @@ search_max_chars = 4000
 search_recent_messages = 5
 # Eligible ordinary turns recall older chat messages; false restores the old prompt.
 proactive_recall = true
+# Opt-in expanded selector path for explicit chat_search calls.
+chat_search_selector = false
+# Empty derives `<qdrant_collection>_chat_selector_v1_<embedding_dim>`.
+selector_collection = ""
+chat_search_window_rows = 5000
+chat_search_window_bytes = 1048576
+selector_model = "deepseek-v4.1-flash"
 # Empty URL keeps vectors in SQLite only; the compose `qdrant` service sets it.
 qdrant_url = ""
 qdrant_collection = "maksut_memory"
@@ -426,6 +433,13 @@ base_backoff_ms = 150
 max_backoff_ms = 300
 retry_statuses = [408, 429, 500, 502, 503, 504]
 retry_transport = true
+
+[retry.selector]
+attempts = 1
+base_backoff_ms = 1
+max_backoff_ms = 1
+retry_statuses = []
+retry_transport = false
 
 [python_sandbox]
 # Stateless Python execution in a disposable gVisor (runsc) container through

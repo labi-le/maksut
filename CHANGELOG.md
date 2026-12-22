@@ -4,6 +4,7 @@
 
 ### Added
 
+- Explicit `chat_search` can now use the opt-in expanded selector path behind `memory.chat_search_selector = false`: one dedicated two-vector selector Qdrant collection with monotonic SQLite active point-ID mapping, bounded horizon delta indexing, exact active-ID dense filtering plus canonical BM25, one strict single-shot C01 selector completion under a shared 25 s local deadline, frozen rendered rows with bounded context and media compatibility, atomic forget/GC, and fail-closed static errors without legacy fallback or changes to automatic recall ([ADR 034](docs/adr/034-expanded-chat-search.md)).
 - Ordinary chat turns now proactively recall up to five older messages from the current chat before answering (default on; `memory.proactive_recall = false` restores the previous prompt), injecting them as a separate untrusted JSON data message before the current question; retrieval is bounded to 2 seconds, degrades to the normal prompt on errors, and skips author filtering with a logged fallback on chats too large to scan completely ([ADR 033](docs/adr/033-proactive-chat-recall.md)).
 - The owner web panel's chat message history now loads older messages automatically on scroll via cursor pagination (`GET /api/chats/{chat_id}/memory?before_id=...`), preserving loaded history across live polling.
 - Voice messages now use the server's GigaAM v4 model through LiteLLM with the same gateway key as chat, and `voice.max_bytes` defaults to 960 KiB so voice uploads fit the 1 MiB gateway request limit; the Speaches sidecar is removed from deployment.

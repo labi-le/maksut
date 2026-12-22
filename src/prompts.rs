@@ -45,6 +45,8 @@ embed_prompts! {
     FEATURE_TITLE_PROMPT => "prompts/feature_title.md",
     /// System prompt for the daily chat audit completion (strict JSONL findings).
     CHAT_AUDIT_PROMPT => "prompts/chat_audit.md",
+    /// Frozen evidence-selector system prompt.
+    CHAT_SEARCH_SELECTOR_PROMPT => "prompts/chat_search_selector.md",
     /// System prompt for the OpenAI-compatible image description call.
     MEDIA_DESCRIBE_PROMPT => "prompts/media_describe.md",
     /// System prompt for the on-demand image transcription call.

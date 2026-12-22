@@ -407,6 +407,7 @@ async fn usage_tool_keeps_other_chats_private_and_honors_budget() {
         bot: None,
         progress: None,
         read_url_targets: &[],
+        replay_ids: &[],
     };
 
     let mut member_state = ToolState::new(false, false);

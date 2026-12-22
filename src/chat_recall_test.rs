@@ -227,6 +227,169 @@ impl<'writer> MakeWriter<'writer> for LogSink {
 
 /// # Panics
 ///
+/// Panics when date-scoped recall admits rows outside the requested day.
+#[tokio::test]
+async fn date_filter_keeps_only_rows_inside_requested_day() {
+    let (_dir, pool) = test_pool().await;
+    let now = 1_800_000_000_i64;
+    let (since, until) = chat_search_query::display_day_bounds("2026-12-20").unwrap();
+    assert!(
+        until <= now,
+        "fixture day must not be in the future: {until} > {now}"
+    );
+    let before = insert_row(
+        &pool,
+        NewRow(1, 10, "Аня", "тема до даты", 0, since.saturating_sub(1), 20),
+    )
+    .await;
+    let at_start = insert_row(
+        &pool,
+        NewRow(1, 10, "Аня", "тема ровно с начала", 0, since, 23),
+    )
+    .await;
+    let inside = insert_row(
+        &pool,
+        NewRow(
+            1,
+            10,
+            "Аня",
+            "тема в дате",
+            0,
+            since.saturating_add(100),
+            21,
+        ),
+    )
+    .await;
+    let after = insert_row(&pool, NewRow(1, 10, "Аня", "тема после даты", 0, until, 22)).await;
+    let embedding = mock_server(vec![embeddings_body(&[axis(0)])]).await;
+    let qdrant = mock_server(vec![qdrant_points(&[
+        hit_point(1, 0.95, before, "chat"),
+        hit_point(2, 0.92, at_start, "chat"),
+        hit_point(3, 0.90, inside, "chat"),
+        hit_point(4, 0.85, after, "chat"),
+    ])])
+    .await;
+    let chat = recalled_chat(&embedding.url, qdrant_client(&qdrant));
+    let prompt = "что было про тему 2026-12-20";
+    let turn = recall_turn(prompt);
+    let block = recall_for_turn_at(&chat, &pool, &turn, prompt, &[], now).await;
+    assert_eq!(
+        selected_count(&block.outcome),
+        Some(2),
+        "the inclusive day start and interior row may render: {:?}",
+        block.outcome
+    );
+    let text = block.text.unwrap();
+    assert!(text.contains("тема ровно с начала"), "{text}");
+    assert!(text.contains("тема в дате"), "{text}");
+    assert!(!text.contains("тема до даты"), "{text}");
+    assert!(!text.contains("тема после даты"), "{text}");
+    let body = qdrant_query_body(&qdrant.requests);
+    let range = body["filter"]["must"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|clause| clause["key"] == "created_at")
+        .expect("created_at range filter");
+    assert_eq!(range["range"]["gte"], json!(since));
+    assert_eq!(range["range"]["lt"], json!(until));
+    embedding.task.abort();
+    qdrant.task.abort();
+}
+
+/// # Panics
+///
+/// Panics when unavailable metadata, unconfigured Qdrant or unavailable Qdrant escapes as data.
+#[tokio::test]
+async fn unavailable_metadata_and_qdrant_degrade_without_data() {
+    let (_dir, closed_pool) = test_pool().await;
+    closed_pool.close().await;
+    let embedding = mock_server(Vec::new()).await;
+    let qdrant = mock_server(Vec::new()).await;
+    let chat = recalled_chat(&embedding.url, qdrant_client(&qdrant));
+    let turn = recall_turn("тема");
+    let metadata = recall_for_turn_at(&chat, &closed_pool, &turn, "тема", &[], 1_800_000_000).await;
+    assert!(
+        matches!(metadata.outcome, RecallOutcome::Degraded("metadata")),
+        "closed database must degrade metadata: {:?}",
+        metadata.outcome
+    );
+    assert!(
+        metadata.text.is_none(),
+        "metadata failure renders no recall data"
+    );
+
+    let mut unconfigured = recalled_chat(&embedding.url, qdrant_client(&qdrant));
+    unconfigured.qdrant = None;
+    let unconfigured_block = recall_for_turn_at(
+        &unconfigured,
+        &closed_pool,
+        &turn,
+        "тема",
+        &[],
+        1_800_000_000,
+    )
+    .await;
+    assert!(
+        matches!(
+            unconfigured_block.outcome,
+            RecallOutcome::Skipped("unconfigured")
+        ),
+        "missing Qdrant client must skip before metadata: {:?}",
+        unconfigured_block.outcome
+    );
+    assert!(
+        unconfigured_block.text.is_none(),
+        "unconfigured Qdrant renders no recall data"
+    );
+    assert!(
+        embedding.requests.lock().unwrap().is_empty(),
+        "metadata failure and unconfigured Qdrant make no embedding request"
+    );
+    assert!(
+        qdrant.requests.lock().unwrap().is_empty(),
+        "metadata failure and unconfigured Qdrant make no Qdrant request"
+    );
+    embedding.task.abort();
+    qdrant.task.abort();
+
+    let (_other_dir, pool) = test_pool().await;
+    let now = 1_800_000_000_i64;
+    let ok_embedding = mock_server(vec![embeddings_body(&[axis(0)])]).await;
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+        .await
+        .unwrap();
+    let address = listener.local_addr().unwrap();
+    drop(listener);
+    let unavailable = QdrantClient::new(
+        Url::parse(&format!("http://{address}/")).unwrap(),
+        "test_memory".into(),
+        Duration::from_secs(2),
+        1024 * 1024,
+    );
+    let chat = recalled_chat(&ok_embedding.url, unavailable);
+    let turn = recall_turn("synthetic fact");
+    let started = time::Instant::now();
+    let block = recall_for_turn_at(&chat, &pool, &turn, "synthetic fact", &[], now).await;
+    assert!(
+        matches!(block.outcome, RecallOutcome::Degraded("qdrant")),
+        "unreachable Qdrant must degrade: {:?}",
+        block.outcome
+    );
+    assert!(
+        block.text.is_none(),
+        "unreachable Qdrant renders no recall data"
+    );
+    assert!(
+        started.elapsed() < Duration::from_millis(2500),
+        "unreachable Qdrant must fail fast: {:?}",
+        started.elapsed()
+    );
+    ok_embedding.task.abort();
+}
+
+/// # Panics
+///
 /// Panics when skipped turns make metadata or network requests.
 #[tokio::test]
 async fn skips_without_network_when_disabled_scheduled_or_blank() {
@@ -401,6 +564,18 @@ async fn rejects_foreign_stale_forgotten_current_future_replayed_and_duplicate_h
     .await;
     let replayed = insert_row(&pool, NewRow(1, 10, "Аня", "replayed row", 0, past, 14)).await;
     let media = insert_row(&pool, NewRow(1, 10, "Аня", "media row", 0, past, 15)).await;
+    let ignored = insert_row(
+        &pool,
+        NewRow(1, 10, "Аня", "ignored row", FLAG_IGNORED, past, 16),
+    )
+    .await;
+    let injection = insert_row(
+        &pool,
+        NewRow(1, 10, "Аня", "injection row", FLAG_INJECTION, past, 17),
+    )
+    .await;
+    let junk = insert_row(&pool, NewRow(1, 10, "Аня", "junk row", FLAG_JUNK, past, 18)).await;
+    let blank = insert_row(&pool, NewRow(1, 10, "Аня", "   ", 0, past, 19)).await;
     let points = vec![
         hit_point(1, 0.99, foreign, "chat"),
         hit_point(2, 0.98, forgotten, "chat"),
@@ -410,6 +585,10 @@ async fn rejects_foreign_stale_forgotten_current_future_replayed_and_duplicate_h
         hit_point(6, 0.94, replayed, "chat"),
         hit_point(7, 0.93, media, "media"),
         hit_point(8, 0.92, forgotten, "chat"),
+        hit_point(9, 0.91, ignored, "chat"),
+        hit_point(10, 0.90, injection, "chat"),
+        hit_point(11, 0.89, junk, "chat"),
+        hit_point(12, 0.88, blank, "chat"),
     ];
     let embedding = mock_server(vec![embeddings_body(&[axis(0)])]).await;
     let qdrant = mock_server(vec![qdrant_points(&points)]).await;

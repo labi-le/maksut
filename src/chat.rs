@@ -382,6 +382,7 @@ pub(crate) async fn chat_reply_with_proposal(
         bot: turn.bot,
         progress,
         read_url_targets: read_url_targets.as_slice(),
+        replay_ids: &replay_ids,
         scheduled_run: turn.mode.is_scheduled(),
     };
     let state = ToolState::new(allow_sticker, allow_feature);

@@ -28,6 +28,8 @@ pub(crate) const KIND_SCHEDULED_TASK: &str = "scheduled_task";
 pub(crate) const KIND_MEDIA_TRANSCRIBE: &str = "media_transcribe";
 /// Usage kind for an inline-query answer, which has no chat log.
 pub(crate) const KIND_INLINE: &str = "inline";
+/// Usage kind for one selector completion.
+pub(crate) const KIND_CHAT_SEARCH_SELECTOR: &str = "chat_search_selector";
 
 /// Seconds in one billing day.
 const SECONDS_PER_DAY: i64 = 86_400;

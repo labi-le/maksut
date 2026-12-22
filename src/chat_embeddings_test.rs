@@ -311,6 +311,7 @@ async fn chat_search_tool_scopes_to_the_current_chat() {
         bot: None,
         progress: None,
         read_url_targets: &[],
+        replay_ids: &[],
     };
     let mut state = ToolState::new(false, false);
     let call = json!({

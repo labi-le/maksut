@@ -11,6 +11,7 @@
 //! `model`, `topic`, and `source_url` are created on first use.
 
 use crate::prelude::*;
+use crate::qdrant_selector;
 use serde_json::json;
 use sha2::{Digest as _, Sha256};
 use std::collections::HashSet;
@@ -100,6 +101,23 @@ pub(crate) fn key_match(key: &str, value: Value) -> Value {
 /// Payload condition matching any of the given values.
 pub(crate) fn key_match_any(key: &str, values: &[&str]) -> Value {
     json!({"key": key, "match": {"any": values}})
+}
+
+/// Payload condition requiring a point id in the given set.
+pub(crate) fn has_id(ids: &[u64]) -> Value {
+    json!({"has_id": ids})
+}
+
+/// Payload condition bounding a numeric field to `[gte, lte]`.
+pub(crate) fn key_range_inclusive(key: &str, gte: Option<i64>, lte: Option<i64>) -> Value {
+    let mut range = serde_json::Map::new();
+    if let Some(value) = gte {
+        drop(range.insert("gte".to_owned(), json!(value)));
+    }
+    if let Some(value) = lte {
+        drop(range.insert("lte".to_owned(), json!(value)));
+    }
+    json!({"key": key, "range": Value::Object(range)})
 }
 
 /// Payload condition bounding a numeric field to `[gte, lt)`.
@@ -208,11 +226,35 @@ impl QdrantClient {
     ///
     /// Returns an error on transport failure, timeout, oversized body, an
     /// unexpected status, or invalid JSON.
-    async fn send(
+    pub(crate) async fn send(
         &self,
         method: reqwest::Method,
         path: &str,
         body: Option<Value>,
+        accept: &[u16],
+        wait: bool,
+    ) -> Result<Value, String> {
+        self.send_serialized(
+            method,
+            path,
+            body.map(|payload| payload.to_string()),
+            accept,
+            wait,
+        )
+        .await
+    }
+
+    /// Sends an already serialized JSON body under the same bounds as `send`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error on transport failure, timeout, oversized body, an
+    /// unexpected status, or invalid JSON.
+    pub(crate) async fn send_serialized(
+        &self,
+        method: reqwest::Method,
+        path: &str,
+        body: Option<String>,
         accept: &[u16],
         wait: bool,
     ) -> Result<Value, String> {
@@ -226,7 +268,7 @@ impl QdrantClient {
         if let Some(payload) = body {
             request = request
                 .header("content-type", "application/json")
-                .body(payload.to_string());
+                .body(payload);
         }
         let response = time::timeout(self.timeout, request.send())
             .await
@@ -235,11 +277,12 @@ impl QdrantClient {
         let status = response.status().as_u16();
         let bytes = self.read_bounded(response).await?;
         if !accept.contains(&status) {
-            if status == 404
-                && let Ok(mut ready) = READY.lock()
-            {
-                let prefix = format!("{}|", self.identity());
-                ready.retain(|key| !key.starts_with(&prefix));
+            if status == 404 {
+                if let Ok(mut ready) = READY.lock() {
+                    let prefix = format!("{}|", self.identity());
+                    ready.retain(|key| !key.starts_with(&prefix));
+                }
+                qdrant_selector::clear_selector_ready(&self.identity());
             }
             return Err(format!("qdrant HTTP {status}"));
         }
@@ -407,6 +450,16 @@ impl QdrantClient {
         Ok(parse_hits(points, limit))
     }
 
+    /// Returns the collection name bound to this client.
+    pub(crate) fn collection_name(&self) -> &str {
+        &self.collection
+    }
+
+    /// Returns the configured response byte cap.
+    pub(crate) const fn max_response_bytes(&self) -> usize {
+        self.max_bytes
+    }
+
     /// Deletes points by id, waiting for the server to apply it.
     ///
     /// # Errors
@@ -459,7 +512,7 @@ impl QdrantClient {
 }
 
 /// Converts a points array into hits, skipping malformed entries.
-fn parse_hits(points: &[Value], limit: usize) -> Vec<Hit> {
+pub(crate) fn parse_hits(points: &[Value], limit: usize) -> Vec<Hit> {
     let mut hits = Vec::with_capacity(points.len().min(limit));
     for point in points {
         let Some(id) = point.get("id").and_then(id_of) else {

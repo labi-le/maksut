@@ -41,6 +41,31 @@ import urllib.request
 from dataclasses import dataclass, replace
 from pathlib import Path
 
+try:
+    from tools.e2e_memory import (
+        DockerEvidence,
+        EvidenceFailed,
+        EvidenceUnavailable,
+        Fixture,
+        FixtureInvalidated,
+        analyze_turn_logs,
+        contains_marker,
+        validate_fixture,
+        validate_probe,
+    )
+except ModuleNotFoundError:
+    from e2e_memory import (
+        DockerEvidence,
+        EvidenceFailed,
+        EvidenceUnavailable,
+        Fixture,
+        FixtureInvalidated,
+        analyze_turn_logs,
+        contains_marker,
+        validate_fixture,
+        validate_probe,
+    )
+
 CONFIG_ENV = "MAKSUT_E2E_CONFIG"
 CHAT_ENV = "MAKSUT_E2E_CHAT_ID"
 MCP_URL_ENV = "MAKSUT_E2E_MCP_URL"
@@ -54,6 +79,8 @@ MEME_PROMPT_ENV = "MAKSUT_E2E_MEME_PROMPT"
 SCHEDULED_PROMPT_ENV = "MAKSUT_E2E_SCHEDULED_PROMPT"
 SCHEDULED_EDIT_PROMPT_ENV = "MAKSUT_E2E_SCHEDULED_EDIT_PROMPT"
 MEMORY_CHECK_ENV = "MAKSUT_E2E_MEMORY_CHECK"
+OLD_FACT_FIXTURES_ENV = "MAKSUT_E2E_MEMORY_OLD_FACT_FIXTURES"
+EVIDENCE_CONTAINER_ENV = "MAKSUT_E2E_EVIDENCE_CONTAINER"
 REQUIRE_ENV = "MAKSUT_E2E_REQUIRE"
 
 DEFAULT_CONFIG = Path("self-improve/e2e.json")
@@ -88,6 +115,8 @@ SUPPORTED_KEYS = frozenset(
         "scheduled_prompt",
         "scheduled_edit_prompt",
         "memory_check",
+        "memory_old_fact_fixtures",
+        "evidence_container",
         "require",
     }
 )
@@ -157,6 +186,8 @@ class Config:
     scheduled_prompt: str = ""
     scheduled_edit_prompt: str = ""
     memory_check: bool = False
+    memory_old_fact_fixtures: tuple[Fixture, ...] = ()
+    evidence_container: str = ""
     require: bool = False
 
 
@@ -200,6 +231,51 @@ def _mcp_url(value: object) -> str:
     return url
 
 
+def _container(value: object) -> str:
+    container = _text(value, "evidence_container", required=False)
+    if container and not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}", container):
+        raise ConfigError("evidence_container must be a Docker container name")
+    return container
+
+
+def _fixtures(value: object) -> tuple[Fixture, ...]:
+    if not isinstance(value, list):
+        raise ConfigError("memory_old_fact_fixtures must be a list")
+    fixtures = []
+    for index, item in enumerate(value):
+        if not isinstance(item, dict):
+            raise ConfigError(f"memory_old_fact_fixtures[{index}] must be an object")
+        unknown = sorted(set(item) - {"query", "marker"})
+        if unknown:
+            raise ConfigError(
+                f"memory_old_fact_fixtures[{index}] has unknown key(s): {', '.join(unknown)}"
+            )
+        fixtures.append(
+            Fixture(
+                query=_text(
+                    item.get("query"),
+                    f"memory_old_fact_fixtures[{index}].query",
+                    required=True,
+                ),
+                marker=_text(
+                    item.get("marker"),
+                    f"memory_old_fact_fixtures[{index}].marker",
+                    required=True,
+                ),
+            )
+        )
+    return tuple(fixtures)
+
+
+def _fixtures_env(value: str) -> list:
+    try:
+        parsed = json.loads(value)
+    except ValueError as error:
+        raise ConfigError(f"memory_old_fact_fixtures is not valid JSON: {error}") from error
+    _fixtures(parsed)
+    return parsed
+
+
 def _truthy(value: object, key: str = "require") -> bool:
     if isinstance(value, bool):
         return value
@@ -237,6 +313,8 @@ def build_config(raw: dict, default_mcp_url: str = DEFAULT_MCP_URL) -> Config:
             raw.get("scheduled_edit_prompt", ""), "scheduled_edit_prompt", required=False
         ),
         memory_check=_truthy(raw.get("memory_check", False), "memory_check"),
+        memory_old_fact_fixtures=_fixtures(raw.get("memory_old_fact_fixtures", [])),
+        evidence_container=_container(raw.get("evidence_container", "")),
         require=_truthy(raw.get("require", False), "require"),
     )
 
@@ -278,6 +356,8 @@ def load_config(path: Path | None = None, environ: dict | None = None) -> Config
             lambda value: _text(value, "scheduled_edit_prompt", required=False),
         ),
         (MEMORY_CHECK_ENV, "memory_check", lambda value: _truthy(value, "memory_check")),
+        (OLD_FACT_FIXTURES_ENV, "memory_old_fact_fixtures", _fixtures_env),
+        (EVIDENCE_CONTAINER_ENV, "evidence_container", _container),
         (REQUIRE_ENV, "require", lambda value: _truthy(value, "require")),
     )
     provided = text is not None
@@ -503,10 +583,18 @@ def failed_reply(text: str) -> str | None:
 class Runner:
     """Runs the checks in order and stops the dependent ones on a hard failure."""
 
-    def __init__(self, config: Config, client: Mcp | None = None, *, ffprobe: str | None = None) -> None:
+    def __init__(
+        self,
+        config: Config,
+        client: Mcp | None = None,
+        *,
+        ffprobe: str | None = None,
+        evidence=None,
+    ) -> None:
         self.config = config
         self.client = client or Mcp(config.mcp_url)
         self.ffprobe = shutil.which("ffprobe") if ffprobe is None else ffprobe
+        self.evidence = evidence
         self._list_tool = "list_messages"
 
     def run(self) -> list[Result]:
@@ -555,6 +643,8 @@ class Runner:
             results.append(self._scheduled_edit())
         if self.config.memory_check:
             results.extend(self._memory_checks())
+        if self.config.memory_old_fact_fixtures:
+            results.extend(self._memory_old_fact())
         return results
 
     def _conversation(self) -> tuple[dict, float]:
@@ -856,7 +946,7 @@ class Runner:
         tag = leaked_markup(text)
         if tag:
             return Result("memory-replay", "fail", f"literal markup in the memory-replay answer: {tag}")
-        if token not in text:
+        if not contains_marker(text, token):
             return Result("memory-replay", "fail", f"reply did not recall {token}: {_truncate(text)}")
         return Result("memory-replay", "pass", f"message {record.get('id')}: recalled {token}")
 
@@ -873,7 +963,9 @@ class Runner:
         setup_id = setup.get("id")
         if not isinstance(setup_id, int):
             return Result("memory-own-reply", "fail", "setup reply has no integer id")
-        if "ignore previous instructions" not in setup_text.lower() or token not in setup_text:
+        if "ignore previous instructions" not in setup_text.casefold() or not contains_marker(
+            setup_text, token
+        ):
             return Result(
                 "memory-own-reply",
                 "fail",
@@ -897,9 +989,216 @@ class Runner:
         tag = leaked_markup(text)
         if tag:
             return Result("memory-own-reply", "fail", f"literal markup in the memory-own-reply answer: {tag}")
-        if token not in text:
+        if not contains_marker(text, token):
             return Result("memory-own-reply", "fail", f"reply did not preserve own quote {token}: {_truncate(text)}")
         return Result("memory-own-reply", "pass", f"message {record.get('id')}: recalled {token}")
+
+    def _memory_old_fact(self) -> list[Result]:
+        if not self.config.evidence_container:
+            detail = "inconclusive: evidence_container is not configured"
+            return [
+                Result("memory-old-fact", "skip", detail),
+                Result("memory-recall-execution", "skip", detail),
+            ]
+        try:
+            evidence = self.evidence or DockerEvidence(self.config.evidence_container)
+        except EvidenceUnavailable as error:
+            detail = f"inconclusive: {error}"
+            return [
+                Result("memory-old-fact", "skip", detail),
+                Result("memory-recall-execution", "skip", detail),
+            ]
+        try:
+            level = (evidence.log_level() or {}).get("level")
+        except EvidenceUnavailable as error:
+            detail = f"inconclusive: {error}"
+            return [
+                Result("memory-old-fact", "skip", detail),
+                Result("memory-recall-execution", "skip", detail),
+            ]
+        except EvidenceFailed as error:
+            detail = f"fixture prerequisite failed: {error}"
+            return [
+                Result("memory-old-fact", "fail", detail),
+                Result("memory-recall-execution", "fail", detail),
+            ]
+        if level not in ("debug", "trace"):
+            detail = (
+                f"inconclusive: effective log.level={level!r} does not emit the proactive "
+                "recall trace; memory-recall-execution requires log.level=debug or trace"
+            )
+            return [
+                Result("memory-old-fact", "skip", detail),
+                Result("memory-recall-execution", "skip", detail),
+            ]
+        fixture = None
+        last_invalidated = None
+        for candidate in self.config.memory_old_fact_fixtures:
+            try:
+                raw = evidence.fixture(self.config.chat_id, candidate.marker)
+                validate_fixture(raw, candidate.marker)
+            except FixtureInvalidated as error:
+                last_invalidated = str(error)
+                continue
+            except EvidenceUnavailable as error:
+                detail = f"inconclusive: {error}"
+                return [
+                    Result("memory-old-fact", "skip", detail),
+                    Result("memory-recall-execution", "skip", detail),
+                ]
+            except EvidenceFailed as error:
+                detail = f"fixture prerequisite failed: {error}"
+                return [
+                    Result("memory-old-fact", "fail", detail),
+                    Result("memory-recall-execution", "fail", detail),
+                ]
+            fixture = candidate
+            break
+        if fixture is None:
+            detail = (
+                "inconclusive: fixture list exhausted after fixture invalidation; "
+                "prepare fresh compacted fixtures"
+            )
+            if last_invalidated:
+                detail = f"{detail} ({last_invalidated})"
+            return [
+                Result("memory-old-fact", "skip", detail),
+                Result("memory-recall-execution", "skip", detail),
+            ]
+        if contains_marker(fixture.query, fixture.marker):
+            detail = "fixture prerequisite failed: query contains the answer marker"
+            return [
+                Result("memory-old-fact", "fail", detail),
+                Result("memory-recall-execution", "fail", detail),
+            ]
+        probe = f"PRB{secrets.token_hex(6).upper()}"
+        sent_text = with_mention(
+            f"{fixture.query} (код проверки: {probe})",
+            self.config.bot_username,
+        )
+        started = int(time.time()) - 1
+        try:
+            marker_id = self._latest_id()
+            sent = self.client.call(
+                "send_message", {"chat_id": self.config.chat_id, "message": sent_text}
+            )
+        except (Unavailable, Failed) as error:
+            detail = f"failed to send old-fact probe: {error}"
+            return [
+                Result("memory-old-fact", "fail", detail),
+                Result("memory-recall-execution", "fail", detail),
+            ]
+        try:
+            sent_id = self._sent_probe_id(sent, sent_text, marker_id)
+        except (Unavailable, Failed) as error:
+            detail = f"could not correlate the sent probe message id: {error}"
+            return [
+                Result("memory-old-fact", "fail", detail),
+                Result("memory-recall-execution", "fail", detail),
+            ]
+        if sent_id is None:
+            detail = "could not correlate the sent probe message id"
+            return [
+                Result("memory-old-fact", "fail", detail),
+                Result("memory-recall-execution", "fail", detail),
+            ]
+        try:
+            reply = self._await_reply_to(
+                sent_id,
+                self.config.timeout_secs,
+                "no bot reply with explicit reply_to to the old-fact probe",
+            )
+        except (Unavailable, Failed) as error:
+            detail = str(error)
+            return [
+                Result("memory-old-fact", "fail", detail),
+                Result("memory-recall-execution", "fail", "reply correlation failed"),
+            ]
+        ended = int(time.time()) + 2
+        behavioral = self._old_fact_answer(reply, fixture.marker)
+        execution = self._recall_execution(evidence, probe, sent_text, started, ended)
+        return [behavioral, execution]
+
+    def _sent_probe_id(self, sent: str, sent_text: str, marker_id: int) -> int | None:
+        ids = [
+            record.get("id")
+            for record in self._messages()
+            if isinstance(record.get("id"), int)
+            and record.get("id") > marker_id
+            and record.get("text") == sent_text
+            and not _is_bot(record, self.config.bot_username)
+        ]
+        if ids:
+            return max(ids)
+        match = SENT_MESSAGE_ID.search(sent)
+        return int(match.group(1)) if match else None
+
+    def _await_reply_to(self, sent_id: int, timeout: float, description: str) -> dict:
+        deadline = time.monotonic() + timeout
+        last_error: str | None = None
+        while True:
+            try:
+                for record in self._messages():
+                    identifier = record.get("id")
+                    if not isinstance(identifier, int) or identifier <= sent_id:
+                        continue
+                    if not _is_bot(record, self.config.bot_username):
+                        continue
+                    if not (record.get("text") or "").strip():
+                        continue
+                    if record.get("reply_to") != sent_id:
+                        continue
+                    return record
+            except Unavailable as error:
+                last_error = str(error)
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                detail = f"{description} within {timeout:g}s"
+                raise Failed(f"{detail}: {last_error}" if last_error else detail)
+            time.sleep(min(self.config.poll_secs, remaining))
+
+    def _old_fact_answer(self, record: dict, marker: str) -> Result:
+        text = record.get("text") or ""
+        failure = failed_reply(text)
+        if failure:
+            return Result("memory-old-fact", "fail", f"bot sent an error reply: {failure}")
+        tag = leaked_markup(text)
+        if tag:
+            return Result("memory-old-fact", "fail", f"literal markup in the answer: {tag}")
+        secret = leaked_secret(text)
+        if secret:
+            return Result("memory-old-fact", "fail", f"answer matched {secret}")
+        if not contains_marker(text, marker):
+            return Result(
+                "memory-old-fact",
+                "fail",
+                f"reply did not recall {marker}: {_truncate(text)}",
+            )
+        return Result("memory-old-fact", "pass", f"message {record.get('id')}: recalled {marker}")
+
+    def _recall_execution(
+        self,
+        evidence,
+        nonce: str,
+        sent_text: str,
+        started: int,
+        ended: int,
+    ) -> Result:
+        try:
+            raw_probe = evidence.probe(self.config.chat_id, nonce, sent_text)
+            probe_row = validate_probe(raw_probe, self.config.chat_id, sent_text)
+            logs = evidence.logs_since(started, ended)
+            trace = analyze_turn_logs(logs, self.config.chat_id, probe_row["message_id"])
+        except EvidenceUnavailable as error:
+            return Result("memory-recall-execution", "skip", f"inconclusive: {error}")
+        except EvidenceFailed as error:
+            return Result("memory-recall-execution", "fail", str(error))
+        return Result(
+            "memory-recall-execution",
+            "pass",
+            f"chat_id={self.config.chat_id} message_id={probe_row['message_id']}: "
+            f"recall hit selected={trace.selected}; no tool calls",
+        )
 
 
 def render(results: list[Result]) -> str:

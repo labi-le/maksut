@@ -163,6 +163,7 @@ async fn owner_tool_gets_sets_and_resets_the_current_chat() {
         bot: None,
         progress: None,
         read_url_targets: &[],
+        replay_ids: &[],
     };
 
     let read = run_tool(&json!({"action": "get"}), &ctx).await;

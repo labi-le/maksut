@@ -434,6 +434,8 @@ pub(crate) async fn forget_chat_message(
     chat_id: i64,
     id: i64,
 ) -> Result<ForgetOutcome, sqlx::Error> {
+    let now = unix_now();
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
     // One conditional update decides the outcome: a message the compactor
     // folded into the summary between a read and the write stays untouched
     // instead of gaining the forgotten bit inside the summary.
@@ -442,13 +444,20 @@ pub(crate) async fn forget_chat_message(
          WHERE chat_id = ? AND id = ? AND compacted_at IS NULL AND (flags & ?) = 0",
     )
     .bind(FLAG_FORGOTTEN)
-    .bind(unix_now())
+    .bind(now)
     .bind(chat_id)
     .bind(id)
     .bind(FLAG_FORGOTTEN)
-    .execute(pool)
+    .execute(&mut *tx)
     .await?;
     if updated.rows_affected() > 0 {
+        if let Err(reason) =
+            chat_selector_publish::mark_forgotten_tx(&mut tx, chat_id, id, now).await
+        {
+            tracing::warn!(%reason, "selector forget transaction failed");
+            return Err(sqlx::Error::Protocol(reason));
+        }
+        tx.commit().await?;
         return Ok(ForgetOutcome::Forgotten);
     }
     let row: Option<(i64, Option<i64>)> = sqlx::query_as(
@@ -456,8 +465,9 @@ pub(crate) async fn forget_chat_message(
     )
     .bind(chat_id)
     .bind(id)
-    .fetch_optional(pool)
+    .fetch_optional(&mut *tx)
     .await?;
+    drop(tx);
     Ok(match row {
         None => ForgetOutcome::Missing,
         Some((flags, _)) if flags & FLAG_FORGOTTEN != 0 => ForgetOutcome::AlreadyForgotten,

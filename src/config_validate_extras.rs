@@ -301,7 +301,18 @@ impl RetrySettings {
         self.download.validate("retry.download")?;
         self.download_fallback.validate("retry.download_fallback")?;
         self.delivery.validate("retry.delivery")?;
-        self.telegram_file.validate("retry.telegram_file")
+        self.telegram_file.validate("retry.telegram_file")?;
+        self.selector.validate("retry.selector")?;
+        if self.selector.attempts != 1 {
+            return Err("retry.selector.attempts must be 1".into());
+        }
+        if !self.selector.retry_statuses.is_empty() {
+            return Err("retry.selector.retry_statuses must be empty".into());
+        }
+        if self.selector.retry_transport {
+            return Err("retry.selector.retry_transport must be false".into());
+        }
+        Ok(())
     }
 }
 

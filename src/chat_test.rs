@@ -5025,6 +5025,156 @@ async fn scheduled_turn_runs_with_owner_prompt_and_full_tools() {
 
 /// # Panics
 ///
+/// Panics when prompt history replay IDs do not reach the selector tool.
+#[tokio::test]
+async fn chat_reply_replay_ids_reach_selector_and_exclude_prompt_history() {
+    use serde_json::json;
+
+    let (_dir, pool) = test_pool().await;
+    let _: sqlx::sqlite::SqliteQueryResult = sqlx::query(
+        "INSERT INTO chat_messages (id, chat_id, author_id, author_name, role, text, message_id, flags, created_at, compacted_at) \
+         VALUES (1, 1, 42, 'Денис', 'user', 'котики любят рыбу', NULL, 0, 10, NULL)",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let dim = config().memory.embedding_dim;
+    let axis = |index: usize| {
+        let mut vector = vec![0.0_f32; dim];
+        if let Some(slot) = vector.get_mut(index) {
+            *slot = 1.0;
+        }
+        vector
+    };
+    let embeddings = |vectors: &[Vec<f32>]| {
+        let data: Vec<Value> = vectors
+            .iter()
+            .enumerate()
+            .map(|(index, vector)| json!({"index": index, "embedding": vector}))
+            .collect();
+        json!({"data": data}).to_string()
+    };
+    let embed = mock_server(vec![embeddings(&[axis(0), axis(1)])]).await;
+    let verify = json!({
+        "result": {"config": {"params": {"vectors": {
+            "singleton": {"size": dim, "distance": "Cosine"},
+            "context": {"size": dim, "distance": "Cosine"}
+        }}}}
+    })
+    .to_string();
+    let mut statuses = vec![(404, "{}".to_owned())];
+    statuses.push((200, "{}".to_owned()));
+    statuses.push((200, verify));
+    statuses.extend(vec![(200, "{}".to_owned()); 8]);
+    statuses.push((200, "{}".to_owned()));
+    statuses.push((200, json!({"result": {"points": []}}).to_string()));
+    statuses.push((200, json!({"result": {"points": []}}).to_string()));
+    let qdrant_server = mock_server_with_statuses(statuses).await;
+    let collection = chat_selector_store::selector_collection_name();
+    let qdrant = qdrant::QdrantClient::new(
+        qdrant_server.url.clone(),
+        collection,
+        Duration::from_secs(2),
+        1024 * 1024,
+    );
+    let mut index_chat = ChatConfig::new(
+        embed.url.clone(),
+        "key".into(),
+        "test".into(),
+        embed.url.clone(),
+        SearchProvider::DuckDuckGo,
+        None,
+    );
+    index_chat.chat_search_selector = true;
+    index_chat.selector_qdrant = Some(qdrant.clone());
+    index_chat.qdrant = None;
+    let _: chat_selector_index::JobOutcome =
+        chat_selector_index::index_chat_job(&index_chat, &pool, &qdrant, 1, "tok", 1000)
+            .await
+            .unwrap();
+    let tool_call = json!({
+        "choices": [{
+            "message": {
+                "role": "assistant",
+                "content": null,
+                "tool_calls": [{
+                    "id": "c1",
+                    "type": "function",
+                    "function": {
+                        "name": "chat_search",
+                        "arguments": "{\"query\":\"котики\"}"
+                    }
+                }]
+            }
+        }]
+    })
+    .to_string();
+    let final_reply =
+        r#"{"choices":[{"message":{"role":"assistant","content":"готово"}}]}"#.to_owned();
+    let llm = mock_server(vec![tool_call, embeddings(&[axis(0)]), final_reply]).await;
+    let mut chat = ChatConfig::new(
+        llm.url.clone(),
+        "key".into(),
+        "test".into(),
+        llm.url.clone(),
+        SearchProvider::DuckDuckGo,
+        None,
+    );
+    chat.chat_search_selector = true;
+    chat.selector_qdrant = Some(qdrant.clone());
+    chat.qdrant = None;
+    let turn = ChatTurn {
+        mode: TurnMode::Chat,
+        chat_id: ChatId(1),
+        user_id: UserId(42),
+        sender_name: "Денис",
+        username: None,
+        message_id: 7,
+        reply_user_id: None,
+        owner: true,
+        prompt: "что там про котиков?",
+        original_prompt_blank: false,
+        image: None,
+        effort: None,
+        followup: false,
+        router_mode: RouterMode::Off,
+        reply_context: None,
+        bot: None,
+    };
+    let reply = chat_reply_with_proposal(
+        &chat,
+        &pool,
+        &StickerReplies::for_tests(),
+        &StickerCatalog::default(),
+        &turn,
+        None,
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(reply.text, "готово");
+    let requests = llm.requests.lock().unwrap();
+    assert_eq!(requests.len(), 3, "{requests:?}");
+    assert!(requests[1].contains("/embeddings"));
+    let second = body_of(&requests[2]);
+    let messages = second["messages"].as_array().unwrap();
+    assert!(
+        messages.iter().any(|message| {
+            message["role"] == "tool"
+                && message["content"]
+                    .as_str()
+                    .is_some_and(|content| content.contains("\"rows\":[]"))
+        }),
+        "{second}"
+    );
+    drop(requests);
+    embed.task.abort();
+    llm.task.abort();
+    qdrant_server.task.abort();
+}
+
+/// # Panics
+///
 /// Panics when a non-owner notice hides public tools or advertises owner-only ones.
 #[test]
 fn non_owner_notice_lists_available_tools() {

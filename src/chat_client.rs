@@ -14,6 +14,7 @@ use tokio::sync::{Mutex, OwnedSemaphorePermit};
 use crate::attachment_image::{AttachmentFetcher, HttpAttachmentFetcher};
 use crate::chat_embeddings;
 use crate::chat_profile::ProfileCache;
+use crate::chat_selector_store;
 use crate::chat_stub::TurnProgress;
 use crate::chat_urls::RecentUrls;
 use crate::qdrant::QdrantClient;
@@ -33,6 +34,10 @@ pub(crate) struct FeatureProposal {
 
 /// Shared client state that serves every chat turn.
 #[derive(Clone)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each flag gates an independent chat subsystem"
+)]
 pub(crate) struct ChatConfig {
     /// OpenAI-compatible base URL; requests append `/chat/completions`.
     pub base_url: Url,
@@ -83,6 +88,10 @@ pub(crate) struct ChatConfig {
     pub proactive_recall: bool,
     /// Whether embeddings are configured for recall.
     pub embeddings_enabled: bool,
+    /// Whether explicit chat search uses the selector path.
+    pub chat_search_selector: bool,
+    /// Dedicated selector collection client when configured.
+    pub selector_qdrant: Option<QdrantClient>,
 }
 
 impl ChatConfig {
@@ -115,8 +124,10 @@ impl ChatConfig {
             slots: None,
         });
         let qdrant = QdrantClient::from_config();
+        let selector_qdrant = chat_selector_store::selector_client_from_config();
         let proactive_recall = settings.memory.proactive_recall;
         let embeddings_enabled = chat_embeddings::enabled();
+        let chat_search_selector = settings.memory.chat_search_selector;
         Self {
             base_url,
             system_prompt,
@@ -148,6 +159,8 @@ impl ChatConfig {
             qdrant,
             proactive_recall,
             embeddings_enabled,
+            chat_search_selector,
+            selector_qdrant,
         }
     }
 

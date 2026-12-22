@@ -2199,6 +2199,76 @@ fn unsupported_pdf_message(caption: Option<&str>) -> Message {
 
 /// # Panics
 ///
+/// Panics when a successful blank-caption document attachment skips proactive recall.
+#[cfg(unix)]
+#[tokio::test]
+async fn blank_successful_document_runs_proactive_recall() {
+    let root = tempfile::tempdir().unwrap();
+    let mut settings = fake_settings(root.path(), "#!/bin/sh\n").await;
+    let api = FeatureApi::new().await;
+    let llm = mock_server(vec![
+        doc_recall_embeddings_body(),
+        handler_text_response("понял"),
+    ])
+    .await;
+    let qdrant = mock_server(vec![doc_empty_qdrant_points()]).await;
+    settings.chat = Some(doc_recall_chat(&llm.url, doc_recall_qdrant_client(&qdrant)));
+    let cfg = Arc::new(settings);
+    let document: Message = serde_json::from_value(serde_json::json!({
+        "message_id": 302_i64,
+        "date": 1_700_000_001_i64,
+        "chat": {"id": 8_202_i64, "type": "private"},
+        "from": {"id": 1_i64, "is_bot": false, "first_name": "Owner"},
+        "document": {
+            "file_id": "doc-blank-1",
+            "file_unique_id": "doc-blank-unique",
+            "file_name": "notes.txt",
+            "mime_type": "text/plain",
+            "file_size": 8_i64
+        }
+    }))
+    .unwrap();
+    dispatch(&api.bot, &cfg, document).await;
+    let requests = llm.requests.lock().unwrap().clone();
+    assert_eq!(
+        requests.len(),
+        2,
+        "blank successful document must run recall then chat completion"
+    );
+    assert!(
+        requests[0].starts_with("POST /embeddings"),
+        "{}",
+        requests[0]
+    );
+    assert!(
+        requests[1].starts_with("POST /chat/completions"),
+        "{}",
+        requests[1]
+    );
+    assert_eq!(
+        qdrant.requests.lock().unwrap().len(),
+        1,
+        "blank successful document must query Qdrant once"
+    );
+    let body = body_of(&requests[1]);
+    let last = body["messages"]
+        .as_array()
+        .and_then(|messages| messages.last())
+        .and_then(|part| part["content"].as_str())
+        .unwrap_or_default();
+    assert!(last.contains("[файл notes.txt]"), "{last}");
+    assert!(!last.contains("содержимое не извлечено"), "{last}");
+    assert_eq!(
+        text_replies(&api).await.len(),
+        1,
+        "document turn must deliver its reply"
+    );
+    llm.task.abort();
+    qdrant.task.abort();
+}
+
+/// # Panics
+///
 /// Panics when a blank-message document failure triggers proactive recall.
 #[cfg(unix)]
 #[tokio::test]

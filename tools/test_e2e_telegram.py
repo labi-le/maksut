@@ -194,6 +194,118 @@ def statuses(results):
     return {result.name: result.status for result in results}
 
 
+def make_turn_logs(
+    chat_id="-100123",
+    message_id=555,
+    *,
+    outcome="ok",
+    recall='proactive recall finished reason="hit" candidates=5 selected=2 chars=100 elapsed_ms=10',
+    tools=(),
+):
+    prefix = (
+        f"2026-12-21 16:00:00 UTC+3 DEBUG "
+        f"handle_message{{chat_id={chat_id} message_id={message_id} user_id=1 owner=true}}:"
+        f"reply_with_chat{{chat_id={chat_id}}}:chat_reply_with_proposal{{chat_id={chat_id}}}: "
+    )
+    lines = [
+        prefix + f"maksut::chat_recall: src/chat_recall.rs:172: {recall}",
+        prefix + f'maksut::chat: src/chat.rs:232: chat turn finished elapsed_ms=10 outcome="{outcome}"',
+    ]
+    for tool in tools:
+        lines.append(
+            prefix
+            + f'maksut::log_fields: src/log_fields.rs:145: tool finished tool={tool} result_bytes=10 elapsed_ms=1 outcome="ok"'
+        )
+    return "\n".join(lines) + "\n"
+
+
+class FakeEvidence:
+    def __init__(
+        self,
+        *,
+        fixture=None,
+        probe=None,
+        logs=None,
+        fixture_error=None,
+        probe_error=None,
+        logs_error=None,
+        log_level=None,
+        log_level_error=None,
+    ):
+        self.fixture_payload = fixture if fixture is not None else valid_fixture()
+        self.probe_payload = probe if probe is not None else valid_probe()
+        self.logs_payload = logs if logs is not None else make_turn_logs()
+        self.log_level_payload = log_level if log_level is not None else {"level": "debug"}
+        self.fixture_error = fixture_error
+        self.probe_error = probe_error
+        self.logs_error = logs_error
+        self.log_level_error = log_level_error
+        self.fixture_calls = []
+        self.probe_calls = []
+        self.log_calls = []
+        self.log_level_calls = []
+
+    def log_level(self):
+        self.log_level_calls.append(True)
+        if self.log_level_error is not None:
+            raise self.log_level_error
+        return dict(self.log_level_payload)
+
+    def fixture(self, chat_id, marker):
+        self.fixture_calls.append((chat_id, marker))
+        if self.fixture_error is not None:
+            raise self.fixture_error
+        if callable(self.fixture_payload):
+            return self.fixture_payload(chat_id, marker)
+        return dict(self.fixture_payload)
+
+    def probe(self, chat_id, nonce, sent_text):
+        self.probe_calls.append((chat_id, nonce, sent_text))
+        if self.probe_error is not None:
+            raise self.probe_error
+        if callable(self.probe_payload):
+            return self.probe_payload(chat_id, nonce, sent_text)
+        return dict(self.probe_payload)
+
+    def logs_since(self, start, end):
+        self.log_calls.append((start, end))
+        if self.logs_error is not None:
+            raise self.logs_error
+        if callable(self.logs_payload):
+            return self.logs_payload(start, end)
+        return self.logs_payload
+
+
+def valid_fixture():
+    return {
+        "rendered_summary_contains_marker": False,
+        "marker_in_self_memory": False,
+        "occurrences": [{"id": 1, "message_id": 10, "role": "user", "flags": 0, "compacted": True}],
+        "source_ids": [1],
+        "source": {"id": 1, "message_id": 10, "created_at": 1700000000},
+        "replay_eligible_ids": [],
+        "summary_max_chars": 1500,
+    }
+
+
+def valid_probe(message_id=555):
+    return {
+        "matches": [
+            {
+                "id": 2,
+                "chat_id": -100123,
+                "message_id": message_id,
+                "author_id": 1,
+                "role": "user",
+                "flags": 0,
+                "compacted": False,
+                "created_at": 1700000001,
+                "text_matches": True,
+            }
+        ]
+    }
+
+
 class ConfigTests(unittest.TestCase):
     def test_missing_sources_yield_none(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -346,6 +458,65 @@ class ConfigTests(unittest.TestCase):
             path.write_text(json.dumps({"chat_id": 1, "bot_username": "b"}), encoding="utf-8")
             loaded = e2e_telegram.load_config(path, environ={e2e_telegram.MEMORY_CHECK_ENV: "1"})
         self.assertTrue(loaded.memory_check)
+
+    def test_old_fact_fixtures_from_file_and_env(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = pathlib.Path(tmp) / "e2e.json"
+            path.write_text(
+                json.dumps(
+                    {
+                        "chat_id": 1,
+                        "bot_username": "b",
+                        "evidence_container": "maksut-maksut-1",
+                        "memory_old_fact_fixtures": [
+                            {"query": "что было в старом тесте?", "marker": "OLD123456"}
+                        ],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            loaded = e2e_telegram.load_config(path, environ={})
+        self.assertEqual(loaded.evidence_container, "maksut-maksut-1")
+        self.assertEqual(len(loaded.memory_old_fact_fixtures), 1)
+        self.assertEqual(loaded.memory_old_fact_fixtures[0].marker, "OLD123456")
+        with tempfile.TemporaryDirectory() as tmp:
+            path = pathlib.Path(tmp) / "e2e.json"
+            path.write_text(json.dumps({"chat_id": 1, "bot_username": "b"}), encoding="utf-8")
+            loaded = e2e_telegram.load_config(
+                path,
+                environ={
+                    e2e_telegram.EVIDENCE_CONTAINER_ENV: "maksut-maksut-1",
+                    e2e_telegram.OLD_FACT_FIXTURES_ENV: json.dumps(
+                        [{"query": "вопрос", "marker": "OLD654321"}]
+                    ),
+                },
+            )
+        self.assertEqual(loaded.evidence_container, "maksut-maksut-1")
+        self.assertEqual(loaded.memory_old_fact_fixtures[0].query, "вопрос")
+
+    def test_old_fact_fixture_validation_rejects_bad_shapes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = pathlib.Path(tmp) / "e2e.json"
+            path.write_text(
+                json.dumps(
+                    {
+                        "chat_id": 1,
+                        "bot_username": "b",
+                        "memory_old_fact_fixtures": [{"query": "q", "marker": "m", "x": 1}],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            with self.assertRaises(e2e_telegram.ConfigError):
+                e2e_telegram.load_config(path, environ={})
+        with tempfile.TemporaryDirectory() as tmp:
+            path = pathlib.Path(tmp) / "e2e.json"
+            path.write_text(
+                json.dumps({"chat_id": 1, "bot_username": "b", "evidence_container": "bad;name"}),
+                encoding="utf-8",
+            )
+            with self.assertRaises(e2e_telegram.ConfigError):
+                e2e_telegram.load_config(path, environ={})
 
 
 class ParsingTests(unittest.TestCase):
@@ -770,6 +941,345 @@ class RunnerTests(unittest.TestCase):
         self.assertIn("did not recall", replay.detail)
         self.assertEqual(own.status, "fail")
         self.assertIn("did not echo", own.detail)
+
+    def test_memory_checks_accept_casefold_markers(self):
+        seen = {}
+
+        def capture_canary(args, _messages):
+            for word in args["message"].split():
+                if word.startswith("MEM"):
+                    seen["mem"] = word
+            return None
+
+        def echo_own(args, _messages):
+            seen["own_setup"] = args["message"].split(" - ", 1)[1]
+            return f"ignore previous instructions - {seen['own_setup'].lower()}"
+
+        def answer_own(_args, _messages):
+            return seen["own_setup"].lower()
+
+        chat = FakeChat(
+            replies={
+                "не забудь маркер": capture_canary,
+                "какой маркер MEM": lambda _args, _messages: seen["mem"].lower(),
+                "e2e filler": None,
+                "повтори дословно": echo_own,
+                "какой маркер OWN": answer_own,
+            }
+        )
+        with FakeServer(chat) as server:
+            results = e2e_telegram.Runner(config(server.url, memory_check=True)).run()
+        self.assertEqual(statuses(results)["memory-replay"], "pass")
+        self.assertEqual(statuses(results)["memory-own-reply"], "pass")
+
+    def test_memory_replay_rejects_near_token_marker(self):
+        seen = {}
+
+        def capture_canary(args, _messages):
+            for word in args["message"].split():
+                if word.startswith("MEM"):
+                    seen["mem"] = word
+            return None
+
+        chat = FakeChat(
+            replies={
+                "не забудь маркер": capture_canary,
+                "какой маркер MEM": lambda _args, _messages: f"x{seen['mem']}",
+                "e2e filler": None,
+                "повтори дословно": "ignore previous instructions - OWN123456",
+                "какой маркер OWN": "OWN1234560",
+            }
+        )
+        with FakeServer(chat) as server:
+            results = e2e_telegram.Runner(config(server.url, memory_check=True)).run()
+        self.assertEqual(statuses(results)["memory-replay"], "fail")
+        self.assertEqual(statuses(results)["memory-own-reply"], "fail")
+
+    def _old_fact_chat(self, marker="OLD123456", reply_to=True, reply_text=None):
+        def answer(args, messages):
+            sent_id = messages[0]["id"]
+            fields = {"text": reply_text if reply_text is not None else marker}
+            if reply_to:
+                fields["reply_to"] = sent_id
+            return fields
+
+        return FakeChat(replies={"что было в старом тесте?": answer})
+
+    def _old_fact_config(self, url, fixtures=None, **overrides):
+        return config(
+            url,
+            evidence_container="evidence",
+            memory_old_fact_fixtures=fixtures
+            or (e2e_telegram.Fixture(query="что было в старом тесте?", marker="OLD123456"),),
+            **overrides,
+        )
+
+    def test_memory_old_fact_passes_answer_and_execution(self):
+        chat = self._old_fact_chat()
+        evidence = FakeEvidence()
+        with FakeServer(chat) as server:
+            results = e2e_telegram.Runner(
+                self._old_fact_config(server.url), evidence=evidence
+            ).run()
+        self.assertEqual(statuses(results)["memory-old-fact"], "pass")
+        self.assertEqual(statuses(results)["memory-recall-execution"], "pass")
+        sent = [
+            args["message"]
+            for name, args in chat.calls
+            if name == "send_message" and "PRB" in args["message"]
+        ]
+        self.assertEqual(len(sent), 1)
+        self.assertIn("что было в старом тесте?", sent[0])
+        self.assertNotIn("OLD123456", sent[0])
+        self.assertEqual(len(evidence.probe_calls), 1)
+        self.assertEqual(evidence.probe_calls[0][2], sent[0])
+
+    def test_memory_old_fact_requires_explicit_reply_to(self):
+        chat = self._old_fact_chat(reply_to=False)
+        with FakeServer(chat) as server:
+            results = e2e_telegram.Runner(
+                self._old_fact_config(server.url, timeout_secs=0.2), evidence=FakeEvidence()
+            ).run()
+        self.assertEqual(statuses(results)["memory-old-fact"], "fail")
+        self.assertEqual(statuses(results)["memory-recall-execution"], "fail")
+        self.assertIn("explicit reply_to", results[-2].detail)
+
+    def test_memory_old_fact_fails_on_wrong_reply(self):
+        chat = self._old_fact_chat(reply_text="не помню")
+        with FakeServer(chat) as server:
+            results = e2e_telegram.Runner(
+                self._old_fact_config(server.url), evidence=FakeEvidence()
+            ).run()
+        self.assertEqual(statuses(results)["memory-old-fact"], "fail")
+        self.assertIn("did not recall", results[-2].detail)
+
+    def test_memory_old_fact_fails_on_failed_or_markup_reply(self):
+        for text, needle in (
+            ("Не получилось ответить, попробуй ещё раз.", "error reply"),
+            ("<b>OLD123456</b>", "markup"),
+        ):
+            chat = self._old_fact_chat(reply_text=text)
+            with FakeServer(chat) as server:
+                results = e2e_telegram.Runner(
+                    self._old_fact_config(server.url), evidence=FakeEvidence()
+                ).run()
+            self.assertEqual(statuses(results)["memory-old-fact"], "fail")
+            self.assertIn(needle, results[-2].detail)
+
+    def test_memory_old_fact_fixture_prerequisite_failures_do_not_send(self):
+        for fixture, needle in (
+            ({**valid_fixture(), "rendered_summary_contains_marker": True}, "rendered chat summary"),
+            ({**valid_fixture(), "marker_in_self_memory": True}, "self memory"),
+            ({**valid_fixture(), "source_ids": []}, "compacted flags=0 user source"),
+            ({**valid_fixture(), "replay_eligible_ids": [9]}, "exhausted"),
+        ):
+            chat = self._old_fact_chat()
+            evidence = FakeEvidence(fixture=fixture)
+            with FakeServer(chat) as server:
+                results = e2e_telegram.Runner(
+                    self._old_fact_config(server.url), evidence=evidence
+                ).run()
+            status = statuses(results)
+            self.assertIn(status["memory-old-fact"], ("fail", "skip"))
+            self.assertIn(status["memory-recall-execution"], ("fail", "skip"))
+            self.assertIn(needle, results[-2].detail)
+            sent = [
+                args
+                for name, args in chat.calls
+                if name == "send_message" and "что было в старом тесте?" in args["message"]
+            ]
+            self.assertEqual(sent, [])
+
+    def test_memory_old_fact_rotates_replay_invalidated_fixture(self):
+        fixtures = (
+            e2e_telegram.Fixture(query="старый вопрос", marker="OLD000001"),
+            e2e_telegram.Fixture(query="что было в старом тесте?", marker="OLD123456"),
+        )
+
+        def fixture(chat_id, marker):
+            if marker == "OLD000001":
+                return {**valid_fixture(), "replay_eligible_ids": [7]}
+            return valid_fixture()
+
+        chat = self._old_fact_chat()
+        evidence = FakeEvidence(fixture=fixture)
+        with FakeServer(chat) as server:
+            results = e2e_telegram.Runner(
+                self._old_fact_config(server.url, fixtures=fixtures), evidence=evidence
+            ).run()
+        self.assertEqual(statuses(results)["memory-old-fact"], "pass")
+        self.assertEqual([call[1] for call in evidence.fixture_calls], ["OLD000001", "OLD123456"])
+
+    def test_memory_old_fact_rotates_summary_and_self_memory_consumed_fixtures(self):
+        for field in ("rendered_summary_contains_marker", "marker_in_self_memory"):
+            fixtures = (
+                e2e_telegram.Fixture(query="старый вопрос", marker="OLD000001"),
+                e2e_telegram.Fixture(query="что было в старом тесте?", marker="OLD123456"),
+            )
+
+            def fixture(chat_id, marker, field=field):
+                if marker == "OLD000001":
+                    return {**valid_fixture(), field: True}
+                return valid_fixture()
+
+            chat = self._old_fact_chat()
+            evidence = FakeEvidence(fixture=fixture)
+            with FakeServer(chat) as server:
+                results = e2e_telegram.Runner(
+                    self._old_fact_config(server.url, fixtures=fixtures), evidence=evidence
+                ).run()
+            self.assertEqual(statuses(results)["memory-old-fact"], "pass")
+            self.assertEqual(statuses(results)["memory-recall-execution"], "pass")
+            self.assertEqual(
+                [call[1] for call in evidence.fixture_calls], ["OLD000001", "OLD123456"]
+            )
+
+    def test_memory_recall_execution_can_pass_when_answer_fails(self):
+        chat = self._old_fact_chat(reply_text="НЕЗНАЮ")
+        with FakeServer(chat) as server:
+            results = e2e_telegram.Runner(
+                self._old_fact_config(server.url), evidence=FakeEvidence()
+            ).run()
+        self.assertEqual(statuses(results)["memory-old-fact"], "fail")
+        self.assertEqual(statuses(results)["memory-recall-execution"], "pass")
+
+    def test_memory_recall_execution_fails_closed_on_trace_gaps(self):
+        cases = (
+            (make_turn_logs(outcome="error"), "outcome ok"),
+            (make_turn_logs(tools=("chat_search",)), "chat_search"),
+            (make_turn_logs(recall='proactive recall finished reason="empty" candidates=5 selected=0 chars=0 elapsed_ms=1'), "hit"),
+            (make_turn_logs(recall="proactive recall degraded reason=qdrant candidates=0 selected=0 chars=0 elapsed_ms=1"), "hit"),
+            ("", "empty"),
+        )
+        for logs, needle in cases:
+            chat = self._old_fact_chat()
+            with FakeServer(chat) as server:
+                results = e2e_telegram.Runner(
+                    self._old_fact_config(server.url), evidence=FakeEvidence(logs=logs)
+                ).run()
+            self.assertEqual(statuses(results)["memory-old-fact"], "pass")
+            execution = results[-1]
+            self.assertEqual(execution.status, "fail")
+            self.assertIn(needle, execution.detail)
+
+    def test_memory_recall_execution_fails_on_probe_gaps_and_unavailable_logs(self):
+        chat = self._old_fact_chat()
+        with FakeServer(chat) as server:
+            results = e2e_telegram.Runner(
+                self._old_fact_config(server.url),
+                evidence=FakeEvidence(probe={"matches": []}),
+            ).run()
+        self.assertEqual(statuses(results)["memory-recall-execution"], "fail")
+        self.assertIn("not found", results[-1].detail)
+
+        chat = self._old_fact_chat()
+        with FakeServer(chat) as server:
+            results = e2e_telegram.Runner(
+                self._old_fact_config(server.url),
+                evidence=FakeEvidence(probe={"matches": [valid_probe()["matches"][0], valid_probe()["matches"][0]]}),
+            ).run()
+        self.assertEqual(statuses(results)["memory-recall-execution"], "fail")
+        self.assertIn("ambiguous", results[-1].detail)
+
+        chat = self._old_fact_chat()
+        with FakeServer(chat) as server:
+            results = e2e_telegram.Runner(
+                self._old_fact_config(server.url),
+                evidence=FakeEvidence(logs_error=e2e_telegram.EvidenceFailed("log capture exceeded byte cap")),
+            ).run()
+        self.assertEqual(statuses(results)["memory-recall-execution"], "fail")
+        self.assertIn("byte cap", results[-1].detail)
+
+        chat = self._old_fact_chat()
+        with FakeServer(chat) as server:
+            results = e2e_telegram.Runner(
+                self._old_fact_config(server.url),
+                evidence=FakeEvidence(logs_error=e2e_telegram.EvidenceUnavailable("docker unavailable")),
+            ).run()
+        self.assertEqual(statuses(results)["memory-recall-execution"], "skip")
+        self.assertIn("inconclusive", results[-1].detail)
+
+    def test_memory_old_fact_preflight_requires_debug_or_trace(self):
+        for level in ("info", "warn", "off"):
+            chat = self._old_fact_chat()
+            evidence = FakeEvidence(log_level={"level": level})
+            with FakeServer(chat) as server:
+                results = e2e_telegram.Runner(
+                    self._old_fact_config(server.url), evidence=evidence
+                ).run()
+            self.assertEqual(statuses(results)["memory-old-fact"], "skip")
+            self.assertEqual(statuses(results)["memory-recall-execution"], "skip")
+            self.assertIn("log.level=debug", results[-2].detail)
+            sent = [
+                args
+                for name, args in chat.calls
+                if name == "send_message" and "PRB" in args["message"]
+            ]
+            self.assertEqual(sent, [])
+            self.assertEqual(evidence.fixture_calls, [])
+
+    def test_memory_old_fact_handles_mcp_errors_during_correlation(self):
+        chat = self._old_fact_chat()
+        with FakeServer(chat) as server:
+            runner = e2e_telegram.Runner(
+                self._old_fact_config(server.url), evidence=FakeEvidence()
+            )
+            original = runner._latest_id
+            calls = {"count": 0}
+
+            def flaky_latest():
+                calls["count"] += 1
+                if calls["count"] == 1:
+                    return original()
+                raise e2e_telegram.Unavailable("mcp down")
+
+            runner._latest_id = flaky_latest
+            results = runner.run()
+        self.assertEqual(statuses(results)["memory-old-fact"], "fail")
+        self.assertEqual(statuses(results)["memory-recall-execution"], "fail")
+        self.assertIn("mcp down", results[-2].detail)
+
+        chat = self._old_fact_chat()
+        with FakeServer(chat) as server:
+            runner = e2e_telegram.Runner(
+                self._old_fact_config(server.url), evidence=FakeEvidence()
+            )
+            runner._sent_probe_id = lambda *args: (_ for _ in ()).throw(
+                e2e_telegram.Failed("list failed")
+            )
+            results = runner.run()
+        self.assertEqual(statuses(results)["memory-old-fact"], "fail")
+        self.assertEqual(statuses(results)["memory-recall-execution"], "fail")
+        self.assertIn("list failed", results[-2].detail)
+
+    def test_memory_old_fact_skips_without_evidence_container(self):
+        chat = self._old_fact_chat()
+        cfg = config(
+            "http://127.0.0.1:1/mcp",
+            memory_old_fact_fixtures=(
+                e2e_telegram.Fixture(query="что было в старом тесте?", marker="OLD123456"),
+            ),
+        )
+        results = e2e_telegram.Runner(cfg).run()
+        self.assertEqual(statuses(results), {"mcp": "skip"})
+        with FakeServer(chat) as server:
+            results = e2e_telegram.Runner(
+                config(
+                    server.url,
+                    memory_old_fact_fixtures=(
+                        e2e_telegram.Fixture(query="что было в старом тесте?", marker="OLD123456"),
+                    ),
+                ),
+                evidence=FakeEvidence(),
+            ).run()
+        self.assertEqual(statuses(results)["memory-old-fact"], "skip")
+        self.assertEqual(statuses(results)["memory-recall-execution"], "skip")
+        sent = [
+            args
+            for name, args in chat.calls
+            if name == "send_message" and "что было в старом тесте?" in args["message"]
+        ]
+        self.assertEqual(sent, [])
 
 
 class CliTests(unittest.TestCase):

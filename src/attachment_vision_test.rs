@@ -89,6 +89,7 @@ fn context(fixture: &Fixture) -> ToolContext<'_> {
         bot: None,
         progress: None,
         read_url_targets: &[],
+        replay_ids: &[],
     }
 }
 

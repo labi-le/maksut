@@ -80,6 +80,7 @@ async fn the_owner_tool_lists_adds_removes_and_clears() {
         bot: None,
         progress: None,
         read_url_targets: &[],
+        replay_ids: &[],
     };
     let denied = ToolContext {
         scheduled_run: false,

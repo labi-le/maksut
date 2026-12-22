@@ -61,6 +61,7 @@ fn context<'test>(
         bot,
         progress: None,
         read_url_targets: &[],
+        replay_ids: &[],
     }
 }
 

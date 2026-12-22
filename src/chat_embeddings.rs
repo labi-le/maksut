@@ -87,6 +87,77 @@ fn parse_embeddings(bytes: &[u8], expected: usize) -> Result<Vec<Vec<f32>>, Stri
     Ok(vectors)
 }
 
+/// One single-attempt query embedding bounded by the local selector deadline.
+///
+/// # Errors
+///
+/// Returns a static reason when the embedding request fails or is malformed.
+pub(crate) async fn embed_query_once(
+    chat: &ChatConfig,
+    query: &str,
+    deadline: time::Instant,
+) -> Result<Vec<f32>, &'static str> {
+    let model = config().memory.embedding_model.trim();
+    if model.is_empty() {
+        return Err("embedding_disabled");
+    }
+    let configured = config().memory.embedding_url.trim();
+    let mut url = if configured.is_empty() {
+        chat.base_url.clone()
+    } else {
+        Url::parse(configured).map_err(|_error| "embedding_url")?
+    };
+    url.set_path(&format!("{}/embeddings", url.path().trim_end_matches('/')));
+    let payload = json!({"model": model, "input": [query]}).to_string();
+    let remaining = deadline.saturating_duration_since(time::Instant::now());
+    if remaining.is_zero() {
+        return Err("embedding_timeout");
+    }
+    let timeout = remaining.min(Duration::from_secs(20));
+    let call_deadline = time::Instant::now()
+        .checked_add(timeout)
+        .map_or(deadline, |value| value.min(deadline));
+    let request = chat
+        .http
+        .post(url)
+        .bearer_auth(&chat.api_key)
+        .header("content-type", "application/json")
+        .timeout(timeout)
+        .body(payload);
+    let mut response = match time::timeout(timeout, request.send()).await {
+        Ok(Ok(response)) => response,
+        Ok(Err(_error)) => return Err("embedding_transport"),
+        Err(_error) => return Err("embedding_timeout"),
+    };
+    if !response.status().is_success() {
+        return Err("embedding_status");
+    }
+    let mut bytes = Vec::new();
+    let max_bytes = config().memory.embedding_max_response_bytes;
+    loop {
+        let left = call_deadline.saturating_duration_since(time::Instant::now());
+        if left.is_zero() {
+            return Err("embedding_timeout");
+        }
+        let chunk = match time::timeout(left, response.chunk()).await {
+            Ok(Ok(Some(chunk))) => chunk,
+            Ok(Ok(None)) => break,
+            Ok(Err(_error)) => return Err("embedding_transport"),
+            Err(_error) => return Err("embedding_timeout"),
+        };
+        if bytes.len().saturating_add(chunk.len()) > max_bytes {
+            return Err("embedding_too_large");
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    let vectors = parse_embeddings(&bytes, 1).map_err(|_error| "embedding_parse")?;
+    vectors
+        .into_iter()
+        .next()
+        .and_then(unit_vector)
+        .ok_or("embedding_vector")
+}
+
 /// One OpenAI-compatible `/embeddings` call under the shared LLM retry policy.
 ///
 /// Transport errors and `config().retry.llm.retry_statuses` get exponential

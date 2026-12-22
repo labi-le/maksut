@@ -624,6 +624,79 @@ async fn empty_reasoning_retry_keeps_recall_message() {
 
 /// # Panics
 ///
+/// Panics when a length-clipped reasoning retry drops or moves the recall message.
+#[tokio::test]
+async fn length_clipped_reasoning_retry_keeps_recall_message() {
+    let (_dir, pool) = test_pool().await;
+    let row_id = insert_compacted_fact(
+        &pool,
+        "Аня (@anya)",
+        "synthetic fact omitted from replay",
+        5,
+    )
+    .await;
+    let llm = mock_server(vec![
+        embeddings_body(&[axis(0)]),
+        r#"{"choices":[{"finish_reason":"length","message":{"role":"assistant","content":"обрезанный ответ"}}]}"#.into(),
+        reply_response("готовый ответ"),
+    ])
+    .await;
+    let qdrant = mock_server(vec![qdrant_points(&[hit_point(1, 0.9, row_id)])]).await;
+    let chat = recalled_chat(&llm.url, qdrant_client(&qdrant));
+    let turn = base_turn("текущий вопрос");
+    let reply = chat_reply_with_proposal(
+        &chat,
+        &pool,
+        &StickerReplies::for_tests(),
+        &StickerCatalog::default(),
+        &turn,
+        None,
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        reply.text, "готовый ответ",
+        "length-clipped reply retries without reasoning"
+    );
+    let completions = completion_requests(&llm);
+    assert_eq!(
+        completions.len(),
+        2,
+        "length-clipped reasoning reply retried once"
+    );
+    let first_body = body_of(&completions[0]);
+    let second_body = body_of(&completions[1]);
+    assert_eq!(
+        second_body.get("reasoning_effort").and_then(Value::as_str),
+        Some("none"),
+        "retry disables reasoning: {second_body}"
+    );
+    for body in [&first_body, &second_body] {
+        assert_eq!(
+            recall_indices(body).len(),
+            1,
+            "each attempt carries one recall message"
+        );
+        let recall_index = recall_indices(body)[0];
+        let current_index = current_user_index(body, "текущий вопрос");
+        assert_eq!(
+            recall_index.saturating_add(1),
+            current_index,
+            "recall stays immediately before the current question"
+        );
+    }
+    assert_eq!(
+        recall_content(&first_body),
+        recall_content(&second_body),
+        "retry keeps the recall message unchanged"
+    );
+    llm.task.abort();
+    qdrant.task.abort();
+}
+
+/// # Panics
+///
 /// Panics when a vision tool round replaces or moves the recall message.
 #[tokio::test]
 async fn vision_turn_tool_round_replaces_only_current_question() {

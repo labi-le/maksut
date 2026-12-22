@@ -47,6 +47,7 @@ const SCHEMA: &[&str] = &[
     "CREATE TABLE IF NOT EXISTS chat_messages (id INTEGER PRIMARY KEY AUTOINCREMENT, chat_id INTEGER NOT NULL, author_id INTEGER NOT NULL, author_name TEXT NOT NULL, role TEXT NOT NULL CHECK(role IN ('user', 'assistant')), text TEXT NOT NULL, message_id INTEGER, flags INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL, compacted_at INTEGER)",
     "CREATE INDEX IF NOT EXISTS chat_messages_lookup ON chat_messages(chat_id, compacted_at, id)",
     "CREATE INDEX IF NOT EXISTS chat_messages_chat_id ON chat_messages(chat_id, id)",
+    "CREATE INDEX IF NOT EXISTS chat_messages_selector_eligible ON chat_messages(chat_id, id) WHERE flags = 0 AND role IN ('user', 'assistant') AND trim(text) <> ''",
     "CREATE TABLE IF NOT EXISTS chat_summaries (chat_id INTEGER PRIMARY KEY, summary TEXT NOT NULL, through_message_id INTEGER NOT NULL, updated_at INTEGER NOT NULL)",
     "CREATE TABLE IF NOT EXISTS chats (chat_id INTEGER PRIMARY KEY, title TEXT NOT NULL DEFAULT '', kind TEXT NOT NULL DEFAULT '', updated_at INTEGER NOT NULL)",
     "CREATE TABLE IF NOT EXISTS web_auth (id INTEGER PRIMARY KEY CHECK(id = 1), password_hash TEXT NOT NULL, updated_at INTEGER NOT NULL)",
@@ -69,6 +70,16 @@ const SCHEMA: &[&str] = &[
     "CREATE TABLE IF NOT EXISTS scheduled_task_runs (id INTEGER PRIMARY KEY AUTOINCREMENT, task_id INTEGER NOT NULL, chat_id INTEGER NOT NULL DEFAULT 0, \"trigger\" TEXT NOT NULL CHECK(\"trigger\" IN ('scheduled', 'manual')), status TEXT NOT NULL, error_code TEXT NOT NULL DEFAULT '', preview TEXT NOT NULL DEFAULT '', cost_microdollars INTEGER NOT NULL DEFAULT 0, started_at INTEGER NOT NULL, finished_at INTEGER, usage_baseline_id INTEGER NOT NULL DEFAULT 0)",
     "CREATE INDEX IF NOT EXISTS scheduled_task_runs_task_time ON scheduled_task_runs(task_id, started_at DESC)",
     "CREATE INDEX IF NOT EXISTS scheduled_task_runs_time ON scheduled_task_runs(started_at)",
+    "CREATE TABLE IF NOT EXISTS selector_point_alloc (id INTEGER PRIMARY KEY AUTOINCREMENT, chat_id INTEGER NOT NULL, message_id INTEGER NOT NULL, status TEXT NOT NULL CHECK(status IN ('pending', 'active', 'retired')), singleton_sha256 TEXT NOT NULL, window_sha256 TEXT NOT NULL, allocated_at INTEGER NOT NULL, retired_at INTEGER)",
+    "CREATE INDEX IF NOT EXISTS selector_point_alloc_chat_status ON selector_point_alloc(chat_id, status, id)",
+    "CREATE INDEX IF NOT EXISTS selector_point_alloc_message ON selector_point_alloc(chat_id, message_id, status)",
+    "CREATE INDEX IF NOT EXISTS selector_point_alloc_status ON selector_point_alloc(status, id)",
+    "CREATE TABLE IF NOT EXISTS selector_active (chat_id INTEGER NOT NULL, message_id INTEGER NOT NULL, point_id INTEGER NOT NULL UNIQUE, PRIMARY KEY(chat_id, message_id))",
+    "CREATE INDEX IF NOT EXISTS selector_active_point ON selector_active(point_id)",
+    "CREATE TABLE IF NOT EXISTS chat_selector_state (chat_id INTEGER PRIMARY KEY, collection TEXT NOT NULL, model TEXT NOT NULL, policy_version TEXT NOT NULL, snapshot_min_id INTEGER, snapshot_max_id INTEGER, snapshot_ready INTEGER NOT NULL DEFAULT 0 CHECK(snapshot_ready IN (0, 1)), dirty INTEGER NOT NULL DEFAULT 0 CHECK(dirty IN (0, 1)), dirty_generation INTEGER NOT NULL DEFAULT 0, published_generation INTEGER NOT NULL DEFAULT 0, owner_token TEXT NOT NULL DEFAULT '', lease_until INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL)",
+    "CREATE INDEX IF NOT EXISTS chat_selector_state_discovery ON chat_selector_state(dirty, snapshot_ready, updated_at, chat_id)",
+    "CREATE INDEX IF NOT EXISTS chat_selector_state_urgent ON chat_selector_state(chat_id) WHERE dirty = 1 OR snapshot_ready = 0",
+    "CREATE INDEX IF NOT EXISTS chat_selector_state_clean ON chat_selector_state(chat_id, snapshot_max_id) WHERE dirty = 0 AND snapshot_ready = 1",
 ];
 
 /// Creates the SQLite schema and runs one-time migrations.

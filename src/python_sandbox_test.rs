@@ -336,6 +336,7 @@ fn tool_ctx<'ctx>(
         bot: None,
         progress: None,
         read_url_targets: &[],
+        replay_ids: &[],
         scheduled_run: false,
     }
 }

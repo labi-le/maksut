@@ -15,5 +15,7 @@
   "scheduled_prompt": "",
   "scheduled_edit_prompt": "",
   "memory_check": false,
+  "memory_old_fact_fixtures": [],
+  "evidence_container": "",
   "require": false
 }

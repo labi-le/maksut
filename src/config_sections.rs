@@ -521,6 +521,16 @@ pub(crate) struct MemorySettings {
     pub search_recent_messages: usize,
     /// Whether ordinary chat turns proactively retrieve older history.
     pub proactive_recall: bool,
+    /// Enables the expanded selector path for explicit `chat_search` calls.
+    pub chat_search_selector: bool,
+    /// Selector collection override; empty derives the per-dimension name.
+    pub selector_collection: String,
+    /// Maximum rows in the selector horizon.
+    pub chat_search_window_rows: usize,
+    /// Maximum UTF-8 bytes of message text in the selector horizon.
+    pub chat_search_window_bytes: usize,
+    /// Model used for one selector completion.
+    pub selector_model: String,
     /// Qdrant URL; empty disables the vector index.
     pub qdrant_url: String,
     /// Qdrant collection name.
@@ -760,6 +770,9 @@ pub(crate) struct RetrySettings {
     /// Retries for Telegram file transfers.
     #[serde(default = "RetryPolicy::telegram_file")]
     pub telegram_file: RetryPolicy,
+    /// Retries for the selector completion; strictly single-shot.
+    #[serde(default = "RetryPolicy::selector")]
+    pub selector: RetryPolicy,
 }
 
 /// Disposable Python sandbox client and quota bounds.
@@ -1045,6 +1058,11 @@ defaults!(MemorySettings {
     search_max_chars: 4000,
     search_recent_messages: 5,
     proactive_recall: true,
+    chat_search_selector: false,
+    selector_collection: String::new(),
+    chat_search_window_rows: 5000,
+    chat_search_window_bytes: 0x0010_0000,
+    selector_model: "deepseek-v4.1-flash".into(),
     qdrant_url: String::new(),
     qdrant_collection: "maksut_memory".into(),
     qdrant_timeout_secs: 5,
@@ -1155,4 +1173,5 @@ defaults!(RetrySettings {
     download_fallback: RetryPolicy::download_fallback(),
     delivery: RetryPolicy::delivery(),
     telegram_file: RetryPolicy::telegram_file(),
+    selector: RetryPolicy::selector(),
 });

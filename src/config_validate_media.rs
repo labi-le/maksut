@@ -1,4 +1,4 @@
-use crate::config_validate::{count, signed, usize_count};
+use crate::config_validate::{count, non_empty, signed, usize_count};
 use crate::{
     GarageSettings, MediaCacheSettings, MediaSettings, MemorySettings, ReadUrlSettings,
     ResearchSettings, parse_http_endpoint,
@@ -412,7 +412,44 @@ impl MemorySettings {
             64 * 1024,
             48 * 1024 * 1024,
         )?;
-        usize_count("memory.self_fact_limit", self.self_fact_limit, 1, 150)
+        usize_count("memory.self_fact_limit", self.self_fact_limit, 1, 150)?;
+        if !self.selector_collection.is_empty()
+            && (self.selector_collection.chars().count() > 128
+                || !self
+                    .selector_collection
+                    .chars()
+                    .all(|ch| ch.is_ascii_alphanumeric() || ch == '-' || ch == '_'))
+        {
+            return Err(
+                "memory.selector_collection must be empty or 1..=128 characters of [A-Za-z0-9_-]"
+                    .into(),
+            );
+        }
+        if self.selector_collection.is_empty() {
+            let derived = format!(
+                "{}_chat_selector_v1_{}",
+                self.qdrant_collection, self.embedding_dim
+            );
+            if derived.chars().count() > 128 {
+                return Err("memory.selector_collection derived name is too long".into());
+            }
+        }
+        non_empty("memory.selector_model", &self.selector_model)?;
+        if self.selector_model.chars().count() > 100 {
+            return Err("memory.selector_model must be at most 100 characters".into());
+        }
+        usize_count(
+            "memory.chat_search_window_rows",
+            self.chat_search_window_rows,
+            1,
+            5000,
+        )?;
+        usize_count(
+            "memory.chat_search_window_bytes",
+            self.chat_search_window_bytes,
+            1,
+            0x0010_0000,
+        )
     }
 }
 

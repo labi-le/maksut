@@ -39,6 +39,8 @@ pub(crate) struct ToolContext<'ctx> {
     pub progress: Option<&'ctx chat_stub::TurnProgress>,
     /// URLs discovered earlier in the same turn that `read_url` may open.
     pub read_url_targets: &'ctx [Url],
+    /// SQLite row ids replayed into the current prompt and excluded from retrieval.
+    pub replay_ids: &'ctx [i64],
     /// Unattended scheduled-task turn.
     pub scheduled_run: bool,
 }
@@ -75,6 +77,8 @@ pub(crate) struct ToolState {
     pub read_url_calls: usize,
     /// Chat history searches spent this turn.
     pub chat_search_calls: usize,
+    /// Selector-mode chat searches spent this turn.
+    pub chat_search_selector_calls: usize,
     /// Owner memory dumps spent this turn.
     pub self_memory_calls: usize,
     /// Archive media sends spent this turn.
@@ -130,6 +134,7 @@ impl ToolState {
             search_calls: 0,
             read_url_calls: 0,
             chat_search_calls: 0,
+            chat_search_selector_calls: 0,
             self_memory_calls: 0,
             send_chat_media_calls: 0,
             transcribe_calls: 0,
@@ -208,6 +213,33 @@ async fn chat_search_tool(ctx: &ToolContext<'_>, state: &mut ToolState, args: &V
         Ok(request) => request,
         Err(reason) => return reason,
     };
+    let selector_mode = ctx.chat.chat_search_selector
+        && request.author_id.is_none()
+        && request.since.is_none()
+        && request.until.is_none()
+        && request.limit == 5;
+    if selector_mode {
+        if state.chat_search_selector_calls >= 1 {
+            return "лимит селекторного поиска по истории на ответ".to_owned();
+        }
+        state.chat_search_calls = state.chat_search_calls.saturating_add(1);
+        state.chat_search_selector_calls = state.chat_search_selector_calls.saturating_add(1);
+        ack_lookup(ctx, state);
+        let input = chat_search_selector::SelectorInput {
+            chat: ctx.chat,
+            pool: ctx.pool,
+            chat_id: ctx.chat_id,
+            user_id: ctx.user_id,
+            sender_name: ctx.sender_name,
+            current_message_id: ctx.message_id,
+            query: &request.query,
+            replay_ids: ctx.replay_ids,
+        };
+        return match chat_search_selector::search(&input).await {
+            Ok(text) => text,
+            Err(reason) => format!("chat_search: {reason}"),
+        };
+    }
     state.chat_search_calls = state.chat_search_calls.saturating_add(1);
     ack_lookup(ctx, state);
     match chat_search::search(ctx.chat, ctx.pool, ctx.chat_id, ctx.message_id, &request).await {

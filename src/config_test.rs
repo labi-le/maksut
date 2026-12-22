@@ -470,3 +470,96 @@ fn python_sandbox_defaults_and_bounds() {
             .contains("chat.python_calls_per_reply")
     );
 }
+
+/// # Panics
+///
+/// Panics when selector defaults or parsing disagree with the ADR.
+#[test]
+fn selector_defaults_toml_and_bounds_validate() {
+    let defaults = Config::default();
+    assert!(!defaults.memory.chat_search_selector);
+    assert!(defaults.memory.selector_collection.is_empty());
+    assert_eq!(defaults.memory.chat_search_window_rows, 5000);
+    assert_eq!(defaults.memory.chat_search_window_bytes, 1_048_576);
+    assert_eq!(defaults.memory.selector_model, "deepseek-v4.1-flash");
+    assert_eq!(defaults.retry.selector.attempts, 1);
+    assert!(defaults.retry.selector.retry_statuses.is_empty());
+    assert!(!defaults.retry.selector.retry_transport);
+
+    let parsed = Config::parse(
+        "[memory]\nchat_search_selector = true\nselector_collection = \"custom_selector\"\n\
+         chat_search_window_rows = 123\nchat_search_window_bytes = 4096\n\
+         selector_model = \"selector-x\"\n[retry.selector]\nattempts = 1\n\
+         base_backoff_ms = 1\nmax_backoff_ms = 1\nretry_statuses = []\nretry_transport = false\n",
+    )
+    .unwrap();
+    parsed.validate().unwrap();
+    assert!(parsed.memory.chat_search_selector);
+    assert_eq!(parsed.memory.selector_collection, "custom_selector");
+    assert_eq!(parsed.memory.chat_search_window_rows, 123);
+    assert_eq!(parsed.memory.chat_search_window_bytes, 4096);
+    assert_eq!(parsed.memory.selector_model, "selector-x");
+    assert_eq!(parsed.retry.selector.attempts, 1);
+
+    let example = Config::parse(include_str!("../example.config.toml")).unwrap();
+    assert_eq!(example.retry.selector.attempts, 1);
+    assert_eq!(example.retry.selector.base_backoff_ms, 1);
+    assert_eq!(example.retry.selector.max_backoff_ms, 1);
+    assert!(example.retry.selector.retry_statuses.is_empty());
+    assert!(!example.retry.selector.retry_transport);
+    assert_eq!(example.retry.selector.attempt_window_ms, None);
+    assert_eq!(example.memory.chat_search_window_rows, 5000);
+    assert_eq!(example.memory.chat_search_window_bytes, 1_048_576);
+}
+
+/// # Panics
+///
+/// Panics when invalid selector settings are accepted.
+#[test]
+fn selector_invalid_settings_are_rejected() {
+    let mut cfg = Config::default();
+    cfg.memory.selector_collection = "bad name".into();
+    assert!(cfg.validate().unwrap_err().contains("selector_collection"));
+    cfg.memory.selector_collection = "x".repeat(129);
+    assert!(cfg.validate().unwrap_err().contains("selector_collection"));
+    cfg.memory.selector_collection = String::new();
+    cfg.memory.selector_model = "  ".into();
+    assert!(cfg.validate().unwrap_err().contains("selector_model"));
+    cfg.memory.selector_model = "x".repeat(101);
+    assert!(cfg.validate().unwrap_err().contains("selector_model"));
+    cfg.memory.selector_model = "model".into();
+    cfg.memory.chat_search_window_rows = 5001;
+    assert!(
+        cfg.validate()
+            .unwrap_err()
+            .contains("chat_search_window_rows")
+    );
+    cfg.memory.chat_search_window_rows = 5000;
+    cfg.memory.chat_search_window_bytes = 1_048_577;
+    assert!(
+        cfg.validate()
+            .unwrap_err()
+            .contains("chat_search_window_bytes")
+    );
+    cfg.memory.chat_search_window_bytes = 1_048_576;
+    cfg.retry.selector.attempts = 2;
+    assert!(
+        cfg.validate()
+            .unwrap_err()
+            .contains("retry.selector.attempts")
+    );
+    cfg.retry.selector.attempts = 1;
+    cfg.retry.selector.retry_statuses = vec![500];
+    assert!(
+        cfg.validate()
+            .unwrap_err()
+            .contains("retry.selector.retry_statuses")
+    );
+    cfg.retry.selector.retry_statuses.clear();
+    cfg.retry.selector.retry_transport = true;
+    assert!(
+        cfg.validate()
+            .unwrap_err()
+            .contains("retry.selector.retry_transport")
+    );
+}
