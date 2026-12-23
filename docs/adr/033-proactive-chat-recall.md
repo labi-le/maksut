@@ -1,7 +1,11 @@
 # 033: Proactive chat-history recall
 
 Date: 2026-12-21
-Status: Accepted (approved 2026-12-21; default-on rollout approved; deployment remains separate)
+Status: Accepted (approved 2026-12-21; default-on rollout approved; deployment remains separate).
+Decision 7's bounded-row author scan and decision 11's no-schema-change clause
+are superseded for author lookup by [ADR 035](035-bounded-author-metadata-membership.md);
+dense/date retrieval, canonical rechecks, the 2 second deadline and the
+complete-or-disabled recall contract remain unchanged.
 
 ## Context
 
@@ -73,16 +77,21 @@ date parsing must keep the display-zone convention already used by
    the text, author and timestamp from SQLite, not from the Qdrant payload.
    Only `kind = "chat"` rows are eligible.
 
-7. Author metadata lookup is bounded and complete-or-disabled. The existing
-   `chat_messages_chat_id(chat_id, id)` index can scan one chat without a full
-   table scan, but there is no author or name index. Scan the newest bounded
-   chat rows of the current chat through that index (with one probe row to
-   detect overflow), then filter canonical user rows in Rust and collect
-   distinct author identities under explicit row and byte caps. If either cap
-   is reached before the chat scan is exhausted, do not apply an author filter
-   and log the static reason `metadata_truncated`. A bounded window must never
-   silently drop an established identity. If the chat fits inside both caps,
-   the distinct author set is complete for the current chat.
+7. Author metadata lookup is bounded and complete-or-disabled under the
+   superseding membership contract of [ADR 035](035-bounded-author-metadata-membership.md).
+   `chat_authors` stores distinct canonical eligible `(chat_id, author_id)`
+   identities maintained transactionally by narrow `chat_messages` triggers;
+   `chat_messages_recall_authors` is the matching partial index. One bounded
+   SQL statement reads at most 2049 membership rows ordered by `author_id`
+   (the 2049th is an identity overflow) and at most two newest eligible
+   canonical rows per author through that partial index, then applies the
+   current-message, duplicate-current-id, 128-byte name and per-distinct-author
+   256 KiB byte caps in Rust. If membership backfill is pending, the caps are
+   reached, a selected name is overlong, a membership row lacks canonical
+   rows, or two newest rows both match the current message id, the lookup fails
+   closed with no authors and the caller logs the static reason
+   `metadata_truncated` once; dense and date retrieval continue. A partial
+   window never silently drops an established identity.
 
 8. Wrap the complete retrieval operation, including metadata, embedding
    retries, the Qdrant request and the canonical SQL check, in one 2 second
@@ -97,8 +106,10 @@ date parsing must keep the display-zone convention already used by
    a static reason, counts and elapsed milliseconds; `metadata_truncated` is
    logged once at detection so it survives a later failure or timeout. Logs
    never contain prompt text, query text, message text, author names or
-   provider error bodies. The metadata scan bounds all examined current-chat
-   rows before canonical filtering.
+   provider error bodies. Author readiness and lookup are bounded as described
+   in [ADR 035](035-bounded-author-metadata-membership.md): readiness is
+   fail-closed membership state, and one lookup reads at most 2049 membership
+   rows plus two indexed canonical probes per author.
 
 10. Render retrieved rows as a separate user-role data message immediately
     before the current user question. That message contains only serialized
@@ -116,9 +127,11 @@ date parsing must keep the display-zone convention already used by
     message remains separate. URLs in retrieved text do not enter
     `recent_urls`, `discovered_urls` or `read_url` targets.
 
-11. Do not add a tool, indexer, collection, schema change, hybrid fusion,
-    snapcompact change or embedding-model migration. `chat_search` remains an
-    explicit tool with its existing behavior.
+11. Do not add a tool, indexer, collection, hybrid fusion, snapcompact change
+    or embedding-model migration. [ADR 035](035-bounded-author-metadata-membership.md)
+    supersedes this clause only for the `chat_authors` membership table, its
+    partial index, narrow membership triggers and bounded resumable backfill.
+    `chat_search` remains an explicit tool with its existing behavior.
 
 ## Production adaptation and measured policy
 
@@ -127,8 +140,8 @@ name-token filters built from a complete pre-cutoff author set. Production adds
 three adaptations that the benchmark did not measure:
 
 - display-zone date boundaries instead of the fixture UTC convention;
-- a bounded, complete-or-disabled metadata scan instead of an unbounded author
-  index;
+- a bounded, complete-or-disabled membership lookup and resumable backfill
+  instead of an unbounded author index;
 - prompt placement and serialization inside the live chat pipeline.
 
 The bounded metadata fallback must not be described as measured retrieval
@@ -146,8 +159,10 @@ regressions, cap truncation, ambiguity and author filter suppression.
 | Text per row | 400 characters |
 | Serialized data block | 4000 characters |
 | Retrieval deadline, including retries | 2 seconds |
-| Author metadata rows examined | 2048 |
-| Author metadata bytes collected | 256 KiB |
+| Distinct author identities selected | 2048 |
+| Membership rows read per lookup | 2049 (2049th = overflow) |
+| Selected author name | 128 bytes |
+| Author metadata bytes collected (one name per distinct author) | 256 KiB (`>=` fails closed) |
 
 ## Benchmark evidence
 
@@ -176,12 +191,14 @@ quality.
 
 ## Consequences
 
-- With the default setting, eligible turns add one metadata scan, one embedding
-  request and one read-only Qdrant query, bounded by 2 seconds. They may add up
-  to 4000 characters to the prompt and consume extra tokens.
+- With the default setting, eligible turns add one bounded membership lookup,
+  one embedding request and one read-only Qdrant query, bounded by 2 seconds.
+  They may add up to 4000 characters to the prompt and consume extra tokens.
 - An unavailable embedding or Qdrant service degrades to the existing prompt
   after the deadline. It does not block the reply or create an index.
-- A chat too large for the metadata caps loses automatic author filtering but
+- A chat with more than 2048 distinct eligible authors, an overlong selected
+  author name, 256 KiB of selected author names, duplicate current-message
+  rows or incomplete membership backfill loses automatic author filtering but
   keeps dense retrieval and date filters. The degrade is logged.
 - `memory.proactive_recall = false` restores the previous prompt without a
   restart-time migration. Configuration files reject unknown keys through the

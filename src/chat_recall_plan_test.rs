@@ -337,7 +337,7 @@ async fn recall_author_metadata_examines_mixed_rows_under_cap() {
     let lookup = load_recall_authors(&pool, ChatId(1), 0).await.unwrap();
     assert!(
         lookup.complete,
-        "2048 examined mixed rows stay inside the row cap"
+        "ineligible rows do not consume the identity cap"
     );
     assert_eq!(
         lookup.authors.len(),
@@ -353,9 +353,9 @@ async fn recall_author_metadata_examines_mixed_rows_under_cap() {
 
 /// # Panics
 ///
-/// Panics when the examined row cap scans past mixed rows to find an old author.
+/// Panics when ineligible rows hide an old eligible author.
 #[tokio::test]
-async fn recall_author_metadata_stops_at_examined_row_cap_with_mixed_rows() {
+async fn recall_author_metadata_ignores_ineligible_rows_beyond_old_row_window() {
     let (_dir, pool) = test_pool().await;
     let mut tx = pool.begin().await.unwrap();
     let _oldest: SqliteQueryResult = sqlx::query(
@@ -387,17 +387,23 @@ async fn recall_author_metadata_stops_at_examined_row_cap_with_mixed_rows() {
     tx.commit().await.unwrap();
     let lookup = load_recall_authors(&pool, ChatId(1), 0).await.unwrap();
     assert!(
-        !lookup.complete,
-        "a probe row beyond the newest 2048 examined rows marks metadata incomplete"
+        lookup.complete,
+        "ineligible rows never hide a canonical author identity"
     );
-    assert!(
-        lookup.authors.is_empty(),
-        "cap truncation returns no partial or older author identities"
+    assert_eq!(
+        lookup
+            .authors
+            .iter()
+            .map(|entry| entry.id)
+            .collect::<Vec<_>>(),
+        vec![7],
+        "the old eligible author remains the only membership row"
     );
     let plan = plan_recall("@seven тема", &lookup).unwrap();
     assert_eq!(
-        plan.author_id, None,
-        "an author outside the examined cap never becomes a guessed filter"
+        plan.author_id,
+        Some(7),
+        "the old eligible author still resolves from complete metadata"
     );
 }
 
@@ -405,7 +411,7 @@ async fn recall_author_metadata_stops_at_examined_row_cap_with_mixed_rows() {
 ///
 /// Panics when caps produce partial identities or guessed filters.
 #[tokio::test]
-async fn recall_author_metadata_truncates_at_row_byte_and_name_caps() {
+async fn recall_author_metadata_truncates_at_identity_byte_and_name_caps() {
     let (_dir, pool) = test_pool().await;
     let mut tx = pool.begin().await.unwrap();
     let _oldest: SqliteQueryResult = sqlx::query(
@@ -440,7 +446,7 @@ async fn recall_author_metadata_truncates_at_row_byte_and_name_caps() {
     let lookup = load_recall_authors(&pool, ChatId(1), 0).await.unwrap();
     assert!(
         !lookup.complete,
-        "a 2049-row probe must mark metadata incomplete"
+        "a 2049th identity row must mark metadata incomplete"
     );
     assert!(
         lookup.authors.is_empty(),

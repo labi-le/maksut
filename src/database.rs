@@ -48,6 +48,11 @@ const SCHEMA: &[&str] = &[
     "CREATE INDEX IF NOT EXISTS chat_messages_lookup ON chat_messages(chat_id, compacted_at, id)",
     "CREATE INDEX IF NOT EXISTS chat_messages_chat_id ON chat_messages(chat_id, id)",
     "CREATE INDEX IF NOT EXISTS chat_messages_selector_eligible ON chat_messages(chat_id, id) WHERE flags = 0 AND role IN ('user', 'assistant') AND trim(text) <> ''",
+    "CREATE INDEX IF NOT EXISTS chat_messages_recall_authors ON chat_messages(chat_id, author_id, id) WHERE role = 'user' AND author_id > 0 AND flags = 0",
+    "CREATE TABLE IF NOT EXISTS chat_authors (chat_id INTEGER NOT NULL, author_id INTEGER NOT NULL, PRIMARY KEY (chat_id, author_id)) WITHOUT ROWID",
+    "CREATE TRIGGER IF NOT EXISTS chat_messages_author_insert AFTER INSERT ON chat_messages FOR EACH ROW WHEN NEW.role = 'user' AND NEW.author_id > 0 AND NEW.flags = 0 BEGIN INSERT OR IGNORE INTO chat_authors (chat_id, author_id) VALUES (NEW.chat_id, NEW.author_id); END",
+    "CREATE TRIGGER IF NOT EXISTS chat_messages_author_delete AFTER DELETE ON chat_messages FOR EACH ROW WHEN OLD.role = 'user' AND OLD.author_id > 0 AND OLD.flags = 0 BEGIN DELETE FROM chat_authors WHERE chat_id = OLD.chat_id AND author_id = OLD.author_id AND NOT EXISTS (SELECT 1 FROM chat_messages WHERE chat_id = OLD.chat_id AND author_id = OLD.author_id AND role = 'user' AND author_id > 0 AND flags = 0); END",
+    "CREATE TRIGGER IF NOT EXISTS chat_messages_author_update AFTER UPDATE OF flags, role, author_id, chat_id ON chat_messages FOR EACH ROW WHEN (OLD.chat_id IS NOT NEW.chat_id OR OLD.author_id IS NOT NEW.author_id OR OLD.role IS NOT NEW.role OR OLD.flags IS NOT NEW.flags) AND ((OLD.role = 'user' AND OLD.author_id > 0 AND OLD.flags = 0) OR (NEW.role = 'user' AND NEW.author_id > 0 AND NEW.flags = 0)) BEGIN DELETE FROM chat_authors WHERE chat_id = OLD.chat_id AND author_id = OLD.author_id AND NOT EXISTS (SELECT 1 FROM chat_messages WHERE chat_id = OLD.chat_id AND author_id = OLD.author_id AND role = 'user' AND author_id > 0 AND flags = 0); INSERT OR IGNORE INTO chat_authors (chat_id, author_id) SELECT NEW.chat_id, NEW.author_id WHERE NEW.role = 'user' AND NEW.author_id > 0 AND NEW.flags = 0; END",
     "CREATE TABLE IF NOT EXISTS chat_summaries (chat_id INTEGER PRIMARY KEY, summary TEXT NOT NULL, through_message_id INTEGER NOT NULL, updated_at INTEGER NOT NULL)",
     "CREATE TABLE IF NOT EXISTS chats (chat_id INTEGER PRIMARY KEY, title TEXT NOT NULL DEFAULT '', kind TEXT NOT NULL DEFAULT '', updated_at INTEGER NOT NULL)",
     "CREATE TABLE IF NOT EXISTS web_auth (id INTEGER PRIMARY KEY CHECK(id = 1), password_hash TEXT NOT NULL, updated_at INTEGER NOT NULL)",
@@ -95,6 +100,9 @@ async fn ensure_schema(pool: &SqlitePool) -> Result<(), sqlx::Error> {
     migrate_scheduled_runs(pool).await?;
     init_cache(pool).await?;
     media_store::init_media_store(pool).await?;
+    if let Err(error) = chat_authors::backfill_tick(pool).await {
+        tracing::debug!(%error, "chat author startup backfill deferred");
+    }
     Ok(())
 }
 

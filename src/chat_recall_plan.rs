@@ -4,8 +4,10 @@ use crate::chat_search_query::display_day_bounds;
 use crate::*;
 use std::collections::HashSet;
 
-/// Maximum current-chat rows scanned for author metadata.
-const MAX_AUTHOR_ROWS: usize = 2048;
+/// Maximum distinct author identities returned for one chat.
+const MAX_AUTHOR_IDENTITIES: usize = 2048;
+/// Maximum bytes allowed for one selected author name.
+const MAX_AUTHOR_NAME_BYTES: usize = 128;
 /// Maximum author-name bytes collected before metadata is considered incomplete.
 const MAX_METADATA_BYTES: usize = 256 * 1024;
 /// Character cap for the embedded recall query.
@@ -62,60 +64,131 @@ enum DateMatch {
     },
 }
 
-/// Canonical metadata row selected from current-chat messages.
-type MetadataRow = (i64, String, i64, Option<i64>, Option<String>);
+/// One bounded lookup row: readiness, author id and the newest two canonical rows.
+type LookupRow = (
+    i64,
+    Option<i64>,
+    Option<i64>,
+    Option<String>,
+    Option<i64>,
+    Option<i64>,
+    Option<String>,
+    Option<i64>,
+);
 
-/// Loads bounded author identities from one chat through the chat-id index.
+/// Reads at most 2049 membership rows and two canonical rows per author.
+pub(crate) const LOOKUP_AUTHORS_SQL: &str = "\
+WITH ready AS ( \
+    SELECT ( \
+        EXISTS(SELECT 1 FROM memory_meta WHERE key = ? AND value = 'done') \
+        OR ( \
+            EXISTS(SELECT 1 FROM memory_meta WHERE key = 'chat_authors_backfill:global' AND value = 'done') \
+            AND NOT EXISTS(SELECT 1 FROM memory_meta WHERE key = ?) \
+        ) \
+    ) AS complete \
+), \
+authors AS ( \
+    SELECT a.chat_id, a.author_id \
+    FROM chat_authors a \
+    WHERE a.chat_id = ? AND (SELECT complete FROM ready) = 1 \
+    ORDER BY a.author_id \
+    LIMIT 2049 \
+) \
+SELECT r.complete, \
+       a.author_id, \
+       newest.id, \
+       CASE WHEN length(CAST(newest.author_name AS BLOB)) <= 128 \
+            THEN newest.author_name ELSE NULL END, \
+       newest.message_id, \
+       second.id, \
+       CASE WHEN length(CAST(second.author_name AS BLOB)) <= 128 \
+            THEN second.author_name ELSE NULL END, \
+       second.message_id \
+FROM ready r \
+LEFT JOIN authors a ON 1 = 1 \
+LEFT JOIN chat_messages newest ON newest.id = ( \
+    SELECT m.id FROM chat_messages m \
+    WHERE m.chat_id = a.chat_id AND m.author_id = a.author_id \
+      AND m.role = 'user' AND m.author_id > 0 AND m.flags = 0 \
+    ORDER BY m.id DESC LIMIT 1 \
+) \
+LEFT JOIN chat_messages second ON second.id = ( \
+    SELECT m.id FROM chat_messages m \
+    WHERE m.chat_id = a.chat_id AND m.author_id = a.author_id \
+      AND m.role = 'user' AND m.author_id > 0 AND m.flags = 0 \
+    ORDER BY m.id DESC LIMIT 1 OFFSET 1 \
+) \
+ORDER BY a.author_id";
+
+/// Loads bounded author identities from one chat through `chat_authors`.
 ///
 /// # Errors
 ///
-/// Returns a database error when the metadata scan fails.
+/// Returns a database error when the metadata lookup fails.
 pub(crate) async fn load_recall_authors(
     pool: &SqlitePool,
     chat_id: ChatId,
     current_message_id: i32,
 ) -> Result<RecallAuthorLookup, String> {
-    let rows: Vec<MetadataRow> = sqlx::query_as(
-        "SELECT author_id, role, flags, message_id, \
-                CASE WHEN length(CAST(author_name AS BLOB)) <= 128 \
-                     THEN author_name ELSE NULL END \
-         FROM ( \
-             SELECT id, author_id, author_name, role, flags, message_id \
-             FROM chat_messages \
-             WHERE chat_id = ? \
-             ORDER BY id DESC \
-             LIMIT 2049 \
-         ) \
-         ORDER BY id DESC",
-    )
-    .bind(chat_id.0)
-    .fetch_all(pool)
-    .await
-    .map_err(|error| format!("database: {error}"))?;
-    if rows.len() > MAX_AUTHOR_ROWS {
+    let marker_key = format!("chat_authors_backfill:chat:{}", chat_id.0);
+    let rows: Vec<LookupRow> = sqlx::query_as(LOOKUP_AUTHORS_SQL)
+        .bind(&marker_key)
+        .bind(&marker_key)
+        .bind(chat_id.0)
+        .fetch_all(pool)
+        .await
+        .map_err(|error| format!("database: {error}"))?;
+    let Some(first) = rows.first() else {
+        return Ok(incomplete_lookup());
+    };
+    if first.0 == 0 {
+        return Ok(incomplete_lookup());
+    }
+    let author_rows = rows.iter().filter(|row| row.1.is_some()).count();
+    if author_rows > MAX_AUTHOR_IDENTITIES {
         return Ok(incomplete_lookup());
     }
     let current = i64::from(current_message_id);
     let mut metadata_bytes = 0_usize;
-    let mut seen = HashSet::new();
     let mut authors = Vec::new();
-    for (author_id, role, flags, message_id, name) in rows {
-        if role != "user" || author_id <= 0 || flags != 0 {
+    for (
+        _,
+        author_id,
+        newest_id,
+        newest_name,
+        newest_message_id,
+        second_id,
+        second_name,
+        second_message_id,
+    ) in rows
+    {
+        let Some(author_key) = author_id else {
             continue;
+        };
+        if newest_id.is_none() {
+            return Ok(incomplete_lookup());
         }
-        if message_id == Some(current) {
+        let selected_name = if newest_message_id != Some(current) {
+            newest_name
+        } else if second_id.is_some() {
+            if second_message_id == Some(current) {
+                return Ok(incomplete_lookup());
+            }
+            second_name
+        } else {
             continue;
-        }
-        let Some(stored_name) = name else {
+        };
+        let Some(stored_name) = selected_name else {
             return Ok(incomplete_lookup());
         };
+        if stored_name.len() > MAX_AUTHOR_NAME_BYTES {
+            return Ok(incomplete_lookup());
+        }
         metadata_bytes = metadata_bytes.saturating_add(stored_name.len());
         if metadata_bytes >= MAX_METADATA_BYTES {
             return Ok(incomplete_lookup());
         }
-        if seen.insert(author_id) {
-            authors.push(parse_author_identity(author_id, &stored_name));
-        }
+        authors.push(parse_author_identity(author_key, &stored_name));
     }
     Ok(RecallAuthorLookup {
         authors,

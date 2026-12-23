@@ -299,6 +299,8 @@ pub(crate) use memory::{
 pub(crate) use memory::{
     IGNORE_REASON, compact_all_chats, compact_chat, format_line, prune_expired_ignores,
 };
+/// Bounded chat author membership backfill.
+mod chat_authors;
 /// Frozen BM25 candidate scorer.
 mod chat_bm25;
 /// Chat embedding indexer.
@@ -685,6 +687,7 @@ async fn main() -> ExitCode {
         *catalog_cfg.sticker_catalog.write().await = catalog;
     });
     let _compactor_task: JoinHandle<()> = tokio::spawn(memory_compactor(Arc::clone(&settings)));
+    let _authors_task = tokio::spawn(chat_authors::maintenance(Arc::clone(&settings)));
     let _indexer_task = tokio::spawn(chat_embeddings::chat_indexer(Arc::clone(&settings)));
     let _selector_indexer_task = tokio::spawn(chat_selector_lifecycle::selector_indexer(
         Arc::clone(&settings),
@@ -778,6 +781,8 @@ mod chat_admin_test;
 mod chat_audit_github_test;
 #[cfg(test)]
 mod chat_audit_test;
+#[cfg(test)]
+mod chat_authors_test;
 #[cfg(test)]
 mod chat_bm25_test;
 #[cfg(test)]

@@ -6,10 +6,14 @@ use crate::test_support::{chat_reply, chat_reply_with_proposal};
 use crate::*;
 use core::fmt::Result as FmtResult;
 use core::fmt::Write as _;
+use std::io::{Error as IoError, Result as IoResult, Write as IoWrite};
 use std::sync::Mutex;
 use teloxide::types::{InlineKeyboardButton, InlineKeyboardMarkup};
 use tokio::net::TcpListener;
 use tokio::sync::Mutex as TokioMutex;
+use tracing::subscriber;
+use tracing_subscriber::filter::LevelFilter;
+use tracing_subscriber::fmt::MakeWriter;
 
 struct PreparedFileGuard(PathBuf);
 
@@ -5207,4 +5211,187 @@ fn non_owner_notice_lists_available_tools() {
     ] {
         assert!(!notice.contains(forbidden), "{forbidden}: {notice}");
     }
+}
+
+#[derive(Clone, Default)]
+struct ChatLogSink(Arc<Mutex<Vec<u8>>>);
+
+struct ChatLogWriter(Arc<Mutex<Vec<u8>>>);
+
+impl IoWrite for ChatLogWriter {
+    fn write(&mut self, buf: &[u8]) -> IoResult<usize> {
+        self.0
+            .lock()
+            .map_err(|error| IoError::other(format!("log sink mutex poisoned: {error}")))?
+            .extend_from_slice(buf);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> IoResult<()> {
+        Ok(())
+    }
+}
+
+impl<'writer> MakeWriter<'writer> for ChatLogSink {
+    type Writer = ChatLogWriter;
+
+    fn make_writer(&'writer self) -> Self::Writer {
+        ChatLogWriter(Arc::clone(&self.0))
+    }
+}
+
+impl ChatLogSink {
+    fn text(&self) -> String {
+        String::from_utf8(self.0.lock().unwrap().clone()).unwrap()
+    }
+}
+
+fn capture_chat_logs(sink: &ChatLogSink) -> subscriber::DefaultGuard {
+    let subscriber = tracing_subscriber::fmt()
+        .with_max_level(LevelFilter::WARN)
+        .with_ansi(false)
+        .with_writer(sink.clone())
+        .finish();
+    subscriber::set_default(subscriber)
+}
+
+/// A client-side request timeout must reach callers and scheduled runs as `timeout`.
+#[tokio::test]
+async fn client_timeout_is_classified_as_timeout_without_url_leak() {
+    let sink = ChatLogSink::default();
+    let _guard = capture_chat_logs(&sink);
+    let secret = "private-timeout-path";
+    let llm = timed_mock_server(
+        (0..5)
+            .map(|_| (Duration::from_millis(300), reply_response("late")))
+            .collect(),
+    )
+    .await;
+    let mut base = llm.url.clone();
+    base.set_path(&format!("/{secret}/v1"));
+    let mut config = ChatConfig::new(
+        base,
+        "key".into(),
+        "deepseek-v4.1-flash".into(),
+        llm.url.clone(),
+        SearchProvider::DuckDuckGo,
+        None,
+    );
+    config.http = reqwest::Client::builder()
+        .timeout(Duration::from_millis(50))
+        .build()
+        .unwrap();
+    let messages = [serde_json::json!({"role": "user", "content": "привет"})];
+    let request = CompletionRequest::new(&messages, true, 100);
+    let error = config
+        .complete_with(&request, false, false)
+        .await
+        .err()
+        .unwrap();
+    assert!(
+        matches!(&error, CompleteError::Timeout),
+        "client timeout must stay CompleteError::Timeout: {error:?}"
+    );
+    assert_eq!(
+        scheduled_exec::error_code(&error.reason()),
+        "timeout",
+        "scheduled runs must classify a completion timeout as timeout"
+    );
+    assert_eq!(
+        llm.requests.lock().unwrap().len(),
+        5,
+        "client timeout must keep the configured retry count"
+    );
+    let logs = sink.text();
+    assert!(
+        logs.contains("timeout=true") && logs.contains("LLM request timed out"),
+        "timeout diagnostics must name the timeout class: {logs}"
+    );
+    assert!(
+        !logs.contains(secret) && !logs.contains("127.0.0.1"),
+        "completion diagnostics must not leak the endpoint URL: {logs}"
+    );
+    llm.task.abort();
+}
+
+/// Non-timeout send failures must remain generic failures with safe diagnostics.
+#[tokio::test]
+async fn connection_failure_stays_failed_without_url_leak() {
+    let sink = ChatLogSink::default();
+    let _guard = capture_chat_logs(&sink);
+    let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    drop(listener);
+    let secret = "private-connect-path";
+    let base = Url::parse(&format!("http://127.0.0.1:{port}/{secret}/v1")).unwrap();
+    let config = ChatConfig::new(
+        base.clone(),
+        "key".into(),
+        "deepseek-v4.1-flash".into(),
+        base,
+        SearchProvider::DuckDuckGo,
+        None,
+    );
+    let messages = [serde_json::json!({"role": "user", "content": "привет"})];
+    let request = CompletionRequest::new(&messages, true, 100);
+    let error = config
+        .complete_with(&request, false, false)
+        .await
+        .err()
+        .unwrap();
+    assert!(
+        matches!(&error, CompleteError::Failed),
+        "connection failure must stay CompleteError::Failed: {error:?}"
+    );
+    assert_eq!(error.reason(), "model");
+    let logs = sink.text();
+    assert!(
+        logs.contains("LLM transport error") && logs.contains("connect=true"),
+        "connection failure must keep static diagnostics: {logs}"
+    );
+    assert!(
+        !logs.contains(secret) && !logs.contains("127.0.0.1"),
+        "completion diagnostics must not leak the endpoint URL: {logs}"
+    );
+}
+
+/// The outer per-attempt deadline must also surface as `CompleteError::Timeout`.
+#[tokio::test(start_paused = true)]
+async fn outer_deadline_timeout_is_classified_as_timeout() {
+    let sink = ChatLogSink::default();
+    let _guard = capture_chat_logs(&sink);
+    let llm = timed_mock_server(
+        (0..5)
+            .map(|_| (Duration::from_secs(3600), reply_response("late")))
+            .collect(),
+    )
+    .await;
+    let mut config = ChatConfig::new(
+        llm.url.clone(),
+        "key".into(),
+        "deepseek-v4.1-flash".into(),
+        llm.url.clone(),
+        SearchProvider::DuckDuckGo,
+        None,
+    );
+    config.http = reqwest::Client::builder()
+        .timeout(Duration::from_secs(3600))
+        .build()
+        .unwrap();
+    let messages = [serde_json::json!({"role": "user", "content": "привет"})];
+    let request = CompletionRequest::new(&messages, true, 100);
+    let error = config
+        .complete_with(&request, false, false)
+        .await
+        .err()
+        .unwrap();
+    assert!(
+        matches!(&error, CompleteError::Timeout),
+        "outer deadline must stay CompleteError::Timeout: {error:?}"
+    );
+    assert_eq!(scheduled_exec::error_code(&error.reason()), "timeout");
+    let logs = sink.text();
+    assert!(logs.contains("LLM request timed out"), "{logs}");
+    assert!(!logs.contains("127.0.0.1"), "{logs}");
+    llm.task.abort();
 }

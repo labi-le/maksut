@@ -492,16 +492,32 @@ async fn completion_once(
     let response = match time::timeout(attempt_timeout, sent.send()).await {
         Ok(Ok(response)) => response,
         Ok(Err(err)) => {
-            tracing::warn!(
-                attempt = ctx.attempt.saturating_add(1),
-                error = %err,
-                "LLM transport error"
-            );
-            let failure = CompleteError::Failed;
-            return Err(if policy.retry_transport {
-                AttemptFailure::retry(failure, "transport")
+            let timed_out = err.is_timeout();
+            if timed_out {
+                tracing::warn!(
+                    attempt = ctx.attempt.saturating_add(1),
+                    timeout = true,
+                    connect = err.is_connect(),
+                    "LLM request timed out"
+                );
             } else {
-                AttemptFailure::stop(failure, "transport")
+                tracing::warn!(
+                    attempt = ctx.attempt.saturating_add(1),
+                    timeout = false,
+                    connect = err.is_connect(),
+                    body = err.is_body(),
+                    "LLM transport error"
+                );
+            }
+            let (failure, detail) = if timed_out {
+                (CompleteError::Timeout, "timeout")
+            } else {
+                (CompleteError::Failed, "transport")
+            };
+            return Err(if policy.retry_transport {
+                AttemptFailure::retry(failure, detail)
+            } else {
+                AttemptFailure::stop(failure, detail)
             });
         }
         Err(_) => {

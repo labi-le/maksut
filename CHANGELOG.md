@@ -36,6 +36,7 @@
 
 ### Changed
 
+- Automatic recall now keeps author filtering for large chats with many messages and up to 2048 distinct authors instead of degrading after the newest 2048 total messages; chats with more authors, an overlong name, 256 KiB of selected author names, duplicate current-message rows or incomplete membership backfill still disable the author filter with one `metadata_truncated` log and keep dense/date recall ([ADR 035](docs/adr/035-bounded-author-metadata-membership.md)).
 - Scheduled task prompts are now capped at 10 KB (10240 characters) through `scheduled.max_prompt_chars`, up from 500
 - The bot can now read up to 25 links per reply by default (`chat.read_url_calls_per_reply` was 5) ([#227](https://github.com/labi-le/maksut/issues/227))
 - The owner web panel now uses a desktop sidebar shell on a graphite dark default with `prefers-color-scheme: light` overrides, compact `32 px` desktop controls (`44 px` on touch), flat grouped settings rows with dirty-gated saves, split-view chats, collapsible task editors, a media lightbox with top-bar controls and side navigation arrows, quieter ghost/danger row buttons (`Забыть`, `Сбросить`, `Удалить`), and a bottom-left sidebar widget showing total USD LLM spend across all chats for the current day and 7-day window (`GET /api/usage/summary`)
@@ -57,6 +58,7 @@
 
 ### Fixed
 
+- Scheduled task runs and chat incidents now record an LLM client request timeout as `timeout` instead of a generic provider failure, and LLM transport diagnostics no longer include the endpoint URL
 - Casual messages containing `забудь` and technical discussions of system prompts or prompt injection are no longer flagged as `FLAG_INJECTION` in chat memory, so they stay in memory, search, and reply context ([#242](https://github.com/labi-le/maksut/issues/242))
 - Messages with long hyphenated URL slugs, URL path hashes, or hyphenated config paths are no longer flagged as `FLAG_SECRET`, so they stay in chat memory, search, and reply context ([#242](https://github.com/labi-le/maksut/issues/242))
 - Replying to the bot's own message now keeps that message in reply context even when its text looks like a prompt injection; messages carrying secret-like tokens stay out of reply context ([#242](https://github.com/labi-le/maksut/issues/242))
