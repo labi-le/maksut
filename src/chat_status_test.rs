@@ -1,7 +1,79 @@
+use crate::chat::round_request;
 use crate::test_support::*;
 use crate::test_support::{chat_reply, chat_reply_with_proposal};
 use crate::*;
 use serde_json::json;
+
+async fn status_cap_reasoning_mock(responses: Vec<String>) -> MockServer {
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+        .await
+        .unwrap();
+    let address = listener.local_addr().unwrap();
+    let requests = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let captured = Arc::clone(&requests);
+    let queue = Arc::new(std::sync::Mutex::new(responses));
+    let task = tokio::spawn(async move {
+        loop {
+            let Ok((mut stream, _)) = listener.accept().await else {
+                break;
+            };
+            let captured = Arc::clone(&captured);
+            let queue = Arc::clone(&queue);
+            drop(tokio::spawn(async move {
+                let mut buffer = Vec::new();
+                let mut chunk = [0_u8; 4096];
+                loop {
+                    let read = stream.read(&mut chunk).await.unwrap_or(0);
+                    if read == 0 {
+                        break;
+                    }
+                    buffer.extend_from_slice(&chunk[..read]);
+                    if let Some(head_end) = test_find(&buffer, b"\r\n\r\n") {
+                        let head =
+                            String::from_utf8_lossy(&buffer[..head_end]).to_ascii_lowercase();
+                        let length = head
+                            .lines()
+                            .find_map(|line| {
+                                line.strip_prefix("content-length:")
+                                    .map(|value| value.trim().parse::<usize>().unwrap_or(0))
+                            })
+                            .unwrap_or(0);
+                        if buffer.len() >= head_end.saturating_add(4).saturating_add(length) {
+                            break;
+                        }
+                    }
+                }
+                let request = String::from_utf8_lossy(&buffer).into_owned();
+                captured.lock().unwrap().push(request.clone());
+                let body = body_of(&request);
+                let status_capped = body.get("max_tokens").and_then(Value::as_u64)
+                    == Some(u64::from(config().chat.status_max_tokens))
+                    && body.get("reasoning_effort").and_then(Value::as_str) != Some("none");
+                let payload = if status_capped {
+                    r#"{"choices":[{"finish_reason":"length","message":{"role":"assistant","content":""}}]}"#
+                        .to_owned()
+                } else {
+                    let mut pending = queue.lock().unwrap();
+                    if pending.is_empty() {
+                        r#"{"choices":[{"message":{"role":"assistant","content":""}}]}"#.to_owned()
+                    } else {
+                        pending.remove(0)
+                    }
+                };
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{payload}",
+                    payload.len()
+                );
+                drop(stream.write_all(response.as_bytes()).await);
+            }));
+        }
+    });
+    MockServer {
+        url: Url::parse(&format!("http://{address}/")).unwrap(),
+        requests,
+        task,
+    }
+}
 
 /// # Panics
 ///
@@ -531,6 +603,247 @@ async fn feature_status_tool_call_returns_snapshot() {
 /// # Panics
 ///
 /// Panics when the mock server setup or an assertion fails.
+#[tokio::test]
+async fn feature_status_round_drops_reasoning_under_status_token_cap() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("self-improve");
+    write_outbox(
+        &root,
+        "plan-1.json",
+        json!({
+            "id": "plan-1", "status": "proposed", "requested_by": 1_i64,
+            "goal": "сделай кнопку", "created_at": 1_i64,
+        }),
+    );
+    let pool = open_database(&format!(
+        "sqlite://{}",
+        dir.path().join("state.db").display()
+    ))
+    .await
+    .unwrap();
+    let llm = status_cap_reasoning_mock(vec![
+        tool_response("feature_status", json!({"id": "plan-1"})),
+        reply_response("#plan-1: ждёт решения владельца: сделай кнопку"),
+    ])
+    .await;
+    let config = ChatConfig::new(
+        llm.url.clone(),
+        "key".into(),
+        "deepseek-v4.1-flash".into(),
+        llm.url.clone(),
+        SearchProvider::DuckDuckGo,
+        None,
+    );
+    let proposal = FeatureProposal {
+        dir: root,
+        owner_id: UserId(1),
+    };
+    let reply = chat_reply_with_proposal!(
+        &config,
+        &pool,
+        &StickerReplies::for_tests(),
+        &StickerCatalog::default(),
+        ChatId(10),
+        UserId(1),
+        "tester",
+        5_i32,
+        true,
+        "что по заявке?",
+        None,
+        Some(&proposal),
+    )
+    .await
+    .unwrap();
+    assert_eq!(reply.text, "#plan-1: ждёт решения владельца: сделай кнопку");
+    let requests = llm.requests.lock().unwrap();
+    assert_eq!(
+        requests.len(),
+        2,
+        "status-capped round must not need a no-reasoning retry"
+    );
+    let status_body = body_of(&requests[1]);
+    assert_eq!(
+        status_body["max_tokens"],
+        json!(crate::config().chat.status_max_tokens),
+        "status round must keep the status token cap"
+    );
+    assert!(
+        status_body["tools"]
+            .as_array()
+            .is_some_and(|tools| !tools.is_empty()),
+        "status round must keep tools enabled"
+    );
+    let retry_rows: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM llm_usage WHERE kind = 'chat_retry'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(retry_rows, 0, "status round must not record a retry");
+    drop(requests);
+    llm.task.abort();
+}
+
+/// # Panics
+///
+/// Panics when the mock server setup or an assertion fails.
+#[tokio::test]
+async fn post_status_tool_rounds_do_not_retry_without_reasoning() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("self-improve");
+    write_outbox(
+        &root,
+        "plan-1.json",
+        json!({
+            "id": "plan-1", "status": "proposed", "requested_by": 1_i64,
+            "goal": "сделай кнопку", "created_at": 1_i64,
+        }),
+    );
+    let pool = open_database(&format!(
+        "sqlite://{}",
+        dir.path().join("state.db").display()
+    ))
+    .await
+    .unwrap();
+    let llm = status_cap_reasoning_mock(vec![
+        tool_response("feature_status", json!({"view": "summary"})),
+        tool_response("feature_status", json!({"view": "details"})),
+        reply_response("#plan-1: ждёт решения владельца: сделай кнопку"),
+    ])
+    .await;
+    let config = ChatConfig::new(
+        llm.url.clone(),
+        "key".into(),
+        "deepseek-v4.1-flash".into(),
+        llm.url.clone(),
+        SearchProvider::DuckDuckGo,
+        None,
+    );
+    let proposal = FeatureProposal {
+        dir: root,
+        owner_id: UserId(1),
+    };
+    let reply = chat_reply_with_proposal!(
+        &config,
+        &pool,
+        &StickerReplies::for_tests(),
+        &StickerCatalog::default(),
+        ChatId(10),
+        UserId(1),
+        "tester",
+        5_i32,
+        true,
+        "что по заявке?",
+        None,
+        Some(&proposal),
+    )
+    .await
+    .unwrap();
+    assert_eq!(reply.text, "#plan-1: ждёт решения владельца: сделай кнопку");
+    let requests = llm.requests.lock().unwrap();
+    assert_eq!(
+        requests.len(),
+        3,
+        "two status-capped tool rounds and the answer must not retry"
+    );
+    assert_eq!(
+        tool_contents(&requests[2]).len(),
+        2,
+        "both post-status tool results must reach the final round"
+    );
+    for request in requests.iter().skip(1) {
+        let body = body_of(request);
+        assert_eq!(
+            body["max_tokens"],
+            json!(crate::config().chat.status_max_tokens),
+            "post-status rounds must keep the status token cap"
+        );
+        assert!(
+            body["tools"]
+                .as_array()
+                .is_some_and(|tools| !tools.is_empty()),
+            "post-status rounds must keep tools enabled"
+        );
+    }
+    let retry_rows: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM llm_usage WHERE kind = 'chat_retry'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(retry_rows, 0, "post-status tool rounds must not retry");
+    drop(requests);
+    llm.task.abort();
+}
+
+/// # Panics
+///
+/// Panics when research precedence changes.
+#[tokio::test]
+async fn research_token_cap_keeps_reasoning_despite_status_fallback() {
+    let (_dir, pool) = test_pool().await;
+    let chat = offline_chat();
+    let stickers = StickerReplies::for_tests();
+    let catalog = StickerCatalog::default();
+    let ctx = ToolContext {
+        chat: &chat,
+        pool: &pool,
+        stickers: &stickers,
+        catalog: &catalog,
+        proposal: None,
+        owner: false,
+        chat_id: ChatId(-100),
+        user_id: UserId(7),
+        sender_name: "тестер",
+        username: None,
+        message_id: 0,
+        reply_user_id: None,
+        bot: None,
+        progress: None,
+        read_url_targets: &[],
+        replay_ids: &[],
+        scheduled_run: false,
+    };
+    let turn = ChatTurn {
+        chat_id: ChatId(-100),
+        user_id: UserId(7),
+        sender_name: "тестер",
+        username: None,
+        message_id: 0_i32,
+        reply_user_id: None,
+        owner: false,
+        prompt: "что по заявке?",
+        original_prompt_blank: false,
+        image: None,
+        effort: None,
+        followup: false,
+        mode: TurnMode::Chat,
+        router_mode: RouterMode::Off,
+        reply_context: None,
+        bot: None,
+    };
+    let messages = Vec::new();
+    let mut status_state = ToolState::new(false, false);
+    status_state.status_fallback = Some("#plan-1: ждёт решения владельца".to_owned());
+    let status_request = round_request(&ctx, &messages, &turn, &status_state, None, 1500, false);
+    assert!(
+        !status_request.reasoning,
+        "status-capped rounds must not request reasoning"
+    );
+    let mut researched_state = ToolState::new(false, false);
+    researched_state.status_fallback = Some("#plan-1: ждёт решения владельца".to_owned());
+    researched_state.research.used = true;
+    let researched = round_request(&ctx, &messages, &turn, &researched_state, None, 4000, false);
+    assert!(
+        researched.reasoning,
+        "research token cap must keep reasoning despite the status fallback"
+    );
+    let normal_state = ToolState::new(false, false);
+    let normal = round_request(&ctx, &messages, &turn, &normal_state, None, 4000, false);
+    assert!(normal.reasoning, "ordinary rounds must keep reasoning");
+}
+
+/// # Panics
+///
+/// Panics when a false status claim is not replaced by the snapshot.
 #[tokio::test]
 async fn feature_status_rejects_a_false_status_claim() {
     let dir = tempfile::tempdir().unwrap();

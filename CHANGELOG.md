@@ -58,6 +58,7 @@
 
 ### Fixed
 
+- Status and feature-queue turns no longer make extra empty-reply retries before continuing tool work, so they answer with fewer model calls and less delay
 - Scheduled task runs and chat incidents now record an LLM client request timeout as `timeout` instead of a generic provider failure, and LLM transport diagnostics no longer include the endpoint URL
 - Casual messages containing `забудь` and technical discussions of system prompts or prompt injection are no longer flagged as `FLAG_INJECTION` in chat memory, so they stay in memory, search, and reply context ([#242](https://github.com/labi-le/maksut/issues/242))
 - Messages with long hyphenated URL slugs, URL path hashes, or hyphenated config paths are no longer flagged as `FLAG_SECRET`, so they stay in chat memory, search, and reply context ([#242](https://github.com/labi-le/maksut/issues/242))

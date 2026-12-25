@@ -1400,7 +1400,7 @@ async fn push_tool_round(
 }
 
 /// Builds the completion request for one round, pinning the turn's tier and
-/// dropping reasoning for vision and synthesis calls.
+/// dropping reasoning for vision, synthesis, and status-capped calls.
 pub(crate) const fn round_request<'messages>(
     ctx: &ToolContext<'_>,
     messages: &'messages [Value],
@@ -1420,7 +1420,10 @@ pub(crate) const fn round_request<'messages>(
     if let Some(effort) = turn_effort {
         request = request.effort(effort);
     }
-    if turn.image.is_some() || force_synthesis {
+    if turn.image.is_some()
+        || force_synthesis
+        || (state.status_fallback.is_some() && !state.research.used)
+    {
         request = request.without_reasoning();
     }
     if force_synthesis {
