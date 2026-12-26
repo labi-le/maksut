@@ -236,6 +236,10 @@ async fn directory_bytes(dir: &Path) -> Option<u64> {
 }
 
 /// Waits for ffmpeg while enforcing the deadline and total output size cap.
+#[expect(
+    clippy::integer_division_remainder_used,
+    reason = "tokio::select! expansion uses modulo on an internal counter"
+)]
 async fn wait_for_conversion(
     process: &mut DownloadProcess,
     output_dir: &Path,
