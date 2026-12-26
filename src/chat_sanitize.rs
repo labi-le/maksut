@@ -44,6 +44,13 @@ fn strip_xml_tool_tags(text: &str) -> (String, Option<String>) {
     }
     out.push_str(rest);
     let cleaned = out.replace("</tool_call>", "").trim().to_owned();
+    let raw_len = text.chars().count();
+    tracing::warn!(
+        markup = "xml_tool_call",
+        raw_len,
+        removed_chars = raw_len.saturating_sub(cleaned.chars().count()),
+        "stripped xml tool-call markup from message text"
+    );
     (cleaned, sticker_hint)
 }
 
@@ -124,6 +131,7 @@ pub(crate) fn strip_provider_tool_markup(text: &str) -> String {
     }
     let raw_len = text.chars().count();
     tracing::warn!(
+        markup = "provider_dsml",
         raw_len,
         removed_chars = raw_len.saturating_sub(out.chars().count()),
         "stripped provider tool-call markup from message text"

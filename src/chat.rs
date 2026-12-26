@@ -1428,10 +1428,33 @@ async fn retry_without_reasoning(
     state: &mut ToolState,
     reply: &mut Value,
 ) {
-    if !request.reasoning || state.sticker.is_some() || !reply_is_empty(reply) {
+    if !request.reasoning
+        || !chat.judge.mode.is_configured()
+        || state.sticker.is_some()
+        || !reply_is_empty(reply)
+    {
         return;
     }
-    tracing::warn!("empty reply, retrying without reasoning");
+    let finish_reason = log_fields::finish_kind(
+        reply
+            .get("finish_reason")
+            .and_then(Value::as_str)
+            .unwrap_or(""),
+    );
+    let raw_len = reply
+        .get("content")
+        .and_then(Value::as_str)
+        .map_or(0, |text| text.chars().count());
+    let tool_calls = reply
+        .get("tool_calls")
+        .and_then(Value::as_array)
+        .is_some_and(|calls| !calls.is_empty());
+    tracing::warn!(
+        finish_reason,
+        raw_len,
+        tool_calls,
+        "empty reply, retrying without reasoning"
+    );
     state.reasoning_exhausted = true;
     *request = request.without_reasoning();
     if let Ok(Completion {
@@ -1529,7 +1552,7 @@ async fn finalize_round(
         );
         return Err("markup".into());
     }
-    if !state.research.used && empty && !turn.followup && !bare_prompt && !turn.mode.is_sticker() {
+    if empty && !turn.followup && !bare_prompt && !turn.mode.is_sticker() {
         state.cleanup_prepared().await;
         return Err("empty".into());
     }

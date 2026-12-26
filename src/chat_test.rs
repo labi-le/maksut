@@ -5556,3 +5556,253 @@ async fn outer_deadline_timeout_is_classified_as_timeout() {
     assert!(!logs.contains("127.0.0.1"), "{logs}");
     llm.task.abort();
 }
+
+/// # Panics
+///
+/// When both empty attempts are not reported as an empty failure.
+#[tokio::test]
+async fn empty_reply_both_attempts_empty_returns_empty_error() {
+    let dir = tempfile::tempdir().unwrap();
+    let pool = open_database(&format!(
+        "sqlite://{}",
+        dir.path().join("state.db").display()
+    ))
+    .await
+    .unwrap();
+    let llm = mock_server(vec![
+        r#"{"choices":[{"finish_reason":"length","message":{"role":"assistant","content":""}}]}"#
+            .into(),
+        r#"{"choices":[{"finish_reason":"stop","message":{"role":"assistant","content":""}}]}"#
+            .into(),
+    ])
+    .await;
+    let config = ChatConfig::new(
+        llm.url.clone(),
+        "key".into(),
+        "deepseek-v4.1-flash".into(),
+        llm.url.clone(),
+        SearchProvider::DuckDuckGo,
+        None,
+    );
+    let result = chat_reply!(
+        &config,
+        &pool,
+        &StickerReplies::for_tests(),
+        &StickerCatalog::default(),
+        ChatId(1),
+        UserId(2),
+        "tester",
+        0_i32,
+        true,
+        "привет",
+        None,
+    )
+    .await;
+    match result {
+        Err(reason) => assert_eq!(reason, "empty"),
+        Ok(_) => panic!("two empty replies must not produce a chat reply"),
+    }
+    let requests = llm.requests.lock().unwrap();
+    assert_eq!(requests.len(), 2);
+    assert_eq!(
+        body_of(&requests[1])
+            .get("reasoning_effort")
+            .and_then(Value::as_str),
+        Some("none")
+    );
+    drop(requests);
+    assert!(turn_error_text(true, "empty").contains("пустой"));
+    llm.task.abort();
+}
+
+/// # Panics
+///
+/// When a reasoning-off empty reply repeats the same model request.
+#[tokio::test]
+async fn empty_reply_with_reasoning_off_does_not_retry() {
+    let dir = tempfile::tempdir().unwrap();
+    let pool = open_database(&format!(
+        "sqlite://{}",
+        dir.path().join("state.db").display()
+    ))
+    .await
+    .unwrap();
+    let llm = mock_server(vec![reply_response("")]).await;
+    let config = ChatConfig::new(
+        llm.url.clone(),
+        "key".into(),
+        "deepseek-v4.1-flash".into(),
+        llm.url.clone(),
+        SearchProvider::DuckDuckGo,
+        None,
+    )
+    .with_classifier(ReasoningJudge {
+        mode: ReasoningMode::Off,
+        classifier: None,
+        slots: None,
+    });
+    let result = chat_reply!(
+        &config,
+        &pool,
+        &StickerReplies::for_tests(),
+        &StickerCatalog::default(),
+        ChatId(1),
+        UserId(2),
+        "tester",
+        0_i32,
+        true,
+        "привет",
+        None,
+    )
+    .await;
+    match result {
+        Err(reason) => assert_eq!(reason, "empty"),
+        Ok(_) => panic!("an empty reasoning-off reply must not produce a chat reply"),
+    }
+    assert_eq!(
+        llm.requests.lock().unwrap().len(),
+        1,
+        "reasoning-off empty reply must not resend an identical request"
+    );
+    llm.task.abort();
+}
+
+/// # Panics
+///
+/// When retry diagnostics expose the raw provider finish reason or omit the safe cause.
+#[tokio::test]
+async fn empty_reply_retry_logs_safe_reason_fields() {
+    let sink = ChatLogSink::default();
+    let _guard = capture_chat_logs(&sink);
+    let dir = tempfile::tempdir().unwrap();
+    let pool = open_database(&format!(
+        "sqlite://{}",
+        dir.path().join("state.db").display()
+    ))
+    .await
+    .unwrap();
+    let secret = "provider-secret-reason";
+    let first = format!(
+        r#"{{"choices":[{{"finish_reason":"{secret}","message":{{"role":"assistant","content":""}}}}]}}"#
+    );
+    let llm = mock_server(vec![first, reply_response("ответ после повтора")]).await;
+    let config = ChatConfig::new(
+        llm.url.clone(),
+        "key".into(),
+        "deepseek-v4.1-flash".into(),
+        llm.url.clone(),
+        SearchProvider::DuckDuckGo,
+        None,
+    );
+    let reply = chat_reply!(
+        &config,
+        &pool,
+        &StickerReplies::for_tests(),
+        &StickerCatalog::default(),
+        ChatId(1),
+        UserId(2),
+        "tester",
+        0_i32,
+        true,
+        "привет",
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(reply.text, "ответ после повтора");
+    let logs = sink.text();
+    assert!(
+        logs.contains("empty reply, retrying without reasoning"),
+        "{logs}"
+    );
+    assert!(logs.contains("finish_reason=\"other\""), "{logs}");
+    assert!(logs.contains("raw_len=0"), "{logs}");
+    assert!(logs.contains("tool_calls=false"), "{logs}");
+    assert!(
+        !logs.contains(secret),
+        "raw provider finish reason must not reach logs: {logs}"
+    );
+    llm.task.abort();
+}
+
+/// # Panics
+///
+/// When a research turn with no usable output stays silent instead of returning the empty error.
+#[tokio::test]
+async fn empty_research_reply_without_usable_output_returns_empty_error() {
+    let dir = tempfile::tempdir().unwrap();
+    let pool = open_database(&format!(
+        "sqlite://{}",
+        dir.path().join("state.db").display()
+    ))
+    .await
+    .unwrap();
+    let empty_search = serde_json::json!({"success": true, "data": []}).to_string();
+    let search = mock_server(vec![
+        empty_search.clone(),
+        empty_search.clone(),
+        empty_search.clone(),
+        empty_search.clone(),
+    ])
+    .await;
+    let llm = mock_server(vec![
+        tool_response(
+            "research",
+            serde_json::json!({"question": "вопрос", "queries": ["first query", "second query"]}),
+        ),
+        reply_response(""),
+        reply_response(""),
+    ])
+    .await;
+    let config = ChatConfig::new(
+        llm.url.clone(),
+        "key".into(),
+        "deepseek-v4.1-flash".into(),
+        search.url.clone(),
+        SearchProvider::Firecrawl,
+        None,
+    )
+    .with_research_cooldown(Duration::ZERO);
+    let result = chat_reply!(
+        &config,
+        &pool,
+        &StickerReplies::for_tests(),
+        &StickerCatalog::default(),
+        ChatId(1),
+        UserId(2),
+        "tester",
+        0_i32,
+        true,
+        "ресерч",
+        None,
+    )
+    .await;
+    match result {
+        Err(reason) => assert_eq!(reason, "empty"),
+        Ok(_) => panic!("research turn with no usable output must not succeed silently"),
+    }
+    assert_eq!(llm.requests.lock().unwrap().len(), 3);
+    llm.task.abort();
+    search.task.abort();
+}
+
+/// # Panics
+///
+/// When sanitizer diagnostics omit the static markup kind or leak message text.
+#[tokio::test]
+async fn sanitizer_logs_static_markup_kind_without_message_text() {
+    let sink = ChatLogSink::default();
+    let _guard = capture_chat_logs(&sink);
+    let raw = "ответ\n<｜｜DSML｜｜ calls>\n<｜｜DSML｜｜ parameter name=\"query\">private-query</｜｜DSML｜｜ parameter>\n</｜｜DSML｜｜ calls>";
+    let (cleaned, _) = chat_sanitize::strip_raw_tool_call_tags(raw);
+    assert_eq!(cleaned, "ответ");
+    let logs = sink.text();
+    assert!(logs.contains("markup=\"provider_dsml\""), "{logs}");
+    assert!(!logs.contains("private-query"), "{logs}");
+    let (xml_cleaned, _) = chat_sanitize::strip_raw_tool_call_tags(
+        "<tool_call>{\"name\":\"send_sticker\",\"arguments\":{\"query\":\"q\"}}</tool_call>",
+    );
+    assert!(xml_cleaned.is_empty());
+    let logs = sink.text();
+    assert!(logs.contains("markup=\"xml_tool_call\""), "{logs}");
+}

@@ -2617,3 +2617,130 @@ async fn lookup_in_tasks_matches_github_issue_number_and_strips_duplicate_self_f
         "duplicate topic prefix must be stripped: {mem}"
     );
 }
+
+const REPAIR_TOOL_MARKUP: &str = "<｜｜DSML｜｜ calls>\n<｜｜DSML｜｜ invoke name=\"read_url\">\n<｜｜DSML｜｜ parameter name=\"url\" string=\"true\">https://example.test/x</｜｜DSML｜｜ parameter>\n</｜｜DSML｜｜ invoke>\n</｜｜DSML｜｜ calls>";
+
+/// # Panics
+///
+/// Panics when the mock server setup or an assertion fails.
+#[tokio::test]
+async fn feature_status_repair_strips_provider_markup_and_keeps_grounded_text() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("self-improve");
+    write_outbox(
+        &root,
+        "plan-1.json",
+        json!({
+            "id": "plan-1", "status": "proposed", "requested_by": 1_i64,
+            "goal": "сделай кнопку", "created_at": 1_i64,
+        }),
+    );
+    let pool = open_database(&format!(
+        "sqlite://{}",
+        dir.path().join("state.db").display()
+    ))
+    .await
+    .unwrap();
+    let repaired = format!("#plan-1 — ждёт решения владельца\n{REPAIR_TOOL_MARKUP}");
+    let llm = mock_server(vec![
+        tool_response("feature_status", json!({"id": "plan-1"})),
+        reply_response("#plan-1 задеплоена"),
+        reply_response(&repaired),
+    ])
+    .await;
+    let config = ChatConfig::new(
+        llm.url.clone(),
+        "key".into(),
+        "deepseek-v4.1-flash".into(),
+        llm.url.clone(),
+        SearchProvider::DuckDuckGo,
+        None,
+    );
+    let proposal = FeatureProposal {
+        dir: root,
+        owner_id: UserId(1),
+    };
+    let reply = chat_reply_with_proposal!(
+        &config,
+        &pool,
+        &StickerReplies::for_tests(),
+        &StickerCatalog::default(),
+        ChatId(10),
+        UserId(1),
+        "tester",
+        5_i32,
+        true,
+        "что по заявке?",
+        None,
+        Some(&proposal),
+    )
+    .await
+    .unwrap();
+    assert_eq!(reply.text, "#plan-1 — ждёт решения владельца");
+    assert!(
+        !reply.text.contains('\u{FF5C}') && !reply.text.contains("<tool_call>"),
+        "{}",
+        reply.text
+    );
+    llm.task.abort();
+}
+
+/// # Panics
+///
+/// Panics when the mock server setup or an assertion fails.
+#[tokio::test]
+async fn feature_status_markup_only_repair_falls_back_to_snapshot() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("self-improve");
+    write_outbox(
+        &root,
+        "plan-1.json",
+        json!({
+            "id": "plan-1", "status": "proposed", "requested_by": 1_i64,
+            "goal": "сделай кнопку", "created_at": 1_i64,
+        }),
+    );
+    let pool = open_database(&format!(
+        "sqlite://{}",
+        dir.path().join("state.db").display()
+    ))
+    .await
+    .unwrap();
+    let llm = mock_server(vec![
+        tool_response("feature_status", json!({"id": "plan-1"})),
+        reply_response("#plan-1 задеплоена"),
+        reply_response(REPAIR_TOOL_MARKUP),
+    ])
+    .await;
+    let config = ChatConfig::new(
+        llm.url.clone(),
+        "key".into(),
+        "deepseek-v4.1-flash".into(),
+        llm.url.clone(),
+        SearchProvider::DuckDuckGo,
+        None,
+    );
+    let proposal = FeatureProposal {
+        dir: root,
+        owner_id: UserId(1),
+    };
+    let reply = chat_reply_with_proposal!(
+        &config,
+        &pool,
+        &StickerReplies::for_tests(),
+        &StickerCatalog::default(),
+        ChatId(10),
+        UserId(1),
+        "tester",
+        5_i32,
+        true,
+        "что по заявке?",
+        None,
+        Some(&proposal),
+    )
+    .await
+    .unwrap();
+    assert_eq!(reply.text, "#plan-1: ждёт решения владельца: сделай кнопку");
+    assert!(!reply.text.contains('\u{FF5C}'), "{}", reply.text);
+    llm.task.abort();
+}

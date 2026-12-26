@@ -63,6 +63,8 @@
 
 ### Fixed
 
+- Status answers produced by a grounding repair no longer show printed provider tool-call markup, and a repair that leaves no usable text falls back to the deterministic snapshot answer ([#261](https://github.com/labi-le/maksut/issues/261)).
+- Directly addressed chat turns whose model returns empty twice now always get the existing explicit empty-answer error instead of silence, including research turns with no usable output, and reasoning-off configurations no longer repeat the same request ([#262](https://github.com/labi-le/maksut/issues/262)).
 - Sticker and `read_url` attachment tools now report queued work only after acceptance: a chosen sticker says it will be sent with the reply, while accepted files and photos say Telegram delivery is not confirmed yet and must not be reported as already sent; duplicate, full and zero-limit answers are reported distinctly.
 - Recorded approval markers no longer confirm or rule out a GitHub issue: after a request is approved, Maksut reports the decision without claiming GitHub is already creating the issue, and an existing issue is confirmed by `issue_created` status or `issue_url`.
 - Malformed or non-object model tool arguments are now rejected after authorization instead of invoking tools with empty defaults; a valid JSON object (including `{}`) still dispatches.

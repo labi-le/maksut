@@ -1,3 +1,4 @@
+use crate::chat_sanitize;
 use crate::self_improve::{redact_secret, short_task_id};
 use crate::{Completion, KIND_STATUS_REPAIR, UsageSite};
 use serde_json::Value;
@@ -514,7 +515,7 @@ pub(crate) async fn resolve_status_reply(
                 .get("content")
                 .and_then(Value::as_str)
                 .map(str::trim)
-                .map(str::to_owned)
+                .map(|candidate| chat_sanitize::strip_raw_tool_call_tags(candidate).0)
         }
         Err(_) => None,
     };
