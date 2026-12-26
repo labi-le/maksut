@@ -81,6 +81,10 @@ pub(crate) enum ToolKind {
     CreateScheduledTask,
     /// List scheduled chat tasks for the owner.
     ListScheduledTasks,
+    /// Update a scheduled chat task's prompt, cron, state or spend cap.
+    UpdateScheduledTask,
+    /// Delete a scheduled chat task by id.
+    DeleteScheduledTask,
 }
 
 impl ToolKind {
@@ -117,6 +121,8 @@ impl ToolKind {
             Self::PreviewScheduledTask => "preview_scheduled_task",
             Self::CreateScheduledTask => "create_scheduled_task",
             Self::ListScheduledTasks => "list_scheduled_tasks",
+            Self::UpdateScheduledTask => "update_scheduled_task",
+            Self::DeleteScheduledTask => "delete_scheduled_task",
         }
     }
 
@@ -478,6 +484,20 @@ fn scheduled_specs() -> Vec<ToolSpec> {
             visibility: ToolVisibility::Owner,
             kind: ToolKind::ListScheduledTasks,
         },
+        ToolSpec {
+            name: ToolKind::UpdateScheduledTask.name(),
+            description: "Owner-only. Update an existing scheduled chat task by id: change prompt, cron_expr, enabled state or spend_cap_usd (at least one field is required). Revalidates prompt, cron, spend cap and the active task limit; enabling or changing cron recomputes the next run and disabling clears it. Private chats address any task; groups and channels address only tasks of the current chat. Hidden in research mode; returns the updated Russian summary or the exact error.",
+            parameters: update_scheduled_task_parameters,
+            visibility: ToolVisibility::Owner,
+            kind: ToolKind::UpdateScheduledTask,
+        },
+        ToolSpec {
+            name: ToolKind::DeleteScheduledTask.name(),
+            description: "Owner-only. Delete one scheduled chat task by id while retaining its run history for chat spend accounting. Private chats address any task; groups and channels address only tasks of the current chat. Hidden in research mode; returns a Russian confirmation or the exact error.",
+            parameters: delete_scheduled_task_parameters,
+            visibility: ToolVisibility::Owner,
+            kind: ToolKind::DeleteScheduledTask,
+        },
     ]
 }
 
@@ -514,6 +534,52 @@ fn list_scheduled_tasks_parameters() -> Value {
         "type": "object",
         "additionalProperties": false,
         "properties": {}
+    })
+}
+
+/// JSON schema for `update_scheduled_task` arguments.
+fn update_scheduled_task_parameters() -> Value {
+    json!({
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+            "id": {
+                "type": "integer",
+                "description": "Existing scheduled task id"
+            },
+            "prompt": {
+                "type": "string",
+                "description": "Replacement instruction the scheduled turn will execute"
+            },
+            "cron_expr": {
+                "type": "string",
+                "description": "Replacement five-field cron expression: minute hour day-of-month month day-of-week"
+            },
+            "enabled": {
+                "type": "boolean",
+                "description": "Whether scheduled execution is enabled"
+            },
+            "spend_cap_usd": {
+                "type": "number",
+                "description": "Replacement per-task daily spend cap in USD"
+            }
+        },
+        "required": ["id"]
+    })
+}
+
+/// JSON schema for `delete_scheduled_task` arguments.
+fn delete_scheduled_task_parameters() -> Value {
+    json!({
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+            "id": {
+                "type": "integer",
+                "description": "Existing scheduled task id to delete"
+            }
+        },
+        "required": ["id"]
     })
 }
 

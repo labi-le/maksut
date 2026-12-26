@@ -77,6 +77,8 @@ fn builtin_visibility_matches_current_roles() {
         "preview_scheduled_task",
         "create_scheduled_task",
         "list_scheduled_tasks",
+        "update_scheduled_task",
+        "delete_scheduled_task",
     ] {
         assert!(
             registry.find(name, ToolMode::default()).is_none(),
@@ -140,6 +142,8 @@ fn owner_names() -> Vec<String> {
         "preview_scheduled_task".to_owned(),
         "create_scheduled_task".to_owned(),
         "list_scheduled_tasks".to_owned(),
+        "update_scheduled_task".to_owned(),
+        "delete_scheduled_task".to_owned(),
     ]
 }
 
@@ -220,6 +224,8 @@ fn assert_default_payload_lists(registry: &ToolRegistry) {
             "preview_scheduled_task".to_owned(),
             "create_scheduled_task".to_owned(),
             "list_scheduled_tasks".to_owned(),
+            "update_scheduled_task".to_owned(),
+            "delete_scheduled_task".to_owned(),
         ],
     );
 }
@@ -330,96 +336,55 @@ fn list_scheduled_tasks_schema_takes_no_arguments() {
     assert!(parameters.get("required").is_none());
 }
 
-fn expected_builtin_tools() -> [(ToolKind, &'static str, ToolVisibility); 29] {
+fn expected_builtin_tools() -> [(ToolKind, &'static str, ToolVisibility); 31] {
+    use ToolVisibility::{All, Owner};
     [
-        (ToolKind::WebSearch, "web_search", ToolVisibility::All),
-        (ToolKind::Research, "research", ToolVisibility::All),
-        (
-            ToolKind::ResearchStatus,
-            "research_status",
-            ToolVisibility::All,
-        ),
-        (
-            ToolKind::ResearchCancel,
-            "research_cancel",
-            ToolVisibility::All,
-        ),
-        (ToolKind::ReadUrl, "read_url", ToolVisibility::All),
-        (
-            ToolKind::ProposeFeature,
-            "propose_feature",
-            ToolVisibility::All,
-        ),
-        (
-            ToolKind::FeatureStatus,
-            "feature_status",
-            ToolVisibility::All,
-        ),
-        (
-            ToolKind::FeatureConfirmation,
-            "feature_confirmation",
-            ToolVisibility::Owner,
-        ),
-        (ToolKind::InspectCode, "inspect_code", ToolVisibility::All),
-        (ToolKind::ReadLogs, "read_logs", ToolVisibility::Owner),
-        (ToolKind::GithubIssue, "github_issue", ToolVisibility::All),
-        (ToolKind::GithubSearch, "github_search", ToolVisibility::All),
-        (
-            ToolKind::GithubComment,
-            "github_comment",
-            ToolVisibility::Owner,
-        ),
-        (
-            ToolKind::RememberSelf,
-            "remember_self",
-            ToolVisibility::Owner,
-        ),
-        (
-            ToolKind::ListSelfMemory,
-            "list_self_memory",
-            ToolVisibility::Owner,
-        ),
-        (ToolKind::ChatProfile, "chat_profile", ToolVisibility::All),
-        (ToolKind::UsageStats, "usage_stats", ToolVisibility::All),
-        (ToolKind::FindStickers, "find_stickers", ToolVisibility::All),
-        (ToolKind::SendSticker, "send_sticker", ToolVisibility::All),
-        (ToolKind::ChatSearch, "chat_search", ToolVisibility::All),
-        (
-            ToolKind::SendChatMedia,
-            "send_chat_media",
-            ToolVisibility::All,
-        ),
-        (
-            ToolKind::TranscribeImage,
-            "transcribe_image",
-            ToolVisibility::All,
-        ),
-        (ToolKind::ChatIndex, "chat_index", ToolVisibility::Owner),
-        (
-            ToolKind::ChatSettings,
-            "chat_settings",
-            ToolVisibility::Owner,
-        ),
-        (
-            ToolKind::InlineAccess,
-            "inline_access",
-            ToolVisibility::Owner,
-        ),
-        (ToolKind::Python, "python", ToolVisibility::All),
+        (ToolKind::WebSearch, "web_search", All),
+        (ToolKind::Research, "research", All),
+        (ToolKind::ResearchStatus, "research_status", All),
+        (ToolKind::ResearchCancel, "research_cancel", All),
+        (ToolKind::ReadUrl, "read_url", All),
+        (ToolKind::ProposeFeature, "propose_feature", All),
+        (ToolKind::FeatureStatus, "feature_status", All),
+        (ToolKind::FeatureConfirmation, "feature_confirmation", Owner),
+        (ToolKind::InspectCode, "inspect_code", All),
+        (ToolKind::ReadLogs, "read_logs", Owner),
+        (ToolKind::GithubIssue, "github_issue", All),
+        (ToolKind::GithubSearch, "github_search", All),
+        (ToolKind::GithubComment, "github_comment", Owner),
+        (ToolKind::RememberSelf, "remember_self", Owner),
+        (ToolKind::ListSelfMemory, "list_self_memory", Owner),
+        (ToolKind::ChatProfile, "chat_profile", All),
+        (ToolKind::UsageStats, "usage_stats", All),
+        (ToolKind::FindStickers, "find_stickers", All),
+        (ToolKind::SendSticker, "send_sticker", All),
+        (ToolKind::ChatSearch, "chat_search", All),
+        (ToolKind::SendChatMedia, "send_chat_media", All),
+        (ToolKind::TranscribeImage, "transcribe_image", All),
+        (ToolKind::ChatIndex, "chat_index", Owner),
+        (ToolKind::ChatSettings, "chat_settings", Owner),
+        (ToolKind::InlineAccess, "inline_access", Owner),
+        (ToolKind::Python, "python", All),
         (
             ToolKind::PreviewScheduledTask,
             "preview_scheduled_task",
-            ToolVisibility::Owner,
+            Owner,
         ),
         (
             ToolKind::CreateScheduledTask,
             "create_scheduled_task",
-            ToolVisibility::Owner,
+            Owner,
+        ),
+        (ToolKind::ListScheduledTasks, "list_scheduled_tasks", Owner),
+        (
+            ToolKind::UpdateScheduledTask,
+            "update_scheduled_task",
+            Owner,
         ),
         (
-            ToolKind::ListScheduledTasks,
-            "list_scheduled_tasks",
-            ToolVisibility::Owner,
+            ToolKind::DeleteScheduledTask,
+            "delete_scheduled_task",
+            Owner,
         ),
     ]
 }
@@ -583,6 +548,8 @@ const OWNER_SCHEDULED_TOOL_NAMES: &[&str] = &[
     "preview_scheduled_task",
     "create_scheduled_task",
     "list_scheduled_tasks",
+    "update_scheduled_task",
+    "delete_scheduled_task",
 ];
 
 const NON_OWNER_SCHEDULED_TOOL_NAMES: &[&str] = &[
@@ -637,6 +604,8 @@ fn scheduled_run_keeps_full_tool_access() {
         "preview_scheduled_task",
         "create_scheduled_task",
         "list_scheduled_tasks",
+        "update_scheduled_task",
+        "delete_scheduled_task",
     ] {
         assert!(
             registry.find(visible, owner_mode).is_some(),
@@ -666,6 +635,8 @@ fn scheduled_run_keeps_full_tool_access() {
         "preview_scheduled_task",
         "create_scheduled_task",
         "list_scheduled_tasks",
+        "update_scheduled_task",
+        "delete_scheduled_task",
     ] {
         assert!(
             registry.find(hidden, non_owner_mode).is_none(),
@@ -774,6 +745,67 @@ fn scheduled_task_schema_requires_prompt_and_cron() {
         assert_eq!(properties["chat_id"]["type"], "integer");
         assert_eq!(properties["spend_cap_usd"]["type"], "number");
     }
+}
+
+/// # Panics
+///
+/// Panics when the update/delete scheduled-task schemas or research exclusion drift.
+#[test]
+fn update_and_delete_scheduled_task_schemas_and_research_exclusion() {
+    let registry = ToolRegistry::builtin();
+    let owner = ToolMode {
+        owner: true,
+        ..ToolMode::default()
+    };
+    let update = registry
+        .find("update_scheduled_task", owner)
+        .expect("update_scheduled_task must exist");
+    assert_eq!(update.visibility, ToolVisibility::Owner);
+    assert!(!update.kind.needs_proposal());
+    assert!(!update.kind.allowed_in_research(true, true));
+    let schema = (update.parameters)();
+    assert_eq!(schema["additionalProperties"], false);
+    assert_eq!(schema["required"], serde_json::json!(["id"]));
+    let properties = schema["properties"]
+        .as_object()
+        .expect("properties is an object");
+    assert_eq!(properties["id"]["type"], "integer");
+    assert_eq!(properties["prompt"]["type"], "string");
+    assert_eq!(properties["cron_expr"]["type"], "string");
+    assert_eq!(properties["enabled"]["type"], "boolean");
+    assert_eq!(properties["spend_cap_usd"]["type"], "number");
+
+    let delete = registry
+        .find("delete_scheduled_task", owner)
+        .expect("delete_scheduled_task must exist");
+    assert_eq!(delete.visibility, ToolVisibility::Owner);
+    assert!(!delete.kind.needs_proposal());
+    assert!(!delete.kind.allowed_in_research(true, true));
+    let delete_schema = (delete.parameters)();
+    assert_eq!(delete_schema["additionalProperties"], false);
+    assert_eq!(delete_schema["required"], serde_json::json!(["id"]));
+    let delete_properties = delete_schema["properties"]
+        .as_object()
+        .expect("properties is an object");
+    assert_eq!(delete_properties.len(), 1);
+    assert_eq!(delete_properties["id"]["type"], "integer");
+
+    let research = ToolMode {
+        owner: true,
+        feature_tools: true,
+        research_mode: true,
+        ..ToolMode::default()
+    };
+    let names = payload_names(registry.payload_for_mode(research));
+    assert!(
+        !names.iter().any(|name| name == "update_scheduled_task"),
+        "{names:?}"
+    );
+    assert!(
+        !names.iter().any(|name| name == "delete_scheduled_task"),
+        "{names:?}"
+    );
+    assert!(names.iter().any(|name| name == "list_scheduled_tasks"));
 }
 
 /// # Panics

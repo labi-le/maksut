@@ -1,4 +1,4 @@
-//! Owner chat tools for previewing and creating scheduled tasks.
+//! Owner chat tools for managing scheduled tasks.
 
 use crate::*;
 use core::fmt::Write as _;
@@ -125,6 +125,154 @@ pub(crate) async fn create_task(
                 "Задача создана (id {id}):\nчат: {chat_id}\nпромпт: {prompt}\ncron: {cron_expr}\nлимит расходов: {spend_cap}\nближайший запуск: {next_run}"
             )
         }
+        Err(error) => error.message(),
+    }
+}
+
+/// Parses a positive scheduled task id from owner chat arguments.
+///
+/// # Errors
+///
+/// Returns a user-facing message when `id` is missing or not a positive integer.
+fn parse_task_id(args: &Value) -> Result<i64, String> {
+    let parsed = args.get("id").and_then(|value| {
+        if let Some(id) = value.as_i64() {
+            return Some(id);
+        }
+        let raw = value.as_str()?;
+        raw.trim().parse::<i64>().ok()
+    });
+    match parsed {
+        Some(task_id) if task_id > 0 => Ok(task_id),
+        _ => Err("укажи id задачи".to_owned()),
+    }
+}
+
+/// Parses a non-empty partial edit from owner chat arguments.
+///
+/// # Errors
+///
+/// Returns a user-facing message when a provided field has the wrong type,
+/// the spend cap is invalid, or no field was provided.
+fn parse_edit(args: &Value) -> Result<scheduled_tasks::ScheduledTaskEdit, String> {
+    let prompt = match args.get("prompt") {
+        None => None,
+        Some(Value::String(raw)) => Some(raw.clone()),
+        Some(_) => return Err("prompt должен быть строкой".to_owned()),
+    };
+    let cron_expr = match args.get("cron_expr") {
+        None => None,
+        Some(Value::String(raw)) => Some(raw.clone()),
+        Some(_) => return Err("cron_expr должен быть строкой".to_owned()),
+    };
+    let enabled = match args.get("enabled") {
+        None => None,
+        Some(Value::Bool(value)) => Some(*value),
+        Some(_) => return Err("enabled должен быть true или false".to_owned()),
+    };
+    let spend_cap_microdollars = match args.get("spend_cap_usd") {
+        None => None,
+        Some(value) => {
+            let usd = value
+                .as_f64()
+                .ok_or_else(|| "лимит расходов должен быть числом".to_owned())?;
+            let microdollars = scheduled_tasks::usd_to_microdollars(usd)?;
+            scheduled_tasks::validate_spend_cap(microdollars)?;
+            Some(microdollars)
+        }
+    };
+    if prompt.is_none()
+        && cron_expr.is_none()
+        && enabled.is_none()
+        && spend_cap_microdollars.is_none()
+    {
+        return Err("укажи что изменить: prompt, cron_expr, enabled или spend_cap_usd".to_owned());
+    }
+    Ok(scheduled_tasks::ScheduledTaskEdit {
+        prompt,
+        cron_expr,
+        enabled,
+        spend_cap_microdollars,
+    })
+}
+
+/// Loads one task and enforces the current chat's mutation scope.
+///
+/// Private chats reach every task; groups and channels address only tasks of
+/// the current chat, and out-of-scope tasks look missing.
+///
+/// # Errors
+///
+/// Returns `NotFound` for a missing or out-of-scope task, or the storage error.
+async fn scoped_task(
+    pool: &SqlitePool,
+    id: i64,
+    current_chat_id: i64,
+) -> Result<scheduled_tasks::ScheduledTask, scheduled_tasks::TaskError> {
+    let task = scheduled_tasks::get(pool, id)
+        .await?
+        .ok_or(scheduled_tasks::TaskError::NotFound)?;
+    if current_chat_id < 0 && task.chat_id != current_chat_id {
+        return Err(scheduled_tasks::TaskError::NotFound);
+    }
+    Ok(task)
+}
+
+/// Formats a completed owner update reply.
+fn format_updated_task(task: &scheduled_tasks::ScheduledTask) -> String {
+    let state = if task.enabled {
+        "включена"
+    } else {
+        "выключена"
+    };
+    let next = task
+        .next_run_at
+        .map_or_else(|| "нет".to_owned(), format_weekday_time);
+    format!(
+        "Задача обновлена (id {}):\nчат: {}\nпромпт: {}\ncron: {}\nсостояние: {state}; {}\nлимит расходов: {}\nближайший запуск: {next}",
+        task.id,
+        task.chat_id,
+        task.prompt,
+        task.cron_expr,
+        task.approval_status,
+        cap_line(task.spend_cap_microdollars),
+    )
+}
+
+/// Updates one scheduled task from owner chat arguments.
+pub(crate) async fn update_task(pool: &SqlitePool, current_chat_id: i64, args: &Value) -> String {
+    let id = match parse_task_id(args) {
+        Ok(id) => id,
+        Err(message) => return message,
+    };
+    let edit = match parse_edit(args) {
+        Ok(edit) => edit,
+        Err(message) => return message,
+    };
+    if current_chat_id < 0
+        && let Err(error) = scoped_task(pool, id, current_chat_id).await
+    {
+        return error.message();
+    }
+    match scheduled_tasks::update(pool, id, edit).await {
+        Ok(task) => format_updated_task(&task),
+        Err(error) => error.message(),
+    }
+}
+
+/// Deletes one scheduled task from owner chat arguments.
+pub(crate) async fn delete_task(pool: &SqlitePool, current_chat_id: i64, args: &Value) -> String {
+    let id = match parse_task_id(args) {
+        Ok(id) => id,
+        Err(message) => return message,
+    };
+    let task = match scoped_task(pool, id, current_chat_id).await {
+        Ok(task) => task,
+        Err(error) => return error.message(),
+    };
+    match scheduled_tasks::delete(pool, id).await {
+        Ok(true) => format!("Задача удалена (id {id}):\nчат: {}", task.chat_id),
+        Ok(false) => "задача не найдена".to_owned(),
         Err(error) => error.message(),
     }
 }
