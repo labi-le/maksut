@@ -5,7 +5,8 @@ use crate::test_support::{
     read_bot_api_request,
 };
 use crate::voice::{
-    VoiceAttachment, VoiceError, candidate, format_block, transcribe, transcript_from_response,
+    BodyReadError, VOICE_CLIENT, VoiceAttachment, VoiceError, candidate, format_block,
+    read_bounded_body, transcribe, transcript_from_response,
 };
 use crate::voice_stt::transcribe_bytes;
 use crate::*;
@@ -63,30 +64,46 @@ fn voice_defaults_route_to_litelm_stt() {
     let settings = Config::default().voice;
     assert_eq!(settings.base_url, "https://llm.labile.cc/v1");
     assert_eq!(settings.model, "stt");
-    assert_eq!(settings.max_bytes, 960 * 1024);
+    assert_eq!(settings.max_bytes, 20 * 1024 * 1024);
 }
 
 /// # Panics
 ///
-/// Panics when the default voice cap no longer fits the 1 MiB gateway body limit.
+/// Panics when a loopback fixture server or the bounded read fails.
 #[tokio::test]
-async fn default_voice_upload_fits_gateway_body_limit() {
-    let server = mock_server(vec![r#"{"text":"ок"}"#.into()]).await;
-    let max = usize::try_from(Config::default().voice.max_bytes).unwrap();
-    let (text, usage) = transcribe_bytes(vec![0_u8; max], "ogg", 1, &server.url, None)
-        .await
-        .unwrap();
-    assert_eq!(text, "ок");
-    assert_eq!(usage, None);
-    let requests = server.requests.lock().unwrap();
-    let request = &requests[0];
-    assert!(
-        request.len() <= 1024 * 1024,
-        "default-cap multipart request is {} bytes, over the 1 MiB gateway limit",
-        request.len()
-    );
-    drop(requests);
-    server.task.abort();
+async fn bounded_body_enforces_cap_for_declared_and_streamed_responses() {
+    for declared in [true, false] {
+        for (body, fits) in [("ABCDE", true), ("ABCDEF", false)] {
+            let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+            let address = listener.local_addr().unwrap();
+            let task = tokio::spawn(async move {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                drop(read_bot_api_request(&mut stream).await);
+                let length = if declared {
+                    format!("Content-Length: {}\r\n", body.len())
+                } else {
+                    String::new()
+                };
+                let response =
+                    format!("HTTP/1.1 200 OK\r\n{length}Connection: close\r\n\r\n{body}");
+                drop(stream.write_all(response.as_bytes()).await);
+            });
+            let url = Url::parse(&format!("http://{address}/")).unwrap();
+            let response = VOICE_CLIENT.get(url).send().await.unwrap();
+            let result = read_bounded_body(response, 5).await;
+            task.await.unwrap();
+            match result {
+                Ok(bytes) => {
+                    assert!(fits, "declared={declared} body={body} unexpectedly fit");
+                    assert_eq!(bytes, b"ABCDE");
+                }
+                Err(error) => {
+                    assert!(!fits, "declared={declared} body={body} should fit");
+                    assert!(matches!(error, BodyReadError::TooLarge));
+                }
+            }
+        }
+    }
 }
 
 /// # Panics
@@ -255,6 +272,13 @@ fn voice_bounds_are_validated() {
 
     let mut cfg_bytes = Config::default();
     cfg_bytes.voice.max_bytes = 1024;
+    let error_bytes = cfg_bytes.validate().unwrap_err();
+    assert!(error_bytes.contains("voice.max_bytes"), "{error_bytes}");
+    cfg_bytes.voice.max_bytes = 0x0001_0000;
+    cfg_bytes.validate().unwrap();
+    cfg_bytes.voice.max_bytes = 62_914_560;
+    cfg_bytes.validate().unwrap();
+    cfg_bytes.voice.max_bytes = 62_914_561;
     let error_bytes = cfg_bytes.validate().unwrap_err();
     assert!(error_bytes.contains("voice.max_bytes"), "{error_bytes}");
 

@@ -12,10 +12,11 @@ GigaAM v4 behind LiteLLM as model `stt`. Keeping another speech model in the bot
 compose stack duplicates model provisioning and inference resources.
 
 The transcription request is multipart audio sent to
-`{voice.base_url}/audio/transcriptions`. The public LiteLLM vhost limits request
-bodies to 1 MiB. It requires the LiteLLM gateway key; `NABERIUS_API_KEY` is only
-for LiteLLM's upstream connection to the host's GigaAM service. Configuration
-validation permits `voice.max_bytes` from 64 KiB to 60 MiB.
+`{voice.base_url}/audio/transcriptions`. The public LiteLLM vhost permits
+request bodies up to 10 GiB (`client_max_body_size 10G`). It requires the
+LiteLLM gateway key; `NABERIUS_API_KEY` is only for LiteLLM's upstream
+connection to the host's GigaAM service. Configuration validation permits
+`voice.max_bytes` from 64 KiB to 60 MiB.
 
 ## Decision
 
@@ -26,9 +27,10 @@ validation permits `voice.max_bytes` from 64 KiB to 60 MiB.
 - Remove the Speaches service and model provisioning from the bot's compose and
   deployment startup. Do not automatically delete the old `maksut_speaches`
   volume.
-- Set the default voice upload cap to 960 KiB, leaving multipart overhead
-  below the public gateway's 1 MiB body limit. Operators who raise the cap may
-  receive HTTP 413 for larger requests; the setting's minimum is 64 KiB.
+- Set the default voice byte cap to 20 MiB, shared by attachment download,
+  converted WAV output, and transcription upload. It covers the 300 s default
+  duration and WAV retries up to about 655 s; the setting's range is
+  64 KiB to 60 MiB.
 - Keep `voice.base_url` configurable. Without chat configuration or when the
   endpoint has a different origin, still send the configured STT request but
   omit the chat gateway credential.
@@ -48,9 +50,10 @@ validation permits `voice.max_bytes` from 64 KiB to 60 MiB.
 
 - LiteLLM controls model access through the gateway key's model scope; the key
   must be allowed to call `stt` as well as the chat model.
-- The public gateway's 1 MiB body limit applies to audio plus multipart
-  overhead. The default cap is lower; larger manually configured uploads can
-  fail with HTTP 413.
+- The gateway's 10 GiB body limit is far above Telegram's 20 MB `getFile` cap,
+  so the default 20 MiB voice cap is not constrained by multipart framing.
+  At 32 000 bytes/s, the default cap fits WAV retries up to about 655 s while
+  the default duration cap remains 300 s.
 - The old Speaches volume is left unused on disk and requires deliberate manual
   cleanup if an operator wants to reclaim its space.
 - STT remains configurable for other endpoints, and requests to a different

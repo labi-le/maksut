@@ -107,6 +107,80 @@ fn unknown_key_is_rejected() {
     assert!(error.contains("unknown_key"), "{error}");
 }
 
+const OBSOLETE_MEMORY_KEYS: [&str; 9] = [
+    "summary_max_chars",
+    "keep_newest",
+    "keep_fresh",
+    "compact_after_secs",
+    "compact_batch_messages",
+    "compact_batch_chars",
+    "compact_message_chars",
+    "compact_passes",
+    "load_limit",
+];
+
+/// # Panics
+///
+/// Panics when an obsolete key is silently accepted or misnamed.
+#[test]
+fn obsolete_memory_keys_are_rejected() {
+    for key in OBSOLETE_MEMORY_KEYS {
+        let error = Config::parse(&format!("[memory]\n{key} = 1\n")).unwrap_err();
+        assert!(error.contains(key), "{key}: {error}");
+    }
+}
+
+/// # Panics
+///
+/// Panics when the maintenance interval loses its key or validation.
+#[test]
+fn memory_maintenance_interval_is_retained_and_validated() {
+    let defaults = Config::default();
+    assert_eq!(defaults.memory.compact_interval_secs, 600);
+    let parsed = Config::parse("[memory]\ncompact_interval_secs = 300\n").unwrap();
+    assert_eq!(parsed.memory.compact_interval_secs, 300);
+    parsed.validate().unwrap();
+
+    let mut cfg = Config::default();
+    cfg.memory.compact_interval_secs = 0;
+    let error = cfg.validate().unwrap_err();
+    assert!(error.contains("memory.compact_interval_secs"), "{error}");
+    cfg.memory.compact_interval_secs = 259_201;
+    let error = cfg.validate().unwrap_err();
+    assert!(error.contains("memory.compact_interval_secs"), "{error}");
+}
+
+/// # Panics
+///
+/// Panics when a config cleaned of obsolete keys stops parsing or a removed
+/// key survives in the serialized defaults.
+#[test]
+fn cleaned_memory_config_stays_readable_without_obsolete_keys() {
+    let cleaned = "[memory]\nignore_secs = 3600\nrecent_messages = 40\n\
+recent_max_chars = 8000\ncompact_interval_secs = 300\nembedding_url = \"\"\n";
+    let parsed = Config::parse(cleaned).unwrap();
+    parsed.validate().unwrap();
+    assert_eq!(parsed.memory.compact_interval_secs, 300);
+
+    let serialized = serde_json::to_value(Config::default()).unwrap();
+    let memory = serialized["memory"].as_object().unwrap();
+    for key in OBSOLETE_MEMORY_KEYS {
+        assert!(
+            !memory.contains_key(key),
+            "serialized defaults still contain {key}"
+        );
+    }
+    assert!(memory.contains_key("compact_interval_secs"));
+
+    let example = include_str!("../example.config.toml");
+    for key in OBSOLETE_MEMORY_KEYS {
+        assert!(
+            !example.contains(&format!("\n{key} =")),
+            "example config still contains {key}"
+        );
+    }
+}
+
 /// # Panics
 ///
 /// Panics when an assertion fails.

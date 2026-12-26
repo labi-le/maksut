@@ -31,10 +31,6 @@ struct ChatSettingsItem {
     messages_total: i64,
     /// Messages still replayed into the prompt.
     messages_active: i64,
-    /// When the chat summary was last written.
-    summary_updated_at: Option<i64>,
-    /// Characters in the stored summary.
-    summary_chars: i64,
     /// Stored scheduled tasks for this chat.
     scheduled_tasks: i64,
 }
@@ -51,8 +47,6 @@ impl ChatSettingsItem {
             router_min_confidence: row.router.min_confidence,
             messages_total: row.messages_total,
             messages_active: row.messages_active,
-            summary_updated_at: row.summary_updated_at,
-            summary_chars: row.summary_chars,
             scheduled_tasks,
         }
     }
@@ -223,23 +217,10 @@ pub(crate) async fn delete_chat(
 }
 
 #[derive(serde::Serialize)]
-/// One stored summary rendered for the Mini App.
-struct SummaryWire {
-    /// Plain text reconstructed from the archive or legacy text.
-    text: String,
-    /// Unix timestamp of the last write.
-    updated_at: i64,
-    /// Characters in the stored value.
-    chars: i64,
-}
-
-#[derive(serde::Serialize)]
-/// The summary (on the first page) and one page of messages for one chat.
+/// One page of messages for one chat.
 struct ChatMemoryWire {
     /// Chat identifier.
     chat_id: i64,
-    /// Stored summary, when the chat has one.
-    summary: Option<SummaryWire>,
     /// Newest messages first.
     messages: Vec<ChatMessageWire>,
     /// Whether older messages remain before the last returned message.
@@ -278,11 +259,11 @@ struct ChatMessageWire {
     flags: i64,
     /// The owner manually forgot this message.
     forgotten: bool,
-    /// Compaction or a manual forget hides this row from replay.
+    /// Historical compaction or a manual forget keeps this row out of recent replay.
     compacted: bool,
     /// Unix timestamp of the message.
     created_at: i64,
-    /// Unix timestamp of compaction or a manual forget.
+    /// Unix timestamp of historical compaction or a manual forget.
     compacted_at: Option<i64>,
     /// Media bound to this message, when it has any.
     media: Option<MediaWire>,
@@ -318,11 +299,6 @@ impl ChatMemoryWire {
     fn from_view(chat_id: i64, view: ChatMemoryView) -> Self {
         Self {
             chat_id,
-            summary: view.summary.map(|summary| SummaryWire {
-                text: summary.text,
-                updated_at: summary.updated_at,
-                chars: summary.chars,
-            }),
             messages: view
                 .messages
                 .into_iter()
@@ -344,7 +320,7 @@ pub(crate) struct ChatMemoryQuery {
     limit: Option<i64>,
 }
 
-/// Returns the summary and one page of messages of one chat.
+/// Returns one page of messages of one chat.
 pub(crate) async fn get_chat_memory(
     State(state): State<WebState>,
     Path(chat_id): Path<i64>,
@@ -592,60 +568,13 @@ fn extension_for(content_type: Option<&str>) -> &'static str {
 }
 
 #[derive(serde::Deserialize)]
-/// Replacement summary submitted for one chat.
-pub(crate) struct SummaryEdit {
-    /// New summary as plain text.
-    pub summary: String,
-}
-
-/// Replaces the summary of one chat with validated plain text.
-pub(crate) async fn put_chat_memory(
-    State(state): State<WebState>,
-    Path(chat_id): Path<i64>,
-    Json(edit): Json<SummaryEdit>,
-) -> Response {
-    match chat_admin::replace_chat_summary(&state.settings.database, chat_id, &edit.summary).await {
-        Ok(text) => {
-            Json(serde_json::json!({ "chat_id": chat_id, "summary": text })).into_response()
-        }
-        Err(failure) => {
-            let status = if failure.is_internal() {
-                StatusCode::INTERNAL_SERVER_ERROR
-            } else {
-                StatusCode::BAD_REQUEST
-            };
-            error(status, failure.message().to_owned())
-        }
-    }
-}
-
-/// Deletes the stored summary of one chat.
-pub(crate) async fn delete_chat_memory(
-    State(state): State<WebState>,
-    Path(chat_id): Path<i64>,
-) -> Response {
-    match chat_admin::delete_chat_summary(&state.settings.database, chat_id).await {
-        Ok(deleted) => {
-            Json(serde_json::json!({ "chat_id": chat_id, "deleted": deleted })).into_response()
-        }
-        Err(failure) => {
-            tracing::warn!(%failure, "chat summary delete failed");
-            error(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "не удалось удалить сводку",
-            )
-        }
-    }
-}
-
-#[derive(serde::Deserialize)]
 /// One stored message the owner wants hidden from replay.
 pub(crate) struct ForgetRequest {
     /// `chat_messages.id` of the row.
     pub id: i64,
 }
 
-/// Soft-deletes one message: sets `FLAG_FORGOTTEN` and marks it compacted.
+/// Soft-deletes one message by setting `FLAG_FORGOTTEN`.
 pub(crate) async fn forget_chat_message(
     State(state): State<WebState>,
     Path(chat_id): Path<i64>,
@@ -660,10 +589,6 @@ pub(crate) async fn forget_chat_message(
             }))
             .into_response()
         }
-        Ok(chat_admin::ForgetOutcome::InSummary) => error(
-            StatusCode::CONFLICT,
-            "сообщение уже в сводке чата; правьте сводку, а не сообщение",
-        ),
         Ok(chat_admin::ForgetOutcome::Missing) => {
             error(StatusCode::NOT_FOUND, "сообщение не найдено")
         }

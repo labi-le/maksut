@@ -196,10 +196,12 @@ export function messageRow(message, state, onForget) {
   if (message.flags & 4 && !message.media) head.append(badge("мусор", "warn"));
   if (message.flags & 8) head.append(badge("игнор", "warn"));
   if (message.flags & 16) head.append(badge("забыто", "bad"));
-  if (message.compacted) head.append(badge("сжато", "muted"));
+  if (message.compacted && !(message.flags & 16)) {
+    head.append(badge("вне недавнего контекста", "muted"));
+  }
   const header = element("div", "message-head");
   header.append(head);
-  if (!message.compacted) {
+  if ((message.flags & 16) === 0) {
     const forget = button("Забыть", "ghost danger", () => onForget(message, forget));
     forget.id = state.idPrefix + "forget-" + message.id;
     forget.setAttribute("aria-label", "Забыть сообщение от " + message.author_name);

@@ -7,6 +7,9 @@ use tracing::field;
 /// One owner memory dump per reply; the second call only resends the same rows.
 const LIST_SELF_MEMORY_CALLS_PER_REPLY: usize = 1;
 
+/// Malformed argument JSON must fail before dispatch instead of falling back to empty arguments.
+const INVALID_TOOL_ARGUMENTS: &str = "некорректные аргументы инструмента: нужен JSON-объект";
+
 /// Everything one tool call may read from the surrounding turn.
 pub(crate) struct ToolContext<'ctx> {
     /// Settings of the chat the call belongs to.
@@ -57,6 +60,8 @@ pub(crate) struct ToolState {
     pub decision: Option<self_improve::PendingDecision>,
     /// Text answer produced when the model stops at a status snapshot.
     pub status_fallback: Option<String>,
+    /// Whether an empty reasoning reply already disabled deliberation for this turn.
+    pub reasoning_exhausted: bool,
     /// Latest self-improvement snapshot returned to the model.
     pub status_snapshot: Option<Value>,
     /// Status view requested by the model.
@@ -124,6 +129,7 @@ impl ToolState {
             sticker: None,
             decision: None,
             status_fallback: None,
+            reasoning_exhausted: false,
             status_snapshot: None,
             status_view: "details".to_owned(),
             research: ResearchState::default(),
@@ -918,6 +924,29 @@ pub(crate) async fn python_tool_with(
     python_sandbox::format_for_model(&result, settings.max_output_bytes)
 }
 
+/// Parses the model's argument string; non-object JSON yields `None`.
+fn parse_tool_arguments(call: &Value) -> (Option<Value>, usize) {
+    let raw_arguments = call.pointer("/function/arguments").and_then(Value::as_str);
+    let parsed = raw_arguments.and_then(|raw| {
+        serde_json::from_str::<Value>(raw)
+            .ok()
+            .filter(Value::is_object)
+    });
+    (parsed, raw_arguments.map_or(0, str::len))
+}
+
+/// Logs only argument keys for a valid object; raw invalid text is never recorded.
+fn log_tool_arguments(name: &str, parsed_args: Option<&Value>, args_len: usize) {
+    if let Some(args) = parsed_args {
+        tool_call_args(args, args_len);
+        if name != ToolKind::Python.name() {
+            tracing::trace!(args = %sanitize_json_text(args), "tool arguments");
+        }
+    } else {
+        tool_call_args(&Value::Null, args_len);
+    }
+}
+
 /// Executes one model tool call and returns the text fed back to the model.
 #[tracing::instrument(skip_all, fields(tool = field::Empty, chat_id = ctx.chat_id.0))]
 pub(crate) async fn run_tool_call(
@@ -930,17 +959,10 @@ pub(crate) async fn run_tool_call(
         .pointer("/function/name")
         .and_then(Value::as_str)
         .unwrap_or_default();
-    let arguments = call
-        .pointer("/function/arguments")
-        .and_then(Value::as_str)
-        .unwrap_or("{}");
-    let args = serde_json::from_str::<Value>(arguments).unwrap_or(Value::Null);
+    let (parsed_arguments, args_len) = parse_tool_arguments(call);
     let span = tracing::Span::current();
     let _: &tracing::Span = span.record("tool", name);
-    tool_call_args(&args, arguments.len());
-    if name != ToolKind::Python.name() {
-        tracing::trace!(args = %sanitize_json_text(&args), "tool arguments");
-    }
+    log_tool_arguments(name, parsed_arguments.as_ref(), args_len);
     let mode = ToolMode {
         owner: ctx.owner,
         feature_tools: ctx.proposal.is_some(),
@@ -960,38 +982,56 @@ pub(crate) async fn run_tool_call(
         tool_finished(name, denied.len(), elapsed_ms(started), "denied");
         return denied;
     }
-    let outcome = match kind {
-        None => unavailable_answer(ctx, name),
-        Some(ToolKind::ProposeFeature) => propose_feature_tool(ctx, state, &args).await,
-        Some(ToolKind::FeatureStatus) => feature_status_tool(ctx, state, &args).await,
-        Some(ToolKind::FeatureConfirmation) => feature_confirmation_tool(ctx, state, &args).await,
-        Some(ToolKind::InspectCode) => inspect_code_tool(ctx, state, &args).await,
-        Some(ToolKind::ReadLogs) => read_logs_tool(ctx, state, &args),
-        Some(ToolKind::ChatProfile) => chat_profile_tool(ctx, state, &args).await,
-        Some(
-            github_kind
-            @ (ToolKind::GithubIssue | ToolKind::GithubSearch | ToolKind::GithubComment),
-        ) => github_dispatch::run(github_kind, &args, ctx, state).await,
-        Some(ToolKind::RememberSelf) => remember_self_tool(ctx, state, &args).await,
-        Some(ToolKind::ListSelfMemory) => list_self_memory_tool(ctx, state).await,
-        Some(ToolKind::ReadUrl) => read_url_tool(ctx, state, &args).await,
-        Some(ToolKind::WebSearch) => web_search_tool(ctx, state, &args).await,
-        Some(ToolKind::Research) => research_tool(ctx, state, &args).await,
-        Some(ToolKind::ChatSearch) => chat_search_tool(ctx, state, &args).await,
-        Some(ToolKind::SendChatMedia) => send_chat_media_tool(ctx, state, &args).await,
-        Some(ToolKind::TranscribeImage) => transcribe_image_tool(ctx, state, &args).await,
-        Some(ToolKind::UsageStats) => usage_stats_tool(ctx, state, &args).await,
-        Some(ToolKind::ChatIndex) => chat_index_tool(ctx, state, &args).await,
-        Some(ToolKind::ChatSettings) => chat_settings_tool(ctx, &args).await,
-        Some(ToolKind::InlineAccess) => inline_access::run_tool(&args, ctx).await,
-        Some(ToolKind::ResearchStatus) => research_status_tool(ctx, state, &args).await,
-        Some(ToolKind::ResearchCancel) => research_cancel_tool(ctx, state, &args).await,
-        Some(ToolKind::FindStickers) => find_stickers_tool(ctx, &args),
-        Some(ToolKind::SendSticker) => send_sticker_tool(ctx, state, &args),
-        Some(ToolKind::Python) => python_tool(ctx, state, &args).await,
-        Some(ToolKind::PreviewScheduledTask) => preview_scheduled_task_tool(ctx, &args).await,
-        Some(ToolKind::CreateScheduledTask) => create_scheduled_task_tool(ctx, &args).await,
-        Some(ToolKind::ListScheduledTasks) => list_scheduled_tasks_tool(ctx).await,
+    let Some(resolved_kind) = kind else {
+        let outcome = unavailable_answer(ctx, name);
+        tool_finished(
+            name,
+            outcome.len(),
+            elapsed_ms(started),
+            tool_outcome(&outcome),
+        );
+        return outcome;
+    };
+    let Some(args) = parsed_arguments else {
+        tool_finished(
+            name,
+            INVALID_TOOL_ARGUMENTS.len(),
+            elapsed_ms(started),
+            "error",
+        );
+        return INVALID_TOOL_ARGUMENTS.to_owned();
+    };
+    let outcome = match resolved_kind {
+        ToolKind::ProposeFeature => propose_feature_tool(ctx, state, &args).await,
+        ToolKind::FeatureStatus => feature_status_tool(ctx, state, &args).await,
+        ToolKind::FeatureConfirmation => feature_confirmation_tool(ctx, state, &args).await,
+        ToolKind::InspectCode => inspect_code_tool(ctx, state, &args).await,
+        ToolKind::ReadLogs => read_logs_tool(ctx, state, &args),
+        ToolKind::ChatProfile => chat_profile_tool(ctx, state, &args).await,
+        github_kind
+        @ (ToolKind::GithubIssue | ToolKind::GithubSearch | ToolKind::GithubComment) => {
+            github_dispatch::run(github_kind, &args, ctx, state).await
+        }
+        ToolKind::RememberSelf => remember_self_tool(ctx, state, &args).await,
+        ToolKind::ListSelfMemory => list_self_memory_tool(ctx, state).await,
+        ToolKind::ReadUrl => read_url_tool(ctx, state, &args).await,
+        ToolKind::WebSearch => web_search_tool(ctx, state, &args).await,
+        ToolKind::Research => research_tool(ctx, state, &args).await,
+        ToolKind::ChatSearch => chat_search_tool(ctx, state, &args).await,
+        ToolKind::SendChatMedia => send_chat_media_tool(ctx, state, &args).await,
+        ToolKind::TranscribeImage => transcribe_image_tool(ctx, state, &args).await,
+        ToolKind::UsageStats => usage_stats_tool(ctx, state, &args).await,
+        ToolKind::ChatIndex => chat_index_tool(ctx, state, &args).await,
+        ToolKind::ChatSettings => chat_settings_tool(ctx, &args).await,
+        ToolKind::InlineAccess => inline_access::run_tool(&args, ctx).await,
+        ToolKind::ResearchStatus => research_status_tool(ctx, state, &args).await,
+        ToolKind::ResearchCancel => research_cancel_tool(ctx, state, &args).await,
+        ToolKind::FindStickers => find_stickers_tool(ctx, &args),
+        ToolKind::SendSticker => send_sticker_tool(ctx, state, &args),
+        ToolKind::Python => python_tool(ctx, state, &args).await,
+        ToolKind::PreviewScheduledTask => preview_scheduled_task_tool(ctx, &args).await,
+        ToolKind::CreateScheduledTask => create_scheduled_task_tool(ctx, &args).await,
+        ToolKind::ListScheduledTasks => list_scheduled_tasks_tool(ctx).await,
     };
     tool_finished(
         name,

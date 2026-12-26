@@ -69,6 +69,7 @@ CHECK_NAMES = (
     "config-dirty-filter",
     "tasks-collapse",
     "chats-race",
+    "chats-honest-memory",
     "chats-pagination",
     "lightbox-and-light",
     "console-clean",
@@ -429,25 +430,34 @@ def _default_memory_rows() -> list[dict]:
     ]
 
 
-def _message(message_id, author_id, author_name, role, text, created_at, media=None):
+def _message(
+    message_id,
+    author_id,
+    author_name,
+    role,
+    text,
+    created_at,
+    media=None,
+    *,
+    flags=0,
+    compacted=False,
+):
     return {
         "id": message_id,
         "author_id": author_id,
         "author_name": author_name,
         "role": role,
         "text": text,
-        "flags": 0,
-        "forgotten": False,
-        "compacted": False,
+        "flags": flags,
+        "forgotten": bool(flags & 16),
+        "compacted": compacted,
         "created_at": created_at,
-        "compacted_at": None,
+        "compacted_at": 1700000000 if compacted else None,
         "media": media,
     }
 
 
 def _default_chat_memories() -> dict[int, dict]:
-    summary_a = "Сводка чата A"
-    summary_b = "Сводка чата B"
     caption_media = {
         "kind": "photo",
         "mime": "image/png",
@@ -464,11 +474,6 @@ def _default_chat_memories() -> dict[int, dict]:
     }
     return {
         1001: {
-            "summary": {
-                "text": summary_a,
-                "updated_at": 1700000000,
-                "chars": len(summary_a),
-            },
             "messages": [
                 _message(101, 1, "Владелец", "user", "Посмотри фото", 1700000100),
                 _message(
@@ -492,13 +497,27 @@ def _default_chat_memories() -> dict[int, dict]:
             ],
         },
         1002: {
-            "summary": {
-                "text": summary_b,
-                "updated_at": 1700000000,
-                "chars": len(summary_b),
-            },
             "messages": [
                 _message(201, 1, "Владелец", "user", "Привет из чата B", 1700000200),
+                _message(
+                    202,
+                    1,
+                    "Владелец",
+                    "user",
+                    "Старое сообщение вне контекста",
+                    1700000100,
+                    compacted=True,
+                ),
+                _message(
+                    203,
+                    1,
+                    "Владелец",
+                    "user",
+                    "Забытое сообщение",
+                    1700000050,
+                    flags=16,
+                    compacted=True,
+                ),
             ],
         },
     }
@@ -515,8 +534,6 @@ def _default_chats() -> list[dict]:
             "router_min_confidence": 0.6,
             "messages_total": 3,
             "messages_active": 3,
-            "summary_updated_at": 1700000000,
-            "summary_chars": len("Сводка чата A"),
             "scheduled_tasks": 1,
         },
         {
@@ -526,10 +543,8 @@ def _default_chats() -> list[dict]:
             "enabled": True,
             "router_mode": "jev",
             "router_min_confidence": 0.7,
-            "messages_total": 1,
+            "messages_total": 3,
             "messages_active": 1,
-            "summary_updated_at": 1700000000,
-            "summary_chars": len("Сводка чата B"),
             "scheduled_tasks": 0,
         },
     ]
@@ -867,14 +882,8 @@ def _match_protected(method: str, path: str):
             "message_id": urllib.parse.unquote(match.group(2)),
         }
     match = re.fullmatch(r"/api/chats/([^/]+)/memory", path)
-    if match:
-        chat_id = urllib.parse.unquote(match.group(1))
-        if method == "GET":
-            return "get_chat_memory", {"chat_id": chat_id}
-        if method == "PUT":
-            return "put_chat_memory", {"chat_id": chat_id}
-        if method == "DELETE":
-            return "delete_chat_memory", {"chat_id": chat_id}
+    if match and method == "GET":
+        return "get_chat_memory", {"chat_id": urllib.parse.unquote(match.group(1))}
     match = re.fullmatch(r"/api/chats/([^/]+)/forget", path)
     if match and method == "POST":
         return "forget_chat_message", {"chat_id": urllib.parse.unquote(match.group(1))}
@@ -1215,55 +1224,20 @@ def _handle_api(self: MockServer, handler: MockHandler, method: str, path: str, 
         if delay:
             time.sleep(delay)
         with self.lock:
-            memory = copy.deepcopy(
-                self.chat_memories.get(chat_id, {"summary": None, "messages": []})
-            )
+            memory = copy.deepcopy(self.chat_memories.get(chat_id, {"messages": []}))
             self.chat_memory_completed.append(chat_id)
         messages = memory.get("messages", [])
         if before_id is not None:
             messages = [item for item in messages if item["id"] < before_id]
         has_more = len(messages) > limit
         page_messages = messages[:limit]
-        summary = None if before_id is not None else memory.get("summary")
         handler.send_json(
             {
                 "chat_id": chat_id,
-                "summary": summary,
                 "messages": page_messages,
                 "has_more": has_more,
             }
         )
-        return
-
-    if route == "put_chat_memory":
-        chat_id = _parse_int(params["chat_id"])
-        if chat_id is None:
-            handler.send_json({"error": "chat_id должен быть числом"}, status=400)
-            return
-        summary = body.get("summary")
-        if not isinstance(summary, str) or not summary.strip():
-            handler.send_json({"error": "пустая сводка"}, status=400)
-            return
-        with self.lock:
-            memory = self.chat_memories.setdefault(chat_id, {"summary": None, "messages": []})
-            memory["summary"] = {
-                "text": summary,
-                "updated_at": int(time.time()),
-                "chars": len(summary),
-            }
-        handler.send_json({"chat_id": chat_id, "summary": summary})
-        return
-
-    if route == "delete_chat_memory":
-        chat_id = _parse_int(params["chat_id"])
-        if chat_id is None:
-            handler.send_json({"error": "chat_id должен быть числом"}, status=400)
-            return
-        with self.lock:
-            memory = self.chat_memories.setdefault(chat_id, {"summary": None, "messages": []})
-            deleted = memory.get("summary") is not None
-            memory["summary"] = None
-        handler.send_json({"chat_id": chat_id, "deleted": deleted})
         return
 
     if route == "forget_chat_message":
@@ -1276,7 +1250,7 @@ def _handle_api(self: MockServer, handler: MockHandler, method: str, path: str, 
             handler.send_json({"error": "id обязателен"}, status=400)
             return
         with self.lock:
-            memory = self.chat_memories.setdefault(chat_id, {"summary": None, "messages": []})
+            memory = self.chat_memories.setdefault(chat_id, {"messages": []})
             message = next(
                 (item for item in memory["messages"] if item["id"] == message_id), None
             )
@@ -1296,7 +1270,7 @@ def _handle_api(self: MockServer, handler: MockHandler, method: str, path: str, 
             handler.send_json({"error": "некорректный идентификатор"}, status=400)
             return
         with self.lock:
-            memory = self.chat_memories.get(chat_id, {"summary": None, "messages": []})
+            memory = self.chat_memories.get(chat_id, {"messages": []})
             message = next(
                 (item for item in memory["messages"] if item["id"] == message_id), None
             )
@@ -2270,12 +2244,12 @@ def check_chats_race(page: Page, server: MockServer, base_url: str) -> str:
     page.click('button.chat-list-item[data-chat-id="1002"]')
     page.wait_for(
         """(() => {
-  const summary = document.querySelector('#chat-memory-view textarea[aria-label="Сводка"]');
   const title = document.getElementById("chat-title");
-  return Boolean(summary && summary.value === "Сводка чата B" && title && title.textContent === "Чат B");
+  const row = document.querySelector('#chat-memory-view li.message[data-message-id="201"]');
+  return Boolean(title && title.textContent === "Чат B" && row);
 })()""",
         timeout=5.0,
-        description="chat B summary",
+        description="chat B messages",
     )
     deadline = time.monotonic() + 5
     while time.monotonic() < deadline:
@@ -2287,18 +2261,77 @@ def check_chats_race(page: Page, server: MockServer, base_url: str) -> str:
     time.sleep(0.2)
     page.wait_for(
         """(() => {
+  const title = document.getElementById("chat-title");
+  const row = document.querySelector('#chat-memory-view li.message[data-message-id="201"]');
   const summary = document.querySelector('#chat-memory-view textarea[aria-label="Сводка"]');
-  return Boolean(summary && summary.value === "Сводка чата B");
+  return Boolean(title && title.textContent === "Чат B" && row && !summary);
 })()""",
         timeout=2.0,
-        description="chat B summary after slow A response",
+        description="chat B messages after slow A response",
     )
-    summary = page.evaluate(
-        """document.querySelector('#chat-memory-view textarea[aria-label="Сводка"]').value"""
+    text = page.evaluate(
+        """document.querySelector('#chat-memory-view li.message[data-message-id="201"] .body').textContent"""
     )
-    if summary != "Сводка чата B":
-        raise CheckFailed(f"late chat A response overwrote summary with {summary!r}")
-    return "rapid chat A to B switch keeps B summary after slow A response"
+    if text != "Привет из чата B":
+        raise CheckFailed(f"late chat A response overwrote chat B with {text!r}")
+    return "rapid chat A to B switch keeps B messages after slow A response"
+
+
+def check_chats_honest_memory(page: Page, server: MockServer, base_url: str) -> str:
+    server.reset()
+    _open_logged_in(
+        page, server, base_url, width=1365, height=900, scheme="dark", fragment="#chats"
+    )
+    page.wait_for(
+        """(() => {
+  const button = document.querySelector('button.chat-list-item[data-chat-id="1002"]');
+  return Boolean(button && !document.getElementById("panel-chats").hidden);
+})()""",
+        timeout=5.0,
+        description="chat list with chat B",
+    )
+    page.click('button.chat-list-item[data-chat-id="1002"]')
+    page.wait_for(
+        """(() => document.querySelectorAll('#chat-memory-view li.message').length === 3)()""",
+        timeout=5.0,
+        description="chat B stored messages",
+    )
+    state = page.evaluate(
+        """(() => {
+  const view = document.getElementById("chat-memory-view");
+  const meta = document.getElementById("chat-meta");
+  const historical = view.querySelector('li.message[data-message-id="202"]');
+  const forgotten = view.querySelector('li.message[data-message-id="203"]');
+  const active = view.querySelector('li.message[data-message-id="201"]');
+  const badges = (row) => Array.from(row.querySelectorAll(".badge")).map((node) => node.textContent.trim());
+  const forgetButton = (row) => Array.from(row.querySelectorAll("button"))
+    .find((node) => node.textContent.trim() === "Забыть");
+  const buttons = Array.from(view.querySelectorAll("button"))
+    .map((node) => node.textContent.trim());
+  return {
+    summaryTextarea: Boolean(view.querySelector('textarea[aria-label="Сводка"]')),
+    summaryCopy: /сводк/i.test(view.textContent) || /сводк/i.test(meta.textContent),
+    staleBadge: /сжато|сжати/i.test(view.textContent),
+    summaryButtons: buttons.filter((text) => /сводк/i.test(text)),
+    historicalBadges: historical ? badges(historical) : [],
+    historicalForget: historical ? Boolean(forgetButton(historical)) : false,
+    forgottenBadges: forgotten ? badges(forgotten) : [],
+    forgottenForget: forgotten ? Boolean(forgetButton(forgotten)) : false,
+    activeForget: active ? Boolean(forgetButton(active)) : false,
+  };
+})()"""
+    )
+    if state["summaryTextarea"] or state["summaryCopy"] or state["summaryButtons"]:
+        raise CheckFailed(f"summary controls or copy remain: {state}")
+    if state["staleBadge"]:
+        raise CheckFailed(f"stale compaction badge remains: {state}")
+    if "вне недавнего контекста" not in state["historicalBadges"]:
+        raise CheckFailed(f"historical compacted row lacks honest badge: {state}")
+    if not state["historicalForget"] or not state["activeForget"]:
+        raise CheckFailed(f"non-forgotten rows must offer Забыть: {state}")
+    if "забыто" not in state["forgottenBadges"] or state["forgottenForget"]:
+        raise CheckFailed(f"forgotten row state is wrong: {state}")
+    return "no summary controls; honest historical badge; Забыть offered on non-forgotten rows"
 
 
 def check_chats_pagination(page: Page, server: MockServer, base_url: str) -> str:
@@ -2562,6 +2595,7 @@ CHECKS = {
     "config-dirty-filter": check_config_dirty_filter,
     "tasks-collapse": check_tasks_collapse,
     "chats-race": check_chats_race,
+    "chats-honest-memory": check_chats_honest_memory,
     "chats-pagination": check_chats_pagination,
     "lightbox-and-light": check_lightbox_and_light,
     "console-clean": check_console_clean,

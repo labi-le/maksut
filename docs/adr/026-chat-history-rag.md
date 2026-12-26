@@ -2,6 +2,7 @@
 
 Date: 2026-11-03
 Status: implemented; extended with the Qdrant index on 2026-11-07
+Superseded clause: the rolling summary/compaction premise in Context is superseded by [ADR 036](036-remove-snapcompact-archive.md); retrieval and Qdrant storage are unchanged.
 Supersedes: the "no vector search" non-goal in
 [`docs/superpowers/specs/2026-10-28-chat-memory-design.md`](../superpowers/specs/2026-10-28-chat-memory-design.md)
 

@@ -131,6 +131,8 @@ date parsing must keep the display-zone convention already used by
     or embedding-model migration. [ADR 035](035-bounded-author-metadata-membership.md)
     supersedes this clause only for the `chat_authors` membership table, its
     partial index, narrow membership triggers and bounded resumable backfill.
+    [ADR 036](036-remove-snapcompact-archive.md) supersedes the snapcompact
+    restriction by removing the archive; all other clauses stand.
     `chat_search` remains an explicit tool with its existing behavior.
 
 ## Production adaptation and measured policy

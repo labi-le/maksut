@@ -942,7 +942,7 @@ async fn features_single_photo_and_audio_document_fallback_cache_the_actual_deli
         assert_eq!(media[1].method, "senddocument");
         assert_eq!(requests.last().unwrap().method, "deletemessage");
         feature_silent(&requests);
-        let (_, recent) = load_memory(&fixture.cfg.database, ChatId(1), 999)
+        let recent = load_memory(&fixture.cfg.database, ChatId(1), 999)
             .await
             .unwrap();
         assert!(
@@ -1036,7 +1036,7 @@ async fn features_single_video_network_failure_falls_back_to_document() {
     );
     assert_eq!(requests.last().unwrap().method, "deletemessage");
     feature_silent(&requests);
-    let (_, recent) = load_memory(&fixture.cfg.database, ChatId(1), 999)
+    let recent = load_memory(&fixture.cfg.database, ChatId(1), 999)
         .await
         .unwrap();
     assert!(

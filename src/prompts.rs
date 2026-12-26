@@ -57,7 +57,7 @@ embed_prompts! {
     MEDIA_DIRECT_PROMPT => "prompts/media_direct.md",
     /// Explicit sticker request directive appended to the system prompt.
     EXPLICIT_STICKER_PROMPT => "prompts/explicit_sticker.md",
-    /// Untrusted-history boundary footer appended to `<memory>` / `<self_memory>`.
+    /// Untrusted-history boundary footer for `<self_memory>` and replayed history.
     MEMORY_FOOTER_PROMPT => "prompts/memory_footer.md",
     /// Header prepended to per-speaker owner directives in `user_text`.
     SPEAKER_DIRECTIVE_HEADER => "prompts/speaker_directive.md",

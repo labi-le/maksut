@@ -172,13 +172,11 @@ async function renderSelected() {
     return true;
   }
   titleEl.textContent = chatLabel(row);
-  const summaryChars = Number(row.summary_chars) || 0;
   const taskCount = Number(row.scheduled_tasks) || 0;
   metaEl.textContent =
     "ID " + row.chat_id +
     (row.kind ? " · " + row.kind : "") +
     " · сообщений " + row.messages_active + "/" + row.messages_total +
-    " · сводка " + summaryChars + " " + pluralRu(summaryChars, ["символ", "символа", "символов"]) +
     " · " + taskCount + " " + pluralRu(taskCount, ["задача", "задачи", "задач"]);
   groupActions.hidden = row.enabled === null;
   groupFields.hidden = row.enabled === null;

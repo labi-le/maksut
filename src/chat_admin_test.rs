@@ -9,8 +9,8 @@ fn chat(id: i64) -> ChatId {
     ChatId(id)
 }
 
-/// A chat known only through messages, a stored router row, a group toggle, or
-/// a summary still appears once with those columns merged.
+/// A chat known only through messages, a stored router row, or a group toggle
+/// still appears once with those columns merged; a summary-only chat stays hidden.
 ///
 /// # Panics
 ///
@@ -48,10 +48,7 @@ async fn lists_every_known_chat_once() {
 
     let rows = chat_admin::list_chat_overviews(&pool).await.unwrap();
     let ids: Vec<i64> = rows.iter().map(|row| row.chat_id).collect();
-    assert_eq!(
-        ids,
-        vec![named_chat, summary_chat, message_chat, settings_chat]
-    );
+    assert_eq!(ids, vec![named_chat, message_chat, settings_chat]);
 
     let named = rows.iter().find(|row| row.chat_id == named_chat).unwrap();
     assert_eq!(named.title, "Названный чат");
@@ -70,10 +67,6 @@ async fn lists_every_known_chat_once() {
     assert_eq!(message.messages_total, 1);
     assert_eq!(message.messages_active, 1);
     assert_eq!(message.enabled, Some(false));
-
-    let summary = rows.iter().find(|row| row.chat_id == summary_chat).unwrap();
-    assert_eq!(summary.summary_chars, 6);
-    assert_eq!(summary.summary_updated_at, Some(1));
 }
 
 /// `messages_active` mirrors `load_memory`: flagged rows and compacted rows are
@@ -129,14 +122,14 @@ async fn private_chats_have_no_group_toggle() {
     assert_eq!(rows[0].enabled, None);
 }
 
-/// The chat view reconstructs plain text from legacy text and expands the flag
-/// bitmask, newest messages first.
+/// The chat view expands the flag bitmask newest-first and ignores stored
+/// summaries.
 ///
 /// # Panics
 ///
 /// Panics when the fixture or an assertion fails.
 #[tokio::test]
-async fn chat_memory_renders_summary_and_messages() {
+async fn chat_memory_renders_messages_without_summary() {
     let (_dir, pool) = test_pool().await;
     let id = -910_110_i64;
     record_message(
@@ -162,11 +155,6 @@ async fn chat_memory_renders_summary_and_messages() {
     let view = chat_admin::chat_memory_page(&pool, id, None, chat_admin::MESSAGE_LIMIT)
         .await
         .unwrap();
-    let summary = view.summary.unwrap();
-    assert_eq!(summary.text, "старая сводка");
-    assert_eq!(summary.updated_at, 5);
-    assert_eq!(summary.chars, 13);
-
     let texts: Vec<&str> = view.messages.iter().map(|row| row.text.as_str()).collect();
     assert_eq!(texts, vec!["второе", "первое"]);
     assert_eq!(view.messages[0].flags & FLAG_SECRET, FLAG_SECRET);
@@ -236,40 +224,6 @@ async fn chat_memory_exposes_stored_media() {
     assert!(text.media.is_none());
 }
 
-/// A replacement summary is validated and stored as legacy plain text, so the
-/// next compaction reads it back.
-///
-/// # Panics
-///
-/// Panics when the fixture or an assertion fails.
-#[tokio::test]
-async fn replace_summary_validates_and_stores_plain_text() {
-    let (_dir, pool) = test_pool().await;
-    let id = -910_111_i64;
-    let stored = chat_admin::replace_chat_summary(&pool, id, "  новая сводка  ")
-        .await
-        .unwrap();
-    assert_eq!(stored, "новая сводка");
-    let raw: String = sqlx::query_scalar("SELECT summary FROM chat_summaries WHERE chat_id = ?")
-        .bind(id)
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-    assert_eq!(raw, "новая сводка");
-    assert!(snapcompact::parse_stored_archive(&raw).is_some());
-
-    let refused = chat_admin::replace_chat_summary(&pool, id, "см. https://example.org")
-        .await
-        .unwrap_err();
-    assert!(!refused.is_internal(), "{}", refused.message());
-    let after: String = sqlx::query_scalar("SELECT summary FROM chat_summaries WHERE chat_id = ?")
-        .bind(id)
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-    assert_eq!(after, "новая сводка", "a refused summary must not replace");
-}
-
 /// Forgetting one message hides it from replay and leaves the other rows and
 /// the transcript intact.
 ///
@@ -331,19 +285,19 @@ async fn forget_soft_deletes_one_message() {
     assert_eq!(other, 1);
 }
 
-/// A row already folded into the summary cannot be forgotten: its text is
-/// injected every turn from `chat_summaries`, so the owner must edit the summary.
+/// A historically compacted row can be forgotten without deleting its text or
+/// overwriting its historical timestamp.
 ///
 /// # Panics
 ///
 /// Panics when the fixture or an assertion fails.
 #[tokio::test]
-async fn forget_refuses_a_compacted_message() {
+async fn forget_allows_historically_compacted_message() {
     let (_dir, pool) = test_pool().await;
     let id = -910_115_i64;
     record_message(
         &pool,
-        RecordMessage::new(chat(id), 1, "Owner", "user", "в сводке"),
+        RecordMessage::new(chat(id), 1, "Owner", "user", "вне контекста"),
     )
     .await
     .unwrap();
@@ -351,7 +305,7 @@ async fn forget_refuses_a_compacted_message() {
         .fetch_one(&pool)
         .await
         .unwrap();
-    let _marked = sqlx::query("UPDATE chat_messages SET compacted_at = 1 WHERE id = ?")
+    let _marked = sqlx::query("UPDATE chat_messages SET compacted_at = 12345 WHERE id = ?")
         .bind(row)
         .execute(&pool)
         .await
@@ -360,34 +314,23 @@ async fn forget_refuses_a_compacted_message() {
         chat_admin::forget_chat_message(&pool, id, row)
             .await
             .unwrap(),
-        chat_admin::ForgetOutcome::InSummary
+        chat_admin::ForgetOutcome::Forgotten
     );
-    let flags: i64 = sqlx::query_scalar("SELECT flags FROM chat_messages WHERE id = ?")
-        .bind(row)
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-    assert_eq!(flags & FLAG_FORGOTTEN, 0);
-}
-
-/// Deleting the summary reports whether a row existed.
-///
-/// # Panics
-///
-/// Panics when the fixture or an assertion fails.
-#[tokio::test]
-async fn delete_summary_reports_the_row() {
-    let (_dir, pool) = test_pool().await;
-    let id = -910_113_i64;
-    let _inserted: SqliteQueryResult = sqlx::query(
-        "INSERT INTO chat_summaries (chat_id, summary, through_message_id, updated_at) VALUES (?, 'x', 0, 1)",
-    )
-    .bind(id)
-    .execute(&pool)
-    .await
-    .unwrap();
-    assert!(chat_admin::delete_chat_summary(&pool, id).await.unwrap());
-    assert!(!chat_admin::delete_chat_summary(&pool, id).await.unwrap());
+    let (flags, compacted, text): (i64, Option<i64>, String) =
+        sqlx::query_as("SELECT flags, compacted_at, text FROM chat_messages WHERE id = ?")
+            .bind(row)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(flags & FLAG_FORGOTTEN, FLAG_FORGOTTEN);
+    assert_eq!(compacted, Some(12345));
+    assert_eq!(text, "вне контекста");
+    assert_eq!(
+        chat_admin::forget_chat_message(&pool, id, row)
+            .await
+            .unwrap(),
+        chat_admin::ForgetOutcome::AlreadyForgotten
+    );
 }
 
 /// Recording a chat updates the title and kind of an existing row without
@@ -415,7 +358,7 @@ async fn remember_chat_upserts_one_row() {
     );
 }
 
-/// Cursor pagination returns older pages in descending id order and skips the summary.
+/// Cursor pagination returns older pages in descending id order.
 ///
 /// # Panics
 ///
@@ -444,7 +387,6 @@ async fn chat_memory_page_paginates_with_before_id_and_has_more() {
     let first = chat_admin::chat_memory_page(&pool, id, None, 2)
         .await
         .unwrap();
-    assert!(first.summary.is_some());
     assert!(first.has_more);
     let first_texts: Vec<&str> = first.messages.iter().map(|row| row.text.as_str()).collect();
     assert_eq!(first_texts, vec!["msg-5", "msg-4"]);
@@ -453,7 +395,6 @@ async fn chat_memory_page_paginates_with_before_id_and_has_more() {
     let second = chat_admin::chat_memory_page(&pool, id, Some(cursor), 2)
         .await
         .unwrap();
-    assert!(second.summary.is_none());
     assert!(second.has_more);
     let second_texts: Vec<&str> = second
         .messages
@@ -466,7 +407,6 @@ async fn chat_memory_page_paginates_with_before_id_and_has_more() {
     let third = chat_admin::chat_memory_page(&pool, id, Some(cursor2), 2)
         .await
         .unwrap();
-    assert!(third.summary.is_none());
     assert!(!third.has_more);
     let third_texts: Vec<&str> = third.messages.iter().map(|row| row.text.as_str()).collect();
     assert_eq!(third_texts, vec!["msg-1"]);

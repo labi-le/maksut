@@ -2,12 +2,16 @@
 
 ## [Unreleased]
 
+### Breaking Changes
+
+- The obsolete `[memory]` config keys `summary_max_chars`, `keep_newest`, `keep_fresh`, `compact_after_secs`, `compact_batch_messages`, `compact_batch_chars`, `compact_message_chars`, `compact_passes` and `load_limit` are removed from the typed config and `example.config.toml`: before deploying this image, back up `/data/config.toml` (or `MAKSUT_CONFIG`) externally and delete any of those keys manually, because strict startup parsing rejects unknown keys; `memory.compact_interval_secs` remains for memory maintenance.
+
 ### Added
 
 - Explicit `chat_search` can now use the opt-in expanded selector path behind `memory.chat_search_selector = false`: one dedicated two-vector selector Qdrant collection with monotonic SQLite active point-ID mapping, bounded horizon delta indexing, exact active-ID dense filtering plus canonical BM25, one strict single-shot C01 selector completion under a shared 25 s local deadline, frozen rendered rows with bounded context and media compatibility, atomic forget/GC, and fail-closed static errors without legacy fallback or changes to automatic recall ([ADR 034](docs/adr/034-expanded-chat-search.md)).
 - Ordinary chat turns now proactively recall up to five older messages from the current chat before answering (default on; `memory.proactive_recall = false` restores the previous prompt), injecting them as a separate untrusted JSON data message before the current question; retrieval is bounded to 2 seconds, degrades to the normal prompt on errors, and skips author filtering with a logged fallback on chats too large to scan completely ([ADR 033](docs/adr/033-proactive-chat-recall.md)).
 - The owner web panel's chat message history now loads older messages automatically on scroll via cursor pagination (`GET /api/chats/{chat_id}/memory?before_id=...`), preserving loaded history across live polling.
-- Voice messages now use the server's GigaAM v4 model through LiteLLM with the same gateway key as chat, and `voice.max_bytes` defaults to 960 KiB so voice uploads fit the 1 MiB gateway request limit; the Speaches sidecar is removed from deployment.
+- Voice messages now use the server's GigaAM v4 model through LiteLLM with the same gateway key as chat, and `voice.max_bytes` defaults to 20 MiB (shared by attachment download, converted WAV output, and transcription upload) instead of 960 KiB; the Speaches sidecar is removed from deployment.
 - Expanded the live Telegram e2e checks (`tools/e2e_telegram.py`) with `python` (deterministic token), `meme` (non-sticker media downloaded from a Telegram channel via `read_url`), and `scheduled-preview`/`scheduled-edit` (conversational schedule draft revision without creation), configurable through `python_prompt`/`python_expect`, `meme_prompt`, `scheduled_prompt` and `scheduled_edit_prompt`
 - The owner web panel now has a «Задачи» tab for scheduled chat tasks: create and edit a five-field cron schedule with a prompt, daily task/chat spend caps, enable/disable/delete, inspect upcoming runs and the last result, and start a manual run that answers asynchronously without moving the schedule; scheduled turns run in isolated owner context and respect disabled chats and locks (PR1 of [#203](https://github.com/labi-le/maksut/issues/203))
 - Scheduled runs now execute as an isolated owner-context turn with the full toolset, including owner tools and the optional `python` sandbox; the prompt tells the model the run is scheduled and that its final reply plus attachments queued by `read_url` are delivered automatically to the task chat, while history stays isolated and the synthetic per-task actor id, `scheduled.max_tool_rounds`/`scheduled.max_search_calls` and per-task/chat spend caps still apply
@@ -36,6 +40,7 @@
 
 ### Changed
 
+- Chat turns no longer inject the obsolete chat summary archive into prompts and the owner web panel no longer shows or edits summaries; canonical `chat_messages` history, bounded recent replay, search/recall and `POST /api/chats/{chat_id}/forget` remain available, and historically compacted messages can still be forgotten without losing their text or timestamp.
 - Automatic recall now keeps author filtering for large chats with many messages and up to 2048 distinct authors instead of degrading after the newest 2048 total messages; chats with more authors, an overlong name, 256 KiB of selected author names, duplicate current-message rows or incomplete membership backfill still disable the author filter with one `metadata_truncated` log and keep dense/date recall ([ADR 035](docs/adr/035-bounded-author-metadata-membership.md)).
 - Scheduled task prompts are now capped at 10 KB (10240 characters) through `scheduled.max_prompt_chars`, up from 500
 - The bot can now read up to 25 links per reply by default (`chat.read_url_calls_per_reply` was 5) ([#227](https://github.com/labi-le/maksut/issues/227))
@@ -58,6 +63,8 @@
 
 ### Fixed
 
+- Malformed or non-object model tool arguments are now rejected after authorization instead of invoking tools with empty defaults; a valid JSON object (including `{}`) still dispatches.
+- Turns whose reasoning exhausts the output budget no longer repeat empty-reply retries on later tool rounds: after the first no-reasoning recovery, the rest of the turn stays without reasoning and the next turn restores it, reducing delay and model calls
 - Status and feature-queue turns no longer make extra empty-reply retries before continuing tool work, so they answer with fewer model calls and less delay
 - Scheduled task runs and chat incidents now record an LLM client request timeout as `timeout` instead of a generic provider failure, and LLM transport diagnostics no longer include the endpoint URL
 - Casual messages containing `забудь` and technical discussions of system prompts or prompt injection are no longer flagged as `FLAG_INJECTION` in chat memory, so they stay in memory, search, and reply context ([#242](https://github.com/labi-le/maksut/issues/242))
@@ -67,7 +74,7 @@
 - Long scheduled digests no longer push older chat context out of `load_memory`: each replayed message is capped at 1,000 characters and the default `memory.recent_max_chars` is 12,000 ([#241](https://github.com/labi-le/maksut/issues/241))
 - Old sticker and photo descriptions (`flags = 4`, `FLAG_JUNK` media rows) now age out of recent memory during compaction instead of piling up uncompacted and crowding text messages out of `load_memory`; they are marked compacted without being folded into the chat summary ([#240](https://github.com/labi-le/maksut/issues/240))
 - `read_logs`, scheduled-task result previews and chat-audit issues now mask `password`/`token` assignments in free text, separator-normalized key variants (`api-key`, `API Key`, dotted or bidi-split keys), and bidi/control characters in JSON instead of exposing them; STT error previews keep their JSON structure after a masked value ([#234](https://github.com/labi-le/maksut/issues/234))
-- Voice messages now transcribe when the STT gateway rejects the original Ogg/Opus upload with HTTP 400: the bot retries once with a converted 16 kHz mono WAV when it fits the upload cap (about 30 s at the default 960 KiB; longer audio skips the retry), logs a bounded sanitized JSON error body at DEBUG when a WAV retry is planned and at WARN when the retry is skipped or fails (non-JSON omitted), reporting `[не удалось распознать голосовое]` only if the retry also fails ([#234](https://github.com/labi-le/maksut/issues/234))
+- Voice messages now transcribe when the STT gateway rejects the original Ogg/Opus upload with HTTP 400: the bot retries once with a converted 16 kHz mono WAV when it fits the 20 MiB default cap (up to about 655 s, so 38-second recordings now retry; longer audio skips the retry), logs a bounded sanitized JSON error body at DEBUG when a WAV retry is planned and at WARN when the retry is skipped or fails (non-JSON omitted), reporting `[не удалось распознать голосовое]` only if the retry also fails ([#234](https://github.com/labi-le/maksut/issues/234))
 - The owner web panel now shows a «Ничего не найдено» message when a chat or task filter matches nothing instead of an empty list; the chat and task empty states distinguish no data from no matches ([#221](https://github.com/labi-le/maksut/issues/221))
 - The owner web panel keeps keyboard focus on the same message control across the 5-second chat polling refresh instead of dropping it to the page body ([#221](https://github.com/labi-le/maksut/issues/221))
 - Chat-audit log excerpts now mask `path`, `url_path`, `chat_id`, and `user_id` inside every nested tracing span without double-wrapping already-redacted values ([#199](https://github.com/labi-le/maksut/issues/199))

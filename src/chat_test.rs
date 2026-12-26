@@ -6,6 +6,7 @@ use crate::test_support::{chat_reply, chat_reply_with_proposal};
 use crate::*;
 use core::fmt::Result as FmtResult;
 use core::fmt::Write as _;
+use std::collections::VecDeque;
 use std::io::{Error as IoError, Result as IoResult, Write as IoWrite};
 use std::sync::Mutex;
 use teloxide::types::{InlineKeyboardButton, InlineKeyboardMarkup};
@@ -197,12 +198,12 @@ fn style_reply_keeps_fenced_code_blocks_on_their_own_lines() {
     assert_eq!(style_reply(prose_only), "первая строка\nвторая строка");
     assert_eq!(render_telegram_html(&style_reply(prose_only)), None);
     let md_link = style_reply(
-        "смотри [snapcompact.rs#L400](snapcompact.rs:400) и `fn build` в [chat.rs](https://github.com/labi-le/maksut/blob/main/src/chat.rs#L300).",
+        "смотри [memory.rs#L400](memory.rs:400) и `fn load_memory` в [chat.rs](https://github.com/labi-le/maksut/blob/main/src/chat.rs#L300).",
     );
     assert_eq!(
         render_telegram_html(&md_link).as_deref(),
         Some(
-            "смотри <a href=\"https://github.com/labi-le/maksut/blob/main/src/snapcompact.rs#L400\">snapcompact.rs#L400</a> и <code>fn build</code> в <a href=\"https://github.com/labi-le/maksut/blob/main/src/chat.rs#L300\">chat.rs</a>"
+            "смотри <a href=\"https://github.com/labi-le/maksut/blob/main/src/memory.rs#L400\">memory.rs#L400</a> и <code>fn load_memory</code> в <a href=\"https://github.com/labi-le/maksut/blob/main/src/chat.rs#L300\">chat.rs</a>"
         )
     );
     let bold_and_heading = style_reply("## Заголовок\n\n**Суть.** текст с `<tag>`.");
@@ -1858,6 +1859,164 @@ async fn empty_reasoning_reply_retries_without_reasoning() {
     llm.task.abort();
 }
 
+async fn reasoning_exhaustion_mock() -> MockServer {
+    let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let requests = Arc::new(Mutex::new(Vec::new()));
+    let captured = Arc::clone(&requests);
+    let queue = Arc::new(Mutex::new(VecDeque::from([
+        tool_response(
+            "inspect_code",
+            serde_json::json!({"query": "nonexistent_xyz"}),
+        ),
+        reply_response("ответ после тула"),
+        reply_response("второй ответ"),
+    ])));
+    let served_without_reasoning = Arc::new(Mutex::new(0_usize));
+    let task = tokio::spawn(async move {
+        loop {
+            let Ok((mut stream, _)) = listener.accept().await else {
+                break;
+            };
+            let captured = Arc::clone(&captured);
+            let queue = Arc::clone(&queue);
+            let served_without_reasoning = Arc::clone(&served_without_reasoning);
+            drop(tokio::spawn(async move {
+                let mut buffer = Vec::new();
+                let mut chunk = [0_u8; 4096];
+                loop {
+                    let read = stream.read(&mut chunk).await.unwrap_or(0);
+                    if read == 0 {
+                        break;
+                    }
+                    buffer.extend_from_slice(&chunk[..read]);
+                    if let Some(head_end) = test_find(&buffer, b"\r\n\r\n") {
+                        let head =
+                            String::from_utf8_lossy(&buffer[..head_end]).to_ascii_lowercase();
+                        let length = head
+                            .lines()
+                            .find_map(|line| {
+                                line.strip_prefix("content-length:")
+                                    .map(|value| value.trim().parse::<usize>().unwrap_or(0))
+                            })
+                            .unwrap_or(0);
+                        if let Some(content_end) = head_end
+                            .checked_add(4)
+                            .and_then(|value| value.checked_add(length))
+                            && buffer.len() >= content_end
+                        {
+                            break;
+                        }
+                    }
+                }
+                let request = String::from_utf8_lossy(&buffer).into_owned();
+                captured.lock().unwrap().push(request.clone());
+                let reasoning = body_of(&request)
+                    .get("reasoning_effort")
+                    .and_then(Value::as_str)
+                    .is_some_and(|effort| effort != "none");
+                let payload = {
+                    let mut served = served_without_reasoning.lock().unwrap();
+                    if reasoning && *served < 2 {
+                        r#"{"choices":[{"finish_reason":"length","message":{"role":"assistant","content":""}}]}"#.to_owned()
+                    } else {
+                        if !reasoning {
+                            *served = served.saturating_add(1);
+                        }
+                        drop(served);
+                        queue.lock().unwrap().pop_front().unwrap_or_else(|| {
+                            r#"{"choices":[{"message":{"role":"assistant","content":""}}]}"#
+                                .to_owned()
+                        })
+                    }
+                };
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{payload}",
+                    payload.len()
+                );
+                drop(stream.write_all(response.as_bytes()).await);
+            }));
+        }
+    });
+    MockServer {
+        url: Url::parse(&format!("http://{address}/")).unwrap(),
+        requests,
+        task,
+    }
+}
+
+#[tokio::test]
+async fn reasoning_exhaustion_disables_remaining_tool_rounds_and_resets_next_turn() {
+    let dir = tempfile::tempdir().unwrap();
+    let pool = open_database(&format!(
+        "sqlite://{}",
+        dir.path().join("state.db").display()
+    ))
+    .await
+    .unwrap();
+    let llm = reasoning_exhaustion_mock().await;
+    let config = ChatConfig::new(
+        llm.url.clone(),
+        "key".into(),
+        "deepseek-v4.1-flash".into(),
+        llm.url.clone(),
+        SearchProvider::DuckDuckGo,
+        None,
+    );
+    let stickers = StickerReplies::for_tests();
+    let catalog = StickerCatalog::default();
+    let first = chat_reply!(
+        &config,
+        &pool,
+        &stickers,
+        &catalog,
+        ChatId(1),
+        UserId(1),
+        "Денис",
+        50_i32,
+        true,
+        "изучи",
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(first.text, "ответ после тула");
+    let second = chat_reply!(
+        &config,
+        &pool,
+        &stickers,
+        &catalog,
+        ChatId(1),
+        UserId(1),
+        "Денис",
+        51_i32,
+        true,
+        "ещё раз",
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(second.text, "второй ответ");
+    let requests = llm.requests.lock().unwrap().clone();
+    assert_eq!(
+        requests.len(),
+        4,
+        "one empty-reply retry must disable reasoning for the rest of the turn, and a fresh turn must restore it"
+    );
+    let bodies: Vec<Value> = requests.iter().map(|request| body_of(request)).collect();
+    assert_eq!(bodies[0]["reasoning_effort"], "low");
+    assert_eq!(bodies[1]["reasoning_effort"], "none");
+    assert_eq!(
+        bodies[2]["reasoning_effort"], "none",
+        "the tool round after recovery must stay without reasoning"
+    );
+    assert_eq!(
+        bodies[3]["reasoning_effort"], "low",
+        "a new turn must reset reasoning"
+    );
+    llm.task.abort();
+}
+
 /// # Panics
 ///
 /// When the last attempt status does not reach the caller.
@@ -2886,8 +3045,8 @@ async fn inspect_code_injects_github_link_reminder_and_expands_bare_filenames() 
     let dir = tempfile::tempdir().unwrap();
     fs::create_dir_all(dir.path().join("src")).unwrap();
     fs::write(
-        dir.path().join("src/snapcompact.rs"),
-        "pub(crate) fn build_snap_archive() {}\n",
+        dir.path().join("src/memory.rs"),
+        "pub(crate) fn load_memory() {}\n",
     )
     .unwrap();
     let pool = open_database(&format!(
@@ -2897,8 +3056,8 @@ async fn inspect_code_injects_github_link_reminder_and_expands_bare_filenames() 
     .await
     .unwrap();
     let llm = mock_server(vec![
-        r#"{"choices":[{"message":{"role":"assistant","content":null,"tool_calls":[{"id":"call_ic","type":"function","function":{"name":"inspect_code","arguments":"{\"query\":\"build_snap_archive\",\"path\":\"src/snapcompact.rs\"}"}}]}}]}"#.into(),
-        r#"{"choices":[{"message":{"role":"assistant","content":"сжатие контекста лежит в [snapcompact.rs#L1](snapcompact.rs:1), а вызов идёт из memory.rs:260."}}]}"#.into(),
+        r#"{"choices":[{"message":{"role":"assistant","content":null,"tool_calls":[{"id":"call_ic","type":"function","function":{"name":"inspect_code","arguments":"{\"query\":\"load_memory\",\"path\":\"src/memory.rs\"}"}}]}}]}"#.into(),
+        r#"{"choices":[{"message":{"role":"assistant","content":"загрузка контекста лежит в [memory.rs#L1](memory.rs:1), а вызов идёт из chat.rs:260."}}]}"#.into(),
     ])
     .await;
     let mut config = ChatConfig::new(
@@ -2927,12 +3086,12 @@ async fn inspect_code_injects_github_link_reminder_and_expands_bare_filenames() 
     .unwrap();
     assert_eq!(
         reply.text,
-        "сжатие контекста лежит в [snapcompact.rs#L1](https://github.com/labi-le/maksut/blob/main/src/snapcompact.rs#L1), а вызов идёт из [src/memory.rs#L260](https://github.com/labi-le/maksut/blob/main/src/memory.rs#L260)"
+        "загрузка контекста лежит в [memory.rs#L1](https://github.com/labi-le/maksut/blob/main/src/memory.rs#L1), а вызов идёт из [src/chat.rs#L260](https://github.com/labi-le/maksut/blob/main/src/chat.rs#L260)"
     );
     assert_eq!(
         render_telegram_html(&reply.text).as_deref(),
         Some(
-            "сжатие контекста лежит в <a href=\"https://github.com/labi-le/maksut/blob/main/src/snapcompact.rs#L1\">snapcompact.rs#L1</a>, а вызов идёт из <a href=\"https://github.com/labi-le/maksut/blob/main/src/memory.rs#L260\">src/memory.rs#L260</a>"
+            "загрузка контекста лежит в <a href=\"https://github.com/labi-le/maksut/blob/main/src/memory.rs#L1\">memory.rs#L1</a>, а вызов идёт из <a href=\"https://github.com/labi-le/maksut/blob/main/src/chat.rs#L260\">src/chat.rs#L260</a>"
         )
     );
     let requests = llm.requests.lock().unwrap();
@@ -3906,7 +4065,7 @@ async fn assert_burst_dedup(pool: &SqlitePool) {
         burst_already_answered(pool, chat_id, uid, 219_742, now).await,
         "interleaved message from another user after the assistant reply must not break burst dedup"
     );
-    let (_, loaded) = load_memory(pool, chat_id, 0).await.unwrap();
+    let loaded = load_memory(pool, chat_id, 0).await.unwrap();
     let last_assistant = loaded
         .iter()
         .rev()

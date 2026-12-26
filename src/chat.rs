@@ -33,9 +33,8 @@ pub(crate) async fn reply_with_chat(
     let judge = chat.judge();
     let judge_task = spawn_judge(&judge, &input, decision);
     chat.pace(sender.id).await;
-    let chat_lock = cfg.chat_lock(message.chat.id.0).await;
     let user_lock = cfg.user_turn_lock(message.chat.id, sender.id).await;
-    let (_chat_guard, _user_guard) = (chat_lock.read().await, user_lock.write().await);
+    let _user_guard = user_lock.write().await;
     if is_answered_burst(cfg, message, sender, &input).await {
         tracing::debug!("skip: burst continuation already answered");
         if let Some(task) = &judge_task {
@@ -277,9 +276,9 @@ async fn prepare_turn<'turn>(
     chat: &ChatConfig,
     pool: &SqlitePool,
     turn: &ChatTurn<'turn>,
-) -> Result<Option<(&'turn str, (Option<String>, Vec<ChatMessage>))>, String> {
+) -> Result<Option<(&'turn str, Vec<ChatMessage>)>, String> {
     if turn.mode.is_scheduled() {
-        return Ok(Some((turn.prompt, (None, Vec::new()))));
+        return Ok(Some((turn.prompt, Vec::new())));
     }
     if is_stop_turn(turn.prompt, turn.followup) {
         chat.clear_followup(turn.chat_id).await;
@@ -290,10 +289,10 @@ async fn prepare_turn<'turn>(
         (true, false) => MEDIA_DIRECT_PROMPT,
         (false, _) => turn.prompt,
     };
-    let (summary, recent) = load_memory(pool, turn.chat_id, turn.message_id)
+    let recent = load_memory(pool, turn.chat_id, turn.message_id)
         .await
         .map_err(|error| format!("context: {error}"))?;
-    chat_context(recent.len(), summary.is_some(), prompt);
+    chat_context(recent.len(), prompt);
     if is_repeated_user_spam(
         turn.owner,
         i64::try_from(turn.user_id.0).unwrap_or(i64::MAX),
@@ -302,7 +301,7 @@ async fn prepare_turn<'turn>(
     ) {
         return Ok(None);
     }
-    Ok(Some((prompt, (summary, recent))))
+    Ok(Some((prompt, recent)))
 }
 
 /// Chat completion messages assembled for one turn.
@@ -336,7 +335,7 @@ pub(crate) async fn chat_reply_with_proposal(
     let Some((prompt, memory)) = prepare_turn(chat, pool, turn).await? else {
         return Ok(ChatReply::default());
     };
-    let replay_ids: Vec<i64> = memory.1.iter().map(|message| message.id).collect();
+    let replay_ids: Vec<i64> = memory.iter().map(|message| message.id).collect();
     let recall = recall_for_turn(chat, pool, turn, prompt, &replay_ids).await;
     let recall_text = if matches!(
         &recall.outcome,
@@ -404,11 +403,10 @@ async fn assemble_prompt(
     catalog: &StickerCatalog,
     turn: &ChatTurn<'_>,
     prompt: &str,
-    memory: (Option<String>, Vec<ChatMessage>),
+    recent: Vec<ChatMessage>,
     extras: PromptExtras<'_>,
 ) -> (RenderedPrompt, Vec<Url>) {
     let PromptExtras { recall, proposal } = extras;
-    let (summary, recent) = memory;
     let self_memory = if turn.mode.is_scheduled() {
         None
     } else {
@@ -432,13 +430,7 @@ async fn assemble_prompt(
         );
         messages.push(json!({"role": "system", "content": notice}));
     }
-    let memory_text = build_memory_text(
-        self_memory.as_deref(),
-        summary.as_deref(),
-        !recent.is_empty(),
-        turn,
-        prompt,
-    );
+    let memory_text = build_memory_text(self_memory.as_deref(), !recent.is_empty(), turn, prompt);
     if !memory_text.is_empty() {
         messages.push(json!({"role": "system", "content": memory_text}));
     }
@@ -527,7 +519,6 @@ async fn build_system_prompt(
 /// keeps the model honest about what it actually remembers.
 fn build_memory_text(
     self_memory: Option<&str>,
-    summary: Option<&str>,
     has_recent: bool,
     turn: &ChatTurn<'_>,
     prompt: &str,
@@ -547,13 +538,6 @@ fn build_memory_text(
                 "<self_memory type=\"data\" source=\"self_memory\">\n{filtered}\n</self_memory>\n\n"
             );
         }
-    }
-    let parsed_snap = summary.and_then(snapcompact::parse_stored_archive);
-    if let Some(block) = parsed_snap
-        .as_ref()
-        .map(snapcompact::render_parsed_text_block)
-    {
-        _ = write!(memory_text, "{block}\n\n");
     }
     if !memory_text.is_empty() || has_recent {
         memory_text.push_str(MEMORY_FOOTER_PROMPT);
@@ -853,7 +837,7 @@ async fn run_chat_rounds(
             &mut request,
             force_synthesis,
             &retry_usage,
-            &state,
+            &mut state,
             &mut reply,
         )
         .await;
@@ -1400,7 +1384,7 @@ async fn push_tool_round(
 }
 
 /// Builds the completion request for one round, pinning the turn's tier and
-/// dropping reasoning for vision, synthesis, and status-capped calls.
+/// dropping reasoning for vision, synthesis, exhausted, and status-capped calls.
 pub(crate) const fn round_request<'messages>(
     ctx: &ToolContext<'_>,
     messages: &'messages [Value],
@@ -1422,6 +1406,7 @@ pub(crate) const fn round_request<'messages>(
     }
     if turn.image.is_some()
         || force_synthesis
+        || state.reasoning_exhausted
         || (state.status_fallback.is_some() && !state.research.used)
     {
         request = request.without_reasoning();
@@ -1432,20 +1417,22 @@ pub(crate) const fn round_request<'messages>(
     request
 }
 
-/// Retries an empty reasoning reply once without the reasoning phase, so a
-/// provider that spends its whole budget thinking still produces text.
+/// Retries an empty reasoning reply once without the reasoning phase and keeps
+/// later rounds of this turn without reasoning, so an exhausted budget still
+/// produces text without repeating the same retry.
 async fn retry_without_reasoning(
     chat: &ChatConfig,
     request: &mut CompletionRequest<'_>,
     force_synthesis: bool,
     usage: &RetryUsage<'_>,
-    state: &ToolState,
+    state: &mut ToolState,
     reply: &mut Value,
 ) {
     if !request.reasoning || state.sticker.is_some() || !reply_is_empty(reply) {
         return;
     }
     tracing::warn!("empty reply, retrying without reasoning");
+    state.reasoning_exhausted = true;
     *request = request.without_reasoning();
     if let Ok(Completion {
         message: retry,

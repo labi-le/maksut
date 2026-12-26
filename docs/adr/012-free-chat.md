@@ -1,5 +1,7 @@
 # 2026-10-28 — Свободное общение с LLM и белый список инструментов
 
+> Уточнено [ADR 036](036-remove-snapcompact-archive.md): архив `chat_summaries` и сжатие `compacted_at` удалены из рантайма; контекст — ограниченный recent replay и `<self_memory>`, старые строки и схема сохранены.
+
 > Уточнено [ADR 015](015-tool-registry.md): доступ к инструментам задаёт реестр `src/tool_registry.rs`, константа `ALLOWED_TOOLS` удалена, `find` проверяет видимость при вызове. Все участники получают `web_search`, `research`, `read_url`, `propose_feature`, `feature_status`, `inspect_code`, `find_stickers` и `send_sticker`; только владельцу остаются `feature_confirmation` и `remember_self`.
 >
 > Уточнено [ADR 020](020-reply-casing.md): принудительный lowercase при отправке убран целиком (обычные ответы, research-ответы, заголовки источников), регистр остаётся решением модели; строчные буквы остаются предпочтением в `SYSTEM_PROMPT`.

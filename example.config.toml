@@ -116,16 +116,15 @@ cache_ttl_secs = 60
 # timeout_secs bounds the download and transcription request through LiteLLM.
 # Longer audio requires more time; default is 90s.
 #
-# The public gateway limits request bodies to 1 MiB. max_bytes defaults to
-# 960 KiB so multipart boundaries and headers stay under that limit; raise it
-# only for an endpoint without the gateway cap. The HTTP 400 WAV retry uses
-# 16 kHz mono PCM at 32 000 bytes/s, so the default cap only fits about 30 s;
-# longer audio skips the retry and keeps the transcription-error fallback.
+# max_bytes bounds a voice attachment from download through WAV conversion
+# and transcription upload. The HTTP 400 WAV retry uses 16 kHz mono PCM at
+# 32 000 bytes/s, so the 20 MiB default fits about 655 s; longer audio skips
+# the retry and keeps the transcription-error fallback.
 enabled = true
 base_url = "https://llm.labile.cc/v1"
 model = "stt"
 timeout_secs = 90
-max_bytes = 983040
+max_bytes = 20971520
 max_duration_secs = 300
 max_transcript_chars = 2000
 concurrency = 2
@@ -233,18 +232,10 @@ cookie_refresh_timeout_secs = 30
 
 [memory]
 ignore_secs = 86400
-summary_max_chars = 1500
 recent_messages = 60
 recent_max_chars = 12000
-keep_newest = 5
-keep_fresh = 40
-compact_after_secs = 43200
-compact_batch_messages = 200
-compact_batch_chars = 12000
-compact_message_chars = 500
-compact_passes = 3
+# Periodic sweep for expired ignores and usage retention.
 compact_interval_secs = 600
-load_limit = 2000
 # Empty URL uses `llm.base_url`; the compose `embeddings` service sets `http://embeddings:8080/v1`.
 embedding_url = ""
 # Empty model disables embeddings; chat_search falls back to lexical matching.
@@ -361,7 +352,7 @@ max_age_secs = 86400
 
 # LLM spend accounting. Prices are USD per 1M tokens; 0 disables the money
 # column. `llm_usage` rows older than retention_days are pruned by the
-# background compactor.
+# background memory maintenance sweep.
 [usage]
 retention_days = 90
 input_price_per_m = 0.27

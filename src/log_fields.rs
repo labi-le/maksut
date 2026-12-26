@@ -241,10 +241,9 @@ pub(crate) fn media_finished(
 }
 
 /// Logs the replayed context size without the prompt text.
-pub(crate) fn chat_context(history: usize, has_summary: bool, prompt: &str) {
+pub(crate) fn chat_context(history: usize, prompt: &str) {
     tracing::debug!(
         history,
-        has_summary,
         prompt_chars = prompt.chars().count(),
         "chat context loaded"
     );

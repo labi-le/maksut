@@ -227,8 +227,6 @@ pub(crate) use router::{Decision, Router, clamp_state, jev_available};
 /// Typing indicator keepalive.
 mod typing;
 pub(crate) use typing::spawn_typing_keepalive;
-/// Conversation compaction.
-mod snapcompact;
 /// Telegraph page publishing.
 mod telegraph;
 pub(crate) use reaction::mark_lookup;
@@ -292,13 +290,11 @@ mod memory;
 pub(crate) use memory::{
     ChatMessage, FLAG_FORGOTTEN, FLAG_IGNORED, FLAG_INJECTION, FLAG_JUNK, FLAG_SECRET,
     RecordMessage, burst_already_answered, format_line_with_owner, ignore_active, ignore_user,
-    load_memory, memory_compactor, record_message, reply_ignored, sender_ignored, unix_now,
-    user_record, validate_summary,
+    load_memory, memory_maintenance, record_message, reply_ignored, sender_ignored, unix_now,
+    user_record, validate_memory_note,
 };
 #[cfg(test)]
-pub(crate) use memory::{
-    IGNORE_REASON, compact_all_chats, compact_chat, format_line, prune_expired_ignores,
-};
+pub(crate) use memory::{IGNORE_REASON, format_line, prune_expired_ignores};
 /// Bounded chat author membership backfill.
 mod chat_authors;
 /// Frozen BM25 candidate scorer.
@@ -686,7 +682,7 @@ async fn main() -> ExitCode {
         let catalog = load_sticker_catalog(&catalog_bot).await;
         *catalog_cfg.sticker_catalog.write().await = catalog;
     });
-    let _compactor_task: JoinHandle<()> = tokio::spawn(memory_compactor(Arc::clone(&settings)));
+    let _maintenance_task: JoinHandle<()> = tokio::spawn(memory_maintenance(Arc::clone(&settings)));
     let _authors_task = tokio::spawn(chat_authors::maintenance(Arc::clone(&settings)));
     let _indexer_task = tokio::spawn(chat_embeddings::chat_indexer(Arc::clone(&settings)));
     let _selector_indexer_task = tokio::spawn(chat_selector_lifecycle::selector_indexer(

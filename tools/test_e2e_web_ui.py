@@ -118,8 +118,6 @@ class AuthTests(ServerTestCase):
             ("PUT", "/api/chats/1001", {"enabled": True}),
             ("DELETE", "/api/chats/1001", None),
             ("GET", "/api/chats/1001/memory", None),
-            ("PUT", "/api/chats/1001/memory", {"summary": "x"}),
-            ("DELETE", "/api/chats/1001/memory", None),
             ("POST", "/api/chats/1001/forget", {"id": 101}),
             ("GET", "/api/chats/1001/media/102", None),
             ("GET", "/api/usage/summary", None),
@@ -302,6 +300,8 @@ class MockRouteTests(ServerTestCase):
         listing = self.json_body((status, {}, body))
         self.assertEqual(listing["defaults"], {"router_mode": "off", "router_min_confidence": 0.6})
         self.assertEqual([chat["chat_id"] for chat in listing["chats"]], [1001, 1002])
+        self.assertNotIn("summary_chars", listing["chats"][0])
+        self.assertNotIn("summary_updated_at", listing["chats"][0])
 
         status, _, body = self.call(
             "PUT",
@@ -321,7 +321,7 @@ class MockRouteTests(ServerTestCase):
         status, _, body = self.call("GET", "/api/chats/1001/memory", cookie=self.cookie)
         self.assertEqual(status, 200)
         memory = self.json_body((status, {}, body))
-        self.assertEqual(memory["summary"]["text"], "Сводка чата A")
+        self.assertNotIn("summary", memory)
         self.assertEqual(memory["messages"][0]["author_name"], "Владелец")
         self.assertFalse(memory["has_more"])
 
@@ -330,7 +330,7 @@ class MockRouteTests(ServerTestCase):
         )
         self.assertEqual(status, 200)
         paged = self.json_body((status, {}, body))
-        self.assertIsNone(paged["summary"])
+        self.assertNotIn("summary", paged)
         self.assertEqual(len(paged["messages"]), 1)
         self.assertTrue(paged["has_more"])
         status, _, _ = self.call(
@@ -338,17 +338,11 @@ class MockRouteTests(ServerTestCase):
         )
         self.assertEqual(status, 400)
 
-        status, _, body = self.call(
-            "PUT",
-            "/api/chats/1001/memory",
-            {"summary": "Новая сводка"},
-            cookie=self.cookie,
-        )
-        self.assertEqual(status, 200)
-        self.assertEqual(self.json_body((status, {}, body))["summary"], "Новая сводка")
-        status, _, body = self.call("DELETE", "/api/chats/1001/memory", cookie=self.cookie)
-        self.assertEqual(status, 200)
-        self.assertTrue(self.json_body((status, {}, body))["deleted"])
+        for method in ("PUT", "DELETE"):
+            status, _, _ = self.call(
+                method, "/api/chats/1001/memory", {"summary": "Новая сводка"}, cookie=self.cookie
+            )
+            self.assertEqual(status, 404)
 
         status, _, body = self.call(
             "POST", "/api/chats/1001/forget", {"id": 101}, cookie=self.cookie
@@ -357,6 +351,14 @@ class MockRouteTests(ServerTestCase):
         self.assertEqual(
             self.json_body((status, {}, body)),
             {"chat_id": 1001, "id": 101, "forgotten": True},
+        )
+        status, _, body = self.call(
+            "POST", "/api/chats/1002/forget", {"id": 202}, cookie=self.cookie
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(
+            self.json_body((status, {}, body)),
+            {"chat_id": 1002, "id": 202, "forgotten": True},
         )
 
         status, headers, body = self.call(

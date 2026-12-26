@@ -194,8 +194,8 @@ pub(crate) struct VoiceSettings {
     pub model: String,
     /// Timeout for one transcription.
     pub timeout_secs: u64,
-    /// Byte cap for an uploaded voice file; defaults below the 1 MiB public
-    /// gateway body limit to leave room for multipart framing.
+    /// Byte cap shared by voice attachment download, converted WAV output, and
+    /// transcription upload.
     pub max_bytes: u64,
     /// Duration cap in seconds for a voice message.
     pub max_duration_secs: u64,
@@ -461,36 +461,18 @@ pub(crate) struct MediaSettings {
     pub cookie_refresh_timeout_secs: u64,
 }
 
-/// Chat memory retention, compaction, embedding, and search.
+/// Chat memory retention, maintenance, embedding, and search.
 #[derive(Clone, Debug, serde::Deserialize, serde::Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub(crate) struct MemorySettings {
     /// Window after a message during which the chat is ignored.
     pub ignore_secs: i64,
-    /// Character cap for a stored summary.
-    pub summary_max_chars: usize,
     /// Recent messages loaded into the prompt.
     pub recent_messages: usize,
     /// Character budget for the recent-message block.
     pub recent_max_chars: usize,
-    /// Newest messages always kept when compacting.
-    pub keep_newest: usize,
-    /// Fresh messages kept in addition to the newest.
-    pub keep_fresh: usize,
-    /// Age after which messages become eligible for compaction.
-    pub compact_after_secs: i64,
-    /// Messages compacted in one batch.
-    pub compact_batch_messages: usize,
-    /// Character budget for one compaction batch.
-    pub compact_batch_chars: usize,
-    /// Character cap for one message fed to compaction.
-    pub compact_message_chars: usize,
-    /// Summary passes per compaction cycle.
-    pub compact_passes: usize,
-    /// Interval between compaction cycles.
+    /// Interval between memory maintenance sweeps.
     pub compact_interval_secs: u64,
-    /// Rows loaded by a memory query.
-    pub load_limit: i64,
     /// Embedding service URL; empty disables embeddings.
     pub embedding_url: String,
     /// Embedding model name.
@@ -926,7 +908,7 @@ defaults!(VoiceSettings {
     base_url: "https://llm.labile.cc/v1".into(),
     model: "stt".into(),
     timeout_secs: 90,
-    max_bytes: 960 * 1024,
+    max_bytes: 20 * 1024 * 1024,
     max_duration_secs: 300,
     max_transcript_chars: 2000,
     concurrency: 2,
@@ -1031,18 +1013,9 @@ defaults!(MediaSettings {
 
 defaults!(MemorySettings {
     ignore_secs: 24 * 60 * 60,
-    summary_max_chars: 1500,
     recent_messages: 60,
     recent_max_chars: 12_000,
-    keep_newest: 5,
-    keep_fresh: 40,
-    compact_after_secs: 12 * 60 * 60,
-    compact_batch_messages: 200,
-    compact_batch_chars: 12_000,
-    compact_message_chars: 500,
-    compact_passes: 3,
     compact_interval_secs: 10 * 60,
-    load_limit: 2000,
     embedding_url: String::new(),
     embedding_model: "intfloat/multilingual-e5-small".into(),
     embedding_dim: 384,

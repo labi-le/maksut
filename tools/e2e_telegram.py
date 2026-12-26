@@ -1195,7 +1195,7 @@ class Runner:
         if fixture is None:
             detail = (
                 "inconclusive: fixture list exhausted after fixture invalidation; "
-                "prepare fresh compacted fixtures"
+                "prepare fresh fixtures outside replay"
             )
             if last_invalidated:
                 detail = f"{detail} ({last_invalidated})"

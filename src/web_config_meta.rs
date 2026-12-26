@@ -136,7 +136,6 @@ const KEY_LABELS: &[(&str, &str)] = &[
     ("chat.rich_messages", "Форматировать богатыми сообщениями"),
     ("memory.ignore_secs", "Игнор после инъекции, с"),
     ("memory.recent_messages", "Сообщений контекста"),
-    ("memory.summary_max_chars", "Длина сводки, символов"),
     ("media.max_files", "Файлов в одной доставке"),
     (
         "media.max_video_duration_secs",

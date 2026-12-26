@@ -64,7 +64,7 @@ async fn injection_in_enabled_group_mutes_member_and_hides_followups() {
     .unwrap();
     assert_eq!(flags_after, FLAG_IGNORED);
 
-    let (_, recent) = load_memory(&fixture.cfg.database, ChatId(group), 999)
+    let recent = load_memory(&fixture.cfg.database, ChatId(group), 999)
         .await
         .unwrap();
     assert!(
@@ -77,7 +77,10 @@ async fn injection_in_enabled_group_mutes_member_and_hides_followups() {
             .fetch_one(&fixture.cfg.database)
             .await
             .unwrap();
-    assert_eq!(visible, 0, "ignored messages must not reach compaction");
+    assert_eq!(
+        visible, 0,
+        "ignored messages must not be stored with flags = 0"
+    );
 }
 
 #[cfg(unix)]

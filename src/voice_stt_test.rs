@@ -115,9 +115,12 @@ async fn wav_conversion_outputs_16khz_mono_s16le_pcm() {
         wav_chunk_body(&wav, *b"data").is_some_and(|data| !data.is_empty()),
         "WAV has no audio data"
     );
+    let cap = u64::try_from(wav.len()).unwrap();
+    assert!(convert_to_wav(&bytes, "ogg", cap).await.is_some());
+    assert!(convert_to_wav(&bytes, "ogg", cap - 1).await.is_none());
 }
 
-/// A 400 on the raw Ogg/Opus upload retries with a converted WAV file.
+/// A 38 s rejected Ogg/Opus upload retries with a converted WAV file.
 ///
 /// # Panics
 ///
@@ -139,7 +142,7 @@ async fn transcription_retries_with_wav_after_http_400() {
         (200, r#"{"text":"привет"}"#.into()),
     ])
     .await;
-    let (text, usage) = transcribe_bytes(bytes, "ogg", 1, &server.url, Some("test-gateway-key"))
+    let (text, usage) = transcribe_bytes(bytes, "ogg", 38, &server.url, Some("test-gateway-key"))
         .await
         .expect("HTTP 400 followed by WAV conversion retry");
     assert_eq!(text, "привет");
@@ -331,7 +334,7 @@ async fn long_audio_skips_wav_retry_when_converted_bytes_exceed_upload_cap() {
         (200, r#"{"text":"привет"}"#.into()),
     ])
     .await;
-    let result = transcribe_bytes(bytes, "ogg", 300, &server.url, Some("test-gateway-key")).await;
+    let result = transcribe_bytes(bytes, "ogg", 656, &server.url, Some("test-gateway-key")).await;
     assert!(matches!(result, Err(VoiceError::Transcription)));
     let requests = server.requests.lock().unwrap();
     assert_eq!(requests.len(), 1, "no WAV retry for audio over the cap");

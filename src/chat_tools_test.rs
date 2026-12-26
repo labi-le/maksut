@@ -798,3 +798,256 @@ async fn selector_chat_search_is_fail_closed_and_capped_once_per_reply() {
     assert_eq!(filtered_state.chat_search_selector_calls, 0);
     assert_eq!(filtered_state.chat_search_calls, 1);
 }
+
+/// Malformed argument JSON must fail before dispatch instead of falling back to empty arguments.
+const INVALID_ARGUMENT_ERROR: &str = "некорректные аргументы инструмента: нужен JSON-объект";
+
+/// Covers missing, non-string and non-object payloads a model can emit.
+fn malformed_tool_calls(name: &str) -> Vec<(&'static str, Value)> {
+    vec![
+        ("missing", json!({"function": {"name": name}})),
+        (
+            "null field",
+            json!({"function": {"name": name, "arguments": null}}),
+        ),
+        (
+            "object field",
+            json!({"function": {"name": name, "arguments": {}}}),
+        ),
+        (
+            "array field",
+            json!({"function": {"name": name, "arguments": []}}),
+        ),
+        (
+            "number field",
+            json!({"function": {"name": name, "arguments": 42}}),
+        ),
+        (
+            "bool field",
+            json!({"function": {"name": name, "arguments": true}}),
+        ),
+        (
+            "invalid json",
+            json!({"function": {"name": name, "arguments": "{"}}),
+        ),
+        (
+            "empty text",
+            json!({"function": {"name": name, "arguments": ""}}),
+        ),
+        (
+            "non-json text",
+            json!({"function": {"name": name, "arguments": "not-json"}}),
+        ),
+        (
+            "null text",
+            json!({"function": {"name": name, "arguments": "null"}}),
+        ),
+        (
+            "array text",
+            json!({"function": {"name": name, "arguments": "[]"}}),
+        ),
+        (
+            "number text",
+            json!({"function": {"name": name, "arguments": "1"}}),
+        ),
+        (
+            "string text",
+            json!({"function": {"name": name, "arguments": "\"x\""}}),
+        ),
+        (
+            "bool text",
+            json!({"function": {"name": name, "arguments": "true"}}),
+        ),
+    ]
+}
+
+/// # Panics
+///
+/// Panics when a malformed argument shape reaches a handler or mutates state.
+#[tokio::test]
+async fn malformed_arguments_return_static_error_without_dispatch() {
+    let (_dir, pool) = test_pool().await;
+    let url = Url::parse("http://127.0.0.1:1/v1").unwrap();
+    let chat = ChatConfig::new(
+        url.clone(),
+        "key".into(),
+        "deepseek-v4.1-flash".into(),
+        url,
+        SearchProvider::DuckDuckGo,
+        None,
+    );
+    let stickers = StickerReplies::for_tests();
+    let catalog =
+        StickerCatalog::for_tests(&[("sticker-file", "pack", "Pack", "🙂", "test sticker")]);
+    let api = FeatureApi::new().await;
+    let progress = TurnProgress::new(api.bot.clone(), ChatId(-920_032), MessageId(102));
+    let mut ctx = tool_context(&chat, &pool, &stickers, &catalog, true);
+    ctx.bot = Some(&api.bot);
+    ctx.progress = Some(&progress);
+    let job = chat
+        .research_registry
+        .start(ChatId(1), UserId(2), "вопрос", 1)
+        .await
+        .unwrap();
+
+    for (case, call) in malformed_tool_calls("send_sticker") {
+        let mut state = ToolState::new(false, false);
+        let output = run_tool_call(&call, &ctx, &mut state).await;
+        assert_eq!(output, INVALID_ARGUMENT_ERROR, "send_sticker {case}");
+        assert_eq!(tool_outcome(&output), "error", "send_sticker {case}");
+        assert!(state.sticker.is_none(), "send_sticker {case} set a sticker");
+        assert!(!state.lookup_acked, "send_sticker {case} acked");
+    }
+    for (case, call) in malformed_tool_calls("read_logs") {
+        let mut state = ToolState::new(false, false);
+        let output = run_tool_call(&call, &ctx, &mut state).await;
+        assert_eq!(output, INVALID_ARGUMENT_ERROR, "read_logs {case}");
+        assert_eq!(state.read_logs_calls, 0, "read_logs {case}");
+        assert!(!state.lookup_acked, "read_logs {case} acked");
+    }
+    for (case, call) in malformed_tool_calls("transcribe_image") {
+        let mut state = ToolState::new(false, false);
+        let output = run_tool_call(&call, &ctx, &mut state).await;
+        assert_eq!(output, INVALID_ARGUMENT_ERROR, "transcribe_image {case}");
+        assert_eq!(state.transcribe_calls, 0, "transcribe_image {case}");
+        assert!(!state.lookup_acked, "transcribe_image {case} acked");
+    }
+    for (case, call) in malformed_tool_calls("research_cancel") {
+        let mut state = ToolState::new(false, false);
+        let output = run_tool_call(&call, &ctx, &mut state).await;
+        assert_eq!(output, INVALID_ARGUMENT_ERROR, "research_cancel {case}");
+        assert_eq!(state.research_cancel_calls, 0, "research_cancel {case}");
+    }
+    for (case, call) in malformed_tool_calls("web_search") {
+        let mut state = ToolState::new(false, false);
+        let output = run_tool_call(&call, &ctx, &mut state).await;
+        assert_eq!(output, INVALID_ARGUMENT_ERROR, "web_search {case}");
+        assert_eq!(state.search_calls, 0, "web_search {case}");
+        assert!(!state.lookup_acked, "web_search {case} acked");
+    }
+
+    let (rows, _) = chat
+        .research_registry
+        .snapshots(SnapshotFilter {
+            chat_id: ChatId(1),
+            all_chats: false,
+            owner: false,
+            research_id: None,
+        })
+        .await;
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].id, job.id());
+    assert_eq!(rows[0].status, ResearchStatus::Running);
+    job.finish(ResearchStatus::Completed, 0, 0).await;
+    assert!(progress.message_id().await.is_none());
+    assert!(api.snapshot().await.is_empty());
+}
+
+/// # Panics
+///
+/// Panics when valid empty-object arguments do not reach zero-required tools.
+#[tokio::test]
+async fn valid_empty_object_reaches_zero_required_tools() {
+    let (_dir, pool) = test_pool().await;
+    let url = Url::parse("http://127.0.0.1:1/v1").unwrap();
+    let chat = ChatConfig::new(
+        url.clone(),
+        "key".into(),
+        "deepseek-v4.1-flash".into(),
+        url,
+        SearchProvider::DuckDuckGo,
+        None,
+    );
+    let stickers = StickerReplies::for_tests();
+    let catalog =
+        StickerCatalog::for_tests(&[("sticker-file", "pack", "Pack", "🙂", "test sticker")]);
+    let ctx = tool_context(&chat, &pool, &stickers, &catalog, true);
+    let mut sticker_state = ToolState::new(false, false);
+    let sticker = json!({"function": {"name": "send_sticker", "arguments": "{}"}});
+    let sticker_output = run_tool_call(&sticker, &ctx, &mut sticker_state).await;
+    assert_eq!(sticker_output, "стикер отправлен");
+    assert_eq!(
+        sticker_state.sticker.as_ref().map(|id| id.0.as_str()),
+        Some("sticker-file")
+    );
+
+    let logs = json!({"function": {"name": "read_logs", "arguments": "{}"}});
+    let mut logs_state = ToolState::new(false, false);
+    let logs_output = run_tool_call(&logs, &ctx, &mut logs_state).await;
+    assert_ne!(logs_output, INVALID_ARGUMENT_ERROR);
+    assert_eq!(logs_state.read_logs_calls, 1);
+
+    let search = json!({"function": {"name": "web_search", "arguments": "{}"}});
+    let mut search_state = ToolState::new(false, false);
+    let search_output = run_tool_call(&search, &ctx, &mut search_state).await;
+    assert_eq!(search_output, "Инструмент недоступен.");
+    assert_eq!(search_state.search_calls, 0);
+}
+
+/// # Panics
+///
+/// Panics when authorization checks stop preceding argument validation.
+#[tokio::test]
+async fn malformed_arguments_preserve_gating_precedence() {
+    let (_dir, pool) = test_pool().await;
+    let url = Url::parse("http://127.0.0.1:1/v1").unwrap();
+    let chat = ChatConfig::new(
+        url.clone(),
+        "key".into(),
+        "deepseek-v4.1-flash".into(),
+        url.clone(),
+        SearchProvider::DuckDuckGo,
+        None,
+    );
+    let stickers = StickerReplies::for_tests();
+    let catalog = StickerCatalog::for_tests(&[]);
+    let ctx = tool_context(&chat, &pool, &stickers, &catalog, true);
+    let mut unknown_state = ToolState::new(false, false);
+    let unknown = json!({"function": {"name": "no_such_tool", "arguments": "[]"}});
+    assert_eq!(
+        run_tool_call(&unknown, &ctx, &mut unknown_state).await,
+        "Инструмент недоступен."
+    );
+
+    let non_owner = tool_context(&chat, &pool, &stickers, &catalog, false);
+    let hidden = json!({"function": {"name": "read_logs", "arguments": "[]"}});
+    let mut hidden_state = ToolState::new(false, false);
+    assert_eq!(
+        run_tool_call(&hidden, &non_owner, &mut hidden_state).await,
+        "Инструмент недоступен."
+    );
+    assert_eq!(hidden_state.read_logs_calls, 0);
+
+    let substituted = ToolRegistry::builtin().with(ToolSpec {
+        name: "read_logs",
+        description: "test-only",
+        parameters: empty_parameters,
+        visibility: ToolVisibility::All,
+        kind: ToolKind::ReadLogs,
+    });
+    let non_owner_chat = ChatConfig::new(
+        url.clone(),
+        "key".into(),
+        "deepseek-v4.1-flash".into(),
+        url,
+        SearchProvider::DuckDuckGo,
+        None,
+    )
+    .with_tools(substituted);
+    let substituted_ctx = tool_context(&non_owner_chat, &pool, &stickers, &catalog, false);
+    let mut substituted_state = ToolState::new(false, false);
+    assert_eq!(
+        run_tool_call(&hidden, &substituted_ctx, &mut substituted_state).await,
+        INVALID_ARGUMENT_ERROR
+    );
+    assert_eq!(substituted_state.read_logs_calls, 0);
+
+    let mut denied_state = ToolState::new(false, false);
+    denied_state.research.used = true;
+    let denied = json!({"function": {"name": "send_sticker", "arguments": "[]"}});
+    assert_eq!(
+        run_tool_call(&denied, &ctx, &mut denied_state).await,
+        "в режиме ресерча инструмент недоступен"
+    );
+    assert!(denied_state.sticker.is_none());
+}

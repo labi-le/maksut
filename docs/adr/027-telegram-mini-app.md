@@ -171,6 +171,10 @@ router overrides. This update supersedes decisions 4, 5 and 6 and the
    search, `allowed_message_ids`, parent replies and the Qdrant recheck; a
    message already folded into the summary answers 409 and the owner must edit
    the summary. Message bodies are never accepted as free text.
+   > Superseded by [ADR 036](036-remove-snapcompact-archive.md): summary fields
+   > and `PUT`/`DELETE /api/chats/{chat_id}/memory` are removed, and a
+   > historically compacted row can be forgotten without overwriting its
+   > timestamp.
 4. **The UI is split into ES modules.** `src/web_assets/` carries `app.js`
    (bootstrap and tabs), `common.js` (auth header, status line, DOM helpers),
    `memory.js`, `config.js`, `chats.js`, and `chat-view.js` (shared chat list

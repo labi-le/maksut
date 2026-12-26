@@ -1277,7 +1277,8 @@ async fn chats_crud_roundtrip_and_reset() {
     assert_eq!(row["router_min_confidence"], serde_json::json!(0.35_f64));
     assert_eq!(row["enabled"], true);
     assert_eq!(row["messages_total"], serde_json::json!(0_i64));
-    assert_eq!(row["summary_chars"], serde_json::json!(0_i64));
+    assert!(row.get("summary_chars").is_none());
+    assert!(row.get("summary_updated_at").is_none());
 
     let bad = call(
         state.clone(),
@@ -1354,7 +1355,7 @@ async fn rejects_a_chat_update_before_writing_the_group_toggle() {
     assert_eq!(router_rows, 0);
 }
 
-/// Seeds one chat with a legacy summary and one message.
+/// Seeds one chat with a legacy summary row and one message.
 ///
 /// # Panics
 ///
@@ -1401,7 +1402,7 @@ async fn chat_list_propagates_scheduled_task_count_failure() {
 ///
 /// When the chat listing or memory view misses a stored row.
 #[tokio::test]
-async fn chat_memory_lists_summary_and_messages() {
+async fn chat_memory_lists_messages_without_summary() {
     let chat_id = -910_020_i64;
     let (_dir, state, _message_id) = seeded_chat(chat_id).await;
     let auth = auth_cookie(&state).await;
@@ -1416,7 +1417,8 @@ async fn chat_memory_lists_summary_and_messages() {
     assert_eq!(row["chat_id"], serde_json::json!(chat_id));
     assert_eq!(row["messages_total"], serde_json::json!(1_i64));
     assert_eq!(row["messages_active"], serde_json::json!(1_i64));
-    assert_eq!(row["summary_chars"], serde_json::json!(13_i64));
+    assert!(row.get("summary_chars").is_none());
+    assert!(row.get("summary_updated_at").is_none());
 
     let memory = call(
         state,
@@ -1430,7 +1432,7 @@ async fn chat_memory_lists_summary_and_messages() {
     .await;
     assert_eq!(memory.status(), StatusCode::OK);
     let body = json(memory).await;
-    assert_eq!(body["summary"]["text"], "старая сводка");
+    assert!(body.get("summary").is_none());
     let messages = body["messages"].as_array().unwrap();
     assert_eq!(messages.len(), 1);
     assert_eq!(messages[0]["text"], "привет");
@@ -1470,7 +1472,7 @@ async fn chat_memory_paginates_with_before_id_and_validates_query() {
     assert_eq!(first.status(), StatusCode::OK);
     let first_body = json(first).await;
     assert_eq!(first_body["has_more"], true);
-    assert_eq!(first_body["summary"]["text"], "старая сводка");
+    assert!(first_body.get("summary").is_none());
     let first_msgs = first_body["messages"].as_array().unwrap();
     assert_eq!(first_msgs.len(), 2);
     assert_eq!(first_msgs[0]["text"], "сообщение 4");
@@ -1490,7 +1492,7 @@ async fn chat_memory_paginates_with_before_id_and_validates_query() {
     assert_eq!(second.status(), StatusCode::OK);
     let second_body = json(second).await;
     assert_eq!(second_body["has_more"], false);
-    assert!(second_body["summary"].is_null());
+    assert!(second_body.get("summary").is_none());
     let second_msgs = second_body["messages"].as_array().unwrap();
     assert_eq!(second_msgs.len(), 2);
     assert_eq!(second_msgs[0]["text"], "сообщение 2");
@@ -1551,35 +1553,28 @@ async fn chat_memory_paginates_with_before_id_and_validates_query() {
 ///
 /// When a chat memory write step returns an unexpected response.
 #[tokio::test]
-async fn chat_memory_writes_summary_forget_and_delete() {
+async fn chat_memory_forget_and_removed_summary_routes() {
     let chat_id = -910_021_i64;
     let (_dir, state, message_id) = seeded_chat(chat_id).await;
     let auth = auth_cookie(&state).await;
 
-    let replaced = call(
-        state.clone(),
-        request(
-            "PUT",
-            &format!("/api/chats/{chat_id}/memory"),
-            Some(&auth),
-            Some(r#"{"summary":"новая сводка"}"#),
-        ),
-    )
-    .await;
-    assert_eq!(replaced.status(), StatusCode::OK);
-    assert_eq!(json(replaced).await["summary"], "новая сводка");
-
-    let unsafe_summary = call(
-        state.clone(),
-        request(
-            "PUT",
-            &format!("/api/chats/{chat_id}/memory"),
-            Some(&auth),
-            Some(r#"{"summary":"см. https://example.org"}"#),
-        ),
-    )
-    .await;
-    assert_eq!(unsafe_summary.status(), StatusCode::BAD_REQUEST);
+    for method in ["PUT", "DELETE"] {
+        let removed = call(
+            state.clone(),
+            request(
+                method,
+                &format!("/api/chats/{chat_id}/memory"),
+                Some(&auth),
+                Some(r#"{"summary":"новая сводка"}"#),
+            ),
+        )
+        .await;
+        assert_eq!(
+            removed.status(),
+            StatusCode::METHOD_NOT_ALLOWED,
+            "{method} summary route must be gone"
+        );
+    }
 
     let forgotten = call(
         state.clone(),
@@ -1607,17 +1602,18 @@ async fn chat_memory_writes_summary_forget_and_delete() {
             .unwrap();
     assert!(compacted.is_some());
 
+    let historical = 12_345_i64;
     let compacted_id: i64 = sqlx::query_scalar(
         "INSERT INTO chat_messages (chat_id, author_id, author_name, role, text, message_id, flags, created_at, compacted_at) \
-         VALUES (?, 1, 'Owner', 'user', 'уже в сводке', 11, 0, ?, ?) RETURNING id",
+         VALUES (?, 1, 'Owner', 'user', 'вне недавнего контекста', 11, 0, ?, ?) RETURNING id",
     )
     .bind(chat_id)
     .bind(now())
-    .bind(now())
+    .bind(historical)
     .fetch_one(&state.settings.database)
     .await
     .unwrap();
-    let in_summary = call(
+    let forgotten_compacted = call(
         state.clone(),
         request(
             "POST",
@@ -1627,29 +1623,17 @@ async fn chat_memory_writes_summary_forget_and_delete() {
         ),
     )
     .await;
-    assert_eq!(
-        in_summary.status(),
-        StatusCode::CONFLICT,
-        "a compacted message is already in the summary"
-    );
-
-    let deleted = call(
-        state.clone(),
-        request(
-            "DELETE",
-            &format!("/api/chats/{chat_id}/memory"),
-            Some(&auth),
-            None,
-        ),
-    )
-    .await;
-    assert_eq!(deleted.status(), StatusCode::OK);
-    assert_eq!(json(deleted).await["deleted"], true);
-    let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM chat_summaries")
-        .fetch_one(&state.settings.database)
-        .await
-        .unwrap();
-    assert_eq!(count, 0);
+    assert_eq!(forgotten_compacted.status(), StatusCode::OK);
+    assert_eq!(json(forgotten_compacted).await["forgotten"], true);
+    let (compacted_flags, compacted_at, text): (i64, Option<i64>, String) =
+        sqlx::query_as("SELECT flags, compacted_at, text FROM chat_messages WHERE id = ?")
+            .bind(compacted_id)
+            .fetch_one(&state.settings.database)
+            .await
+            .unwrap();
+    assert_eq!(compacted_flags & FLAG_FORGOTTEN, FLAG_FORGOTTEN);
+    assert_eq!(compacted_at, Some(historical));
+    assert_eq!(text, "вне недавнего контекста");
 }
 
 /// # Panics

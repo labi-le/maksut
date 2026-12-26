@@ -249,7 +249,7 @@ impl GarageSettings {
 }
 
 impl MemorySettings {
-    /// Checks memory retention, compaction, embedding and search limits.
+    /// Checks memory retention, maintenance, embedding and search limits.
     ///
     /// # Errors
     ///
@@ -260,19 +260,13 @@ impl MemorySettings {
         self.validate_search()
     }
 
-    /// Checks the message-retention and compaction limits.
+    /// Checks message-retention and maintenance-sweep limits.
     ///
     /// # Errors
     ///
-    /// Returns the first field that is out of range or inconsistently ordered.
+    /// Returns the first field that is out of range.
     fn validate_messages(&self) -> Result<(), String> {
         signed("memory.ignore_secs", self.ignore_secs, 1, 7_776_000)?;
-        usize_count(
-            "memory.summary_max_chars",
-            self.summary_max_chars,
-            100,
-            60_000,
-        )?;
         usize_count("memory.recent_messages", self.recent_messages, 1, 3000)?;
         usize_count(
             "memory.recent_max_chars",
@@ -280,43 +274,12 @@ impl MemorySettings {
             100,
             3_000_000,
         )?;
-        usize_count("memory.keep_newest", self.keep_newest, 1, 3000)?;
-        usize_count("memory.keep_fresh", self.keep_fresh, 1, 15_000)?;
-        if self.keep_fresh < self.keep_newest {
-            return Err("memory.keep_fresh must be at least memory.keep_newest".into());
-        }
-        signed(
-            "memory.compact_after_secs",
-            self.compact_after_secs,
-            60,
-            7_776_000,
-        )?;
-        usize_count(
-            "memory.compact_batch_messages",
-            self.compact_batch_messages,
-            1,
-            30_000,
-        )?;
-        usize_count(
-            "memory.compact_batch_chars",
-            self.compact_batch_chars,
-            100,
-            3_000_000,
-        )?;
-        usize_count(
-            "memory.compact_message_chars",
-            self.compact_message_chars,
-            10,
-            300_000,
-        )?;
-        usize_count("memory.compact_passes", self.compact_passes, 1, 30)?;
         count(
             "memory.compact_interval_secs",
             self.compact_interval_secs,
             1,
             259_200,
-        )?;
-        signed("memory.load_limit", self.load_limit, 1, 300_000)
+        )
     }
 
     /// Checks the embedding endpoint and batch limits.

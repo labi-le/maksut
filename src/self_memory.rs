@@ -154,8 +154,8 @@ fn validate_fact(topic: &str, fact: &str, source_url: &str, base: &Path) -> Resu
     }
     if (memory_guard::detect_flags(topic) & mask) != 0
         || (memory_guard::detect_flags(fact) & mask) != 0
-        || validate_summary(topic).is_err()
-        || validate_summary(fact).is_err()
+        || validate_memory_note(topic).is_err()
+        || validate_memory_note(fact).is_err()
     {
         return Err("факт отклонён фильтром безопасности".into());
     }

@@ -70,9 +70,7 @@ pub(crate) fn router(state: WebState) -> Router<WebState> {
         )
         .route(
             "/chats/{chat_id}/memory",
-            get(web_api_chats::get_chat_memory)
-                .put(web_api_chats::put_chat_memory)
-                .delete(web_api_chats::delete_chat_memory),
+            get(web_api_chats::get_chat_memory),
         )
         .route(
             "/chats/{chat_id}/forget",

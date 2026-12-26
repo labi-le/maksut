@@ -334,13 +334,11 @@ class FakeEvidence:
 
 def valid_fixture():
     return {
-        "rendered_summary_contains_marker": False,
         "marker_in_self_memory": False,
-        "occurrences": [{"id": 1, "message_id": 10, "role": "user", "flags": 0, "compacted": True}],
+        "occurrences": [{"id": 1, "message_id": 10, "role": "user", "flags": 0, "compacted": False}],
         "source_ids": [1],
         "source": {"id": 1, "message_id": 10, "created_at": 1700000000},
         "replay_eligible_ids": [],
-        "summary_max_chars": 1500,
     }
 
 
@@ -1459,9 +1457,11 @@ class RunnerTests(unittest.TestCase):
 
     def test_memory_old_fact_fixture_prerequisite_failures_do_not_send(self):
         for fixture, needle in (
-            ({**valid_fixture(), "rendered_summary_contains_marker": True}, "rendered chat summary"),
             ({**valid_fixture(), "marker_in_self_memory": True}, "self memory"),
-            ({**valid_fixture(), "source_ids": []}, "compacted flags=0 user source"),
+            (
+                {**valid_fixture(), "source_ids": []},
+                "unflagged non-empty user source row outside replay",
+            ),
             ({**valid_fixture(), "replay_eligible_ids": [9]}, "exhausted"),
         ):
             chat = self._old_fact_chat()
@@ -1501,29 +1501,28 @@ class RunnerTests(unittest.TestCase):
         self.assertEqual(statuses(results)["memory-old-fact"], "pass")
         self.assertEqual([call[1] for call in evidence.fixture_calls], ["OLD000001", "OLD123456"])
 
-    def test_memory_old_fact_rotates_summary_and_self_memory_consumed_fixtures(self):
-        for field in ("rendered_summary_contains_marker", "marker_in_self_memory"):
-            fixtures = (
-                e2e_telegram.Fixture(query="старый вопрос", marker="OLD000001"),
-                e2e_telegram.Fixture(query="что было в старом тесте?", marker="OLD123456"),
-            )
+    def test_memory_old_fact_rotates_self_memory_consumed_fixtures(self):
+        fixtures = (
+            e2e_telegram.Fixture(query="старый вопрос", marker="OLD000001"),
+            e2e_telegram.Fixture(query="что было в старом тесте?", marker="OLD123456"),
+        )
 
-            def fixture(chat_id, marker, field=field):
-                if marker == "OLD000001":
-                    return {**valid_fixture(), field: True}
-                return valid_fixture()
+        def fixture(chat_id, marker):
+            if marker == "OLD000001":
+                return {**valid_fixture(), "marker_in_self_memory": True}
+            return valid_fixture()
 
-            chat = self._old_fact_chat()
-            evidence = FakeEvidence(fixture=fixture)
-            with FakeServer(chat) as server:
-                results = e2e_telegram.Runner(
-                    self._old_fact_config(server.url, fixtures=fixtures), evidence=evidence
-                ).run()
-            self.assertEqual(statuses(results)["memory-old-fact"], "pass")
-            self.assertEqual(statuses(results)["memory-recall-execution"], "pass")
-            self.assertEqual(
-                [call[1] for call in evidence.fixture_calls], ["OLD000001", "OLD123456"]
-            )
+        chat = self._old_fact_chat()
+        evidence = FakeEvidence(fixture=fixture)
+        with FakeServer(chat) as server:
+            results = e2e_telegram.Runner(
+                self._old_fact_config(server.url, fixtures=fixtures), evidence=evidence
+            ).run()
+        self.assertEqual(statuses(results)["memory-old-fact"], "pass")
+        self.assertEqual(statuses(results)["memory-recall-execution"], "pass")
+        self.assertEqual(
+            [call[1] for call in evidence.fixture_calls], ["OLD000001", "OLD123456"]
+        )
 
     def test_memory_recall_execution_can_pass_when_answer_fails(self):
         chat = self._old_fact_chat(reply_text="НЕЗНАЮ")
