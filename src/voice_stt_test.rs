@@ -208,6 +208,65 @@ async fn upload_attempt_is_bounded_by_attempt_deadline() {
     server.task.abort();
 }
 
+/// An empty segment transcript is skipped while an all-empty segmented
+/// transcription still fails.
+///
+/// # Panics
+///
+/// Panics when ffmpeg, the server, or the assertions fail.
+#[tokio::test]
+async fn empty_segments_are_skipped_and_all_empty_segments_fail() {
+    if !ffmpeg_available() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let ogg = dir.path().join("voice.ogg");
+    write_ogg_opus_fixture(&ogg, 38);
+    let bytes = fs::read(&ogg).unwrap();
+    let mixed = mock_server_with_statuses(vec![
+        (
+            400,
+            r#"{"error":{"message":"unsupported audio format"}}"#.into(),
+        ),
+        (200, r#"{"text":""}"#.into()),
+        (
+            200,
+            r#"{"text":"вторая часть","usage":{"prompt_tokens":10,"completion_tokens":2}}"#.into(),
+        ),
+    ])
+    .await;
+    let (text, usage) = transcribe_bytes(
+        bytes.clone(),
+        "ogg",
+        38,
+        &mixed.url,
+        Some("test-gateway-key"),
+    )
+    .await
+    .expect("empty first segment must not abort the second");
+    assert_eq!(text, "вторая часть");
+    assert_eq!(usage.expect("second segment usage").input_tokens, 10);
+    assert_eq!(mixed.requests.lock().unwrap().len(), 3);
+    mixed.task.abort();
+
+    let silent = mock_server_with_statuses(vec![
+        (
+            400,
+            r#"{"error":{"message":"unsupported audio format"}}"#.into(),
+        ),
+        (200, r#"{"text":""}"#.into()),
+        (200, r#"{"text":"  "}"#.into()),
+    ])
+    .await;
+    let result = transcribe_bytes(bytes, "ogg", 38, &silent.url, Some("test-gateway-key")).await;
+    assert!(
+        matches!(result, Err(VoiceError::Transcription)),
+        "all-empty segments must fail: {result:?}"
+    );
+    assert_eq!(silent.requests.lock().unwrap().len(), 3);
+    silent.task.abort();
+}
+
 /// Rejected JSON error fields are masked and bidi characters cannot reorder
 /// the WARN preview; unparseable bodies are omitted rather than logged raw.
 ///

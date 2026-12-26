@@ -92,13 +92,15 @@ pub(crate) async fn upload_transcription(
 /// Every upload request runs through the shared retry driver's strictly
 /// single-shot `retry.voice_stt` plan. An HTTP 400 on a non-WAV upload makes
 /// one WAV-conversion fallback: ffmpeg writes 16 kHz mono PCM WAV segments
-/// sized to `voice.max_bytes`; each is posted once, and their transcripts are
-/// joined up to `voice.max_transcript_chars`, after which remaining segments
-/// are not uploaded. The `GigaAM` endpoint rejects Telegram's Ogg/Opus
-/// container and the gateway caps request bodies, so converting once and
-/// splitting keeps ordinary multi-minute voice notes under the upload limit
-/// without changing the accepted format. The fallback changes the multipart
-/// payload after a specific 400 rather than replaying a transient failure.
+/// sized to `voice.max_bytes`; each is posted once, empty segment transcripts
+/// are skipped, and non-empty transcripts are joined up to
+/// `voice.max_transcript_chars`, after which remaining segments are not
+/// uploaded. An all-empty segment sequence fails as an empty transcript. The
+/// `GigaAM` endpoint rejects Telegram's Ogg/Opus container and the gateway
+/// caps request bodies, so converting once and splitting keeps ordinary
+/// multi-minute voice notes under the upload limit without changing the
+/// accepted format. The fallback changes the multipart payload after a
+/// specific 400 rather than replaying a transient failure.
 ///
 /// # Errors
 ///
@@ -186,7 +188,7 @@ pub(crate) async fn transcribe_bytes(
             }
         };
         if retry_response.status().is_success() {
-            let (text, segment_usage) = parse_transcription(retry_response).await?;
+            let (text, segment_usage) = read_transcription(retry_response).await?;
             append_transcript(&mut transcript, &mut transcript_chars, &text, max_chars);
             usage = merge_usage(usage, segment_usage);
             if transcript_chars >= max_chars {
@@ -199,6 +201,9 @@ pub(crate) async fn transcribe_bytes(
         log_rejection(retry_code, &retry_body, "wav", RejectionLevel::Warn);
         return Err(VoiceError::Transcription);
     }
+    if transcript.is_empty() {
+        return Err(VoiceError::Transcription);
+    }
     Ok((transcript, usage))
 }
 
@@ -209,6 +214,9 @@ fn append_transcript(
     text: &str,
     max_chars: usize,
 ) {
+    if text.is_empty() {
+        return;
+    }
     if !transcript.is_empty() && *used_chars < max_chars {
         transcript.push(' ');
         *used_chars = (*used_chars).saturating_add(1);
@@ -346,13 +354,12 @@ pub(crate) fn sanitize_error_body(bytes: &[u8]) -> String {
     cap_chars(&cleaned, ERROR_PREVIEW_CHARS)
 }
 
-/// Parses a successful transcription response.
+/// Reads a successful transcription response, allowing an empty `text`.
 ///
 /// # Errors
 ///
-/// Returns `Transcription` when the body cannot be read or decoded as JSON, or
-/// carries no non-empty `text`.
-async fn parse_transcription(
+/// Returns `Transcription` when the body cannot be read or decoded as JSON.
+async fn read_transcription(
     response: reqwest::Response,
 ) -> Result<(String, Option<Usage>), VoiceError> {
     let max_resp = u64::try_from(config().llm.max_response_bytes).unwrap_or(u64::MAX);
@@ -372,9 +379,23 @@ async fn parse_transcription(
         .and_then(Value::as_str)
         .unwrap_or("")
         .trim();
-    (!text.is_empty())
-        .then(|| (text.to_owned(), usage))
-        .ok_or(VoiceError::Transcription)
+    Ok((text.to_owned(), usage))
+}
+
+/// Reads a successful transcription response and requires non-empty `text`.
+///
+/// # Errors
+///
+/// Returns `Transcription` when the body cannot be read or decoded as JSON, or
+/// carries no non-empty `text`.
+async fn parse_transcription(
+    response: reqwest::Response,
+) -> Result<(String, Option<Usage>), VoiceError> {
+    let (text, usage) = read_transcription(response).await?;
+    if text.is_empty() {
+        return Err(VoiceError::Transcription);
+    }
+    Ok((text, usage))
 }
 
 /// MIME type for the upload container `format`.
