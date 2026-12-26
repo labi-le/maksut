@@ -61,9 +61,8 @@ async fn upload_transcription(
 /// joined. The `GigaAM` endpoint rejects Telegram's Ogg/Opus container and the
 /// gateway caps request bodies, so converting once and splitting keeps
 /// ordinary multi-minute voice notes under the upload limit without changing
-/// the accepted format. The named `voice_stt.rs` retry-driver exception
-/// changes the multipart payload after a specific 400 rather than replaying a
-/// transient failure.
+/// the accepted format. The fallback changes the multipart payload after a
+/// specific 400 rather than replaying a transient failure.
 ///
 /// # Errors
 ///
