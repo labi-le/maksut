@@ -1,36 +1,27 @@
 use crate::log_sanitize::cap_chars;
 use crate::log_sanitize::json::sanitize_json_redacted;
 use crate::voice::{VOICE_CLIENT, VoiceError, read_bounded_body};
+use crate::voice_stt_wav::{convert_to_wav_segments, estimated_wav_bytes, read_wav_segment};
 use crate::*;
 use bytes::Bytes;
 use reqwest::multipart::{Form, Part};
-use std::io::Result as IoResult;
-use std::process::Command as StdCommand;
-use tokio::fs::{metadata, read, write};
-use tokio::task::spawn_blocking;
 
 /// Maximum rejected-response body bytes read for the diagnostic log field.
 const ERROR_BODY_BYTES: u64 = 2048;
 /// Character cap for the sanitized rejected-response preview.
 const ERROR_PREVIEW_CHARS: usize = 500;
-/// Sample rate and channel layout expected by the server `GigaAM` model.
-const WAV_RATE_HZ: &str = "16000";
-/// Bytes per second of 16 kHz mono signed 16-bit PCM WAV.
-const WAV_PCM_BYTES_PER_SEC: u64 = 32_000;
-/// Standard RIFF/WAVE header bytes in the converted file.
-const WAV_HEADER_BYTES: u64 = 44;
-/// Interval for checking a converting WAV against the upload byte cap.
-const CONVERSION_SIZE_POLL: Duration = Duration::from_millis(300);
 
 /// Sends `bytes` to the transcription endpoint and extracts text and usage.
 ///
-/// An HTTP 400 on a non-WAV upload makes one WAV-conversion fallback repost
-/// of 16 kHz mono PCM WAV when its estimated size fits `voice.max_bytes`;
-/// longer audio skips the fallback and keeps the fallback marker, because the
-/// `GigaAM` endpoint rejects Telegram's Ogg/Opus container and the error body
-/// was otherwise discarded. This is the named `voice_stt.rs` exception to the
-/// retry-driver rule: it changes the multipart payload after a specific 400
-/// rather than replaying a transient failure.
+/// An HTTP 400 on a non-WAV upload makes one WAV-conversion fallback: ffmpeg
+/// writes 16 kHz mono PCM WAV segments sized to `voice.max_bytes`, each is
+/// posted once, and their transcripts are joined. The `GigaAM` endpoint
+/// rejects Telegram's Ogg/Opus container and the gateway caps request bodies,
+/// so converting once and splitting keeps ordinary multi-minute voice notes
+/// under the upload limit without changing the accepted format. This is the
+/// named `voice_stt.rs` exception to the retry-driver rule: it changes the
+/// multipart payload after a specific 400 rather than replaying a transient
+/// failure.
 ///
 /// # Errors
 ///
@@ -57,11 +48,8 @@ pub(crate) async fn transcribe_bytes(
     if first_response.status().is_success() {
         return parse_transcription(first_response).await;
     }
-    let wav_bytes = u64::from(duration_secs)
-        .saturating_mul(WAV_PCM_BYTES_PER_SEC)
-        .saturating_add(WAV_HEADER_BYTES);
     let (code, body) = read_rejection(first_response).await;
-    let retry_planned = code == 400 && retry_bytes.is_some() && wav_bytes <= settings.max_bytes;
+    let retry_planned = code == 400 && retry_bytes.is_some();
     log_rejection(
         code,
         &body,
@@ -78,17 +66,12 @@ pub(crate) async fn transcribe_bytes(
     let Some(original) = retry_bytes else {
         return Err(VoiceError::Transcription);
     };
-    if wav_bytes > settings.max_bytes {
-        tracing::warn!(
-            upload_format = format,
-            duration_secs,
-            wav_bytes,
-            max_bytes = settings.max_bytes,
-            "Voice transcription WAV retry skipped: converted WAV exceeds upload cap"
-        );
-        return Err(VoiceError::Transcription);
-    }
-    let Some(wav) = convert_to_wav(&original, format, settings.max_bytes).await else {
+    // One estimated segment of headroom tolerates Telegram's rounded duration
+    // while still bounding the converted output for a lying duration value.
+    let conversion_cap = estimated_wav_bytes(duration_secs).saturating_add(settings.max_bytes);
+    let Some(segments) =
+        convert_to_wav_segments(&original, format, settings.max_bytes, conversion_cap).await
+    else {
         log_rejection(code, &body, format, RejectionLevel::Warn);
         tracing::warn!(
             upload_format = format,
@@ -96,21 +79,53 @@ pub(crate) async fn transcribe_bytes(
         );
         return Err(VoiceError::Transcription);
     };
-    let retry_response =
-        match send_transcription(Bytes::from(wav), "wav", &endpoint, settings, api_key).await {
-            Ok(response) => response,
-            Err(error) => {
-                log_rejection(code, &body, format, RejectionLevel::Warn);
-                return Err(error);
-            }
+    let mut texts = Vec::with_capacity(segments.paths().len());
+    let mut usage = None;
+    for path in segments.paths() {
+        let Some(segment) = read_wav_segment(path, settings.max_bytes).await else {
+            log_rejection(code, &body, format, RejectionLevel::Warn);
+            tracing::warn!(
+                upload_format = format,
+                "Voice transcription WAV segment unreadable"
+            );
+            return Err(VoiceError::Transcription);
         };
-    if retry_response.status().is_success() {
-        return parse_transcription(retry_response).await;
+        let retry_response =
+            match send_transcription(Bytes::from(segment), "wav", &endpoint, settings, api_key)
+                .await
+            {
+                Ok(response) => response,
+                Err(error) => {
+                    log_rejection(code, &body, format, RejectionLevel::Warn);
+                    return Err(error);
+                }
+            };
+        if retry_response.status().is_success() {
+            let (text, segment_usage) = parse_transcription(retry_response).await?;
+            texts.push(text);
+            usage = merge_usage(usage, segment_usage);
+            continue;
+        }
+        let (retry_code, retry_body) = read_rejection(retry_response).await;
+        log_rejection(code, &body, format, RejectionLevel::Warn);
+        log_rejection(retry_code, &retry_body, "wav", RejectionLevel::Warn);
+        return Err(VoiceError::Transcription);
     }
-    let (retry_code, retry_body) = read_rejection(retry_response).await;
-    log_rejection(code, &body, format, RejectionLevel::Warn);
-    log_rejection(retry_code, &retry_body, "wav", RejectionLevel::Warn);
-    Err(VoiceError::Transcription)
+    Ok((texts.join(" "), usage))
+}
+
+/// Adds one segment's reported usage into the running total.
+const fn merge_usage(total: Option<Usage>, next: Option<Usage>) -> Option<Usage> {
+    match (total, next) {
+        (Some(left), Some(right)) => Some(Usage {
+            input_tokens: left.input_tokens.saturating_add(right.input_tokens),
+            output_tokens: left.output_tokens.saturating_add(right.output_tokens),
+            cached_tokens: left.cached_tokens.saturating_add(right.cached_tokens),
+            reasoning_tokens: left.reasoning_tokens.saturating_add(right.reasoning_tokens),
+        }),
+        (Some(usage), None) | (None, Some(usage)) => Some(usage),
+        (None, None) => None,
+    }
 }
 
 /// Builds the transcription endpoint under `base_url`.
@@ -254,131 +269,6 @@ async fn parse_transcription(
     (!text.is_empty())
         .then(|| (text.to_owned(), usage))
         .ok_or(VoiceError::Transcription)
-}
-
-/// Converts audio bytes to 16 kHz mono signed 16-bit PCM WAV within `max_bytes`.
-pub(crate) async fn convert_to_wav(bytes: &[u8], format: &str, max_bytes: u64) -> Option<Vec<u8>> {
-    let (input_path, output_path) = wav_temp_paths(format!(".{format}")).await?;
-    write(&input_path, bytes).await.ok()?;
-    let deadline = time::Instant::now()
-        .checked_add(Duration::from_secs(config().voice.timeout_secs))
-        .unwrap_or_else(time::Instant::now);
-    let mut process = spawn_wav_ffmpeg(&input_path, &output_path)?;
-    if !wait_for_conversion(&mut process, &output_path, max_bytes, deadline).await {
-        process.stop();
-        drop(process.wait().await);
-        tracing::debug!(upload_format = format, "voice WAV conversion aborted");
-        return None;
-    }
-    read_wav(&output_path, max_bytes).await
-}
-
-/// Creates the input and output temporary paths for one conversion.
-async fn wav_temp_paths(suffix: String) -> Option<(tempfile::TempPath, tempfile::TempPath)> {
-    spawn_blocking(
-        move || -> IoResult<(tempfile::TempPath, tempfile::TempPath)> {
-            let input = tempfile::Builder::new()
-                .prefix("voice-in-")
-                .suffix(&suffix)
-                .tempfile()?
-                .into_temp_path();
-            let output = tempfile::Builder::new()
-                .prefix("voice-out-")
-                .suffix(".wav")
-                .tempfile()?
-                .into_temp_path();
-            Ok((input, output))
-        },
-    )
-    .await
-    .ok()?
-    .ok()
-}
-
-/// Starts ffmpeg extracting the first audio stream into 16 kHz mono PCM WAV.
-fn spawn_wav_ffmpeg(input_path: &Path, output_path: &Path) -> Option<DownloadProcess> {
-    let mut cmd = Command::new("ffmpeg");
-    let _: &mut Command = cmd
-        .arg("-nostdin")
-        .arg("-v")
-        .arg("error")
-        .arg("-y")
-        .arg("-threads")
-        .arg("1")
-        .arg("-i")
-        .arg(input_path)
-        .arg("-map")
-        .arg("0:a:0")
-        .arg("-vn")
-        .arg("-ac")
-        .arg("1")
-        .arg("-ar")
-        .arg(WAV_RATE_HZ)
-        .arg("-c:a")
-        .arg("pcm_s16le")
-        .arg("-f")
-        .arg("wav")
-        .arg(output_path)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .kill_on_drop(true);
-    #[cfg(unix)]
-    let _: &mut StdCommand = cmd.as_std_mut().process_group(0);
-    let child = cmd.spawn().ok()?;
-    DownloadProcess::new(child).ok()
-}
-
-/// Reads the finished WAV after confirming it is non-empty and within the cap.
-async fn read_wav(output_path: &Path, max_bytes: u64) -> Option<Vec<u8>> {
-    let meta = metadata(output_path).await.ok()?;
-    if meta.len() == 0 || meta.len() > max_bytes {
-        tracing::debug!(
-            bytes = meta.len(),
-            max_bytes,
-            "voice WAV conversion size rejected"
-        );
-        return None;
-    }
-    let wav = read(output_path).await.ok()?;
-    (!wav.is_empty()).then_some(wav)
-}
-
-/// Waits for ffmpeg while enforcing the deadline and output size cap.
-#[expect(
-    clippy::integer_division_remainder_used,
-    reason = "tokio::select! expansion uses modulo on an internal counter"
-)]
-async fn wait_for_conversion(
-    process: &mut DownloadProcess,
-    output_path: &Path,
-    max_bytes: u64,
-    deadline: time::Instant,
-) -> bool {
-    let started = time::Instant::now();
-    let first_tick = started.checked_add(CONVERSION_SIZE_POLL).unwrap_or(started);
-    let mut interval = time::interval_at(first_tick, CONVERSION_SIZE_POLL);
-    loop {
-        tokio::select! {
-            result = process.wait() => return result.is_ok_and(|status| status.success()),
-            () = time::sleep_until(deadline) => {
-                tracing::debug!("voice WAV conversion timed out");
-                return false;
-            }
-            _ = interval.tick() => {
-                if let Ok(meta) = metadata(output_path).await
-                    && meta.len() > max_bytes
-                {
-                    tracing::debug!(
-                        bytes = meta.len(),
-                        max_bytes,
-                        "voice WAV conversion exceeded limit"
-                    );
-                    return false;
-                }
-            }
-        }
-    }
 }
 
 /// MIME type for the upload container `format`.

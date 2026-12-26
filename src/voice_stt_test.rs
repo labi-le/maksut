@@ -1,6 +1,6 @@
 use crate::test_support::{mock_server, mock_server_with_statuses};
-use crate::voice::VoiceError;
-use crate::voice_stt::{convert_to_wav, sanitize_error_body, transcribe_bytes};
+use crate::voice_stt::{sanitize_error_body, transcribe_bytes};
+use crate::voice_stt_wav::convert_to_wav_segments;
 use crate::*;
 use std::process::Command as StdCommand;
 
@@ -14,12 +14,12 @@ fn ffmpeg_available() -> bool {
         .is_ok()
 }
 
-/// Writes a short Ogg/Opus file like a Telegram voice note.
+/// Writes an Ogg/Opus file of `duration_secs` seconds like a Telegram voice note.
 ///
 /// # Panics
 ///
 /// Panics when ffmpeg cannot be spawned or fails to write the file.
-fn write_ogg_opus_fixture(path: &Path) {
+fn write_ogg_opus_fixture(path: &Path, duration_secs: u32) {
     assert!(
         StdCommand::new("ffmpeg")
             .args([
@@ -29,7 +29,7 @@ fn write_ogg_opus_fixture(path: &Path) {
                 "-f",
                 "lavfi",
                 "-i",
-                "sine=frequency=440:duration=0.2",
+                &format!("sine=frequency=440:duration={duration_secs}"),
                 "-c:a",
                 "libopus",
                 "-f",
@@ -72,11 +72,15 @@ async fn wav_conversion_outputs_16khz_mono_s16le_pcm() {
     }
     let dir = tempfile::tempdir().unwrap();
     let ogg = dir.path().join("voice.ogg");
-    write_ogg_opus_fixture(&ogg);
+    write_ogg_opus_fixture(&ogg, 1);
     let bytes = fs::read(&ogg).unwrap();
-    let wav = convert_to_wav(&bytes, "ogg", Config::default().voice.max_bytes)
+    let max_bytes = Config::default().voice.max_bytes;
+    let segments = convert_to_wav_segments(&bytes, "ogg", max_bytes, max_bytes * 2)
         .await
         .expect("Ogg converted to WAV");
+    let paths = segments.paths();
+    assert_eq!(paths.len(), 1, "short clip fits one segment");
+    let wav = fs::read(&paths[0]).unwrap();
     assert_eq!(&wav[..4], b"RIFF");
     assert_eq!(&wav[8..12], b"WAVE");
     let fmt = wav_chunk_body(&wav, *b"fmt ").expect("fmt chunk");
@@ -129,7 +133,7 @@ async fn transcription_retries_with_wav_after_http_400() {
     }
     let dir = tempfile::tempdir().unwrap();
     let ogg = dir.path().join("voice.ogg");
-    write_ogg_opus_fixture(&ogg);
+    write_ogg_opus_fixture(&ogg, 1);
     let bytes = fs::read(&ogg).unwrap();
     let server = mock_server_with_statuses(vec![
         (
@@ -164,6 +168,86 @@ async fn transcription_retries_with_wav_after_http_400() {
     );
     assert!(second.contains("RIFF"), "{second}");
     assert!(second.contains("WAVE"), "{second}");
+    drop(requests);
+    server.task.abort();
+}
+
+/// A 38-second Ogg/Opus voice note exceeds the single WAV upload cap and is
+/// retried as bounded WAV segments instead of skipping the retry.
+///
+/// # Panics
+///
+/// Panics when the conversion, transcription, or assertions fail.
+#[tokio::test]
+async fn voice_note_38s_ogg_is_transcribed_with_segmented_wav_retry() {
+    if !ffmpeg_available() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let ogg = dir.path().join("voice.ogg");
+    write_ogg_opus_fixture(&ogg, 38);
+    let bytes = fs::read(&ogg).unwrap();
+    let server = mock_server_with_statuses(vec![
+        (
+            400,
+            r#"{"error":{"message":"unsupported audio format"}}"#.into(),
+        ),
+        (
+            200,
+            r#"{"text":"первая часть","usage":{"prompt_tokens":100,"completion_tokens":10}}"#
+                .into(),
+        ),
+        (
+            200,
+            r#"{"text":"вторая часть","usage":{"prompt_tokens":150,"completion_tokens":20}}"#
+                .into(),
+        ),
+    ])
+    .await;
+    let (text, usage) = transcribe_bytes(bytes, "ogg", 38, &server.url, Some("test-gateway-key"))
+        .await
+        .expect("38-second voice note transcribed after segmented WAV conversion");
+    assert_eq!(text, "первая часть вторая часть");
+    let summed_usage = usage.expect("summed segment usage");
+    assert_eq!(summed_usage.input_tokens, 250);
+    assert_eq!(summed_usage.output_tokens, 30);
+    let requests = server.requests.lock().unwrap();
+    assert_eq!(
+        requests.len(),
+        3,
+        "one rejected Ogg upload and two bounded WAV segments"
+    );
+    assert!(requests[0].contains("filename=\"voice.ogg\""));
+    for request in &requests[1..] {
+        assert!(
+            request.contains("filename=\"voice.wav\""),
+            "{}",
+            &request[..request.len().min(240)]
+        );
+        assert!(
+            request
+                .to_ascii_lowercase()
+                .contains("content-type: audio/wav"),
+            "{}",
+            &request[..request.len().min(240)]
+        );
+        assert!(request.contains("RIFF") && request.contains("WAVE"));
+        let head = request.split("\r\n\r\n").next().unwrap_or("");
+        let content_length = head
+            .lines()
+            .find_map(|line| line.strip_prefix("content-length:"))
+            .and_then(|value| value.trim().parse::<usize>().ok())
+            .expect("segment request content-length");
+        let max_bytes = usize::try_from(Config::default().voice.max_bytes).unwrap();
+        assert!(
+            content_length <= max_bytes + 4096,
+            "segment upload is {content_length} bytes, over max_bytes {max_bytes} plus multipart framing"
+        );
+        assert!(
+            content_length <= 1024 * 1024,
+            "segment upload is {content_length} bytes, over the 1 MiB gateway cap"
+        );
+    }
     drop(requests);
     server.task.abort();
 }
@@ -309,34 +393,70 @@ fn error_preview_preserves_json_after_free_text_mask() {
     );
 }
 
-/// Audio longer than the converted WAV upload cap skips the retry.
+/// Audio whose converted WAV exceeds `max_bytes` is split into bounded
+/// segments that keep the 16 kHz mono signed 16-bit PCM format.
 ///
 /// # Panics
 ///
-/// Panics when the server or assertions fail.
+/// Panics when ffmpeg or the segment assertions fail.
 #[tokio::test]
-async fn long_audio_skips_wav_retry_when_converted_bytes_exceed_upload_cap() {
+async fn wav_over_max_bytes_is_split_into_bounded_segments() {
     if !ffmpeg_available() {
         return;
     }
     let dir = tempfile::tempdir().unwrap();
     let ogg = dir.path().join("voice.ogg");
-    write_ogg_opus_fixture(&ogg);
+    write_ogg_opus_fixture(&ogg, 3);
     let bytes = fs::read(&ogg).unwrap();
-    let server = mock_server_with_statuses(vec![
-        (
-            400,
-            r#"{"error":{"message":"unsupported audio format"}}"#.into(),
-        ),
-        (200, r#"{"text":"привет"}"#.into()),
-    ])
-    .await;
-    let result = transcribe_bytes(bytes, "ogg", 300, &server.url, Some("test-gateway-key")).await;
-    assert!(matches!(result, Err(VoiceError::Transcription)));
-    let requests = server.requests.lock().unwrap();
-    assert_eq!(requests.len(), 1, "no WAV retry for audio over the cap");
-    drop(requests);
-    server.task.abort();
+    let max_bytes = 64 * 1024;
+    let segments = convert_to_wav_segments(&bytes, "ogg", max_bytes, max_bytes * 3)
+        .await
+        .expect("3-second Ogg split into bounded WAV segments");
+    let paths = segments.paths();
+    assert!(
+        paths.len() >= 2,
+        "expected segmentation, got {} segment(s)",
+        paths.len()
+    );
+    let mut total_pcm = 0_u64;
+    for path in paths {
+        let segment = fs::read(path).unwrap();
+        assert!(
+            u64::try_from(segment.len()).unwrap() <= max_bytes,
+            "segment of {} bytes exceeds cap {max_bytes}",
+            segment.len()
+        );
+        assert_eq!(&segment[..4], b"RIFF");
+        assert_eq!(&segment[8..12], b"WAVE");
+        let fmt = wav_chunk_body(&segment, *b"fmt ").expect("fmt chunk");
+        assert!(fmt.len() >= 16, "short fmt chunk: {}", fmt.len());
+        assert_eq!(
+            u16::from_le_bytes(fmt[..2].try_into().unwrap()),
+            1,
+            "audio format must be PCM"
+        );
+        assert_eq!(
+            u16::from_le_bytes(fmt[2..4].try_into().unwrap()),
+            1,
+            "channel count must be mono"
+        );
+        assert_eq!(
+            u32::from_le_bytes(fmt[4..8].try_into().unwrap()),
+            16_000,
+            "sample rate must be 16 kHz"
+        );
+        let data = wav_chunk_body(&segment, *b"data").expect("data chunk");
+        assert!(!data.is_empty(), "segment has no audio data");
+        assert!(
+            data.len().is_multiple_of(2),
+            "PCM block alignment must be even"
+        );
+        total_pcm += u64::try_from(data.len()).unwrap();
+    }
+    assert!(
+        (95_500..=97_000).contains(&total_pcm),
+        "expected about 3 seconds of 16 kHz PCM, got {total_pcm} bytes"
+    );
 }
 
 /// Every known container maps to its matching filename and MIME type.

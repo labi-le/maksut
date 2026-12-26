@@ -223,6 +223,8 @@ mod tool_progress;
 mod voice;
 /// Speech-to-text request, diagnostics, and format fallback.
 mod voice_stt;
+/// Segmented WAV conversion for the STT fallback.
+mod voice_stt_wav;
 pub(crate) use router::{Decision, Router, clamp_state, jev_available};
 /// Typing indicator keepalive.
 mod typing;

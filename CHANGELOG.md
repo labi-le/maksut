@@ -58,6 +58,7 @@
 
 ### Fixed
 
+- Voice messages longer than about 30 seconds are transcribed again: the HTTP 400 WAV fallback splits the converted audio into segments under `voice.max_bytes` instead of skipping the retry ([#274](https://github.com/labi-le/maksut/issues/274)).
 - Status and feature-queue turns no longer make extra empty-reply retries before continuing tool work, so they answer with fewer model calls and less delay
 - Scheduled task runs and chat incidents now record an LLM client request timeout as `timeout` instead of a generic provider failure, and LLM transport diagnostics no longer include the endpoint URL
 - Casual messages containing `забудь` and technical discussions of system prompts or prompt injection are no longer flagged as `FLAG_INJECTION` in chat memory, so they stay in memory, search, and reply context ([#242](https://github.com/labi-le/maksut/issues/242))
@@ -67,7 +68,7 @@
 - Long scheduled digests no longer push older chat context out of `load_memory`: each replayed message is capped at 1,000 characters and the default `memory.recent_max_chars` is 12,000 ([#241](https://github.com/labi-le/maksut/issues/241))
 - Old sticker and photo descriptions (`flags = 4`, `FLAG_JUNK` media rows) now age out of recent memory during compaction instead of piling up uncompacted and crowding text messages out of `load_memory`; they are marked compacted without being folded into the chat summary ([#240](https://github.com/labi-le/maksut/issues/240))
 - `read_logs`, scheduled-task result previews and chat-audit issues now mask `password`/`token` assignments in free text, separator-normalized key variants (`api-key`, `API Key`, dotted or bidi-split keys), and bidi/control characters in JSON instead of exposing them; STT error previews keep their JSON structure after a masked value ([#234](https://github.com/labi-le/maksut/issues/234))
-- Voice messages now transcribe when the STT gateway rejects the original Ogg/Opus upload with HTTP 400: the bot retries once with a converted 16 kHz mono WAV when it fits the upload cap (about 30 s at the default 960 KiB; longer audio skips the retry), logs a bounded sanitized JSON error body at DEBUG when a WAV retry is planned and at WARN when the retry is skipped or fails (non-JSON omitted), reporting `[не удалось распознать голосовое]` only if the retry also fails ([#234](https://github.com/labi-le/maksut/issues/234))
+- STT gateway rejection logs a bounded sanitized JSON error body at DEBUG when a converted retry is planned and at WARN when the retry is final or fails (non-JSON omitted), reporting `[не удалось распознать голосовое]` only if the retry also fails ([#234](https://github.com/labi-le/maksut/issues/234))
 - The owner web panel now shows a «Ничего не найдено» message when a chat or task filter matches nothing instead of an empty list; the chat and task empty states distinguish no data from no matches ([#221](https://github.com/labi-le/maksut/issues/221))
 - The owner web panel keeps keyboard focus on the same message control across the 5-second chat polling refresh instead of dropping it to the page body ([#221](https://github.com/labi-le/maksut/issues/221))
 - Chat-audit log excerpts now mask `path`, `url_path`, `chat_id`, and `user_id` inside every nested tracing span without double-wrapping already-redacted values ([#199](https://github.com/labi-le/maksut/issues/199))
