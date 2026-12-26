@@ -53,7 +53,7 @@ The workspace has two members: the binary crate `maksut` (`src/`) and the `maksu
 - `src/scheduled_cron.rs`: strict five-field cron parser (`minute hour day month weekday`) with Vixie DOM/DOW OR semantics, semantic frequency floor, five-year horizon and display-zone next-slot calculation (`LocalResult::None`/`Ambiguous` handled without panics)
 - `src/scheduled_budget.rs`: USD/micro-dollar spend-cap conversion and validation, configured default caps, display-day bounds
 - `src/scheduled_validation.rs`: prompt and cron validation for scheduled tasks
-- `src/scheduled_chat.rs` (`src/scheduled_chat_test.rs`): owner-chat scheduled-task adapter: parses `prompt`, `cron_expr`, optional `chat_id` (defaulting to the current chat) and `spend_cap_usd`, renders the read-only Russian preview through `preview_task`, and formats the creation confirmation or task error through `create_task`
+- `src/scheduled_chat.rs` (`src/scheduled_chat_test.rs`): owner-chat scheduled-task adapter: parses `prompt`, `cron_expr`, optional `chat_id` (defaulting to the current chat) and `spend_cap_usd` for `preview_task`/`create_task`, lists with `list_tasks`, updates fields by id through `update_task`, deletes by id through `delete_task`, and enforces private-all versus group/channel-current-chat scope on list and mutations
 - `src/scheduled_tasks.rs`: scheduled task persistence (`scheduled_tasks`: prompt, cron, enabled, approval status, per-task spend cap, `next_run_at`), per-chat active limit and row mapping
 - `src/scheduled_queue.rs`: due-task query, atomic slot claim, startup reanchor, defensive disable and spend-skip lookup
 - `src/scheduled_spend.rs`: scheduled run spend totals, recent previews and usage cost queries

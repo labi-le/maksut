@@ -937,6 +937,8 @@ mod rich_message_test;
 #[cfg(test)]
 mod router_test;
 #[cfg(test)]
+mod scheduled_chat_manage_test;
+#[cfg(test)]
 mod scheduled_chat_test;
 #[cfg(test)]
 mod scheduled_cron_test;

@@ -195,6 +195,18 @@ async fn scheduled_task_tools_preview_create_and_owner_gate() {
             .map(|spec| spec.kind),
         Some(ToolKind::ListScheduledTasks)
     );
+    assert_eq!(
+        chat.tools
+            .find("update_scheduled_task", owner_mode)
+            .map(|spec| spec.kind),
+        Some(ToolKind::UpdateScheduledTask)
+    );
+    assert_eq!(
+        chat.tools
+            .find("delete_scheduled_task", owner_mode)
+            .map(|spec| spec.kind),
+        Some(ToolKind::DeleteScheduledTask)
+    );
     let payload = chat
         .tools
         .payload_for_mode(owner_mode)
@@ -208,6 +220,8 @@ async fn scheduled_task_tools_preview_create_and_owner_gate() {
     assert!(names.contains(&"preview_scheduled_task"), "{names:?}");
     assert!(names.contains(&"create_scheduled_task"), "{names:?}");
     assert!(names.contains(&"list_scheduled_tasks"), "{names:?}");
+    assert!(names.contains(&"update_scheduled_task"), "{names:?}");
+    assert!(names.contains(&"delete_scheduled_task"), "{names:?}");
 
     let stickers = StickerReplies::for_tests();
     let catalog = StickerCatalog::for_tests(&[]);
@@ -246,6 +260,125 @@ async fn scheduled_task_tools_preview_create_and_owner_gate() {
         "инструмент доступен только владельцу бота"
     );
     assert_eq!(scheduled_task_count(&pool).await, 1);
+}
+
+/// # Panics
+///
+/// Panics when the update/delete tool handlers fail to mutate.
+#[tokio::test]
+async fn scheduled_task_update_and_delete_tools_mutate() {
+    let (_dir, pool) = test_pool().await;
+    let url = Url::parse("http://127.0.0.1:1/v1").unwrap();
+    let chat = ChatConfig::new(
+        url.clone(),
+        "key".into(),
+        "deepseek-v4.1-flash".into(),
+        url.clone(),
+        SearchProvider::DuckDuckGo,
+        None,
+    );
+    let stickers = StickerReplies::for_tests();
+    let catalog = StickerCatalog::for_tests(&[]);
+    let ctx = tool_context(&chat, &pool, &stickers, &catalog, true);
+    let mut state = ToolState::new(false, false);
+    let create_args = json!({"prompt": "проверь новости", "cron_expr": "0 10 * * *"});
+    let create = json!({"function": {
+        "name": "create_scheduled_task",
+        "arguments": create_args.to_string(),
+    }});
+    let created = run_tool_call(&create, &ctx, &mut state).await;
+    assert!(created.contains("Задача создана"), "{created}");
+    let id: i64 = sqlx::query_scalar("SELECT id FROM scheduled_tasks")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    let update_args = json!({
+        "id": id,
+        "prompt": "новый промпт",
+        "enabled": false,
+        "spend_cap_usd": 0.4_f64,
+    });
+    let update = json!({"function": {
+        "name": "update_scheduled_task",
+        "arguments": update_args.to_string(),
+    }});
+    let updated = run_tool_call(&update, &ctx, &mut state).await;
+    assert!(updated.contains("Задача обновлена"), "{updated}");
+    assert!(updated.contains("промпт: новый промпт"), "{updated}");
+    assert!(
+        updated.contains("состояние: выключена; approved"),
+        "{updated}"
+    );
+    assert!(updated.contains("$0.40 в день"), "{updated}");
+    assert!(updated.contains("ближайший запуск: нет"), "{updated}");
+    let row: (String, i64, i64, Option<i64>) = sqlx::query_as(
+        "SELECT prompt, enabled, spend_cap_microdollars, next_run_at \
+         FROM scheduled_tasks WHERE id = ?",
+    )
+    .bind(id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(row.0, "новый промпт");
+    assert_eq!(row.1, 0);
+    assert_eq!(row.2, 400_000);
+    assert!(row.3.is_none());
+    let delete = json!({"function": {
+        "name": "delete_scheduled_task",
+        "arguments": json!({"id": id}).to_string(),
+    }});
+    let deleted = run_tool_call(&delete, &ctx, &mut state).await;
+    assert!(deleted.contains("Задача удалена"), "{deleted}");
+    assert!(deleted.contains(&format!("id {id}")), "{deleted}");
+    assert_eq!(scheduled_task_count(&pool).await, 0);
+}
+
+/// # Panics
+///
+/// Panics when update/delete tool handlers accept a non-owner dispatch.
+#[tokio::test]
+async fn scheduled_task_update_delete_reject_non_owner_dispatch() {
+    let (_dir, pool) = test_pool().await;
+    let url = Url::parse("http://127.0.0.1:1/v1").unwrap();
+    let stickers = StickerReplies::for_tests();
+    let catalog = StickerCatalog::for_tests(&[]);
+    for (name, kind, args) in [
+        (
+            "update_scheduled_task",
+            ToolKind::UpdateScheduledTask,
+            json!({"id": 1_i64, "prompt": "x"}),
+        ),
+        (
+            "delete_scheduled_task",
+            ToolKind::DeleteScheduledTask,
+            json!({"id": 1_i64}),
+        ),
+    ] {
+        let substituted = ToolRegistry::builtin().with(ToolSpec {
+            name,
+            description: "test-only",
+            parameters: empty_parameters,
+            visibility: ToolVisibility::All,
+            kind,
+        });
+        let non_owner_chat = ChatConfig::new(
+            url.clone(),
+            "key".into(),
+            "deepseek-v4.1-flash".into(),
+            url.clone(),
+            SearchProvider::DuckDuckGo,
+            None,
+        )
+        .with_tools(substituted);
+        let non_owner = tool_context(&non_owner_chat, &pool, &stickers, &catalog, false);
+        let mut non_owner_state = ToolState::new(false, false);
+        let call = json!({"function": {
+            "name": name,
+            "arguments": args.to_string(),
+        }});
+        let output = run_tool_call(&call, &non_owner, &mut non_owner_state).await;
+        assert_eq!(output, "инструмент доступен только владельцу бота");
+    }
 }
 
 /// # Panics

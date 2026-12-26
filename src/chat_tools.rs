@@ -753,6 +753,22 @@ async fn list_scheduled_tasks_tool(ctx: &ToolContext<'_>) -> String {
     scheduled_chat::list_tasks(ctx.pool, ctx.chat_id.0).await
 }
 
+/// Updates one scheduled chat task for the owner.
+async fn update_scheduled_task_tool(ctx: &ToolContext<'_>, args: &Value) -> String {
+    if !ctx.owner {
+        return "инструмент доступен только владельцу бота".to_owned();
+    }
+    scheduled_chat::update_task(ctx.pool, ctx.chat_id.0, args).await
+}
+
+/// Deletes one scheduled chat task for the owner.
+async fn delete_scheduled_task_tool(ctx: &ToolContext<'_>, args: &Value) -> String {
+    if !ctx.owner {
+        return "инструмент доступен только владельцу бота".to_owned();
+    }
+    scheduled_chat::delete_task(ctx.pool, ctx.chat_id.0, args).await
+}
+
 /// The text returned when no registered tool matches the call.
 fn unavailable_answer(ctx: &ToolContext<'_>, name: &str) -> String {
     if !ctx.owner
@@ -992,6 +1008,8 @@ pub(crate) async fn run_tool_call(
         Some(ToolKind::PreviewScheduledTask) => preview_scheduled_task_tool(ctx, &args).await,
         Some(ToolKind::CreateScheduledTask) => create_scheduled_task_tool(ctx, &args).await,
         Some(ToolKind::ListScheduledTasks) => list_scheduled_tasks_tool(ctx).await,
+        Some(ToolKind::UpdateScheduledTask) => update_scheduled_task_tool(ctx, &args).await,
+        Some(ToolKind::DeleteScheduledTask) => delete_scheduled_task_tool(ctx, &args).await,
     };
     tool_finished(
         name,
