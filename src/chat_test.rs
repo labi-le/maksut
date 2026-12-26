@@ -3595,6 +3595,10 @@ fn embedded_prompts_are_trimmed_and_enforce_mandatory_rules() {
         ("COMMUNICATION_GUIDE", COMMUNICATION_GUIDE),
         ("SYSTEM_PROMPT", SYSTEM_PROMPT),
         ("OWNER_CODE_PROMPT", OWNER_CODE_PROMPT),
+        (
+            "OWNER_SCHEDULED_MANAGE_PROMPT",
+            OWNER_SCHEDULED_MANAGE_PROMPT,
+        ),
         ("OWNER_FEATURE_PROMPT", OWNER_FEATURE_PROMPT),
         ("FOLLOWUP_PROMPT", FOLLOWUP_PROMPT),
         ("INSPECT_REMINDER_PROMPT", INSPECT_REMINDER_PROMPT),
@@ -3628,8 +3632,15 @@ fn embedded_prompts_are_trimmed_and_enforce_mandatory_rules() {
     assert!(OWNER_CODE_PROMPT.contains("preview_scheduled_task"));
     assert!(OWNER_CODE_PROMPT.contains("create_scheduled_task"));
     assert!(OWNER_CODE_PROMPT.contains("list_scheduled_tasks"));
+    assert!(!OWNER_CODE_PROMPT.contains("update_scheduled_task"));
+    assert!(!OWNER_CODE_PROMPT.contains("delete_scheduled_task"));
     assert!(OWNER_CODE_PROMPT.contains("explicit owner confirmation in a following message"));
+    assert!(OWNER_SCHEDULED_MANAGE_PROMPT.contains("update_scheduled_task"));
+    assert!(OWNER_SCHEDULED_MANAGE_PROMPT.contains("delete_scheduled_task"));
+    assert!(OWNER_SCHEDULED_MANAGE_PROMPT.contains("enabled=false"));
     assert!(OWNER_FEATURE_PROMPT.contains("§ Owner Feature Queue"));
+    assert!(!OWNER_FEATURE_PROMPT.contains("update_scheduled_task"));
+    assert!(!OWNER_FEATURE_PROMPT.contains("delete_scheduled_task"));
     assert!(SYSTEM_PROMPT.contains("# Mandatory Language & Style"));
     assert!(SYSTEM_PROMPT.contains("MUST communicate in Russian"));
     assert!(SYSTEM_PROMPT.contains("# Focus & Epistemic Grounding (MANDATORY)"));
@@ -5100,7 +5111,7 @@ async fn research_turn_ends_with_processing_and_answer_phases() {
 
 /// # Panics
 ///
-/// Panics when a scheduled owner turn loses its prompt or full tool payload.
+/// Panics when a scheduled owner turn loses its prompt or advertises interactive task mutations.
 #[tokio::test]
 async fn scheduled_turn_runs_with_owner_prompt_and_full_tools() {
     let (_dir, pool) = test_pool().await;
@@ -5155,6 +5166,9 @@ async fn scheduled_turn_runs_with_owner_prompt_and_full_tools() {
         system.contains("Тебе доступны инструменты владельца:"),
         "{system}"
     );
+    assert!(!system.contains(OWNER_SCHEDULED_MANAGE_PROMPT), "{system}");
+    assert!(!system.contains("update_scheduled_task"), "{system}");
+    assert!(!system.contains("delete_scheduled_task"), "{system}");
     for message in messages {
         let content = message["content"].as_str().unwrap_or_default();
         assert!(!content.contains(EXPLICIT_STICKER_PROMPT), "{content}");
@@ -5182,6 +5196,12 @@ async fn scheduled_turn_runs_with_owner_prompt_and_full_tools() {
                 .iter()
                 .any(|tool| tool["function"]["name"] == expected),
             "{expected} must be exposed in scheduled owner turns"
+        );
+    }
+    for hidden in ["update_scheduled_task", "delete_scheduled_task"] {
+        assert!(
+            !tools.iter().any(|tool| tool["function"]["name"] == hidden),
+            "{hidden} must stay hidden in scheduled owner turns"
         );
     }
     drop(requests);
@@ -5368,6 +5388,8 @@ fn non_owner_notice_lists_available_tools() {
         "preview_scheduled_task",
         "create_scheduled_task",
         "list_scheduled_tasks",
+        "update_scheduled_task",
+        "delete_scheduled_task",
         "python",
     ] {
         assert!(!notice.contains(forbidden), "{forbidden}: {notice}");

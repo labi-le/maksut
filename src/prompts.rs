@@ -32,6 +32,8 @@ embed_prompts! {
     SYSTEM_PROMPT => "prompts/system.md",
     /// Owner-only code/repo/memory/logs instructions (`§ Owner Mode`).
     OWNER_CODE_PROMPT => "prompts/owner_code.md",
+    /// Interactive owner-only scheduled-task mutation instructions.
+    OWNER_SCHEDULED_MANAGE_PROMPT => "prompts/owner_scheduled_manage.md",
     /// Owner-only feature queue and GitHub issue instructions (`§ Owner Feature Queue`).
     OWNER_FEATURE_PROMPT => "prompts/owner_feature.md",
     /// Group follow-up window continuation/PASS rules (`§ Follow-up Mode`).

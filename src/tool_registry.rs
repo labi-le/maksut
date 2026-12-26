@@ -81,6 +81,10 @@ pub(crate) enum ToolKind {
     CreateScheduledTask,
     /// List scheduled chat tasks for the owner.
     ListScheduledTasks,
+    /// Update a scheduled chat task's prompt, cron, state or spend cap.
+    UpdateScheduledTask,
+    /// Delete a scheduled chat task by id.
+    DeleteScheduledTask,
 }
 
 impl ToolKind {
@@ -117,6 +121,8 @@ impl ToolKind {
             Self::PreviewScheduledTask => "preview_scheduled_task",
             Self::CreateScheduledTask => "create_scheduled_task",
             Self::ListScheduledTasks => "list_scheduled_tasks",
+            Self::UpdateScheduledTask => "update_scheduled_task",
+            Self::DeleteScheduledTask => "delete_scheduled_task",
         }
     }
 
@@ -149,6 +155,11 @@ impl ToolKind {
                 | Self::ListScheduledTasks
         ) || (allow_feature && matches!(self, Self::ProposeFeature))
             || (allow_sticker && matches!(self, Self::FindStickers | Self::SendSticker))
+    }
+
+    /// Interactive owner-session tools unavailable unattended or after research.
+    pub(crate) const fn interactive_only(self) -> bool {
+        matches!(self, Self::UpdateScheduledTask | Self::DeleteScheduledTask)
     }
 }
 
@@ -265,14 +276,7 @@ impl ToolRegistry {
     /// Whether one spec is visible to the caller profile.
     const fn allowed_for(spec: &ToolSpec, mode: ToolMode) -> bool {
         spec.visibility.allows(mode.owner)
-    }
-
-    /// Only tools allowed for this role.
-    pub(crate) fn visible(&self, owner: bool) -> impl Iterator<Item = &ToolSpec> {
-        self.visible_in_mode(ToolMode {
-            owner,
-            ..ToolMode::default()
-        })
+            && !(spec.kind.interactive_only() && (mode.research_mode || mode.scheduled_run))
     }
 
     /// Only tools allowed for this caller profile.
@@ -298,14 +302,6 @@ impl ToolRegistry {
         found
     }
 
-    /// Names of visible tools after applying the optional python gate.
-    pub(crate) fn names_gated(&self, owner: bool, python: bool) -> Vec<&'static str> {
-        self.visible(owner)
-            .filter(|spec| python || spec.kind != ToolKind::Python)
-            .map(|spec| spec.name)
-            .collect()
-    }
-
     /// Names of tools visible to this caller profile.
     pub(crate) fn names_in_mode(&self, mode: ToolMode) -> Vec<&'static str> {
         self.visible_in_mode(mode)
@@ -319,7 +315,7 @@ impl ToolRegistry {
     ///
     /// Side effects stay available only when the user asked for them
     /// explicitly; untrusted source text must not be able to trigger them.
-    /// Scheduled runs keep their full payload.
+    /// Scheduled runs keep the payload permitted by `allowed_for`.
     pub(crate) fn payload_for_mode(&self, mode: ToolMode) -> Option<Value> {
         let tools: Vec<Value> = self
             .visible_in_mode(mode)
@@ -478,6 +474,20 @@ fn scheduled_specs() -> Vec<ToolSpec> {
             visibility: ToolVisibility::Owner,
             kind: ToolKind::ListScheduledTasks,
         },
+        ToolSpec {
+            name: ToolKind::UpdateScheduledTask.name(),
+            description: "Owner-only. Update an existing scheduled chat task by id: change prompt, cron_expr, enabled state or spend_cap_usd (at least one field is required). Use only on the owner's direct request for that specific task in interactive owner chat; hidden in research mode and scheduled runs. Revalidates prompt, cron, spend cap and the active task limit; enabling or changing cron recomputes the next run and disabling clears it. Private chats address any task; groups and channels address only tasks of the current chat. Rejects unknown fields before mutation; returns the updated Russian summary or the exact error.",
+            parameters: update_scheduled_task_parameters,
+            visibility: ToolVisibility::Owner,
+            kind: ToolKind::UpdateScheduledTask,
+        },
+        ToolSpec {
+            name: ToolKind::DeleteScheduledTask.name(),
+            description: "Owner-only. Delete one scheduled chat task by id while retaining its run history for chat spend accounting. Use only on the owner's direct request for that specific task in interactive owner chat; hidden in research mode and scheduled runs. Private chats address any task; groups and channels address only tasks of the current chat. Rejects unknown fields before mutation; returns a Russian confirmation or the exact error.",
+            parameters: delete_scheduled_task_parameters,
+            visibility: ToolVisibility::Owner,
+            kind: ToolKind::DeleteScheduledTask,
+        },
     ]
 }
 
@@ -514,6 +524,52 @@ fn list_scheduled_tasks_parameters() -> Value {
         "type": "object",
         "additionalProperties": false,
         "properties": {}
+    })
+}
+
+/// JSON schema for `update_scheduled_task` arguments.
+fn update_scheduled_task_parameters() -> Value {
+    json!({
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+            "id": {
+                "type": "integer",
+                "description": "Existing scheduled task id"
+            },
+            "prompt": {
+                "type": "string",
+                "description": "Replacement instruction the scheduled turn will execute"
+            },
+            "cron_expr": {
+                "type": "string",
+                "description": "Replacement five-field cron expression: minute hour day-of-month month day-of-week"
+            },
+            "enabled": {
+                "type": "boolean",
+                "description": "Whether scheduled execution is enabled"
+            },
+            "spend_cap_usd": {
+                "type": "number",
+                "description": "Replacement per-task daily spend cap in USD"
+            }
+        },
+        "required": ["id"]
+    })
+}
+
+/// JSON schema for `delete_scheduled_task` arguments.
+fn delete_scheduled_task_parameters() -> Value {
+    json!({
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+            "id": {
+                "type": "integer",
+                "description": "Existing scheduled task id to delete"
+            }
+        },
+        "required": ["id"]
     })
 }
 

@@ -107,7 +107,7 @@ impl<'messages> CompletionRequest<'messages> {
         self
     }
 
-    /// Switches to the restricted unattended scheduled-task tool profile.
+    /// Marks an unattended scheduled run; interactive-only task mutations stay hidden.
     pub(crate) const fn scheduled_run(mut self, enabled: bool) -> Self {
         self.tools.scheduled_run = enabled;
         self

@@ -486,11 +486,20 @@ async fn build_system_prompt(
         catalog.summary()
     );
     if turn.owner {
-        let available = chat.tools.names_gated(true, chat.python_enabled).join(", ");
+        let mode = ToolMode {
+            owner: true,
+            python: chat.python_enabled,
+            scheduled_run: turn.mode.is_scheduled(),
+            ..ToolMode::default()
+        };
+        let available = chat.tools.names_in_mode(mode).join(", ");
         _ = write!(
             system_prompt,
             "\n\nТебе доступны инструменты владельца: {available}. Используй их проактивно и комбинируй в цепочки.\n\n{OWNER_CODE_PROMPT}"
         );
+        if !turn.mode.is_scheduled() {
+            _ = write!(system_prompt, "\n\n{OWNER_SCHEDULED_MANAGE_PROMPT}");
+        }
         if let Some(pending) = proposal {
             let (dir, owner_id) = (pending.dir.clone(), pending.owner_id);
             let overview = spawn_blocking(move || self_improve::status_overview(&dir, owner_id))

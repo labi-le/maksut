@@ -1,9 +1,9 @@
 //! Background execution of scheduled chat tasks.
 //!
-//! Scheduled turns run with `owner = false` and the `ToolMode::scheduled_run`
-//! profile, so untrusted web content cannot reach owner tools or create new
-//! tasks. Slots are claimed atomically before execution; manual runs share the
-//! same executor and per-task in-flight lock but never move `next_run_at`.
+//! Scheduled turns run in owner context with the `ToolMode::scheduled_run`
+//! profile: owner tools remain, interactive-only scheduled-task mutations are
+//! excluded. Slots are claimed atomically before execution; manual runs share
+//! the same executor and per-task in-flight lock but never move `next_run_at`.
 
 use crate::scheduled_exec::execute_run_with_permit;
 use crate::scheduled_queue::{claim_due, disable, due_tasks, reanchor};

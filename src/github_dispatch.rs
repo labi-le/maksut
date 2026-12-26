@@ -38,7 +38,9 @@ pub(crate) async fn run(
         | ToolKind::Python
         | ToolKind::PreviewScheduledTask
         | ToolKind::CreateScheduledTask
-        | ToolKind::ListScheduledTasks => "Инструмент недоступен.".to_owned(),
+        | ToolKind::ListScheduledTasks
+        | ToolKind::UpdateScheduledTask
+        | ToolKind::DeleteScheduledTask => "Инструмент недоступен.".to_owned(),
     }
 }
 
