@@ -945,6 +945,60 @@ async fn malformed_arguments_return_static_error_without_dispatch() {
 
 /// # Panics
 ///
+/// Panics when sticker selection reports delivery or overwrites the choice.
+#[tokio::test]
+async fn send_sticker_reports_pending_and_keeps_a_single_choice() {
+    let (_dir, pool) = test_pool().await;
+    let chat = ChatConfig::new(
+        Url::parse("http://127.0.0.1:1/v1").unwrap(),
+        "key".into(),
+        "deepseek-v4.1-flash".into(),
+        Url::parse("http://127.0.0.1:1/v1").unwrap(),
+        SearchProvider::DuckDuckGo,
+        None,
+    );
+    let stickers = StickerReplies::for_tests();
+    let catalog =
+        StickerCatalog::for_tests(&[("sticker-file", "pack", "Pack", "🙂", "test sticker")]);
+    let ctx = tool_context(&chat, &pool, &stickers, &catalog, true);
+    let mut state = ToolState::new(false, false);
+    let first = json!({
+        "function": {
+            "name": "send_sticker",
+            "arguments": "{\"sticker_id\":\"pack:1\"}",
+        }
+    });
+    let output = run_tool_call(&first, &ctx, &mut state).await;
+    assert_eq!(output, "стикер будет отправлен вместе с ответом");
+    assert_eq!(
+        state.sticker.as_ref().map(|id| id.0.as_str()),
+        Some("sticker-file")
+    );
+
+    let second = json!({
+        "function": {
+            "name": "send_sticker",
+            "arguments": "{\"sticker_id\":\"pack:1\"}",
+        }
+    });
+    let output = run_tool_call(&second, &ctx, &mut state).await;
+    assert_eq!(output, "один стикер за ответ");
+    assert_eq!(
+        state.sticker.as_ref().map(|id| id.0.as_str()),
+        Some("sticker-file")
+    );
+
+    let empty_catalog = StickerCatalog::for_tests(&[]);
+    let empty_ctx = tool_context(&chat, &pool, &stickers, &empty_catalog, true);
+    let mut empty_state = ToolState::new(false, false);
+    let missing = json!({"function": {"name": "send_sticker", "arguments": "{}"}});
+    let output = run_tool_call(&missing, &empty_ctx, &mut empty_state).await;
+    assert_eq!(output, "нет подходящего стикера");
+    assert!(empty_state.sticker.is_none());
+}
+
+/// # Panics
+///
 /// Panics when valid empty-object arguments do not reach zero-required tools.
 #[tokio::test]
 async fn valid_empty_object_reaches_zero_required_tools() {
@@ -965,7 +1019,7 @@ async fn valid_empty_object_reaches_zero_required_tools() {
     let mut sticker_state = ToolState::new(false, false);
     let sticker = json!({"function": {"name": "send_sticker", "arguments": "{}"}});
     let sticker_output = run_tool_call(&sticker, &ctx, &mut sticker_state).await;
-    assert_eq!(sticker_output, "стикер отправлен");
+    assert_eq!(sticker_output, "стикер будет отправлен вместе с ответом");
     assert_eq!(
         sticker_state.sticker.as_ref().map(|id| id.0.as_str()),
         Some("sticker-file")

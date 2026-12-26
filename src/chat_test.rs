@@ -1083,7 +1083,7 @@ async fn non_owner_can_use_stickers_and_inspect_code_but_not_remember_self() {
     assert!(
         tool_outputs
             .iter()
-            .any(|content| content == "стикер отправлен"),
+            .any(|content| content == "стикер будет отправлен вместе с ответом"),
         "{second:?}"
     );
     assert!(
@@ -4729,7 +4729,7 @@ async fn read_url_queues_direct_image_attachment_for_telegram_upload() {
         "the photo must come from the injected fetcher, not the network"
     );
     let ready = format!(
-        "картинка {} готова к отправке",
+        "картинка {} готова к отправке. Доставка в Telegram ещё не подтверждена. Не говори, что картинка уже отправлена.",
         reply.attachments[0].filename
     );
     let _guard = PreparedFileGuard(prepared.path.clone());
@@ -4935,7 +4935,9 @@ async fn read_url_honours_a_second_image_url_in_the_same_turn() {
         tool_msgs[0]
     );
     assert!(
-        tool_msgs[1].contains("готова к отправке"),
+        tool_msgs[1].contains(
+            "картинка ok.png готова к отправке. Доставка в Telegram ещё не подтверждена. Не говори, что картинка уже отправлена."
+        ),
         "the second url must be reported as ready: {}",
         tool_msgs[1]
     );

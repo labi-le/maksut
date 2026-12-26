@@ -432,7 +432,7 @@ fn send_sticker_tool(ctx: &ToolContext<'_>, state: &mut ToolState, args: &Value)
     match chosen {
         Some(file_id) => {
             state.sticker = Some(file_id);
-            "стикер отправлен".to_owned()
+            "стикер будет отправлен вместе с ответом".to_owned()
         }
         None => "нет подходящего стикера".to_owned(),
     }
@@ -557,7 +557,7 @@ async fn read_url_tool(ctx: &ToolContext<'_>, state: &mut ToolState, args: &Valu
         research_attachments::source_attachment(read_url::split_url_selector(target).0)
     {
         let attachment_limit = config().research.max_attachments;
-        if attachment_limit == 0 || state.research.attachments.len() >= attachment_limit {
+        if attachment_limit == 0 {
             return "лимит вложений на ответ".to_owned();
         }
         return read_url_attachment::queue(ctx, state, att, attachment_limit).await;

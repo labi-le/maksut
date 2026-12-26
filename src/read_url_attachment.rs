@@ -6,8 +6,16 @@ use crate::chat_incidents;
 use crate::chat_tools::{ToolContext, ToolState, ack_lookup};
 use crate::media::MediaKind;
 use crate::prelude::*;
-use crate::research_attachments::{ResearchAttachment, push_bounded};
+use crate::research_attachments::{QueueRejection, ResearchAttachment, queue_rejection};
 use crate::tool_progress::{self, ProgressDelay};
+
+/// Keeps file queue answers from claiming Telegram delivery already happened.
+const FILE_DELIVERY_WARNING: &str =
+    ". Доставка в Telegram ещё не подтверждена. Не говори, что файл уже отправлен.";
+
+/// Keeps photo queue answers from claiming Telegram delivery already happened.
+const IMAGE_DELIVERY_WARNING: &str =
+    ". Доставка в Telegram ещё не подтверждена. Не говори, что картинка уже отправлена.";
 
 /// Resolves one `read_url` attachment for the reply.
 ///
@@ -27,9 +35,7 @@ pub(crate) async fn queue(
         return "не отправлено: ссылка невалидна; попробуй другую ссылку из поиска".to_owned();
     };
     if attachment.kind() != MediaKind::Photo {
-        let filename = attachment.filename.clone();
-        let _: bool = push_bounded(&mut state.research.attachments, attachment, limit);
-        return format!("файл {filename} будет отправлен в чат вместе с ответом");
+        return queue_file_attachment(state, attachment, limit);
     }
     // A second call for the same image would download it again and queue a
     // second copy, so the URL is matched before the fetch.
@@ -39,11 +45,12 @@ pub(crate) async fn queue(
         .iter()
         .find(|queued| queued.url == attachment.url)
     {
-        let name = queued.prepared.as_ref().map_or_else(
-            || attachment.filename.clone(),
-            |prepared| prepared.display_name(&attachment.filename),
-        );
-        return format!("картинка {name} уже в очереди на отправку");
+        let prepared = queued
+            .prepared
+            .as_ref()
+            .map(|prepared| prepared.display_name(&attachment.filename));
+        let name = prepared.as_deref().unwrap_or(attachment.filename.as_str());
+        return format!("картинка {name} уже в очереди на отправку{IMAGE_DELIVERY_WARNING}");
     }
     let settings = config();
     // A full queue can never accept the download, so check it before spending
@@ -108,9 +115,11 @@ pub(crate) async fn queue(
             attachment.prepared = Some(prepared);
             state.research.attachments.push(attachment);
             let mut message = match origin {
-                AttachmentOrigin::Direct => format!("картинка {filename} готова к отправке"),
+                AttachmentOrigin::Direct => {
+                    format!("картинка {filename} готова к отправке{IMAGE_DELIVERY_WARNING}")
+                }
                 AttachmentOrigin::Page => format!(
-                    "картинка {filename} готова к отправке, но это превью страницы, а не сам файл по ссылке"
+                    "картинка {filename} готова к отправке, но это превью страницы, а не сам файл по ссылке{IMAGE_DELIVERY_WARNING}"
                 ),
             };
             if let Some(vision_text) = description {
@@ -123,6 +132,26 @@ pub(crate) async fn queue(
             failed_attachment(ctx, state, &error, allowed, started, &progress_delay).await
         }
     }
+}
+
+/// Queues a non-photo attachment and reports its actual queue state.
+fn queue_file_attachment(
+    state: &mut ToolState,
+    attachment: ResearchAttachment,
+    limit: usize,
+) -> String {
+    match queue_rejection(&state.research.attachments, &attachment, limit) {
+        Some(QueueRejection::Duplicate(queued)) => {
+            let filename = queued.filename.as_str();
+            return format!("файл {filename} уже в очереди на отправку{FILE_DELIVERY_WARNING}");
+        }
+        Some(QueueRejection::Full) => return "лимит вложений на ответ".to_owned(),
+        None => {}
+    }
+    let filename = attachment.filename.as_str();
+    let message = format!("файл {filename} добавлен в очередь на отправку{FILE_DELIVERY_WARNING}");
+    state.research.attachments.push(attachment);
+    message
 }
 
 /// Checks the turn budget and URL guards before any progress or download starts.

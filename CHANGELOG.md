@@ -63,6 +63,8 @@
 
 ### Fixed
 
+- Sticker and `read_url` attachment tools now report queued work only after acceptance: a chosen sticker says it will be sent with the reply, while accepted files and photos say Telegram delivery is not confirmed yet and must not be reported as already sent; duplicate, full and zero-limit answers are reported distinctly.
+- Recorded approval markers no longer confirm or rule out a GitHub issue: after a request is approved, Maksut reports the decision without claiming GitHub is already creating the issue, and an existing issue is confirmed by `issue_created` status or `issue_url`.
 - Malformed or non-object model tool arguments are now rejected after authorization instead of invoking tools with empty defaults; a valid JSON object (including `{}`) still dispatches.
 - Turns whose reasoning exhausts the output budget no longer repeat empty-reply retries on later tool rounds: after the first no-reasoning recovery, the rest of the turn stays without reasoning and the next turn restores it, reducing delay and model calls
 - Status and feature-queue turns no longer make extra empty-reply retries before continuing tool work, so they answer with fewer model calls and less delay

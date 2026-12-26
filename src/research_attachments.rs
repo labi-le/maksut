@@ -68,7 +68,7 @@ pub(crate) fn select(
         let Some(url) = hit.download_url.as_ref() else {
             continue;
         };
-        if !push_bounded(
+        let _: bool = push_bounded(
             &mut attachments,
             ResearchAttachment {
                 url: url.clone(),
@@ -76,8 +76,8 @@ pub(crate) fn select(
                 prepared: None,
             },
             limit,
-        ) && attachments.len() >= limit
-        {
+        );
+        if attachments.len() >= limit {
             return attachments;
         }
     }
@@ -103,18 +103,37 @@ fn torrent_filename(hit: &TorrentHit) -> String {
     format!("{release_stem}.torrent")
 }
 
-/// A direct link only qualifies when its path ends in an attachable extension;
-/// an HTML page with a `.pdf` query parameter is not a file.
+/// Why one attachment cannot enter a bounded reply queue.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum QueueRejection<'attachments> {
+    /// The queue already holds this URL, even when the queue is also full.
+    Duplicate(&'attachments ResearchAttachment),
+    /// The queue reached `limit` without already holding this URL.
+    Full,
+}
+
+/// Checks whether a bounded reply queue can accept `attachment`.
+pub(crate) fn queue_rejection<'attachments>(
+    attachments: &'attachments [ResearchAttachment],
+    attachment: &ResearchAttachment,
+    limit: usize,
+) -> Option<QueueRejection<'attachments>> {
+    if let Some(queued) = attachments
+        .iter()
+        .find(|existing| existing.url == attachment.url)
+    {
+        return Some(QueueRejection::Duplicate(queued));
+    }
+    (attachments.len() >= limit).then_some(QueueRejection::Full)
+}
+
+/// Adds one attachment up to `limit`, reporting whether it was accepted.
 pub(crate) fn push_bounded(
     attachments: &mut Vec<ResearchAttachment>,
     attachment: ResearchAttachment,
     limit: usize,
 ) -> bool {
-    if attachments.len() >= limit
-        || attachments
-            .iter()
-            .any(|existing| existing.url == attachment.url)
-    {
+    if queue_rejection(attachments, &attachment, limit).is_some() {
         return false;
     }
     attachments.push(attachment);
@@ -128,6 +147,9 @@ pub(crate) fn source_attachment(raw: &str) -> Option<ResearchAttachment> {
 }
 
 /// Builds an attachment plan when the URL path names a supported file.
+///
+/// A direct link only qualifies when its path ends in an attachable extension;
+/// an HTML page with a `.pdf` query parameter is not a file.
 pub(crate) fn source_attachment_url(url: &Url) -> Option<ResearchAttachment> {
     if !matches!(url.scheme(), "http" | "https") {
         return None;

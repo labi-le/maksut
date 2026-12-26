@@ -7,6 +7,7 @@ fn status_label(status: &str) -> &'static str {
     match status {
         "queued" => "в очереди",
         "proposed" => "ждёт решения владельца",
+        "approved_pending_issue" => "одобрена, создание issue не подтверждено",
         "issue_created" => "issue создана",
         "planned" => "план готов",
         "deployed" => "задеплоено",
@@ -16,19 +17,30 @@ fn status_label(status: &str) -> &'static str {
     }
 }
 
-/// Status label accounting for an approved proposal that already has an issue.
-fn task_status_label(task: &Value) -> String {
+/// Resolves stored state, recorded decisions, and legacy issue links into one
+/// effective status.
+fn task_effective_status(task: &Value) -> &'static str {
     let status = task.get("status").and_then(Value::as_str).unwrap_or("");
-    let approved = task.get("already_decided").and_then(Value::as_str) == Some("approve");
-    let has_issue = task
-        .get("issue_url")
-        .and_then(Value::as_str)
-        .is_some_and(|url| !url.trim().is_empty());
-    match (status, approved, has_issue) {
-        ("proposed", true, _) => "одобрена, создаётся issue".to_owned(),
-        ("planned", _, true) => "issue создана".to_owned(),
-        _ => status_label(status).to_owned(),
+    match status {
+        "queued" => "queued",
+        "proposed" | "planned" if task_issue_url(task).is_some() => "issue_created",
+        "proposed" => match task.get("already_decided").and_then(Value::as_str) {
+            Some("approve") => "approved_pending_issue",
+            Some("reject") => "rejected",
+            _ => "proposed",
+        },
+        "planned" => "planned",
+        "issue_created" => "issue_created",
+        "deployed" => "deployed",
+        "failed" => "failed",
+        "rejected" => "rejected",
+        _ => "unknown",
     }
+}
+
+/// Label for a stored task, including recorded decisions and legacy issue links.
+fn task_status_label(task: &Value) -> String {
+    status_label(task_effective_status(task)).to_owned()
 }
 
 /// `: goal` suffix appended to a task line, empty when there is no goal.
@@ -200,8 +212,7 @@ pub(crate) fn status_answer(snapshot: &Value, overview: Option<&Value>, view: &s
     let tasks = snapshot
         .get("tasks")
         .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default();
+        .map_or(&[][..], Vec::as_slice);
     if tasks.is_empty() {
         return snapshot.get("error").and_then(Value::as_str).map_or_else(
             || "Очередь пуста".to_owned(),
@@ -215,9 +226,9 @@ pub(crate) fn status_answer(snapshot: &Value, overview: Option<&Value>, view: &s
     };
     tracing::debug!(view = selected, items = tasks.len(), "status view selected");
     match view {
-        "links" => status_links_answer(&tasks),
-        "summary" => status_summary_answer(&tasks, overview),
-        _ => status_details_answer(&tasks, overview),
+        "links" => status_links_answer(tasks),
+        "summary" => status_summary_answer(tasks, overview),
+        _ => status_details_answer(tasks, overview),
     }
 }
 
@@ -233,6 +244,23 @@ fn task_matches_line(task: &Value, line: &str) -> bool {
     short != id && line.contains(&format!("#{short}"))
 }
 
+/// Whether `lower` contains `needle` without an immediately preceding negation.
+fn unnegated_contains(lower: &str, needle: &str) -> bool {
+    for (index, _) in lower.match_indices(needle) {
+        let prefix = lower.get(..index).unwrap_or("");
+        let negated = prefix.ends_with("не ") || prefix.ends_with("not ") || prefix.ends_with("не");
+        let suffix = lower
+            .get(index.saturating_add(needle.len())..)
+            .unwrap_or("");
+        // "одобрение" is a status noun, not an approval claim.
+        if negated || (needle == "одобрен" && suffix.starts_with('и')) {
+            continue;
+        }
+        return true;
+    }
+    false
+}
+
 /// Status values claimed by a line, skipping negated mentions.
 fn status_claims(line: &str) -> Vec<&'static str> {
     let lower = line.to_lowercase();
@@ -243,12 +271,16 @@ fn status_claims(line: &str) -> Vec<&'static str> {
         ("отклон", "rejected"),
         ("в очереди", "queued"),
         ("issue создана", "issue_created"),
+        ("issue уже создана", "issue_created"),
         ("ишью создана", "issue_created"),
+        ("ишью уже создана", "issue_created"),
         ("план готов", "planned"),
         ("ждёт решения", "proposed"),
         ("ждет решения", "proposed"),
-        ("создаётся issue", "proposed"),
-        ("создается issue", "proposed"),
+        ("создаётся", "creating_issue"),
+        ("создается", "creating_issue"),
+        ("одобрен", "approved_pending_issue"),
+        ("одобрение записано", "approved_pending_issue"),
         ("deployed", "deployed"),
         ("failed", "failed"),
         ("rejected", "rejected"),
@@ -257,14 +289,7 @@ fn status_claims(line: &str) -> Vec<&'static str> {
         ("planned", "planned"),
         ("proposed", "proposed"),
     ] {
-        let Some(index) = lower.find(needle) else {
-            continue;
-        };
-        let Some(prefix) = lower.get(..index) else {
-            continue;
-        };
-        let negated = prefix.ends_with("не ") || prefix.ends_with("not ") || prefix.ends_with("не");
-        if !negated && !claims.contains(&status) {
+        if unnegated_contains(&lower, needle) && !claims.contains(&status) {
             claims.push(status);
         }
     }
@@ -310,6 +335,16 @@ fn status_line_has_unknown_reference(line: &str, tasks: &[Value]) -> bool {
     false
 }
 
+/// Whether the line is only a short clarification question.
+fn is_clarification_question(line: &str) -> bool {
+    line.ends_with('?')
+        && !line.contains('.')
+        && !line.contains('!')
+        && !line.contains(';')
+        && !line.contains("http://")
+        && !line.contains("https://")
+}
+
 /// Whether a non-question line claims the queue is empty.
 fn status_line_claims_emptiness(line: &str) -> bool {
     if line.contains('?') {
@@ -330,11 +365,13 @@ fn status_line_claims_emptiness(line: &str) -> bool {
     .any(|needle| lower.contains(needle))
 }
 
-/// The model may phrase a status answer freely, but a claim attached to a task
-/// must match the snapshot.
-///
-/// This rejects the classic "everything is deployed" hallucination while
-/// leaving room for explanations and clarifying questions.
+/// Whether a status claim is compatible with the effective task state.
+fn status_claim_matches(claim: &str, actual: &str) -> bool {
+    claim == actual || (claim == "approved_pending_issue" && actual == "issue_created")
+}
+
+/// Whether an answer's status claims are supported by the snapshot; questions
+/// may test unconfirmed outcomes, while assertions must match stored state.
 pub(crate) fn status_answer_grounded(text: &str, snapshot: Option<&Value>, view: &str) -> bool {
     let Some(snapshot_json) = snapshot else {
         return false;
@@ -342,8 +379,7 @@ pub(crate) fn status_answer_grounded(text: &str, snapshot: Option<&Value>, view:
     let tasks = snapshot_json
         .get("tasks")
         .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default();
+        .map_or(&[][..], Vec::as_slice);
     if text.trim().is_empty() {
         return false;
     }
@@ -353,55 +389,60 @@ pub(crate) fn status_answer_grounded(text: &str, snapshot: Option<&Value>, view:
         if trimmed_line.is_empty() {
             continue;
         }
-        if status_line_has_unknown_reference(trimmed_line, &tasks)
+        if status_line_has_unknown_reference(trimmed_line, tasks)
             || (!tasks.is_empty() && status_line_claims_emptiness(trimmed_line))
         {
             return false;
         }
         has_url |= trimmed_line.contains("https://github.com/");
-        let matched: Vec<&Value> = tasks
-            .iter()
-            .filter(|task| task_matches_line(task, trimmed_line))
-            .collect();
         let claims = status_claims(trimmed_line);
         if claims.is_empty() {
             continue;
         }
-        if matched.is_empty() {
-            if line.contains('?') {
+        let mut matched_any = false;
+        let mut primary = None;
+        for task in tasks {
+            if !task_matches_line(task, trimmed_line) {
+                continue;
+            }
+            matched_any = true;
+            let actual = task_effective_status(task);
+            match primary {
+                Some(value) if value != actual => return false,
+                None => primary = Some(actual),
+                _ => {}
+            }
+        }
+        if !matched_any {
+            if is_clarification_question(trimmed_line) {
+                continue;
+            }
+            let all_match = !tasks.is_empty()
+                && claims
+                    .iter()
+                    .all(|claim| *claim == "approved_pending_issue")
+                && tasks.iter().all(|task| {
+                    let actual = task_effective_status(task);
+                    claims
+                        .iter()
+                        .all(|claim| status_claim_matches(claim, actual))
+                });
+            if all_match {
                 continue;
             }
             return false;
         }
-        let actual: Vec<&str> = matched
-            .iter()
-            .filter_map(|task| {
-                let raw = task.get("status").and_then(Value::as_str)?;
-                let has_issue = task
-                    .get("issue_url")
-                    .and_then(Value::as_str)
-                    .is_some_and(|url| !url.trim().is_empty());
-                Some(if raw == "planned" && has_issue {
-                    "issue_created"
-                } else {
-                    raw
-                })
-            })
-            .collect();
-        let Some(primary) = actual.first() else {
+        let Some(matched_status) = primary else {
             return false;
         };
-        if actual.iter().any(|status| status != primary) {
-            return false;
-        }
-        if claims.iter().any(|claim| claim != primary) {
+        if claims
+            .iter()
+            .any(|claim| !status_claim_matches(claim, matched_status))
+        {
             return false;
         }
     }
-    if view == "links" && tasks.iter().any(|task| task_issue_url(task).is_some()) && !has_url {
-        return false;
-    }
-    true
+    view != "links" || has_url || tasks.iter().all(|task| task_issue_url(task).is_none())
 }
 
 /// Detailed answers keep their own lines and URLs; the one-line chat style

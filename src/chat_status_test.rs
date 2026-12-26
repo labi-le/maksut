@@ -1539,7 +1539,7 @@ async fn feature_status_reports_recorded_plan_approval() {
     .unwrap();
     let llm = mock_server(vec![
         tool_response("feature_status", json!({"id": "plan-1"})),
-        reply_response("#plan-1 — одобрена, создаётся issue"),
+        reply_response("#plan-1 issue уже создана"),
     ])
     .await;
     let config = ChatConfig::new(
@@ -1570,12 +1570,274 @@ async fn feature_status_reports_recorded_plan_approval() {
     )
     .await
     .unwrap();
-    assert_eq!(reply.text, "#plan-1 — одобрена, создаётся issue");
+    assert_eq!(
+        reply.text,
+        "#plan-1: одобрена, создание issue не подтверждено: x"
+    );
+    assert!(!reply.text.contains("создана"), "{}", reply.text);
     let requests = llm.requests.lock().unwrap();
     let result = tool_contents(&requests[1]).join("\n");
     assert!(result.contains("already_decided"), "{result}");
     drop(requests);
     llm.task.abort();
+}
+
+/// # Panics
+///
+/// Panics when the mock server setup or an assertion fails.
+#[tokio::test]
+async fn feature_status_accepts_true_recorded_approval() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("self-improve");
+    write_outbox(
+        &root,
+        "plan-1.json",
+        json!({
+            "id": "plan-1", "status": "proposed", "requested_by": 1_i64,
+            "goal": "x", "created_at": 1_i64,
+        }),
+    );
+    fs::create_dir_all(root.join("approvals")).unwrap();
+    fs::write(root.join("approvals").join("plan-1.json"), b"{}").unwrap();
+    let pool = open_database(&format!(
+        "sqlite://{}",
+        dir.path().join("state.db").display()
+    ))
+    .await
+    .unwrap();
+    let llm = mock_server(vec![
+        tool_response("feature_status", json!({"id": "plan-1"})),
+        reply_response("#plan-1 — одобрена, создание issue не подтверждено"),
+    ])
+    .await;
+    let config = ChatConfig::new(
+        llm.url.clone(),
+        "key".into(),
+        "deepseek-v4.1-flash".into(),
+        llm.url.clone(),
+        SearchProvider::DuckDuckGo,
+        None,
+    );
+    let proposal = FeatureProposal {
+        dir: root,
+        owner_id: UserId(1),
+    };
+    let reply = chat_reply_with_proposal!(
+        &config,
+        &pool,
+        &StickerReplies::for_tests(),
+        &StickerCatalog::default(),
+        ChatId(10),
+        UserId(1),
+        "tester",
+        5_i32,
+        true,
+        "что с заявкой?",
+        None,
+        Some(&proposal),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        reply.text,
+        "#plan-1 — одобрена, создание issue не подтверждено"
+    );
+    let requests = llm.requests.lock().unwrap();
+    assert_eq!(requests.len(), 2, "grounded approval must not need repair");
+    drop(requests);
+    llm.task.abort();
+}
+
+/// # Panics
+///
+/// Panics when the mock server setup or an assertion fails.
+#[tokio::test]
+async fn feature_status_rejects_approval_while_awaiting_decision() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("self-improve");
+    write_outbox(
+        &root,
+        "plan-1.json",
+        json!({
+            "id": "plan-1", "status": "proposed", "requested_by": 1_i64,
+            "goal": "x", "created_at": 1_i64,
+        }),
+    );
+    let pool = open_database(&format!(
+        "sqlite://{}",
+        dir.path().join("state.db").display()
+    ))
+    .await
+    .unwrap();
+    let llm = mock_server(vec![
+        tool_response("feature_status", json!({"id": "plan-1"})),
+        reply_response("#plan-1 — одобрена"),
+    ])
+    .await;
+    let config = ChatConfig::new(
+        llm.url.clone(),
+        "key".into(),
+        "deepseek-v4.1-flash".into(),
+        llm.url.clone(),
+        SearchProvider::DuckDuckGo,
+        None,
+    );
+    let proposal = FeatureProposal {
+        dir: root,
+        owner_id: UserId(1),
+    };
+    let reply = chat_reply_with_proposal!(
+        &config,
+        &pool,
+        &StickerReplies::for_tests(),
+        &StickerCatalog::default(),
+        ChatId(10),
+        UserId(1),
+        "tester",
+        5_i32,
+        true,
+        "её одобрили?",
+        None,
+        Some(&proposal),
+    )
+    .await
+    .unwrap();
+    assert_eq!(reply.text, "#plan-1: ждёт решения владельца: x");
+    assert!(!reply.text.contains("одобрена"), "{}", reply.text);
+    llm.task.abort();
+}
+
+/// # Panics
+///
+/// Panics when an assertion fails.
+#[test]
+fn status_grounding_checks_approval_creation_and_questions() {
+    let approved = json!({"tasks": [{
+        "id": "plan-1", "status": "proposed", "already_decided": "approve", "goal": "x"
+    }]});
+    for rejected in [
+        "#plan-1 — одобрена, создаётся issue",
+        "#plan-1 — создаётся issue",
+        "#plan-1 одобрена, issue создана",
+        "#plan-1 issue уже создана",
+        "#plan-1 ишью уже создана",
+        "#plan-1 — ждёт решения владельца",
+        "#plan-1 задеплоено. Ещё вопросы?",
+    ] {
+        assert!(
+            !chat_status::status_answer_grounded(rejected, Some(&approved), "details"),
+            "{rejected}"
+        );
+    }
+    for accepted in [
+        "#plan-1 — одобрена, создание issue не подтверждено",
+        "#plan-1 — одобрена",
+        "#plan-1 — одобрение записано",
+        "план уже одобрен, ждёт реализации",
+    ] {
+        assert!(
+            chat_status::status_answer_grounded(accepted, Some(&approved), "details"),
+            "{accepted}"
+        );
+    }
+    assert!(chat_status::status_answer_grounded(
+        "какая задача провалена?",
+        Some(&approved),
+        "details"
+    ));
+    let awaiting = json!({"tasks": [{
+        "id": "plan-1", "status": "proposed", "goal": "x"
+    }]});
+    for rejected in [
+        "#plan-1 — одобрена",
+        "#plan-1 — одобрение записано",
+        "одобрение записано",
+        "заявка одобрена",
+    ] {
+        assert!(
+            !chat_status::status_answer_grounded(rejected, Some(&awaiting), "details"),
+            "{rejected}"
+        );
+    }
+    assert!(chat_status::status_answer_grounded(
+        "#plan-1 — ждёт решения владельца",
+        Some(&awaiting),
+        "details"
+    ));
+    assert!(chat_status::status_answer_grounded(
+        "#plan-1 — не одобрена",
+        Some(&awaiting),
+        "details"
+    ));
+    assert!(chat_status::status_answer_grounded(
+        "#plan-1 issue не создана",
+        Some(&awaiting),
+        "details"
+    ));
+    let rejected = json!({"tasks": [{
+        "id": "plan-1", "status": "proposed", "already_decided": "reject", "goal": "x"
+    }]});
+    assert!(chat_status::status_answer_grounded(
+        "#plan-1 — отклонено",
+        Some(&rejected),
+        "details"
+    ));
+    assert!(!chat_status::status_answer_grounded(
+        "#plan-1 — ждёт решения владельца",
+        Some(&rejected),
+        "details"
+    ));
+    let issue = json!({"tasks": [{
+        "id": "plan-1", "status": "issue_created", "goal": "x",
+        "issue_url": "https://github.com/labi-le/maksut/issues/1"
+    }]});
+    assert!(chat_status::status_answer_grounded(
+        "#plan-1 — одобрена, issue создана",
+        Some(&issue),
+        "details"
+    ));
+    assert!(chat_status::status_answer_grounded(
+        "#plan-1 issue уже создана",
+        Some(&issue),
+        "details"
+    ));
+    assert!(chat_status::status_answer_grounded(
+        "#plan-1 ишью уже создана",
+        Some(&issue),
+        "details"
+    ));
+    assert!(!chat_status::status_answer_grounded(
+        "#plan-1 — создаётся issue",
+        Some(&issue),
+        "details"
+    ));
+    assert!(!chat_status::status_answer_grounded(
+        "https://github.com/labi-le/maksut/issues/1?tab=1",
+        Some(&issue),
+        "details"
+    ));
+    let planned = json!({"tasks": [{
+        "id": "plan-1", "status": "planned", "goal": "x",
+        "issue_url": "https://github.com/labi-le/maksut/issues/2"
+    }]});
+    assert!(chat_status::status_answer_grounded(
+        "#plan-1 — issue создана",
+        Some(&planned),
+        "details"
+    ));
+    let failed = json!({"tasks": [{
+        "id": "plan-1", "status": "failed", "goal": "x"
+    }]});
+    assert!(chat_status::status_answer_grounded(
+        "#plan-1 — провалено",
+        Some(&failed),
+        "details"
+    ));
+    assert!(!chat_status::status_answer_grounded(
+        "#plan-1 — одобрена",
+        Some(&failed),
+        "details"
+    ));
 }
 
 /// # Panics
