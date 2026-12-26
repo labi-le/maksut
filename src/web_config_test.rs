@@ -644,6 +644,14 @@ fn describe_covers_every_config_leaf() {
         EditKind::IntList
     );
     assert_eq!(
+        lookup("retry.selector.retry_statuses").kind,
+        EditKind::IntList
+    );
+    assert_eq!(
+        lookup("retry.voice_stt.retry_statuses").kind,
+        EditKind::IntList
+    );
+    assert_eq!(
         lookup("retry.voice_stt.attempt_window_ms").kind,
         EditKind::OptionalInt
     );

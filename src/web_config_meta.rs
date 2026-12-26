@@ -295,10 +295,12 @@ const KIND_OVERRIDES: &[(&str, EditKind)] = &[
     ),
     ("retry.selector.attempt_window_ms", EditKind::OptionalInt),
     ("retry.voice_stt.attempt_window_ms", EditKind::OptionalInt),
-    // An empty default reveals no element type; without these two entries the
+    // An empty default reveals no element type; without these entries the
     // empty `Vec<u16>` lists are inferred as string lists and cannot be edited.
     ("retry.download.retry_statuses", EditKind::IntList),
     ("retry.download_fallback.retry_statuses", EditKind::IntList),
+    ("retry.selector.retry_statuses", EditKind::IntList),
+    ("retry.voice_stt.retry_statuses", EditKind::IntList),
 ];
 
 /// Returns the explicit kind for an optional key, when one is needed.
