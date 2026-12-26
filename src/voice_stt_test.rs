@@ -1,8 +1,13 @@
 use crate::test_support::{
-    ffmpeg_available, mock_server, mock_server_with_statuses, write_ogg_opus_fixture,
+    ffmpeg_available, mock_server, mock_server_with_statuses, timed_mock_server,
+    write_ogg_opus_fixture,
 };
-use crate::voice_stt::{sanitize_error_body, transcribe_bytes};
+use crate::voice::VoiceError;
+use crate::voice_stt::{
+    TranscriptionUpload, sanitize_error_body, transcribe_bytes, upload_transcription,
+};
 use crate::*;
+use bytes::Bytes;
 
 /// A 400 on the raw Ogg/Opus upload retries with a converted WAV file.
 ///
@@ -173,6 +178,33 @@ async fn segmented_transcription_stops_at_max_transcript_chars() {
         "no segment upload after the transcript cap is reached"
     );
     drop(requests);
+    server.task.abort();
+}
+
+/// An upload attempt is cut off at its attempt deadline instead of waiting for
+/// the longer response timeout in `VOICE_CLIENT`.
+///
+/// # Panics
+///
+/// Panics when the upload fails with a different error.
+#[tokio::test(start_paused = true)]
+async fn upload_attempt_is_bounded_by_attempt_deadline() {
+    let server = timed_mock_server(vec![(
+        Duration::from_secs(3600),
+        r#"{"text":"поздно"}"#.into(),
+    )])
+    .await;
+    let payload = Bytes::from_static(b"OGG");
+    let upload = TranscriptionUpload::new(&payload, "ogg", &server.url, &config().voice, None);
+    let deadline = time::Instant::now() + Duration::from_secs(1);
+    let failure = upload_transcription(deadline, upload)
+        .await
+        .expect_err("upload must stop at the attempt deadline");
+    assert!(
+        matches!(failure.error, VoiceError::Timeout),
+        "expected timeout, got {:?}",
+        failure.error
+    );
     server.task.abort();
 }
 

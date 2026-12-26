@@ -14,7 +14,7 @@ const ERROR_PREVIEW_CHARS: usize = 500;
 
 /// One transcription upload request handed to the single-shot retry plan.
 #[derive(Clone, Copy)]
-struct TranscriptionUpload<'upload> {
+pub(crate) struct TranscriptionUpload<'upload> {
     /// Request payload; cloning refcounts the bytes.
     payload: &'upload Bytes,
     /// Upload container format.
@@ -27,29 +27,64 @@ struct TranscriptionUpload<'upload> {
     api_key: Option<&'upload str>,
 }
 
+impl<'upload> TranscriptionUpload<'upload> {
+    /// Builds one upload request description.
+    pub(crate) const fn new(
+        payload: &'upload Bytes,
+        format: &'upload str,
+        endpoint: &'upload Url,
+        settings: &'upload VoiceSettings,
+        api_key: Option<&'upload str>,
+    ) -> Self {
+        Self {
+            payload,
+            format,
+            endpoint,
+            settings,
+            api_key,
+        }
+    }
+}
+
 /// Uploads one transcription request through the `retry.voice_stt` driver.
 ///
 /// # Errors
 ///
-/// Returns the stopped attempt failure when the multipart body is rejected or
-/// the request fails at the transport level.
+/// Returns the stopped attempt failure when the deadline expires, the
+/// multipart body is rejected, or the request fails at the transport level.
 #[retryable(plan = VoiceStt, at_most_once)]
-async fn upload_transcription(
+pub(crate) async fn upload_transcription(
     ctx: AttemptCtx<'_>,
     deadline: time::Instant,
     upload: TranscriptionUpload<'_>,
 ) -> Result<reqwest::Response, AttemptFailure<VoiceError>> {
-    let _: AttemptCtx<'_> = ctx;
     let _: time::Instant = deadline;
-    send_transcription(
-        upload.payload.clone(),
-        upload.format,
-        upload.endpoint,
-        upload.settings,
-        upload.api_key,
+    let remaining = ctx.deadline.saturating_duration_since(time::Instant::now());
+    if remaining.is_zero() {
+        return Err(AttemptFailure::stop(
+            VoiceError::Timeout,
+            "voice transcription deadline",
+        ));
+    }
+    match time::timeout(
+        remaining,
+        send_transcription(
+            upload.payload.clone(),
+            upload.format,
+            upload.endpoint,
+            upload.settings,
+            upload.api_key,
+        ),
     )
     .await
-    .map_err(|error| AttemptFailure::stop(error, "voice transcription upload"))
+    {
+        Ok(Ok(response)) => Ok(response),
+        Ok(Err(error)) => Err(AttemptFailure::stop(error, "voice transcription upload")),
+        Err(_) => Err(AttemptFailure::stop(
+            VoiceError::Timeout,
+            "voice transcription timeout",
+        )),
+    }
 }
 
 /// Sends `bytes` to the transcription endpoint and extracts text and usage.
@@ -89,13 +124,7 @@ pub(crate) async fn transcribe_bytes(
     } else {
         Some(payload.clone())
     };
-    let upload = TranscriptionUpload {
-        payload: &payload,
-        format,
-        endpoint: &endpoint,
-        settings,
-        api_key,
-    };
+    let upload = TranscriptionUpload::new(&payload, format, &endpoint, settings, api_key);
     let first_response = upload_transcription(deadline, upload)
         .await
         .map_err(|failure| failure.error)?;
@@ -147,13 +176,8 @@ pub(crate) async fn transcribe_bytes(
             return Err(VoiceError::Transcription);
         };
         let segment_payload = Bytes::from(segment);
-        let segment_upload = TranscriptionUpload {
-            payload: &segment_payload,
-            format: "wav",
-            endpoint: &endpoint,
-            settings,
-            api_key,
-        };
+        let segment_upload =
+            TranscriptionUpload::new(&segment_payload, "wav", &endpoint, settings, api_key);
         let retry_response = match upload_transcription(deadline, segment_upload).await {
             Ok(response) => response,
             Err(failure) => {
@@ -163,15 +187,7 @@ pub(crate) async fn transcribe_bytes(
         };
         if retry_response.status().is_success() {
             let (text, segment_usage) = parse_transcription(retry_response).await?;
-            if !transcript.is_empty() && transcript_chars < max_chars {
-                transcript.push(' ');
-                transcript_chars += 1;
-            }
-            let remaining = max_chars.saturating_sub(transcript_chars);
-            for ch in text.chars().take(remaining) {
-                transcript.push(ch);
-                transcript_chars += 1;
-            }
+            append_transcript(&mut transcript, &mut transcript_chars, &text, max_chars);
             usage = merge_usage(usage, segment_usage);
             if transcript_chars >= max_chars {
                 break;
@@ -184,6 +200,24 @@ pub(crate) async fn transcribe_bytes(
         return Err(VoiceError::Transcription);
     }
     Ok((transcript, usage))
+}
+
+/// Appends one segment transcript with a separating space, capped at `max_chars`.
+fn append_transcript(
+    transcript: &mut String,
+    used_chars: &mut usize,
+    text: &str,
+    max_chars: usize,
+) {
+    if !transcript.is_empty() && *used_chars < max_chars {
+        transcript.push(' ');
+        *used_chars = (*used_chars).saturating_add(1);
+    }
+    let remaining = max_chars.saturating_sub(*used_chars);
+    for ch in text.chars().take(remaining) {
+        transcript.push(ch);
+        *used_chars = (*used_chars).saturating_add(1);
+    }
 }
 
 /// Adds one segment's reported usage into the running total.
