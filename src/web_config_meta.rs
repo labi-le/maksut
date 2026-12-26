@@ -293,6 +293,8 @@ const KIND_OVERRIDES: &[(&str, EditKind)] = &[
         "retry.telegram_file.attempt_window_ms",
         EditKind::OptionalInt,
     ),
+    ("retry.selector.attempt_window_ms", EditKind::OptionalInt),
+    ("retry.voice_stt.attempt_window_ms", EditKind::OptionalInt),
     // An empty default reveals no element type; without these two entries the
     // empty `Vec<u16>` lists are inferred as string lists and cannot be edited.
     ("retry.download.retry_statuses", EditKind::IntList),

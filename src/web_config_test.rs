@@ -643,6 +643,14 @@ fn describe_covers_every_config_leaf() {
         lookup("retry.download_fallback.retry_statuses").kind,
         EditKind::IntList
     );
+    assert_eq!(
+        lookup("retry.voice_stt.attempt_window_ms").kind,
+        EditKind::OptionalInt
+    );
+    assert_eq!(
+        lookup("retry.selector.attempt_window_ms").kind,
+        EditKind::OptionalInt
+    );
 }
 
 /// `describe` marks environment-shadowed keys and their variable.
