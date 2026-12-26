@@ -77,6 +77,45 @@ pub(crate) fn av_fixture() -> &'static Path {
     FILE.path()
 }
 
+/// Whether `ffmpeg` is on `PATH`.
+pub(crate) fn ffmpeg_available() -> bool {
+    Command::new("ffmpeg")
+        .arg("-version")
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok()
+}
+
+/// Writes an Ogg/Opus file of `duration_secs` seconds like a Telegram voice note.
+///
+/// # Panics
+///
+/// Panics when ffmpeg cannot be spawned or fails to write the file.
+pub(crate) fn write_ogg_opus_fixture(path: &Path, duration_secs: u32) {
+    assert!(
+        Command::new("ffmpeg")
+            .args([
+                "-nostdin",
+                "-v",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                &format!("sine=frequency=440:duration={duration_secs}"),
+                "-c:a",
+                "libopus",
+                "-f",
+                "ogg",
+                "-y",
+            ])
+            .arg(path)
+            .status()
+            .unwrap()
+            .success()
+    );
+}
+
 /// Builds settings whose external tools are fake scripts.
 ///
 /// # Panics

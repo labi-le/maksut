@@ -13,6 +13,9 @@ const WAV_HEADER_BYTES: u64 = 44;
 /// Headroom kept below `voice.max_bytes` so one codec packet crossing the
 /// segment boundary cannot push a converted WAV file over the upload cap.
 const WAV_SEGMENT_MARGIN_BYTES: u64 = 4096;
+/// Tolerance below the converted duration cap for packet rounding when
+/// detecting output cut at the cap.
+const WAV_LIMIT_TOLERANCE_BYTES: u64 = 1024;
 /// Interval for checking converting WAV segments against the total conversion
 /// cap.
 const CONVERSION_SIZE_POLL: Duration = Duration::from_millis(300);
@@ -40,8 +43,11 @@ impl WavSegments {
     }
 }
 
-/// Converts audio bytes to 16 kHz mono signed 16-bit PCM WAV segments, each
-/// within `max_bytes`, with the total conversion bounded by `max_total_bytes`.
+/// Converts audio bytes to 16 kHz mono signed 16-bit PCM WAV segments.
+///
+/// Each segment fits within `max_bytes`, and the total conversion is bounded by
+/// `max_total_bytes`; output that reaches the duration cap is rejected instead
+/// of returning a partial clip.
 pub(crate) async fn convert_to_wav_segments(
     bytes: &[u8],
     format: &str,
@@ -72,7 +78,7 @@ pub(crate) async fn convert_to_wav_segments(
         tracing::debug!(upload_format = format, "voice WAV conversion aborted");
         return None;
     }
-    let paths = collect_wav_paths(output_dir.path(), max_bytes).await?;
+    let paths = collect_wav_paths(output_dir.path(), max_bytes, duration_limit_secs).await?;
     Some(WavSegments {
         _dir: output_dir,
         paths,
@@ -108,8 +114,11 @@ async fn wav_temp_paths(suffix: String) -> Option<(tempfile::TempPath, tempfile:
 }
 
 /// Starts ffmpeg extracting the first audio stream into segment-sized 16 kHz
-/// mono signed 16-bit PCM WAV files, limiting the converted output duration to
-/// `duration_limit_secs`.
+/// mono signed 16-bit PCM WAV files.
+///
+/// Output duration is limited to `duration_limit_secs`; output that reaches
+/// the limit is rejected by [`collect_wav_paths`] rather than returned as a
+/// partial clip.
 fn spawn_wav_ffmpeg(
     input_path: &Path,
     output_dir: &Path,
@@ -157,9 +166,14 @@ fn spawn_wav_ffmpeg(
     DownloadProcess::new(child).ok()
 }
 
-/// Lists finished WAV segments in order after confirming each is non-empty and
-/// within the fragment cap.
-async fn collect_wav_paths(dir: &Path, max_bytes: u64) -> Option<Vec<PathBuf>> {
+/// Lists finished WAV segments in order after confirming each is non-empty,
+/// within the fragment cap, and the total did not reach the duration cap
+/// (which means ffmpeg truncated an underreported clip).
+async fn collect_wav_paths(
+    dir: &Path,
+    max_bytes: u64,
+    duration_limit_secs: u64,
+) -> Option<Vec<PathBuf>> {
     let mut entries = read_dir(dir).await.ok()?;
     let mut paths = Vec::new();
     while let Some(entry) = entries.next_entry().await.ok()? {
@@ -169,6 +183,8 @@ async fn collect_wav_paths(dir: &Path, max_bytes: u64) -> Option<Vec<PathBuf>> {
     if paths.is_empty() {
         return None;
     }
+    let limit_pcm_bytes = duration_limit_secs.saturating_mul(WAV_PCM_BYTES_PER_SEC);
+    let mut total_pcm = 0_u64;
     for path in &paths {
         let meta = metadata(path).await.ok()?;
         if meta.len() == 0 || meta.len() > max_bytes {
@@ -179,6 +195,16 @@ async fn collect_wav_paths(dir: &Path, max_bytes: u64) -> Option<Vec<PathBuf>> {
             );
             return None;
         }
+        total_pcm = total_pcm.saturating_add(meta.len().saturating_sub(WAV_HEADER_BYTES));
+    }
+    if total_pcm.saturating_add(WAV_LIMIT_TOLERANCE_BYTES) >= limit_pcm_bytes {
+        tracing::debug!(
+            total_pcm,
+            limit_pcm_bytes,
+            duration_limit_secs,
+            "voice WAV conversion reached duration limit"
+        );
+        return None;
     }
     Some(paths)
 }

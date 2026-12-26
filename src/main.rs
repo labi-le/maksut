@@ -967,6 +967,8 @@ mod video_convert_test;
 #[cfg(test)]
 mod voice_stt_test;
 #[cfg(test)]
+mod voice_stt_wav_test;
+#[cfg(test)]
 mod voice_test;
 #[cfg(test)]
 mod web_api_test;

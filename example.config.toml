@@ -122,6 +122,8 @@ cache_ttl_secs = 60
 # 16 kHz mono PCM at 32 000 bytes/s and splits the converted audio into
 # segments no larger than max_bytes, so the default cap fits about 30 s per
 # upload segment and longer voice notes are transcribed in several requests.
+# Output that reaches the reported-duration-derived conversion bound is
+# rejected rather than returned as a partial transcript.
 enabled = true
 base_url = "https://llm.labile.cc/v1"
 model = "stt"
