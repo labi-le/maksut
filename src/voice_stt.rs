@@ -57,12 +57,13 @@ async fn upload_transcription(
 /// Every upload request runs through the shared retry driver's strictly
 /// single-shot `retry.voice_stt` plan. An HTTP 400 on a non-WAV upload makes
 /// one WAV-conversion fallback: ffmpeg writes 16 kHz mono PCM WAV segments
-/// sized to `voice.max_bytes`, each is posted once, and their transcripts are
-/// joined. The `GigaAM` endpoint rejects Telegram's Ogg/Opus container and the
-/// gateway caps request bodies, so converting once and splitting keeps
-/// ordinary multi-minute voice notes under the upload limit without changing
-/// the accepted format. The fallback changes the multipart payload after a
-/// specific 400 rather than replaying a transient failure.
+/// sized to `voice.max_bytes`; each is posted once, and their transcripts are
+/// joined up to `voice.max_transcript_chars`, after which remaining segments
+/// are not uploaded. The `GigaAM` endpoint rejects Telegram's Ogg/Opus
+/// container and the gateway caps request bodies, so converting once and
+/// splitting keeps ordinary multi-minute voice notes under the upload limit
+/// without changing the accepted format. The fallback changes the multipart
+/// payload after a specific 400 rather than replaying a transient failure.
 ///
 /// # Errors
 ///
@@ -132,7 +133,9 @@ pub(crate) async fn transcribe_bytes(
         );
         return Err(VoiceError::Transcription);
     };
-    let mut texts = Vec::with_capacity(segments.paths().len());
+    let max_chars = settings.max_transcript_chars;
+    let mut transcript = String::with_capacity(max_chars);
+    let mut transcript_chars = 0_usize;
     let mut usage = None;
     for path in segments.paths() {
         let Some(segment) = read_wav_segment(path, settings.max_bytes).await else {
@@ -160,8 +163,19 @@ pub(crate) async fn transcribe_bytes(
         };
         if retry_response.status().is_success() {
             let (text, segment_usage) = parse_transcription(retry_response).await?;
-            texts.push(text);
+            if !transcript.is_empty() && transcript_chars < max_chars {
+                transcript.push(' ');
+                transcript_chars += 1;
+            }
+            let remaining = max_chars.saturating_sub(transcript_chars);
+            for ch in text.chars().take(remaining) {
+                transcript.push(ch);
+                transcript_chars += 1;
+            }
             usage = merge_usage(usage, segment_usage);
+            if transcript_chars >= max_chars {
+                break;
+            }
             continue;
         }
         let (retry_code, retry_body) = read_rejection(retry_response).await;
@@ -169,7 +183,7 @@ pub(crate) async fn transcribe_bytes(
         log_rejection(retry_code, &retry_body, "wav", RejectionLevel::Warn);
         return Err(VoiceError::Transcription);
     }
-    Ok((texts.join(" "), usage))
+    Ok((transcript, usage))
 }
 
 /// Adds one segment's reported usage into the running total.

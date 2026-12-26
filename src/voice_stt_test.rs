@@ -135,6 +135,47 @@ async fn voice_note_38s_ogg_is_transcribed_with_segmented_wav_retry() {
     server.task.abort();
 }
 
+/// Segmented transcription caps the accumulated transcript at
+/// `voice.max_transcript_chars` and stops uploading remaining segments.
+///
+/// # Panics
+///
+/// Panics when ffmpeg, the server, or the assertions fail.
+#[tokio::test]
+async fn segmented_transcription_stops_at_max_transcript_chars() {
+    if !ffmpeg_available() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let ogg = dir.path().join("voice.ogg");
+    write_ogg_opus_fixture(&ogg, 38);
+    let bytes = fs::read(&ogg).unwrap();
+    let max_chars = config().voice.max_transcript_chars;
+    let response = serde_json::json!({"text": "я".repeat(max_chars + 500)}).to_string();
+    let server = mock_server_with_statuses(vec![
+        (
+            400,
+            r#"{"error":{"message":"unsupported audio format"}}"#.into(),
+        ),
+        (200, response),
+        (200, r#"{"text":"лишний сегмент"}"#.into()),
+    ])
+    .await;
+    let (text, _usage) = transcribe_bytes(bytes, "ogg", 38, &server.url, Some("test-gateway-key"))
+        .await
+        .expect("first segment transcribed under the transcript cap");
+    assert_eq!(text.chars().count(), max_chars);
+    assert!(text.chars().all(|ch| ch == 'я'));
+    let requests = server.requests.lock().unwrap();
+    assert_eq!(
+        requests.len(),
+        2,
+        "no segment upload after the transcript cap is reached"
+    );
+    drop(requests);
+    server.task.abort();
+}
+
 /// Rejected JSON error fields are masked and bidi characters cannot reorder
 /// the WARN preview; unparseable bodies are omitted rather than logged raw.
 ///
