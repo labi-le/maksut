@@ -210,6 +210,10 @@ fn plan_variants_map_to_their_settings() {
         ptr::from_ref(Plan::Selector.settings(&retry)),
         &raw const retry.selector
     );
+    assert_eq!(
+        ptr::from_ref(Plan::VoiceStt.settings(&retry)),
+        &raw const retry.voice_stt
+    );
 }
 
 /// # Panics
@@ -220,6 +224,20 @@ fn selector_policy_is_strict_single_shot() {
     let policy = RetryPolicy::selector();
     assert_eq!(policy.attempts, 1);
     assert!(policy.retry_statuses.is_empty());
+    assert!(!policy.retry_transport);
+    assert_eq!(policy.base_backoff_ms, 1);
+    assert_eq!(policy.max_backoff_ms, 1);
+    assert_eq!(policy.attempt_window_ms, None);
+}
+
+/// # Panics
+///
+/// When the voice STT policy differs from strict single-shot settings.
+#[test]
+fn voice_stt_policy_is_strict_single_shot() {
+    let policy = RetryPolicy::voice_stt();
+    assert_eq!(policy.attempts, 1);
+    assert_eq!(policy.retry_statuses, Vec::<u16>::new());
     assert!(!policy.retry_transport);
     assert_eq!(policy.base_backoff_ms, 1);
     assert_eq!(policy.max_backoff_ms, 1);

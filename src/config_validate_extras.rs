@@ -303,14 +303,20 @@ impl RetrySettings {
         self.delivery.validate("retry.delivery")?;
         self.telegram_file.validate("retry.telegram_file")?;
         self.selector.validate("retry.selector")?;
-        if self.selector.attempts != 1 {
-            return Err("retry.selector.attempts must be 1".into());
-        }
-        if !self.selector.retry_statuses.is_empty() {
-            return Err("retry.selector.retry_statuses must be empty".into());
-        }
-        if self.selector.retry_transport {
-            return Err("retry.selector.retry_transport must be false".into());
+        self.voice_stt.validate("retry.voice_stt")?;
+        for (prefix, policy) in [
+            ("retry.selector", &self.selector),
+            ("retry.voice_stt", &self.voice_stt),
+        ] {
+            if policy.attempts != 1 {
+                return Err(format!("{prefix}.attempts must be 1"));
+            }
+            if !policy.retry_statuses.is_empty() {
+                return Err(format!("{prefix}.retry_statuses must be empty"));
+            }
+            if policy.retry_transport {
+                return Err(format!("{prefix}.retry_transport must be false"));
+            }
         }
         Ok(())
     }

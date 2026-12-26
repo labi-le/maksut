@@ -1,5 +1,6 @@
 use crate::log_sanitize::cap_chars;
 use crate::log_sanitize::json::sanitize_json_redacted;
+use crate::retryable;
 use crate::voice::{VOICE_CLIENT, VoiceError, read_bounded_body};
 use crate::voice_stt_wav::{convert_to_wav_segments, estimated_wav_bytes, read_wav_segment};
 use crate::*;
@@ -11,17 +12,58 @@ const ERROR_BODY_BYTES: u64 = 2048;
 /// Character cap for the sanitized rejected-response preview.
 const ERROR_PREVIEW_CHARS: usize = 500;
 
+/// One transcription upload request handed to the single-shot retry plan.
+#[derive(Clone, Copy)]
+struct TranscriptionUpload<'upload> {
+    /// Request payload; cloning refcounts the bytes.
+    payload: &'upload Bytes,
+    /// Upload container format.
+    format: &'upload str,
+    /// Transcription endpoint URL.
+    endpoint: &'upload Url,
+    /// Installed voice settings.
+    settings: &'upload VoiceSettings,
+    /// Gateway credential sent only on the matching HTTPS origin.
+    api_key: Option<&'upload str>,
+}
+
+/// Uploads one transcription request through the `retry.voice_stt` driver.
+///
+/// # Errors
+///
+/// Returns the stopped attempt failure when the multipart body is rejected or
+/// the request fails at the transport level.
+#[retryable(plan = VoiceStt, at_most_once)]
+async fn upload_transcription(
+    ctx: AttemptCtx<'_>,
+    deadline: time::Instant,
+    upload: TranscriptionUpload<'_>,
+) -> Result<reqwest::Response, AttemptFailure<VoiceError>> {
+    let _: AttemptCtx<'_> = ctx;
+    let _: time::Instant = deadline;
+    send_transcription(
+        upload.payload.clone(),
+        upload.format,
+        upload.endpoint,
+        upload.settings,
+        upload.api_key,
+    )
+    .await
+    .map_err(|error| AttemptFailure::stop(error, "voice transcription upload"))
+}
+
 /// Sends `bytes` to the transcription endpoint and extracts text and usage.
 ///
-/// An HTTP 400 on a non-WAV upload makes one WAV-conversion fallback: ffmpeg
-/// writes 16 kHz mono PCM WAV segments sized to `voice.max_bytes`, each is
-/// posted once, and their transcripts are joined. The `GigaAM` endpoint
-/// rejects Telegram's Ogg/Opus container and the gateway caps request bodies,
-/// so converting once and splitting keeps ordinary multi-minute voice notes
-/// under the upload limit without changing the accepted format. This is the
-/// named `voice_stt.rs` exception to the retry-driver rule: it changes the
-/// multipart payload after a specific 400 rather than replaying a transient
-/// failure.
+/// Every upload request runs through the shared retry driver's strictly
+/// single-shot `retry.voice_stt` plan. An HTTP 400 on a non-WAV upload makes
+/// one WAV-conversion fallback: ffmpeg writes 16 kHz mono PCM WAV segments
+/// sized to `voice.max_bytes`, each is posted once, and their transcripts are
+/// joined. The `GigaAM` endpoint rejects Telegram's Ogg/Opus container and the
+/// gateway caps request bodies, so converting once and splitting keeps
+/// ordinary multi-minute voice notes under the upload limit without changing
+/// the accepted format. The named `voice_stt.rs` retry-driver exception
+/// changes the multipart payload after a specific 400 rather than replaying a
+/// transient failure.
 ///
 /// # Errors
 ///
@@ -36,6 +78,9 @@ pub(crate) async fn transcribe_bytes(
 ) -> Result<(String, Option<Usage>), VoiceError> {
     let endpoint = transcriptions_endpoint(base_url);
     let settings = &config().voice;
+    let deadline = time::Instant::now()
+        .checked_add(Duration::from_secs(settings.timeout_secs))
+        .unwrap_or_else(time::Instant::now);
     // `Bytes` keeps the original upload without copying it for the 400 retry;
     // a WAV upload moves straight into its multipart body.
     let payload = Bytes::from(bytes);
@@ -44,7 +89,16 @@ pub(crate) async fn transcribe_bytes(
     } else {
         Some(payload.clone())
     };
-    let first_response = send_transcription(payload, format, &endpoint, settings, api_key).await?;
+    let upload = TranscriptionUpload {
+        payload: &payload,
+        format,
+        endpoint: &endpoint,
+        settings,
+        api_key,
+    };
+    let first_response = upload_transcription(deadline, upload)
+        .await
+        .map_err(|failure| failure.error)?;
     if first_response.status().is_success() {
         return parse_transcription(first_response).await;
     }
@@ -90,16 +144,21 @@ pub(crate) async fn transcribe_bytes(
             );
             return Err(VoiceError::Transcription);
         };
-        let retry_response =
-            match send_transcription(Bytes::from(segment), "wav", &endpoint, settings, api_key)
-                .await
-            {
-                Ok(response) => response,
-                Err(error) => {
-                    log_rejection(code, &body, format, RejectionLevel::Warn);
-                    return Err(error);
-                }
-            };
+        let segment_payload = Bytes::from(segment);
+        let segment_upload = TranscriptionUpload {
+            payload: &segment_payload,
+            format: "wav",
+            endpoint: &endpoint,
+            settings,
+            api_key,
+        };
+        let retry_response = match upload_transcription(deadline, segment_upload).await {
+            Ok(response) => response,
+            Err(failure) => {
+                log_rejection(code, &body, format, RejectionLevel::Warn);
+                return Err(failure.error);
+            }
+        };
         if retry_response.status().is_success() {
             let (text, segment_usage) = parse_transcription(retry_response).await?;
             texts.push(text);

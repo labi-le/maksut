@@ -75,6 +75,7 @@ fn example_config_matches_defaults_and_validates() {
         (&parsed.retry.download_fallback, &defaults.download_fallback),
         (&parsed.retry.delivery, &defaults.delivery),
         (&parsed.retry.telegram_file, &defaults.telegram_file),
+        (&parsed.retry.voice_stt, &defaults.voice_stt),
     ] {
         assert_eq!(parsed_plan.attempts, default_plan.attempts);
         assert_eq!(parsed_plan.base_backoff_ms, default_plan.base_backoff_ms);
@@ -561,5 +562,39 @@ fn selector_invalid_settings_are_rejected() {
         cfg.validate()
             .unwrap_err()
             .contains("retry.selector.retry_transport")
+    );
+}
+
+/// # Panics
+///
+/// Panics when voice STT retry defaults or validation differ from strict
+/// single-shot settings.
+#[test]
+fn voice_stt_retry_defaults_and_invalid_settings_are_rejected() {
+    let defaults = Config::default();
+    assert_eq!(defaults.retry.voice_stt.attempts, 1);
+    assert_eq!(defaults.retry.voice_stt.retry_statuses, Vec::<u16>::new());
+    assert!(!defaults.retry.voice_stt.retry_transport);
+
+    let mut cfg = Config::default();
+    cfg.retry.voice_stt.attempts = 2;
+    assert!(
+        cfg.validate()
+            .unwrap_err()
+            .contains("retry.voice_stt.attempts")
+    );
+    cfg.retry.voice_stt.attempts = 1;
+    cfg.retry.voice_stt.retry_statuses = vec![500];
+    assert!(
+        cfg.validate()
+            .unwrap_err()
+            .contains("retry.voice_stt.retry_statuses")
+    );
+    cfg.retry.voice_stt.retry_statuses.clear();
+    cfg.retry.voice_stt.retry_transport = true;
+    assert!(
+        cfg.validate()
+            .unwrap_err()
+            .contains("retry.voice_stt.retry_transport")
     );
 }

@@ -773,6 +773,9 @@ pub(crate) struct RetrySettings {
     /// Retries for the selector completion; strictly single-shot.
     #[serde(default = "RetryPolicy::selector")]
     pub selector: RetryPolicy,
+    /// Retries for voice transcription uploads; strictly single-shot.
+    #[serde(default = "RetryPolicy::voice_stt")]
+    pub voice_stt: RetryPolicy,
 }
 
 /// Disposable Python sandbox client and quota bounds.
@@ -1174,4 +1177,5 @@ defaults!(RetrySettings {
     delivery: RetryPolicy::delivery(),
     telegram_file: RetryPolicy::telegram_file(),
     selector: RetryPolicy::selector(),
+    voice_stt: RetryPolicy::voice_stt(),
 });

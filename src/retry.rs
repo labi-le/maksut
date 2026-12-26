@@ -131,6 +131,18 @@ impl RetryPolicy {
             attempt_window_ms: None,
         }
     }
+
+    /// Single-shot policy for voice transcription uploads.
+    pub(crate) const fn voice_stt() -> Self {
+        Self {
+            attempts: 1,
+            base_backoff_ms: 1,
+            max_backoff_ms: 1,
+            retry_statuses: Vec::new(),
+            retry_transport: false,
+            attempt_window_ms: None,
+        }
+    }
 }
 
 /// `AtLeastOnce` operations are idempotent; `AtMostOnce` ones must not replay a
@@ -260,6 +272,8 @@ pub(crate) enum Plan {
     TelegramFile,
     /// Selector completion calls.
     Selector,
+    /// Voice transcription uploads; strictly single-shot.
+    VoiceStt,
 }
 
 impl Plan {
@@ -274,6 +288,7 @@ impl Plan {
             Self::Delivery => &retry.delivery,
             Self::TelegramFile => &retry.telegram_file,
             Self::Selector => &retry.selector,
+            Self::VoiceStt => &retry.voice_stt,
         }
     }
 }
