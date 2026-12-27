@@ -201,7 +201,8 @@ pub(crate) struct RecordMessage<'input> {
     pub message_id: Option<i32>,
     /// Bitmask of `FLAG_*` values.
     pub flags: i64,
-    /// Forum topic id of the message, when it belongs to one.
+    /// Forum topic scope recorded on `user` rows; assistant and generated
+    /// rows leave it `None`.
     pub thread_id: Option<i32>,
 }
 

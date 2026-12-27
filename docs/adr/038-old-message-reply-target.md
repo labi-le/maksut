@@ -28,9 +28,12 @@ thread id is missing must not silently degrade to General or a non-forum chat.
   `chat_media` row for `(chat_id, message_id)`, non-null Telegram message id,
   not the triggering message, and the same forum topic scope. A topic message
   without a thread id is `Unverifiable` and fails closed.
-- Add nullable `chat_messages.thread_id` with its schema migration: non-forum
+- Add nullable `chat_messages.thread_id` with its schema migration, populated
+  for stored `user` rows (the rows reply-target validation reads): non-forum
   rows store `NULL`, forum General stores `0`, forum topics store their thread
   id, and an unverifiable topic message stores the internal `-1` marker.
+  Assistant and generated rows keep `NULL`; consumers that read `thread_id`
+  across roles must filter `role = 'user'` first.
 - Deliver the selected target as a strict Telegram reply (`allow_sending_without_reply`
   unset) in normal, rich, chunked and stub paths; a stub is discarded instead
   of edited. Selected-target replies and their unavailable-target fallback stay

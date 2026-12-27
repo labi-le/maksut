@@ -176,7 +176,7 @@ pub(crate) fn message_thread_id(message: &Message) -> Option<i32> {
     }
 }
 
-/// Topic scope stored in `chat_messages.thread_id`.
+/// Topic scope stored in `chat_messages.thread_id` on `user` rows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum TopicKey {
     /// Non-forum chat; stored as `NULL`.
