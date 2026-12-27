@@ -3452,10 +3452,14 @@ async fn rich_reply_sends_one_send_rich_message_instead_of_chunking() {
         text: text.clone(),
         ..Default::default()
     };
-    let delivery = rich_message::deliver_reply_text(
+    let delivery = rich_message::deliver_reply_text_with_options(
         &bot,
         ChatId(1),
-        MessageId(7),
+        rich_message::ReplyOptions {
+            reply_to: Some(MessageId(7)),
+            allow_missing: true,
+            thread_id: None,
+        },
         "привет",
         false,
         Some(markup),
@@ -3494,10 +3498,14 @@ async fn rich_reply_falls_back_to_send_message_when_bot_api_rejects_it() {
         proposed_feature: true,
         ..Default::default()
     };
-    let delivery = rich_message::deliver_reply_text(
+    let delivery = rich_message::deliver_reply_text_with_options(
         &bot,
         ChatId(1),
-        MessageId(7),
+        rich_message::ReplyOptions {
+            reply_to: Some(MessageId(7)),
+            allow_missing: true,
+            thread_id: None,
+        },
         "привет",
         false,
         None,
@@ -3565,10 +3573,14 @@ async fn rich_reply_retries_transient_disconnect_before_falling_back() {
         text: "а".repeat(4000),
         ..Default::default()
     };
-    let delivery = rich_message::deliver_reply_text(
+    let delivery = rich_message::deliver_reply_text_with_options(
         &bot,
         ChatId(1),
-        MessageId(7),
+        rich_message::ReplyOptions {
+            reply_to: Some(MessageId(7)),
+            allow_missing: true,
+            thread_id: None,
+        },
         "привет",
         false,
         None,

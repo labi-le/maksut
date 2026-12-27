@@ -444,33 +444,6 @@ impl ReplyDestination {
 /// Returns the first message id plus the `telegra.ph` teaser when publishing
 /// happened, the completion flag, and the delivered prefix when incomplete, so
 /// the caller records exactly what the chat saw.
-#[cfg(test)]
-pub(crate) async fn deliver_reply_text(
-    bot: &Bot,
-    chat_id: ChatId,
-    reply_to: MessageId,
-    prompt: &str,
-    skip_text: bool,
-    markup: Option<InlineKeyboardMarkup>,
-    reply: &ChatReply,
-) -> TextDelivery {
-    deliver_reply_text_with_options(
-        bot,
-        chat_id,
-        ReplyOptions {
-            reply_to: Some(reply_to),
-            allow_missing: true,
-            thread_id: None,
-        },
-        prompt,
-        skip_text,
-        markup,
-        reply,
-    )
-    .await
-}
-
-/// Sends the reply text with explicit anchor, missing-target and topic options.
 pub(crate) async fn deliver_reply_text_with_options(
     bot: &Bot,
     chat_id: ChatId,

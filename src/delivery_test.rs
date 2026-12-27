@@ -1309,10 +1309,14 @@ async fn rich_response_loss_does_not_fall_back_to_plain_text() {
         proposed_feature: true,
         ..Default::default()
     };
-    let delivered = rich_message::deliver_reply_text(
+    let delivered = rich_message::deliver_reply_text_with_options(
         &bot,
         ChatId(1),
-        MessageId(7),
+        rich_message::ReplyOptions {
+            reply_to: Some(MessageId(7)),
+            allow_missing: true,
+            thread_id: None,
+        },
         "привет",
         false,
         None,
