@@ -120,7 +120,7 @@ fn shown_results_track_normal_and_selector_ids() {
         r#"{"rows":[{"message_id":"21"}],"context_rows":[{"for_message_id":"21","message_id":"22"}],"media_results":[{"message_id":23}]}"#,
         &mut ids,
     );
-    assert_eq!(ids, HashSet::from([11, 12, 13, 21, 22, 23]));
+    assert_eq!(ids, HashSet::from([11, 12, 13, 21, 22]));
     let mut unchanged = HashSet::new();
     reply_target::track_shown_results("chat_search: selector_timeout", &mut unchanged);
     assert!(unchanged.is_empty());
@@ -135,7 +135,7 @@ async fn resolve_rejects_ineligible_rows_and_other_topics() {
     let chat = ChatId(-1_001);
     let eligible = insert_message(&pool, chat.0, "user", "пятница", Some(501), 0, None).await;
     assert_eq!(
-        reply_target::resolve(&pool, chat, 900, None, eligible)
+        reply_target::resolve(&pool, chat, 900, reply_target::TopicKey::NonForum, eligible)
             .await
             .unwrap(),
         MessageId(501)
@@ -145,38 +145,52 @@ async fn resolve_rejects_ineligible_rows_and_other_topics() {
 
     let other_chat = insert_message(&pool, -1_002, "user", "чужой", Some(501), 0, None).await;
     assert_eq!(
-        reply_target::resolve(&pool, chat, 900, None, other_chat).await,
+        reply_target::resolve(
+            &pool,
+            chat,
+            900,
+            reply_target::TopicKey::NonForum,
+            other_chat,
+        )
+        .await,
         Err(reply_target::TargetError::Unavailable)
     );
     let no_tg = insert_message(&pool, chat.0, "user", "без id", None, 0, None).await;
     assert_eq!(
-        reply_target::resolve(&pool, chat, 900, None, no_tg).await,
+        reply_target::resolve(&pool, chat, 900, reply_target::TopicKey::NonForum, no_tg).await,
         Err(reply_target::TargetError::Unavailable)
     );
     for flags in [FLAG_FORGOTTEN, FLAG_SECRET, FLAG_JUNK, FLAG_IGNORED] {
         let flagged =
             insert_message(&pool, chat.0, "user", "скрытое", Some(502), flags, None).await;
         assert_eq!(
-            reply_target::resolve(&pool, chat, 900, None, flagged).await,
+            reply_target::resolve(&pool, chat, 900, reply_target::TopicKey::NonForum, flagged,)
+                .await,
             Err(reply_target::TargetError::Unavailable)
         );
     }
     let bot = insert_message(&pool, chat.0, "assistant", "ответ бота", Some(503), 0, None).await;
     assert_eq!(
-        reply_target::resolve(&pool, chat, 900, None, bot).await,
+        reply_target::resolve(&pool, chat, 900, reply_target::TopicKey::NonForum, bot).await,
         Err(reply_target::TargetError::Unavailable)
     );
     let current = insert_message(&pool, chat.0, "user", "текущий", Some(900), 0, None).await;
     assert_eq!(
-        reply_target::resolve(&pool, chat, 900, None, current).await,
+        reply_target::resolve(&pool, chat, 900, reply_target::TopicKey::NonForum, current).await,
         Err(reply_target::TargetError::Unavailable)
     );
 
     let topic_ok = insert_message(&pool, chat.0, "user", "в теме", Some(504), 0, Some(55)).await;
     assert_eq!(
-        reply_target::resolve(&pool, chat, 900, Some(55), topic_ok)
-            .await
-            .unwrap(),
+        reply_target::resolve(
+            &pool,
+            chat,
+            900,
+            reply_target::TopicKey::Forum(55),
+            topic_ok,
+        )
+        .await
+        .unwrap(),
         MessageId(504)
     );
     let other_topic = insert_message(
@@ -190,19 +204,40 @@ async fn resolve_rejects_ineligible_rows_and_other_topics() {
     )
     .await;
     assert_eq!(
-        reply_target::resolve(&pool, chat, 900, Some(55), other_topic).await,
+        reply_target::resolve(
+            &pool,
+            chat,
+            900,
+            reply_target::TopicKey::Forum(55),
+            other_topic,
+        )
+        .await,
         Err(reply_target::TargetError::WrongTopic)
     );
     let unknown_topic =
         insert_message(&pool, chat.0, "user", "тема неизвестна", Some(506), 0, None).await;
     assert_eq!(
-        reply_target::resolve(&pool, chat, 900, Some(55), unknown_topic).await,
+        reply_target::resolve(
+            &pool,
+            chat,
+            900,
+            reply_target::TopicKey::Forum(55),
+            unknown_topic,
+        )
+        .await,
         Err(reply_target::TargetError::WrongTopic)
     );
     let topic_from_general =
         insert_message(&pool, chat.0, "user", "в теме", Some(507), 0, Some(55)).await;
     assert_eq!(
-        reply_target::resolve(&pool, chat, 900, None, topic_from_general).await,
+        reply_target::resolve(
+            &pool,
+            chat,
+            900,
+            reply_target::TopicKey::NonForum,
+            topic_from_general,
+        )
+        .await,
         Err(reply_target::TargetError::WrongTopic)
     );
 }
@@ -388,18 +423,28 @@ async fn forum_general_and_topic_keys_keep_unverifiable_rows_out() {
         "text": "в общем разделе",
     }))
     .unwrap();
-    assert_eq!(reply_target::topic_key(&forum), Some(0));
+    assert_eq!(
+        reply_target::topic_key(&forum),
+        reply_target::TopicKey::Forum(0)
+    );
     assert_eq!(reply_target::message_thread_id(&forum), None);
     let chat = ChatId(-100_9);
     let old_unverifiable =
         insert_message(&pool, chat.0, "user", "старое", Some(501), 0, None).await;
     assert_eq!(
-        reply_target::resolve(&pool, chat, 900, Some(0), old_unverifiable).await,
+        reply_target::resolve(
+            &pool,
+            chat,
+            900,
+            reply_target::TopicKey::Forum(0),
+            old_unverifiable,
+        )
+        .await,
         Err(reply_target::TargetError::WrongTopic)
     );
     let general = insert_message(&pool, chat.0, "user", "общий", Some(502), 0, Some(0)).await;
     assert_eq!(
-        reply_target::resolve(&pool, chat, 900, Some(0), general)
+        reply_target::resolve(&pool, chat, 900, reply_target::TopicKey::Forum(0), general,)
             .await
             .unwrap(),
         MessageId(502)
@@ -414,7 +459,10 @@ async fn forum_general_and_topic_keys_keep_unverifiable_rows_out() {
         "text": "в теме",
     }))
     .unwrap();
-    assert_eq!(reply_target::topic_key(&topic), Some(55));
+    assert_eq!(
+        reply_target::topic_key(&topic),
+        reply_target::TopicKey::Forum(55)
+    );
     assert_eq!(reply_target::message_thread_id(&topic), Some(55));
 }
 

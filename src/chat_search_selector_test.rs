@@ -511,7 +511,15 @@ async fn selector_media_result_is_send_chat_media_compatible() {
     assert_eq!(media["message_id"], 2);
     assert_eq!(media["storage_key"], key);
     assert_eq!(media["media_description"], "фото кота");
-    assert!(state.shown_search_ids.contains(&2));
+    let select = json!({
+        "function": {
+            "name": "select_reply_target",
+            "arguments": "{\"message_id\":2}"
+        }
+    });
+    let denied = run_tool_call(&select, &ctx, &mut state).await;
+    assert!(denied.contains("не показан"), "{denied}");
+    assert_eq!(state.reply_target, None);
     let send = json!({
         "function": {
             "name": "send_chat_media",

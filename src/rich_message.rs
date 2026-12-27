@@ -296,6 +296,8 @@ pub(crate) struct ReplyOptions {
     pub allow_missing: bool,
     /// Current forum topic of the triggering message, kept for every chunk.
     pub thread_id: Option<i32>,
+    /// Whether a long reply may be published to `telegra.ph`.
+    pub publish: bool,
 }
 
 /// Builds reply parameters with the requested missing-target behavior.
@@ -422,18 +424,16 @@ enum ReplyDestination {
 }
 
 impl ReplyDestination {
-    /// Returns the reply options and whether publishing is allowed.
-    const fn parts(self) -> (ReplyOptions, bool) {
+    /// Returns the reply options for this destination.
+    const fn options(self) -> ReplyOptions {
         match self {
-            Self::Chat(options) => (options, true),
-            Self::Plain => (
-                ReplyOptions {
-                    reply_to: None,
-                    allow_missing: false,
-                    thread_id: None,
-                },
-                false,
-            ),
+            Self::Chat(options) => options,
+            Self::Plain => ReplyOptions {
+                reply_to: None,
+                allow_missing: false,
+                thread_id: None,
+                publish: false,
+            },
         }
     }
 }
@@ -549,7 +549,7 @@ async fn deliver_reply_text_inner(
     markup: Option<InlineKeyboardMarkup>,
     reply: &ChatReply,
 ) -> TextDelivery {
-    let (options, publish) = destination.parts();
+    let options = destination.options();
     if let Some(delivered) = try_rich_delivery(
         bot,
         chat_id,
@@ -567,8 +567,7 @@ async fn deliver_reply_text_inner(
     let mut chunks = if skip_text {
         Vec::new()
     } else {
-        // Feature replies never leave for `telegra.ph`; they stay in the chat.
-        if publish && !reply.proposed_feature {
+        if options.publish && !reply.proposed_feature {
             out = telegraph::maybe_publish_reply(prompt, &reply.text).await;
         }
         split_message(out.as_deref().unwrap_or(&reply.text))
@@ -799,6 +798,7 @@ pub(crate) async fn send_chat_chunk(
             reply_to: Some(reply_to),
             allow_missing: true,
             thread_id,
+            publish: false,
         },
         chunk,
         first,

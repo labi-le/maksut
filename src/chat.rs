@@ -1561,6 +1561,7 @@ async fn finalize_round(
             sticker: state.sticker.take(),
             decision: state.decision.take(),
             pass: true,
+            reply_target: state.reply_target.take(),
             ..Default::default()
         });
     }

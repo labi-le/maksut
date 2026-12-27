@@ -96,13 +96,35 @@ const TARGET_UNAVAILABLE_NOTE: &str = "Не удалось привязать о
 
 /// Where the delivered answer is anchored.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum ReplyAnchor {
+pub(crate) enum ReplyAnchor {
     /// The triggering message, with the existing allow-missing behavior.
     Current,
     /// A revalidated old message in the same chat and forum topic.
     Target(MessageId),
     /// A target was selected but failed validation; answer the current message.
     Fallback,
+}
+
+impl ReplyAnchor {
+    /// Only ordinary replies may publish long text to `telegra.ph`.
+    pub(crate) const fn may_publish(self) -> bool {
+        matches!(self, Self::Current)
+    }
+}
+
+/// Reply options for one resolved anchor.
+pub(crate) fn reply_options(
+    anchor: ReplyAnchor,
+    reply_to: MessageId,
+    allow_missing: bool,
+    thread_id: Option<i32>,
+) -> rich_message::ReplyOptions {
+    rich_message::ReplyOptions {
+        reply_to: Some(reply_to),
+        allow_missing,
+        thread_id,
+        publish: anchor.may_publish(),
+    }
 }
 
 /// Prepends the deterministic unavailable-target notice without touching the
@@ -168,7 +190,7 @@ pub(crate) async fn deliver_chat_reply(
 async fn resolve_reply_anchor(
     cfg: &Settings,
     message: &Message,
-    topic_key: Option<i32>,
+    topic_key: reply_target::TopicKey,
     reply: &mut ChatReply,
 ) -> ReplyAnchor {
     let anchor = match reply.reply_target.take() {
@@ -213,11 +235,7 @@ async fn deliver_text_for_anchor(
                 message,
                 cfg,
                 reply,
-                rich_message::ReplyOptions {
-                    reply_to: Some(target),
-                    allow_missing: false,
-                    thread_id,
-                },
+                reply_options(anchor, target, false, thread_id),
             )
             .await;
             if delivery.target_missing && delivery.first.is_none() {
@@ -228,11 +246,7 @@ async fn deliver_text_for_anchor(
                     message,
                     cfg,
                     reply,
-                    rich_message::ReplyOptions {
-                        reply_to: Some(message.id),
-                        allow_missing: true,
-                        thread_id,
-                    },
+                    reply_options(anchor, message.id, true, thread_id),
                 )
                 .await
                 .first
@@ -242,7 +256,7 @@ async fn deliver_text_for_anchor(
             }
         }
         ReplyAnchor::Current | ReplyAnchor::Fallback => {
-            deliver_text_with_stub(bot, message, cfg, reply, stub, thread_id).await
+            deliver_text_with_stub(bot, message, cfg, reply, anchor, stub, thread_id).await
         }
     }
 }
@@ -287,6 +301,7 @@ async fn deliver_text_with_stub(
     message: &Message,
     cfg: &Settings,
     reply: &ChatReply,
+    anchor: ReplyAnchor,
     stub: Option<MessageId>,
     thread_id: Option<i32>,
 ) -> bool {
@@ -304,11 +319,7 @@ async fn deliver_text_with_stub(
         message,
         cfg,
         reply,
-        rich_message::ReplyOptions {
-            reply_to: Some(message.id),
-            allow_missing: true,
-            thread_id,
-        },
+        reply_options(anchor, message.id, true, thread_id),
     )
     .await
     .first

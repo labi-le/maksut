@@ -13,6 +13,9 @@ use teloxide::types::{ChatKind, PublicChatKind};
 /// Upper bound on result ids tracked from one turn's `chat_search` outputs.
 const TRACKED_RESULTS_MAX: usize = 512;
 
+/// `chat_messages.thread_id` marker for a topic message without a thread id.
+const UNVERIFIABLE_THREAD_ID: i32 = -1;
+
 /// Why a selected row cannot be used as the reply anchor.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum TargetError {
@@ -42,44 +45,73 @@ pub(crate) fn message_thread_id(message: &Message) -> Option<i32> {
     }
 }
 
-/// Topic key stored in `chat_messages.thread_id`.
-///
-/// A topic message keeps its thread id, a forum General message stores `0`,
-/// and a non-forum message stores `NULL`, so an unverifiable forum topic row
-/// never matches a current topic.
-pub(crate) fn topic_key(message: &Message) -> Option<i32> {
+/// Topic scope stored in `chat_messages.thread_id`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum TopicKey {
+    /// Non-forum chat; stored as `NULL`.
+    NonForum,
+    /// Forum topic id, where `0` is General.
+    Forum(i32),
+    /// Topic message without a thread id; no row may match it.
+    Unverifiable,
+}
+
+impl TopicKey {
+    pub(crate) const fn stored(self) -> Option<i32> {
+        match self {
+            Self::NonForum => None,
+            Self::Forum(id) => Some(id),
+            Self::Unverifiable => Some(UNVERIFIABLE_THREAD_ID),
+        }
+    }
+
+    fn from_stored(value: Option<i64>) -> Self {
+        match value {
+            None => Self::NonForum,
+            Some(0) => Self::Forum(0),
+            Some(id) if id > 0 => i32::try_from(id).map_or(Self::Unverifiable, Self::Forum),
+            Some(_) => Self::Unverifiable,
+        }
+    }
+}
+
+/// Topic scope carried by one inbound Telegram message.
+pub(crate) fn topic_key(message: &Message) -> TopicKey {
     if message.is_topic_message {
-        return message.thread_id.map(|id| id.0.0).or(Some(0));
+        return message
+            .thread_id
+            .map(|id| TopicKey::Forum(id.0.0))
+            .unwrap_or(TopicKey::Unverifiable);
     }
     let ChatKind::Public(public) = &message.chat.kind else {
-        return None;
+        return TopicKey::NonForum;
     };
     match &public.kind {
-        PublicChatKind::Supergroup(group) if group.is_forum => Some(0),
-        PublicChatKind::Channel(_) | PublicChatKind::Group | PublicChatKind::Supergroup(_) => None,
+        PublicChatKind::Supergroup(group) if group.is_forum => TopicKey::Forum(0),
+        PublicChatKind::Channel(_) | PublicChatKind::Group | PublicChatKind::Supergroup(_) => {
+            TopicKey::NonForum
+        }
     }
 }
 
 /// Records every row id explicitly shown by one `chat_search` response.
 ///
 /// Normal search emits `results`/`recent`; the expanded selector emits
-/// `rows`/`context_rows`/`media_results`. Ids are strings in selector rows and
-/// integers elsewhere, so both encodings are accepted.
+/// `rows`/`context_rows`. Ids are strings in selector rows and integers
+/// elsewhere, so both encodings are accepted.
 pub(crate) fn track_shown_results(output: &str, ids: &mut HashSet<i64>) {
     let Ok(value) = serde_json::from_str::<Value>(output) else {
         return;
     };
-    for section in ["results", "recent", "rows", "context_rows", "media_results"] {
+    for section in ["results", "recent", "rows", "context_rows"] {
         let Some(rows) = value.get(section).and_then(Value::as_array) else {
             continue;
         };
         for row in rows {
-            for field in ["message_id", "for_message_id"] {
-                if let Some(id) = row.get(field).and_then(parse_id_value)
-                    && ids.len() < TRACKED_RESULTS_MAX
-                {
-                    let _: bool = ids.insert(id);
-                }
+            if let Some(id) = row.get("message_id").and_then(parse_id_value)
+                && ids.len() < TRACKED_RESULTS_MAX
+            {
+                let _: bool = ids.insert(id);
             }
         }
     }
@@ -107,12 +139,12 @@ fn parse_id_value(value: &Value) -> Option<i64> {
     (id > 0).then_some(id)
 }
 
-/// Best-effort topic key of the triggering message from its recorded row.
+/// Best-effort topic scope of the triggering message from its recorded row.
 pub(crate) async fn current_topic(
     pool: &SqlitePool,
     chat_id: ChatId,
     current_message_id: i32,
-) -> Option<i32> {
+) -> TopicKey {
     let topic: Option<Option<i64>> = sqlx::query_scalar(
         "SELECT thread_id FROM chat_messages \
          WHERE chat_id = ? AND message_id = ? AND role = 'user' \
@@ -122,16 +154,16 @@ pub(crate) async fn current_topic(
     .bind(i64::from(current_message_id))
     .fetch_optional(pool)
     .await
-    .ok()?;
-    topic.flatten().and_then(|value| i32::try_from(value).ok())
+    .ok()
+    .flatten();
+    TopicKey::from_stored(topic.flatten())
 }
 
 /// Re-fetches the Telegram message id of a selected row under the current chat.
 ///
-/// Rejects assistant/service rows, flagged or forgotten rows, rows without a
-/// Telegram id, the triggering message itself, and rows from another chat or
-/// forum topic. A missing target topic when the trigger is in a topic is not
-/// verifiable and therefore rejected.
+/// Rejects assistant/service rows, flagged or forgotten rows, known media,
+/// attachment-only placeholders, rows without a Telegram id, the triggering
+/// message itself, and rows from another chat or forum topic.
 ///
 /// # Errors
 ///
@@ -141,14 +173,21 @@ pub(crate) async fn resolve(
     pool: &SqlitePool,
     chat_id: ChatId,
     current_message_id: i32,
-    current_topic_key: Option<i32>,
+    current_topic_key: TopicKey,
     row_id: i64,
 ) -> Result<MessageId, TargetError> {
+    if current_topic_key == TopicKey::Unverifiable {
+        return Err(TargetError::WrongTopic);
+    }
     let row: Option<(i64, Option<i64>)> = sqlx::query_as(
-        "SELECT message_id, thread_id FROM chat_messages \
-         WHERE id = ? AND chat_id = ? AND role = 'user' AND author_id > 0 \
-           AND flags = 0 AND trim(text) <> '' \
-           AND message_id IS NOT NULL AND message_id <> ? \
+        "SELECT m.message_id, m.thread_id FROM chat_messages m \
+         WHERE m.id = ? AND m.chat_id = ? AND m.role = 'user' AND m.author_id > 0 \
+           AND m.flags = 0 AND trim(m.text) <> '' AND trim(m.text) <> '[вложение]' \
+           AND NOT EXISTS ( \
+             SELECT 1 FROM chat_media c \
+             WHERE c.chat_id = m.chat_id AND c.message_id = m.message_id \
+           ) \
+           AND m.message_id IS NOT NULL AND m.message_id <> ? \
          LIMIT 1",
     )
     .bind(row_id)
@@ -160,7 +199,8 @@ pub(crate) async fn resolve(
     let Some((raw_telegram_id, target_thread)) = row else {
         return Err(TargetError::Unavailable);
     };
-    if target_thread != current_topic_key.map(i64::from) {
+    let target_topic = TopicKey::from_stored(target_thread);
+    if target_topic != current_topic_key {
         return Err(TargetError::WrongTopic);
     }
     if raw_telegram_id <= 0 {

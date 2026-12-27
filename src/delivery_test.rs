@@ -1316,6 +1316,7 @@ async fn rich_response_loss_does_not_fall_back_to_plain_text() {
             reply_to: Some(MessageId(7)),
             allow_missing: true,
             thread_id: None,
+            publish: true,
         },
         "привет",
         false,

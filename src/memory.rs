@@ -49,7 +49,7 @@ pub(crate) fn user_record<'input>(
 ) -> RecordMessage<'input> {
     RecordMessage::new(message.chat.id, author_id, author_name, "user", text)
         .with_message_id(Some(message.id.0))
-        .with_thread_id(reply_target::topic_key(message))
+        .with_thread_id(reply_target::topic_key(message).stored())
         .with_flags(flags)
 }
 

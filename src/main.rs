@@ -928,6 +928,8 @@ mod read_url_test;
 #[cfg(test)]
 mod reasoning_test;
 #[cfg(test)]
+mod reply_target_regression_test;
+#[cfg(test)]
 mod reply_target_test;
 #[cfg(test)]
 mod research_attachments_test;
