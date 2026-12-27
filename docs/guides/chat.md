@@ -156,6 +156,8 @@ Free chat is split by concern across focused modules and subsystem test files:
 
 ## Stickers (`src/stickers.rs`, `tools/build_sticker_index.py`, [ADR 010](../adr/010-sticker-replies.md), [ADR 011](../adr/011-semantic-sadness.md), [ADR 013](../adr/013-newest-sticker-packs.md))
 
+For a named sticker recipient, resolve the name or `@username` from the current request against this chat's author metadata. Check the selected message's author ID even if the model found the message through `chat_search`. If the name is ambiguous, the author list is incomplete or the target cannot be verified, ask for clarification without sending a sticker.
+
 A sticker requested as the whole answer needs no confirmation, even when the bot first searches history. For a direct request to answer the participant whose message the user replied to, verify the Telegram reply against the current chat and topic. For a history lookup, `select_reply_target` must use a row returned by `chat_search` in this turn. Neither a previous turn nor automatic recall proves that selection. If the requested original is unavailable, the bot must not redirect the sticker to the requester or post it without a reply. A standalone sticker request targets the triggering message. An explicit request for an explanation keeps the text.
 
 - **Classic owner triggers (`sticker_rule`).** Standalone word/stem matches in owner messages when no supported link and no pending self-improve decision (`has_pending_decision`) is present (and in groups, only when the message is not a reply, does not address the bot, and no `followup` window is active):

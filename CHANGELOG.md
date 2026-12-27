@@ -65,6 +65,8 @@
 
 ### Fixed
 
+- When you ask the bot to send a sticker to a named participant, it checks the author of the selected message. If it can't verify the recipient, it asks for clarification instead of sending the sticker to someone else.
+
 - Ask for a sticker in reply to another participant's message by replying to it directly or asking the bot to find it. The sticker goes to the original, without a separate confirmation. If the bot can't verify the original, it tells you instead of redirecting the sticker to your command ([#263](https://github.com/labi-le/maksut/issues/263)).
 
 - In `jev`-routed groups the bot now distinguishes direct address, substantive questions or criticism about it, and human-to-human chatter using bounded participant context; names at the start of third-person statements like «Максут опять выдумал» are no longer treated as direct address, comma-delimited nominative bot vocatives inside sentences such as «Нет, Максут, продолжай» count as direct address and clear a speaker's stop suppression, leading title-case comma-separated peer names with a question, second-person form, or imperative protect human exchanges without a fixed list of names, third-person pronoun remarks reach Jev only with recent bot history, secondary speakers' uninvited followup questions wait instead of replying, filtered Telegram replies still protect their real target, passing mid-sentence bot mentions stay silent even when the classifier replies, and mid-sentence bot-name directed requests answer deterministically as solicited requests.

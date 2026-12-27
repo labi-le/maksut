@@ -1,3 +1,5 @@
+use crate::sticker_intent::StickerIntent;
+use crate::sticker_recipient::Recipient;
 use crate::*;
 use serde_json::json;
 use std::collections::HashSet;
@@ -91,6 +93,10 @@ pub(crate) struct ToolState {
     pub reply_target: Option<i64>,
     /// Whether a selection attempt failed after the last success.
     pub reply_target_failed: bool,
+    /// Recipient named in the current sticker request.
+    pub sticker_recipient: Recipient,
+    /// Normalized classification of the current sticker request.
+    pub sticker_intent: StickerIntent,
     /// Owner memory dumps spent this turn.
     pub self_memory_calls: usize,
     /// Archive media sends spent this turn.
@@ -151,6 +157,8 @@ impl ToolState {
             shown_search_ids: HashSet::new(),
             reply_target: None,
             reply_target_failed: false,
+            sticker_recipient: Recipient::default(),
+            sticker_intent: StickerIntent::default(),
             self_memory_calls: 0,
             send_chat_media_calls: 0,
             transcribe_calls: 0,
@@ -292,18 +300,47 @@ async fn select_reply_target_tool(
             "выбор цели отклонён (ответ ещё не отправлен): message_id не показан в результатах chat_search этого хода. Вызови chat_search и выбери message_id из выданных результатов, затем повтори select_reply_target, и только после этого send_sticker.".to_owned()
         };
     }
-    let current_topic = reply_target::current_topic(ctx.pool, ctx.chat_id, ctx.message_id).await;
-    match reply_target::resolve(ctx.pool, ctx.chat_id, ctx.message_id, current_topic, row_id).await
-    {
-        Ok(_) => {
-            state.reply_target = Some(row_id);
-            state.reply_target_failed = false;
-            "цель ответа выбрана: финальный ответ уйдёт реплаем на это сообщение истории чата; отдельное сообщение не отправляется".to_owned()
+    let recipient = match state.sticker_recipient {
+        Recipient::Unclear => {
+            return "Получатель не определён. Уточни его у пользователя. Стикер не отправлен."
+                .to_owned();
         }
-        Err(error) => format!(
-            "выбор цели отклонён (ответ ещё не отправлен): не удалось привязать ответ к выбранному сообщению: {}. Ответь на текущий вопрос и скажи, что привязать оригинал не удалось, не утверждай что показал сообщение",
-            error.message()
-        ),
+        Recipient::Author(id) => Some(id),
+        Recipient::Unspecified => None,
+    };
+    let current_topic = reply_target::current_topic(ctx.pool, ctx.chat_id, ctx.message_id).await;
+    match reply_target::resolve_with_author(
+        ctx.pool,
+        ctx.chat_id,
+        ctx.message_id,
+        current_topic,
+        row_id,
+    )
+    .await
+    {
+        Ok((_, author_id)) => match recipient {
+            Some(expected) if author_id != expected => format!(
+                "выбор цели отклонён (ответ ещё не отправлен): выбранное сообщение принадлежит другому участнику, а получатель стикера — author_id={expected}. Вызови chat_search с author_id={expected}, выбери message_id из результатов этого поиска, затем повтори select_reply_target и только после этого send_sticker."
+            ),
+            None | Some(_) => {
+                state.reply_target = Some(row_id);
+                state.reply_target_failed = false;
+                "цель ответа выбрана: финальный ответ уйдёт реплаем на это сообщение истории чата; отдельное сообщение не отправляется".to_owned()
+            }
+        },
+        Err(error) => {
+            let base = format!(
+                "выбор цели отклонён (ответ ещё не отправлен): не удалось привязать ответ к выбранному сообщению: {}. Ответь на текущий вопрос и скажи, что привязать оригинал не удалось, не утверждай что показал сообщение",
+                error.message()
+            );
+            if let Recipient::Author(expected) = state.sticker_recipient {
+                format!(
+                    "{base} Для получателя author_id={expected} вызови chat_search с author_id={expected} и выбери подходящее сообщение из результатов."
+                )
+            } else {
+                base
+            }
+        }
     }
 }
 
@@ -460,11 +497,46 @@ async fn transcribe_image_tool(
     media_transcribe::run_tool(ctx, message_id).await
 }
 
-fn rejected_target_sticker_feedback(searched: bool) -> &'static str {
+/// A rejected selection needs a search or a corrected row, not a resend.
+const fn rejected_target_sticker_feedback(searched: bool) -> &'static str {
     if searched {
         "стикер выбран, но пока не готов и не отправлен (выбор цели отклонён, это не ошибка доставки): выбери message_id из результатов chat_search этого хода через select_reply_target, и только потом стикер уйдёт вместе с ответом; не утверждай, что стикер готов или отправлен."
     } else {
         "стикер выбран, но пока не готов и не отправлен (выбор цели отклонён, это не ошибка доставки): сначала вызови chat_search, затем select_reply_target с message_id из его результатов, и только потом стикер уйдёт вместе с ответом; не утверждай, что стикер готов или отправлен."
+    }
+}
+
+/// Feedback when a named sticker recipient still lacks a matched target.
+fn named_recipient_sticker_feedback(searched: bool, author_id: i64) -> String {
+    if searched {
+        format!(
+            "стикер выбран, но пока не готов и не отправлен: выбери message_id из результатов chat_search этого хода для author_id={author_id} через select_reply_target, и только потом стикер уйдёт вместе с ответом; не утверждай, что стикер готов или отправлен."
+        )
+    } else {
+        format!(
+            "стикер выбран, но пока не готов и не отправлен: сначала вызови chat_search с author_id={author_id}, затем select_reply_target с message_id из его результатов, и только потом стикер уйдёт вместе с ответом; не утверждай, что стикер готов или отправлен."
+        )
+    }
+}
+
+/// Readiness refusal for a recipient that is unresolved or unmatched.
+fn sticker_readiness_feedback(state: &ToolState) -> Option<String> {
+    match state.sticker_recipient {
+        Recipient::Unclear => Some(
+            "стикер выбран, но пока не готов и не отправлен: получатель стикера в текущей реплике не определён однозначно; уточни у пользователя получателя, не утверждай, что стикер готов или отправлен.".to_owned(),
+        ),
+        Recipient::Author(expected)
+            if state.reply_target.is_none() || state.reply_target_failed =>
+        {
+            Some(named_recipient_sticker_feedback(
+                state.chat_search_calls > 0,
+                expected,
+            ))
+        }
+        Recipient::Unspecified | Recipient::Author(_) => {
+            (state.reply_target_failed && state.reply_target.is_none())
+                .then(|| rejected_target_sticker_feedback(state.chat_search_calls > 0).to_owned())
+        }
     }
 }
 
@@ -476,13 +548,9 @@ fn send_sticker_tool(ctx: &ToolContext<'_>, state: &mut ToolState, args: &Value)
     if state.research.used && !state.allow_sticker {
         return "в режиме ресерча стикер автоматически не отправляется".to_owned();
     }
-    let ready_blocked = state.reply_target_failed && state.reply_target.is_none();
+    let blocked_feedback = sticker_readiness_feedback(state);
     if state.sticker.is_some() {
-        return if ready_blocked {
-            rejected_target_sticker_feedback(state.chat_search_calls > 0).to_owned()
-        } else {
-            "один стикер за ответ".to_owned()
-        };
+        return blocked_feedback.unwrap_or_else(|| "один стикер за ответ".to_owned());
     }
     let chosen = if !sticker_id.is_empty() {
         ctx.catalog
@@ -498,11 +566,7 @@ fn send_sticker_tool(ctx: &ToolContext<'_>, state: &mut ToolState, args: &Value)
     match chosen {
         Some(file_id) => {
             state.sticker = Some(file_id);
-            if ready_blocked {
-                rejected_target_sticker_feedback(state.chat_search_calls > 0).to_owned()
-            } else {
-                "стикер будет отправлен вместе с ответом".to_owned()
-            }
+            blocked_feedback.unwrap_or_else(|| "стикер будет отправлен вместе с ответом".to_owned())
         }
         None => "нет подходящего стикера".to_owned(),
     }

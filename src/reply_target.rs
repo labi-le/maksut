@@ -176,11 +176,28 @@ pub(crate) async fn resolve(
     current_topic_key: TopicKey,
     row_id: i64,
 ) -> Result<MessageId, TargetError> {
+    resolve_with_author(pool, chat_id, current_message_id, current_topic_key, row_id)
+        .await
+        .map(|(message_id, _)| message_id)
+}
+
+/// Same checks as [`resolve`], also returning the stored author id.
+///
+/// # Errors
+///
+/// Returns the same failures as [`resolve`].
+pub(crate) async fn resolve_with_author(
+    pool: &SqlitePool,
+    chat_id: ChatId,
+    current_message_id: i32,
+    current_topic_key: TopicKey,
+    row_id: i64,
+) -> Result<(MessageId, i64), TargetError> {
     if current_topic_key == TopicKey::Unverifiable {
         return Err(TargetError::WrongTopic);
     }
-    let row: Option<(i64, Option<i64>)> = sqlx::query_as(
-        "SELECT m.message_id, m.thread_id FROM chat_messages m \
+    let row: Option<(i64, Option<i64>, i64)> = sqlx::query_as(
+        "SELECT m.message_id, m.thread_id, m.author_id FROM chat_messages m \
          WHERE m.id = ? AND m.chat_id = ? AND m.role = 'user' AND m.author_id > 0 \
            AND m.flags = 0 AND trim(m.text) <> '' AND trim(m.text) <> '[вложение]' \
            AND NOT EXISTS ( \
@@ -196,7 +213,7 @@ pub(crate) async fn resolve(
     .fetch_optional(pool)
     .await
     .map_err(|_error| TargetError::Unavailable)?;
-    let Some((raw_telegram_id, target_thread)) = row else {
+    let Some((raw_telegram_id, target_thread, author_id)) = row else {
         return Err(TargetError::Unavailable);
     };
     let target_topic = TopicKey::from_stored(target_thread);
@@ -207,7 +224,7 @@ pub(crate) async fn resolve(
         return Err(TargetError::Unavailable);
     }
     let telegram_id = i32::try_from(raw_telegram_id).map_err(|_error| TargetError::Unavailable)?;
-    Ok(MessageId(telegram_id))
+    Ok((MessageId(telegram_id), author_id))
 }
 
 /// Canonical row id of the human message referenced by a Telegram reply.

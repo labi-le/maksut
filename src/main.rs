@@ -88,6 +88,8 @@ mod addressing;
 mod prompts;
 /// Sticker request intent and third-party target detection.
 mod sticker_intent;
+/// Named sticker recipients resolved against current-chat participants.
+mod sticker_recipient;
 pub(crate) use prompts::{
     CHAT_AUDIT_PROMPT, CHAT_SEARCH_SELECTOR_PROMPT, EXPLICIT_STICKER_PROMPT, FOLLOWUP_PROMPT,
     INSPECT_REMINDER_PROMPT, JEV_INSTRUCTIONS_PROMPT, JEV_REPLY_PROMPT, JEV_SILENT_PROMPT,
@@ -959,6 +961,10 @@ mod scheduled_tasks_test;
 mod search_retry_test;
 #[cfg(test)]
 mod self_improve_test;
+#[cfg(test)]
+mod sticker_recipient_delivery_test;
+#[cfg(test)]
+mod sticker_recipient_test;
 #[cfg(test)]
 mod stickers_test;
 #[cfg(test)]

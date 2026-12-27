@@ -59,6 +59,8 @@ const INTENT_TARGET: u8 = 1 << 1;
 const INTENT_BARE: u8 = 1 << 2;
 /// Intent flag for explicit chat history search/selection requests.
 const INTENT_SEARCHES_HISTORY: u8 = 1 << 3;
+/// Intent flag for a non-negated sticker action and noun.
+const INTENT_REQUEST: u8 = 1 << 4;
 
 /// Normalized sticker request classification.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -87,10 +89,18 @@ impl StickerIntent {
     pub(crate) const fn searches_history(self) -> bool {
         self.flags & INTENT_SEARCHES_HISTORY != 0
     }
+
+    /// Whether the message contains a non-negated sticker action and noun.
+    pub(crate) const fn has_request(self) -> bool {
+        self.flags & INTENT_REQUEST != 0
+    }
 }
 
 /// Classifies one sticker request from a single normalized pass.
 pub(crate) fn classify_sticker_request(text: &str) -> StickerIntent {
+    if !contains_sticker_stem(text) {
+        return StickerIntent::default();
+    }
     let lowered = lowercase_unquoted(text);
     let mut has_noun = false;
     let mut has_action = false;
@@ -132,7 +142,7 @@ pub(crate) fn classify_sticker_request(text: &str) -> StickerIntent {
     let target = state & STATE_TARGET != 0;
     let bare = only && !target && state & STATE_BARE_FAILED == 0;
     let searches_history = state & STATE_SEARCHES_HISTORY != 0;
-    let mut flags = 0_u8;
+    let mut flags = INTENT_REQUEST;
     if only {
         flags |= INTENT_ONLY;
     }
@@ -407,6 +417,24 @@ fn is_bare_word(word: &str) -> bool {
 /// Trims surrounding punctuation from one whitespace-separated word.
 fn word_stem(word: &str) -> &str {
     word.trim_matches(|ch: char| !ch.is_alphanumeric())
+}
+
+/// Cheap allocation-free prefilter for a Cyrillic `стикер` stem.
+fn contains_sticker_stem(text: &str) -> bool {
+    text.split(|ch: char| !ch.is_alphanumeric()).any(|word| {
+        let mut letters = word.chars();
+        let Some(first) = letters.next() else {
+            return false;
+        };
+        if !matches!(first, 'с' | 'С') {
+            return false;
+        }
+        "тикер".chars().all(|stem| {
+            letters
+                .next()
+                .is_some_and(|letter| letter.to_lowercase().eq(stem.to_lowercase()))
+        })
+    })
 }
 
 /// Lowercases text outside quotes and replaces each non-empty quote with a marker.

@@ -741,10 +741,7 @@ async fn sticker_only_rejected_target_without_search_orders_search_before_sticke
     .unwrap();
     assert!(reply.sticker.is_none());
     assert_eq!(reply.reply_target, None);
-    assert_eq!(
-        reply.text,
-        "Не удалось привязать стикер к выбранному сообщению: оригинал не выбран, стикер не отправлен."
-    );
+    assert!(reply.text.contains("уточни") && reply.text.contains("стикер не отправлен"));
     let requests = llm.requests.lock().unwrap();
     assert_eq!(requests.len(), 2);
     let outputs = tool_contents(&requests[1]);

@@ -2,6 +2,7 @@ use crate::chat_recall::{RECALL_DATA_INSTRUCTION, RecallOutcome, recall_for_turn
 use crate::memory::{load_router_history, replay_text};
 use crate::router::{GateOutcome, history_needed};
 use crate::sticker_intent::{StickerIntent, classify_sticker_request};
+use crate::sticker_recipient::{Recipient, resolve as resolve_sticker_recipient};
 use crate::*;
 use core::fmt::Write as _;
 use core::mem::take;
@@ -102,7 +103,7 @@ pub(crate) async fn reply_with_chat(
             Some(Err(reply_target::TargetError::Unavailable))
         } else {
             let intent = classify_sticker_request(effective_prompt);
-            if intent.is_only() && intent.has_target() && !intent.searches_history() {
+            if intent.is_only() && !intent.is_bare() && !intent.searches_history() {
                 reply_target::native_reply_target(&cfg.database, message, sender.id, reply_ignored)
                     .await
             } else {
@@ -439,6 +440,14 @@ async fn chat_reply_with_options(
     } else {
         None
     };
+    let explicit_sticker = explicit_sticker_request(prompt);
+    let sticker_intent = classify_sticker_request(prompt);
+    let allow_sticker = !turn.mode.is_scheduled() && (explicit_sticker || turn.mode.is_sticker());
+    let recipient = if !turn.mode.is_scheduled() && sticker_intent.has_request() {
+        resolve_sticker_recipient(pool, turn.chat_id, turn.message_id, prompt).await
+    } else {
+        Recipient::Unspecified
+    };
     let (rendered, read_url_targets) = assemble_prompt(
         chat,
         pool,
@@ -449,11 +458,11 @@ async fn chat_reply_with_options(
         PromptExtras {
             recall: recall_text,
             proposal,
+            recipient,
+            explicit_sticker,
         },
     )
     .await;
-    let allow_sticker =
-        !turn.mode.is_scheduled() && (explicit_sticker_request(prompt) || turn.mode.is_sticker());
     let allow_feature = explicit_feature_request(prompt);
     let ctx = ToolContext {
         chat,
@@ -474,8 +483,11 @@ async fn chat_reply_with_options(
         replay_ids: &replay_ids,
         scheduled_run: turn.mode.is_scheduled(),
     };
-    let state = ToolState::new(allow_sticker, allow_feature);
-    run_chat_rounds(chat, &ctx, turn, prompt, rendered, state, native_target).await
+    let mut state = ToolState::new(allow_sticker, allow_feature);
+    state.sticker_recipient = recipient;
+    state.sticker_intent = sticker_intent;
+    let reply = run_chat_rounds(chat, &ctx, turn, prompt, rendered, state, native_target).await?;
+    Ok(apply_sticker_recipient_gate(pool, turn, recipient, reply).await)
 }
 
 /// Optional recall data and feature proposal for prompt assembly.
@@ -484,6 +496,10 @@ struct PromptExtras<'extras> {
     recall: Option<&'extras str>,
     /// Pending feature proposal awaiting approval.
     proposal: Option<&'extras FeatureProposal>,
+    /// Named sticker recipient resolved from the current request.
+    recipient: Recipient,
+    /// Whether the request explicitly asks for a sticker.
+    explicit_sticker: bool,
 }
 
 /// Builds every prompt message for the turn and remembers the URLs it saw.
@@ -496,7 +512,12 @@ async fn assemble_prompt(
     recent: Vec<ChatMessage>,
     extras: PromptExtras<'_>,
 ) -> (RenderedPrompt, Vec<Url>) {
-    let PromptExtras { recall, proposal } = extras;
+    let PromptExtras {
+        recall,
+        proposal,
+        recipient,
+        explicit_sticker,
+    } = extras;
     let self_memory = if turn.mode.is_scheduled() {
         None
     } else {
@@ -505,7 +526,8 @@ async fn assemble_prompt(
             .ok()
             .flatten()
     };
-    let mut system_prompt = build_system_prompt(chat, catalog, turn, prompt, proposal).await;
+    let mut system_prompt =
+        build_system_prompt(chat, catalog, turn, proposal, recipient, explicit_sticker).await;
     if recall.is_some() {
         system_prompt.push_str("\n\n");
         system_prompt.push_str(RECALL_DATA_INSTRUCTION);
@@ -566,8 +588,9 @@ async fn build_system_prompt(
     chat: &ChatConfig,
     catalog: &StickerCatalog,
     turn: &ChatTurn<'_>,
-    prompt: &str,
     proposal: Option<&FeatureProposal>,
+    recipient: Recipient,
+    explicit_sticker: bool,
 ) -> String {
     let router_mode = turn.router_mode.as_str();
     let mut system_prompt = format!(
@@ -601,12 +624,23 @@ async fn build_system_prompt(
             );
         }
     }
-    let explicit_sticker = explicit_sticker_request(prompt);
     if explicit_sticker {
         _ = write!(system_prompt, "\n\n{EXPLICIT_STICKER_PROMPT}");
     }
     if turn.mode.is_sticker() && !explicit_sticker {
         _ = write!(system_prompt, "\n\n{STICKER_MODE_PROMPT}");
+    }
+    match recipient {
+        Recipient::Author(author_id) => {
+            _ = write!(
+                system_prompt,
+                "\n\nПолучатель стикера из текущей реплики: author_id={author_id}. В chat_search передавай author_id={author_id} и выбирай message_id только из сообщений этого участника."
+            );
+        }
+        Recipient::Unclear => {
+            system_prompt.push_str("\n\nПолучатель стикера в текущей реплике не сопоставлен с участником чата однозначно: не выбирай цель и не отправляй стикер, уточни получателя.");
+        }
+        Recipient::Unspecified => {}
     }
     if turn.followup {
         _ = write!(system_prompt, "\n\n{FOLLOWUP_PROMPT}");
@@ -877,13 +911,12 @@ async fn show_processing_progress(ctx: &ToolContext<'_>) {
 async fn maybe_sticker_reply(
     chat: &ChatConfig,
     turn: &ChatTurn<'_>,
-    prompt: &str,
     calls: &[Value],
     raw: &str,
     state: &mut ToolState,
     native_target: NativeReplyTarget,
 ) -> Option<ChatReply> {
-    let reply = sticker_only_reply(turn, prompt, calls, raw, state, native_target)?;
+    let reply = sticker_only_reply(turn, calls, raw, state, native_target)?;
     remember_turn_urls(chat, turn, &state.discovered_urls).await;
     Some(reply)
 }
@@ -990,7 +1023,7 @@ async fn run_chat_rounds(
         .await;
         budget.observe_calls(&calls, python_enabled);
         if let Some(sticker_reply) =
-            maybe_sticker_reply(chat, turn, prompt, &calls, &raw, &mut state, native_target).await
+            maybe_sticker_reply(chat, turn, &calls, &raw, &mut state, native_target).await
         {
             return Ok(sticker_reply);
         }
@@ -1620,7 +1653,7 @@ async fn finalize_round(
         .await;
     }
     remember_turn_urls(ctx.chat, turn, &state.discovered_urls).await;
-    let sticker_intent = prepare_sticker_state(state, prompt, native_target);
+    let sticker_intent = prepare_sticker_state(state, native_target);
     let bare_prompt = turn.prompt.trim().is_empty();
     let explicit_pass = is_pass_reply(raw_content);
     let can_pass = turn.followup || bare_prompt || state.sticker.is_some() || explicit_pass;
@@ -1752,13 +1785,31 @@ fn pick_reply_sticker(
 const STICKER_TARGET_MISSING_NOTE: &str =
     "Не удалось привязать стикер к выбранному сообщению: оригинал не выбран, стикер не отправлен.";
 
+/// Deterministic clarification when the named recipient cannot be resolved.
+const STICKER_RECIPIENT_UNCLEAR_NOTE: &str =
+    "Не понял, кому отправить стикер: уточни получателя, стикер не отправлен.";
+
+/// Deterministic clarification when the named recipient lacks a matching anchor.
+const STICKER_RECIPIENT_TARGET_NOTE: &str =
+    "Не понял, на какое сообщение получателя ответить: уточни сообщение, стикер не отправлен.";
+
+/// Whether a named recipient still lacks a verified target row.
+const fn recipient_target_unresolved(state: &ToolState) -> bool {
+    match state.sticker_recipient {
+        Recipient::Unclear => true,
+        Recipient::Author(_) => state.reply_target.is_none() || state.reply_target_failed,
+        Recipient::Unspecified => false,
+    }
+}
+
 /// Whether a searched or rejected sticker target remains unselected.
 fn has_unresolved_sticker_target(state: &ToolState, intent: StickerIntent) -> bool {
-    !intent.is_bare()
-        && state.reply_target.is_none()
-        && (state.reply_target_failed
-            || state.chat_search_calls > 0
-            || !state.shown_search_ids.is_empty())
+    recipient_target_unresolved(state)
+        || (!intent.is_bare()
+            && state.reply_target.is_none()
+            && (state.reply_target_failed
+                || state.chat_search_calls > 0
+                || !state.shown_search_ids.is_empty()))
 }
 
 /// Whether a targeted sticker ask still lacks its selected reply anchor.
@@ -1768,17 +1819,13 @@ fn sticker_target_unresolved(state: &ToolState, intent: StickerIntent) -> bool {
 }
 
 /// Applies deterministic bare-standalone and native Telegram reply targeting.
-fn prepare_sticker_state(
-    state: &mut ToolState,
-    prompt: &str,
-    native_target: NativeReplyTarget,
-) -> StickerIntent {
+fn prepare_sticker_state(state: &mut ToolState, native_target: NativeReplyTarget) -> StickerIntent {
     let intent = if state.allow_sticker
         || state.sticker.is_some()
         || state.reply_target.is_some()
         || state.reply_target_failed
     {
-        classify_sticker_request(prompt)
+        state.sticker_intent
     } else {
         StickerIntent::default()
     };
@@ -1792,7 +1839,8 @@ fn prepare_sticker_state(
         }
         return intent;
     }
-    if !intent.has_target() {
+    let named_author = matches!(state.sticker_recipient, Recipient::Author(_));
+    if !intent.has_target() && !named_author {
         return intent;
     }
     if state.reply_target.is_some() && !state.reply_target_failed {
@@ -1848,6 +1896,53 @@ fn finalize_sticker(
     (sticker, sticker_text)
 }
 
+/// Applies the final recipient gate to every exited turn, including early sticker shortcuts.
+async fn apply_sticker_recipient_gate(
+    pool: &SqlitePool,
+    turn: &ChatTurn<'_>,
+    recipient: Recipient,
+    reply: ChatReply,
+) -> ChatReply {
+    match recipient {
+        Recipient::Unspecified => reply,
+        Recipient::Unclear => fail_sticker_recipient(reply, STICKER_RECIPIENT_UNCLEAR_NOTE),
+        Recipient::Author(expected) => {
+            let verified = match reply.reply_target {
+                Some(row_id) => {
+                    let topic =
+                        reply_target::current_topic(pool, turn.chat_id, turn.message_id).await;
+                    matches!(
+                        reply_target::resolve_with_author(
+                            pool,
+                            turn.chat_id,
+                            turn.message_id,
+                            topic,
+                            row_id,
+                        )
+                        .await,
+                        Ok((_, author_id)) if author_id == expected
+                    )
+                }
+                None => false,
+            };
+            if verified {
+                reply
+            } else {
+                fail_sticker_recipient(reply, STICKER_RECIPIENT_TARGET_NOTE)
+            }
+        }
+    }
+}
+
+/// Replaces model claims with the deterministic recipient clarification.
+fn fail_sticker_recipient(mut reply: ChatReply, note: &str) -> ChatReply {
+    reply.sticker = None;
+    reply.reply_target = None;
+    reply.pass = false;
+    note.clone_into(&mut reply.text);
+    reply
+}
+
 /// Whether this turn already carries output other than sticker and text.
 const fn has_other_reply_outputs(state: &ToolState) -> bool {
     state.decision.is_some()
@@ -1859,7 +1954,6 @@ const fn has_other_reply_outputs(state: &ToolState) -> bool {
 /// Short-circuits a sticker-only turn once any requested reply target is resolved.
 fn sticker_only_reply(
     turn: &ChatTurn<'_>,
-    prompt: &str,
     calls: &[Value],
     raw: &str,
     state: &mut ToolState,
@@ -1881,7 +1975,7 @@ fn sticker_only_reply(
     {
         return None;
     }
-    let intent = prepare_sticker_state(state, prompt, native_target);
+    let intent = prepare_sticker_state(state, native_target);
     let only_sticker = calls.iter().all(|entry| {
         entry.pointer("/function/name").and_then(Value::as_str) == Some("send_sticker")
     });
