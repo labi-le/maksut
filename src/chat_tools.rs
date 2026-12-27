@@ -283,22 +283,20 @@ async fn select_reply_target_tool(
     if !state.shown_search_ids.contains(&row_id) {
         return "message_id не показан в результатах chat_search этого хода; выбери message_id из выданных результатов".to_owned();
     }
-    state.reply_target = Some(row_id);
     let current_topic = reply_target::current_topic(ctx.pool, ctx.chat_id, ctx.message_id).await;
-    match reply_target::resolve(
-        ctx.pool,
-        ctx.chat_id,
-        ctx.message_id,
-        current_topic,
-        row_id,
-    )
-    .await
+    match reply_target::resolve(ctx.pool, ctx.chat_id, ctx.message_id, current_topic, row_id).await
     {
-        Ok(_) => "цель ответа выбрана: финальный ответ уйдёт реплаем на это сообщение истории чата; отдельное сообщение не отправляется".to_owned(),
-        Err(error) => format!(
-            "не удалось привязать ответ к выбранному сообщению: {}. Ответь на текущий вопрос и скажи, что привязать оригинал не удалось, не утверждай что показал сообщение",
-            error.message()
-        ),
+        Ok(_) => {
+            state.reply_target = Some(row_id);
+            "цель ответа выбрана: финальный ответ уйдёт реплаем на это сообщение истории чата; отдельное сообщение не отправляется".to_owned()
+        }
+        Err(error) => {
+            state.reply_target = None;
+            format!(
+                "не удалось привязать ответ к выбранному сообщению: {}. Ответь на текущий вопрос и скажи, что привязать оригинал не удалось, не утверждай что показал сообщение",
+                error.message()
+            )
+        }
     }
 }
 

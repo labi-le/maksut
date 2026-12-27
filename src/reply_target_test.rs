@@ -263,6 +263,21 @@ async fn select_tool_requires_shown_id_and_hidden_in_research_and_scheduled() {
     assert!(selected.contains("цель ответа выбрана"), "{selected}");
     assert_eq!(state.reply_target, Some(row));
 
+    let rejected =
+        insert_message(&pool, 1, "user", "скрытое", Some(502), FLAG_FORGOTTEN, None).await;
+    let _: bool = state.shown_search_ids.insert(rejected);
+    let failed = run_tool_call(
+        &tool_call(
+            "select_reply_target",
+            serde_json::json!({"message_id": rejected}),
+        ),
+        &ctx,
+        &mut state,
+    )
+    .await;
+    assert!(failed.contains("не удалось привязать"), "{failed}");
+    assert_eq!(state.reply_target, None);
+
     let registry = ToolRegistry::builtin();
     assert_eq!(
         registry
