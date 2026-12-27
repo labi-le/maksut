@@ -1,4 +1,4 @@
-use crate::addressing::{BOT_NAME_FORMS, reply_to_bot, strip_name, trim_name_edges};
+use crate::addressing::{BOT_NAME_FORMS, ReplyTarget, strip_name, trim_name_edges};
 use crate::chat_doc::reply_label;
 use crate::chat_media::message_has_attachment;
 use crate::chat_text::{ends_inside_fence, flatten_reply_text, shorten, truncate_text};
@@ -271,11 +271,39 @@ pub(crate) fn is_stop_followup(text: &str) -> bool {
         рот закрой\nзакрой рот\nпасть закрой\nзакрой пасть\nочко закрой\nзакрой очко\nне пизди\n\
         хватит пиздеть\nпошёл нахуй\nпошел нахуй\nиди нахуй\nсъеби\nсьеби";
     const WORD_STOPS: &str = "оффнись заткнись помолчи замолчи молчи тише отъебись отьебись";
+    const REPORTED: &[&str] = &[
+        "сказал",
+        "сказала",
+        "сказали",
+        "написал",
+        "написала",
+        "написали",
+        "говорит",
+        "говорила",
+        "говорили",
+        "говорил",
+        "написано",
+        "пишут",
+        "процитир",
+        "цитир",
+        "цитат",
+        "скажи",
+        "передай",
+    ];
     let words = text.split_whitespace().count();
     if words > 10 {
         return false;
     }
+    let trimmed = text.trim();
     let lower = text.to_lowercase();
+    if trimmed.starts_with('>')
+        || trimmed.starts_with(['«', '"', '“', '\'', '`'])
+        || trimmed.contains(['«', '»', '“', '”'])
+        || lower.starts_with("что значит")
+        || REPORTED.iter().any(|marker| lower.contains(marker))
+    {
+        return false;
+    }
     if COMPLAINT_STOPS.iter().any(|phrase| lower.contains(phrase)) {
         return true;
     }
@@ -490,13 +518,24 @@ pub(crate) fn resolve_addressed_chat(
     bot_username: &str,
     has_media: bool,
 ) -> (Option<(String, bool)>, bool) {
-    let bot_reply = reply_to_bot(message, bot_username);
+    let reply_target = ReplyTarget::classify(message, bot_username);
+    resolve_addressed_chat_with_target(message, text, bot_username, has_media, reply_target)
+}
+
+/// Resolves the prompt to answer using a precomputed Telegram reply target.
+pub(crate) fn resolve_addressed_chat_with_target(
+    message: &Message,
+    text: &str,
+    bot_username: &str,
+    has_media: bool,
+    reply_target: ReplyTarget,
+) -> (Option<(String, bool)>, bool) {
+    let bot_reply = reply_target.is_bot();
     let private = message.chat.is_private();
     let bare_sticker_reply =
         !private && bot_reply && text.trim().is_empty() && message.sticker().is_some();
     let reply_to_other = !private
-        && message.reply_to_message().is_some()
-        && !bot_reply
+        && reply_target.is_other()
         && !explicit_mention(text, bot_username)
         && !vocative_bot_address(text, bot_username);
     let addressed = match (!reply_to_other)

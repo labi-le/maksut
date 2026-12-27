@@ -1,10 +1,13 @@
 use crate::addressing::{
-    AddressKind, address_kind, addresses_other_participant, explicit_feature_request,
+    AddressKind, BotMention, ReplyTarget, address_kind, addresses_other_participant,
+    explicit_feature_request,
 };
 use crate::chat_style::is_stop_followup;
 use crate::jev::JevClient;
 use crate::prelude::*;
-use crate::router::{Decision, Router, RouterInput, decide_rules, history_needed};
+use crate::router::{
+    ChatKind, Decision, Forwarded, Router, RouterInput, decide_rules, history_needed,
+};
 use crate::test_support::{JevStub, jev_stub};
 use crate::{ChatConfig, ChatRouterSettings, ResolvedChatInput, RouterMode, SearchProvider};
 use core::sync::atomic::Ordering;
@@ -14,7 +17,8 @@ const OFF: ChatRouterSettings = ChatRouterSettings {
     min_confidence: 0.6,
 };
 
-const JEV: ChatRouterSettings = ChatRouterSettings {
+/// Jev mode with the default confidence threshold for gate tests.
+pub(crate) const JEV: ChatRouterSettings = ChatRouterSettings {
     mode: RouterMode::Jev,
     min_confidence: 0.6,
 };
@@ -34,9 +38,12 @@ fn input(text: &str, address: AddressKind) -> RouterInput<'_> {
         address,
         followup: false,
         stop: false,
-        private: false,
-        forwarded: false,
+        chat_kind: ChatKind::Group,
+        forwarded: Forwarded::No,
         reply_context: None,
+        reply_target: ReplyTarget::None,
+        bot_mention: BotMention::None,
+        sender: "",
         wake_name: false,
         history: "",
     }
@@ -83,6 +90,14 @@ fn stop_phrase_closes_the_window() {
     let mut addressed_stop = input("стоп", AddressKind::Explicit);
     addressed_stop.stop = true;
     assert_eq!(decide_rules(&addressed_stop), Decision::Silent);
+    for quoted in [
+        "ты сказал заткнись?",
+        "«завали ебало»",
+        "> не пизди",
+        "что значит заткнись",
+    ] {
+        assert!(!is_stop_followup(quoted), "{quoted}");
+    }
 }
 
 /// # Panics
@@ -98,7 +113,7 @@ fn name_forms_reply_only_with_content() {
         decide_rules(&input("", AddressKind::Named)),
         Decision::Silent
     );
-    for msg in ["максутик бегемотик", "максутика позови", "максутику привет"]
+    for msg in ["максутик бегемотик", "максутка привет", "maksut привет"]
     {
         assert_eq!(
             address_kind(
@@ -113,6 +128,24 @@ fn name_forms_reply_only_with_content() {
                 "MyBot"
             ),
             AddressKind::Named,
+            "{msg}"
+        );
+    }
+    for msg in ["максутика позови", "максутику привет", "спроси у максута"]
+    {
+        assert_eq!(
+            address_kind(
+                &serde_json::from_value(serde_json::json!({
+                    "message_id": 1_i32,
+                    "date": 1_700_000_000_i64,
+                    "chat": { "id": -1001_i64, "type": "supergroup" },
+                    "text": msg
+                }))
+                .unwrap(),
+                msg,
+                "MyBot"
+            ),
+            AddressKind::None,
             "{msg}"
         );
     }
@@ -243,7 +276,10 @@ fn history_needed_covers_candidate_shapes() {
         AddressKind::None,
         None,
     );
-    assert!(!history_needed(&followup, false));
+    assert!(
+        history_needed(&followup, false),
+        "followup classification needs the bounded participant context"
+    );
     let bare = ResolvedChatInput {
         wake_name: true,
         ..resolved_input("максут", true, AddressKind::None, None)
@@ -434,7 +470,7 @@ async fn off_mode_never_changes_the_historical_answer() {
     );
 }
 
-fn choice_body(choice: &str, confidence: f64) -> String {
+pub(crate) fn choice_body(choice: &str, confidence: f64) -> String {
     let probability = |name: &str| {
         if name == choice { confidence } else { 0.05_f64 }
     };
@@ -450,7 +486,7 @@ fn choice_body(choice: &str, confidence: f64) -> String {
 /// # Panics
 ///
 /// Panics when the Jev client cannot be built.
-fn jev_router(stub: &JevStub, timeout: Duration) -> Router {
+pub(crate) fn jev_router(stub: &JevStub, timeout: Duration) -> Router {
     Router::new(
         Some(
             JevClient::new(
@@ -521,9 +557,10 @@ async fn explicit_question_skips_jev_while_emotional_remark_can_pick_sticker() {
                 &followup("и эту https://amnezia.org/ru/blog/amneziawg-3-1-is-here")
             )
             .await,
-        Decision::Reply
+        Decision::Silent,
+        "an unaddressed followup must consult Jev instead of taking a rules Reply bypass"
     );
-    assert_eq!(stub.requests.load(Ordering::SeqCst), 0);
+    assert_eq!(stub.requests.load(Ordering::SeqCst), 1);
     // A short addressed remark without a question consults Jev, but a
     // non-sticker Jev answer (`silent`/`wait`) still resolves to `Reply`
     // so an explicit mention is never ignored.
@@ -533,7 +570,7 @@ async fn explicit_question_skips_jev_while_emotional_remark_can_pick_sticker() {
             .await,
         Decision::Reply
     );
-    assert_eq!(stub.requests.load(Ordering::SeqCst), 1);
+    assert_eq!(stub.requests.load(Ordering::SeqCst), 2);
     assert_eq!(
         router
             .decide(JEV, &followup("обычная реплика без вопроса"))
@@ -549,7 +586,7 @@ async fn explicit_question_skips_jev_while_emotional_remark_can_pick_sticker() {
         Decision::Wait,
         "followup reply to another human must stay Wait without calling Jev"
     );
-    assert_eq!(stub.requests.load(Ordering::SeqCst), 2);
+    assert_eq!(stub.requests.load(Ordering::SeqCst), 3);
     // Short reactions in followup ("Всё верно.", "по факту") and unaddressed
     // forwarded posts, commands to other bots ("@alisa ..."), or plain room
     // statements outside followup must return Silent without calling Jev.
@@ -558,7 +595,7 @@ async fn explicit_question_skips_jev_while_emotional_remark_can_pick_sticker() {
         Decision::Silent
     );
     let mut forwarded_question = input("а что думаешь про вакцину?", AddressKind::None);
-    forwarded_question.forwarded = true;
+    forwarded_question.forwarded = Forwarded::Yes;
     assert_eq!(
         router.decide(JEV, &forwarded_question).await,
         Decision::Silent
@@ -601,7 +638,7 @@ async fn explicit_question_skips_jev_while_emotional_remark_can_pick_sticker() {
     );
     assert_eq!(
         stub.requests.load(Ordering::SeqCst),
-        2,
+        3,
         "short followup reactions, forwarded posts, @other_bot commands, and plain statements outside followup must not call Jev"
     );
     let sticker_stub = jev_stub("200 OK", choice_body("sticker", 0.95), Duration::ZERO).await;
@@ -708,7 +745,7 @@ async fn off_mode_still_answers_empty_prompts() {
 }
 
 /// Builds one routed turn for the fixture chat.
-fn resolved_input(
+pub(crate) fn resolved_input(
     prompt: &str,
     followup: bool,
     address: AddressKind,
@@ -723,6 +760,8 @@ fn resolved_input(
         pending_media: None,
         warn_missing_image: false,
         reply_context: reply_context.map(str::to_owned),
+        reply_target: ReplyTarget::None,
+        bot_mention: BotMention::None,
     }
 }
 
@@ -731,7 +770,7 @@ fn resolved_input(
 /// # Panics
 ///
 /// Panics when the JSON does not decode as a message.
-fn routed_message(
+pub(crate) fn routed_message(
     message_id: i32,
     date: i64,
     chat_id: i64,
@@ -764,7 +803,7 @@ async fn gate_preserves_the_window_for_other_speakers() {
         None,
     );
     let chat_id = ChatId(7);
-    chat.note_reply(chat_id, Some(UserId(1))).await;
+    let _: bool = chat.note_reply_after(chat_id, Some(UserId(1)), None).await;
     let stub = jev_stub("200 OK", choice_body("sticker", 0.99), Duration::ZERO).await;
     let jrouter = jev_router(&stub, Duration::from_secs(2));
     let other_msg = routed_message(
@@ -776,7 +815,7 @@ async fn gate_preserves_the_window_for_other_speakers() {
     );
     let other_followup = resolved_input("да просто выебываюсь", true, AddressKind::None, None);
     assert_eq!(
-        jrouter.gate(JEV, &chat, &other_msg, &other_followup).await,
+        gate_decision(&jrouter, &chat, &other_msg, &other_followup).await,
         Decision::Wait,
         "unaddressed non-question remark from another participant during user 1's followup must Wait without calling Jev"
     );
@@ -788,7 +827,7 @@ async fn gate_preserves_the_window_for_other_speakers() {
     let reply_context = Some("(в ответ Даня: «или ты что-то сделал?»)");
     let peer_reply = resolved_input("крышу срезал нахуй", true, AddressKind::None, reply_context);
     assert_eq!(
-        jrouter.gate(JEV, &chat, &other_msg, &peer_reply).await,
+        gate_decision(&jrouter, &chat, &other_msg, &peer_reply).await,
         Decision::Wait
     );
     assert!(
@@ -805,24 +844,22 @@ async fn gate_preserves_the_window_for_other_speakers() {
     let active_speaker_peer_reply =
         resolved_input("крышу срезал нахуй", true, AddressKind::None, reply_context);
     assert_eq!(
-        jrouter
-            .gate(JEV, &chat, &owner_peer_msg, &active_speaker_peer_reply)
-            .await,
+        gate_decision(&jrouter, &chat, &owner_peer_msg, &active_speaker_peer_reply).await,
         Decision::Wait
     );
     assert!(
         !chat.followup_active(chat_id).await,
         "active speaker's unaddressed reply to another human must close the followup window"
     );
-    chat.note_reply(chat_id, Some(UserId(1))).await;
+    let _: bool = chat.note_reply_after(chat_id, Some(UserId(1)), None).await;
     let other_stop = resolved_input("ебало завали", true, AddressKind::None, None);
     assert_eq!(
-        jrouter.gate(JEV, &chat, &other_msg, &other_stop).await,
+        gate_decision(&jrouter, &chat, &other_msg, &other_stop).await,
         Decision::Silent
     );
     assert!(
-        !chat.followup_active(chat_id).await,
-        "cross-speaker stop phrase must return Silent and close the followup window"
+        chat.followup_active(chat_id).await,
+        "another speaker's stop must not erase the active speaker's conversation"
     );
 }
 
@@ -840,7 +877,7 @@ async fn gate_tracks_the_active_speaker() {
         None,
     );
     let chat_id = ChatId(7);
-    chat.note_reply(chat_id, Some(UserId(1))).await;
+    let _: bool = chat.note_reply_after(chat_id, Some(UserId(1)), None).await;
     let stub = jev_stub("200 OK", choice_body("sticker", 0.99), Duration::ZERO).await;
     let jrouter = jev_router(&stub, Duration::from_secs(2));
     let router = Router::new(None, None);
@@ -859,14 +896,14 @@ async fn gate_tracks_the_active_speaker() {
         "твоя мама андрей",
     );
     let second_person = resolved_input("твоя мама андрей", true, AddressKind::None, None);
-    let _: Decision = jrouter.gate(JEV, &chat, &owner_msg, &second_person).await;
+    let _: Decision = gate_decision(&jrouter, &chat, &owner_msg, &second_person).await;
     assert!(
         chat.followup_active(chat_id).await,
         "second-person remark mentioning another participant must keep the speaker's followup window active"
     );
     let cross_reaction = resolved_input("спасибо", true, AddressKind::None, None);
     assert_eq!(
-        jrouter.gate(JEV, &chat, &other_msg, &cross_reaction).await,
+        gate_decision(&jrouter, &chat, &other_msg, &cross_reaction).await,
         Decision::Wait,
         "cross-speaker short reaction must Wait without clearing the active speaker's followup window"
     );
@@ -875,14 +912,14 @@ async fn gate_tracks_the_active_speaker() {
         "active speaker's followup window must survive a cross-speaker short reaction"
     );
     let cross_question = resolved_input("понятно?", true, AddressKind::None, None);
-    let _: Decision = jrouter.gate(JEV, &chat, &other_msg, &cross_question).await;
+    let _: Decision = gate_decision(&jrouter, &chat, &other_msg, &cross_question).await;
     assert!(
         chat.followup_active(chat_id).await,
         "cross-speaker short reaction with '?' must not clear the active speaker's followup window"
     );
     let yes_followup = resolved_input("да", true, AddressKind::None, None);
     assert_ne!(
-        jrouter.gate(JEV, &chat, &owner_msg, &yes_followup).await,
+        gate_decision(&jrouter, &chat, &owner_msg, &yes_followup).await,
         Decision::Silent,
         "active speaker's followup 'да' must not return Silent or clear the followup window"
     );
@@ -890,11 +927,11 @@ async fn gate_tracks_the_active_speaker() {
         chat.followup_active(chat_id).await,
         "active speaker's followup window must survive a standalone 'да' answer"
     );
-    chat.note_reply(chat_id, Some(UserId(1))).await;
+    let _: bool = chat.note_reply_after(chat_id, Some(UserId(1)), None).await;
     let message = routed_message(1, 1_700_000_000_i64, 7, None, "максут, заткнись");
     let stop = resolved_input("заткнись", false, AddressKind::Explicit, None);
     assert_eq!(
-        router.gate(JEV, &chat, &message, &stop).await,
+        gate_decision(&router, &chat, &message, &stop).await,
         Decision::Silent
     );
     assert!(!chat.followup_active(chat_id).await);
@@ -905,7 +942,7 @@ async fn gate_tracks_the_active_speaker() {
         None,
     );
     assert_eq!(
-        router.gate(JEV, &chat, &message, &long_addressed).await,
+        gate_decision(&router, &chat, &message, &long_addressed).await,
         Decision::Reply
     );
 }
@@ -941,4 +978,29 @@ async fn mode_and_min_confidence_are_per_call_not_per_router() {
         2,
         "the same answer must pass a lower per-chat threshold"
     );
+}
+
+/// Runs the gate with `JEV` settings and returns only the decision.
+pub(crate) async fn gate_decision(
+    router: &Router,
+    chat: &ChatConfig,
+    message: &Message,
+    input: &ResolvedChatInput,
+) -> Decision {
+    router
+        .gate_outcome(JEV, chat, message, input)
+        .await
+        .decision
+}
+
+/// Builds an isolated chat configuration for gate tests.
+pub(crate) fn chat_fixture() -> ChatConfig {
+    ChatConfig::new(
+        Url::parse("http://127.0.0.1:9/v1").unwrap(),
+        "test-key".into(),
+        "test-model".into(),
+        Url::parse("http://127.0.0.1:9/search").unwrap(),
+        SearchProvider::DuckDuckGo,
+        None,
+    )
 }

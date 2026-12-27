@@ -1,6 +1,6 @@
 use crate::chat_recall::{RECALL_DATA_INSTRUCTION, RecallOutcome, recall_for_turn};
 use crate::memory::{load_router_history, replay_text};
-use crate::router::history_needed;
+use crate::router::{GateOutcome, history_needed};
 use crate::*;
 use core::fmt::Write as _;
 use core::mem::take;
@@ -24,14 +24,15 @@ pub(crate) async fn reply_with_chat(
     let Some(chat) = cfg.chat.as_ref() else {
         return;
     };
-    let Some((input, router_mode, decision)) =
+    let admitted_at = time::Instant::now();
+    let Some((input, router_mode, outcome)) =
         resolve_admitted_turn(cfg, chat, message, input_text.text, reply_ignored).await
     else {
         return;
     };
     let owner = sender.id == cfg.owner_id;
     let judge = chat.judge();
-    let judge_task = spawn_judge(&judge, &input, decision);
+    let judge_task = spawn_judge(&judge, &input, outcome.decision);
     chat.pace(sender.id).await;
     let user_lock = cfg.user_turn_lock(message.chat.id, sender.id).await;
     let _user_guard = user_lock.write().await;
@@ -83,7 +84,7 @@ pub(crate) async fn reply_with_chat(
         image: downloaded_image.as_ref(),
         effort: turn_effort,
         followup: input.followup,
-        mode: TurnMode::from_sticker(decision == Decision::Sticker),
+        mode: TurnMode::from_sticker(outcome.decision == Decision::Sticker),
         router_mode,
         reply_context: input.reply_context.as_deref(),
         bot: Some(bot),
@@ -105,10 +106,7 @@ pub(crate) async fn reply_with_chat(
     )
     .await;
     drop((catalog, typing));
-    let stub = match progress.as_ref() {
-        Some(writer) => writer.message_id().await,
-        None => None,
-    };
+    let stub = progress_stub(progress.as_ref()).await;
     finish_chat_turn(
         bot,
         message,
@@ -118,10 +116,20 @@ pub(crate) async fn reply_with_chat(
         result,
         TurnFinish {
             started: turn_started,
+            admitted_at,
+            initiative: outcome.initiative,
             stub,
         },
     )
     .await;
+}
+
+/// Reads the stub message id when the turn created a progress stub.
+async fn progress_stub(progress: Option<&chat_stub::TurnProgress>) -> Option<MessageId> {
+    match progress {
+        Some(writer) => writer.message_id().await,
+        None => None,
+    }
 }
 
 /// Resolves the inbound text and applies the router gate, returning the turn
@@ -132,7 +140,7 @@ async fn resolve_admitted_turn(
     message: &Message,
     text: &str,
     reply_ignored: bool,
-) -> Option<(ResolvedChatInput, RouterMode, Decision)> {
+) -> Option<(ResolvedChatInput, RouterMode, GateOutcome)> {
     let router = router_settings(&cfg.database, message.chat.id).await;
     if !message.chat.is_private()
         && !group_enabled(&cfg.database, message.chat.id)
@@ -159,11 +167,11 @@ async fn resolve_admitted_turn(
                 String::new()
             });
     }
-    let decision = cfg.router.gate(router, chat, message, &input).await;
-    matches!(decision, Decision::Reply | Decision::Sticker).then_some((
+    let outcome = cfg.router.gate_outcome(router, chat, message, &input).await;
+    matches!(outcome.decision, Decision::Reply | Decision::Sticker).then_some((
         input,
         router.mode,
-        decision,
+        outcome,
     ))
 }
 
@@ -212,6 +220,10 @@ async fn is_answered_burst(
 struct TurnFinish {
     /// Moment the model/tool round started.
     started: time::Instant,
+    /// Moment the inbound message passed the router gate.
+    admitted_at: time::Instant,
+    /// Whether the turn was an unsolicited group intervention.
+    initiative: bool,
     /// Stub message to edit, when research created one.
     stub: Option<MessageId>,
 }
@@ -227,12 +239,14 @@ async fn finish_chat_turn(
     finish: TurnFinish,
 ) {
     match result {
-        Ok(reply) => {
+        Ok(mut reply) => {
             tracing::info!(
                 elapsed_ms = elapsed_ms(finish.started),
                 outcome = "ok",
                 "chat turn finished"
             );
+            reply.initiative = finish.initiative;
+            reply.started_at = Some(finish.admitted_at);
             deliver_chat_reply(bot, message, cfg, chat, turn.followup, reply, finish.stub).await;
         }
         Err(reason) => {
@@ -281,7 +295,8 @@ async fn prepare_turn<'turn>(
         return Ok(Some((turn.prompt, Vec::new())));
     }
     if is_stop_turn(turn.prompt, turn.followup) {
-        chat.clear_followup(turn.chat_id).await;
+        chat.clear_followup_for(turn.chat_id, Some(turn.user_id))
+            .await;
         return Ok(None);
     }
     let prompt = match (turn.prompt.trim().is_empty(), turn.followup) {
@@ -1663,5 +1678,7 @@ fn sticker_only_reply(
         proposed_feature: state.proposed_feature,
         attachments: take(&mut state.research.attachments),
         pass: false,
+        initiative: false,
+        started_at: None,
     })
 }

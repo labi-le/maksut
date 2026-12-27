@@ -12,6 +12,7 @@ use serde_json::json;
 use tokio::sync::{Mutex, OwnedSemaphorePermit};
 
 use crate::attachment_image::{AttachmentFetcher, HttpAttachmentFetcher};
+use crate::chat_attention::{self, AttentionState};
 use crate::chat_embeddings;
 use crate::chat_profile::ProfileCache;
 use crate::chat_selector_store;
@@ -19,9 +20,6 @@ use crate::chat_stub::TurnProgress;
 use crate::chat_urls::RecentUrls;
 use crate::qdrant::QdrantClient;
 use std::sync::Mutex as StdMutex;
-
-/// Last bot activity in one chat and the user who spoke to it.
-type ActiveFollowup = (time::Instant, Option<UserId>);
 
 /// A self-improvement proposal awaiting its generated issue title.
 #[derive(Clone)]
@@ -61,8 +59,8 @@ pub(crate) struct ChatConfig {
     pub last_research: Arc<Mutex<HashMap<UserId, time::Instant>>>,
     /// Research dossiers keyed by turn.
     pub research_registry: Arc<ResearchRegistry>,
-    /// Last bot activity per chat, used to recognise follow-up turns.
-    pub last_active: Arc<Mutex<HashMap<ChatId, ActiveFollowup>>>,
+    /// Follow-up, initiative, and addressed-stop state per chat.
+    pub attention: Arc<Mutex<AttentionState>>,
     /// Recently seen URLs per chat, used by `read_url`.
     pub recent_urls: Arc<Mutex<HashMap<ChatId, RecentUrls>>>,
     /// Sender profiles used for display names.
@@ -146,7 +144,7 @@ impl ChatConfig {
             last_reply: Arc::new(Mutex::new(HashMap::new())),
             last_research: Arc::new(Mutex::new(HashMap::new())),
             research_registry: Arc::new(ResearchRegistry::from_config()),
-            last_active: Arc::new(Mutex::new(HashMap::new())),
+            attention: Arc::new(Mutex::new(AttentionState::default())),
             recent_urls: Arc::new(Mutex::new(HashMap::new())),
             profile_cache: Arc::new(Mutex::new(ProfileCache::default())),
             research_cooldown: Duration::from_secs(settings.research.cooldown_secs),
@@ -214,56 +212,6 @@ impl ChatConfig {
                 return;
             }
             time::sleep(wait).await;
-        }
-    }
-
-    /// Records that the bot just spoke in `chat_id`, keeping the active map bounded.
-    pub(crate) async fn note_reply(&self, chat_id: ChatId, user_id: Option<UserId>) {
-        let mut active = self.last_active.lock().await;
-        let now = time::Instant::now();
-        let window = Duration::from_secs(config().chat.followup_window_secs);
-        let limit = config().chat.max_active_chats;
-        if active.len() >= limit && !active.contains_key(&chat_id) {
-            active.retain(|_, (at, _)| now.duration_since(*at) < window);
-            if active.len() >= limit
-                && let Some(oldest) = active
-                    .iter()
-                    .min_by_key(|(_, (at, _))| *at)
-                    .map(|(chat, _)| *chat)
-            {
-                let _: Option<ActiveFollowup> = active.remove(&oldest);
-            }
-        }
-        let _: Option<ActiveFollowup> = active.insert(chat_id, (now, user_id));
-    }
-
-    /// Forgets the follow-up window for `chat_id`.
-    pub(crate) async fn clear_followup(&self, chat_id: ChatId) {
-        let mut active = self.last_active.lock().await;
-        let _: Option<ActiveFollowup> = active.remove(&chat_id);
-    }
-
-    /// Whether a reply in `chat_id` would still count as a follow-up.
-    pub(crate) async fn followup_active(&self, chat_id: ChatId) -> bool {
-        self.followup_speaker(chat_id).await.is_some()
-    }
-
-    /// The speaker a live follow-up window belongs to, dropping the entry once it expires.
-    pub(crate) async fn followup_speaker(&self, chat_id: ChatId) -> Option<Option<UserId>> {
-        let mut active = self.last_active.lock().await;
-        let now = time::Instant::now();
-        match active.get(&chat_id).copied() {
-            Some((at, speaker))
-                if now.duration_since(at)
-                    < Duration::from_secs(config().chat.followup_window_secs) =>
-            {
-                Some(speaker)
-            }
-            Some(_) => {
-                let _: Option<ActiveFollowup> = active.remove(&chat_id);
-                None
-            }
-            None => None,
         }
     }
 
@@ -421,6 +369,76 @@ impl ChatConfig {
         self.search
             .web_search_with(query, recency, limit, progress)
             .await
+    }
+
+    /// Refreshes the follow-up window unless an addressed stop arrived after `since`.
+    pub(crate) async fn note_reply_after(
+        &self,
+        chat_id: ChatId,
+        user_id: Option<UserId>,
+        since: Option<time::Instant>,
+    ) -> bool {
+        chat_attention::note_reply_after(self, chat_id, user_id, since).await
+    }
+
+    /// Forgets the follow-up window for `chat_id`.
+    pub(crate) async fn clear_followup(&self, chat_id: ChatId) {
+        chat_attention::clear_followup(self, chat_id).await;
+    }
+
+    /// Forgets `chat_id`'s follow-up window only when it belongs to `speaker`.
+    pub(crate) async fn clear_followup_for(&self, chat_id: ChatId, speaker: Option<UserId>) {
+        chat_attention::clear_followup_for(self, chat_id, speaker).await;
+    }
+
+    /// Whether a reply in `chat_id` would still count as a follow-up.
+    pub(crate) async fn followup_active(&self, chat_id: ChatId) -> bool {
+        chat_attention::followup_active(self, chat_id).await
+    }
+
+    /// The speaker a live follow-up window belongs to, dropping the entry once it expires.
+    pub(crate) async fn followup_speaker(&self, chat_id: ChatId) -> Option<Option<UserId>> {
+        chat_attention::followup_speaker(self, chat_id).await
+    }
+
+    /// Records an addressed stop and clears only that speaker's exchange.
+    pub(crate) async fn record_stop_at(
+        &self,
+        chat_id: ChatId,
+        sender: Option<UserId>,
+        now: time::Instant,
+    ) {
+        chat_attention::record_stop_at(self, chat_id, sender, now).await;
+    }
+
+    /// Drops a stop entry old enough that a concurrent stop is preserved.
+    pub(crate) async fn clear_stop_before(
+        &self,
+        chat_id: ChatId,
+        sender: Option<UserId>,
+        before: time::Instant,
+    ) {
+        chat_attention::clear_stop_before(self, chat_id, sender, before).await;
+    }
+
+    /// Reads the stop and initiative timers without mutating them.
+    pub(crate) async fn attention_status(
+        &self,
+        chat_id: ChatId,
+        sender: Option<UserId>,
+        now: time::Instant,
+    ) -> chat_attention::AttentionStatus {
+        chat_attention::attention_status(self, chat_id, sender, now).await
+    }
+
+    /// Atomically claims the group's unsolicited-intervention slot.
+    pub(crate) async fn claim_initiative_at(
+        &self,
+        chat_id: ChatId,
+        sender: Option<UserId>,
+        now: time::Instant,
+    ) -> bool {
+        chat_attention::claim_initiative_at(self, chat_id, sender, now).await
     }
 }
 

@@ -275,7 +275,7 @@ pub(crate) const EFFORT_QUESTION: &str = "effort";
 ///
 /// The prompt plus the message it replies to, because a two-word "почему?" only
 /// carries its difficulty with that context. Mirrors the reply-context line of
-/// `router::jev_state`.
+/// `router_gate::jev_state`.
 pub(crate) fn judge_state(prompt: &str, reply_context: Option<&str>) -> String {
     let mut state = clamp_state(prompt);
     if let Some(context) = reply_context {

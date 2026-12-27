@@ -1,6 +1,7 @@
 use crate::addressing::{
-    AddressKind, address_kind, explicit_mention, is_bare_bot_name, named_content_left,
-    reply_to_bot, vocative_bot_address,
+    AddressKind, BotMention, ReplyTarget, address_kind, addresses_other_participant,
+    classify_bot_mention, explicit_mention, is_bare_bot_name, named_content_left, reply_to_bot,
+    vocative_bot_address,
 };
 use crate::chat_style::resolve_addressed_chat;
 use crate::feature_support::feature_message;
@@ -207,4 +208,156 @@ fn reply_to_bot_media_post_is_not_addressed_to_bot() {
         address_kind(&reply_to_text, "а щас", "MyBot"),
         AddressKind::Explicit
     );
+}
+
+/// # Panics
+///
+/// Panics when a message fixture cannot be deserialised or classified.
+#[test]
+fn third_person_name_mentions_are_not_direct_addresses() {
+    for text in [
+        "Максут опять выдумал",
+        "в общем-то максут всю идею рассказал",
+        "бля через максута можно скачать больше чем через тикток",
+    ] {
+        assert_eq!(kind("supergroup", text), AddressKind::None, "{text}");
+        assert!(classify_bot_mention(text, "MyBot").is_any(), "{text}");
+    }
+    for text in [
+        "максут, что нового?",
+        "Максут что такое Rust",
+        "максут почему у него МакБук изогнутый",
+    ] {
+        assert_eq!(kind("supergroup", text), AddressKind::Named, "{text}");
+    }
+    let peer_reply: Message = serde_json::from_value(serde_json::json!({
+        "message_id": 10_i32,
+        "date": 1_700_000_100_i32,
+        "chat": { "id": -1_002_045_081_420_i64, "type": "supergroup" },
+        "from": { "id": 280_584_660_i32, "is_bot": false, "first_name": "Вадик" },
+        "text": "еба идея максут раз в день вечером присылай короткие уроки по эсперанто",
+        "reply_to_message": {
+            "message_id": 9_i32,
+            "date": 1_700_000_090_i32,
+            "chat": { "id": -1_002_045_081_420_i64, "type": "supergroup" },
+            "from": { "id": 28_i32, "is_bot": false, "first_name": "Андрей" },
+            "text": "идея"
+        }
+    }))
+    .unwrap();
+    let text = "еба идея максут раз в день вечером присылай короткие уроки по эсперанто";
+    assert!(classify_bot_mention(text, "MyBot").is_any());
+    assert_eq!(
+        address_kind(&peer_reply, text, "MyBot"),
+        AddressKind::None,
+        "a mid-sentence name stays a semantic candidate for the router"
+    );
+}
+
+/// # Panics
+///
+/// Panics when a peer vocative or discourse marker is classified wrongly.
+#[test]
+fn peer_vocatives_are_general_but_discourse_markers_are_not() {
+    assert!(addresses_other_participant(
+        "Костя, а нахуя ты открепил смешное сообщение которое я закрепил?",
+        true
+    ));
+    assert!(addresses_other_participant(
+        "Роман, а твой бот при чем?",
+        true
+    ));
+    assert!(addresses_other_participant(
+        "Костя, удаляй этого бота",
+        false
+    ));
+    assert!(!addresses_other_participant("Хорошо, ты понял?", true));
+    assert!(!addresses_other_participant(
+        "Слушай, а что думаешь про видеокарты?",
+        true
+    ));
+    assert!(!addresses_other_participant(
+        "смотри, а это работает?",
+        true
+    ));
+    assert!(!addresses_other_participant("Максут, проверь логи", false));
+    assert!(!addresses_other_participant(
+        "он опять что-то выдумал",
+        false
+    ));
+}
+
+/// # Panics
+///
+/// Panics when mention or reply-target classification loses a distinction.
+#[test]
+fn mention_and_reply_target_enums_classify_once() {
+    assert_eq!(
+        classify_bot_mention("Максут опять выдумал", "MyBot"),
+        BotMention::Edge
+    );
+    assert_eq!(
+        classify_bot_mention("в общем-то максут всю идею рассказал", "MyBot"),
+        BotMention::Middle
+    );
+    assert_eq!(
+        classify_bot_mention("через максута можно скачать", "MyBot"),
+        BotMention::Oblique
+    );
+    assert_eq!(
+        classify_bot_mention("просто текст", "MyBot"),
+        BotMention::None
+    );
+    let target = |from: serde_json::Value, reply: Option<serde_json::Value>| {
+        let mut value = serde_json::json!({
+            "message_id": 1,
+            "date": 1_700_000_000,
+            "chat": { "id": -7, "type": "supergroup" },
+            "from": from,
+            "text": "а что там?"
+        });
+        if let Some(reply) = reply {
+            value["reply_to_message"] = reply;
+        }
+        let message: Message = serde_json::from_value(value).unwrap();
+        ReplyTarget::classify(&message, "MyBot")
+    };
+    let human = serde_json::json!({"id": 28, "is_bot": false, "first_name": "Вадик"});
+    let bot = serde_json::json!({
+        "id": 8, "is_bot": true, "first_name": "Maksut", "username": "MyBot"
+    });
+    let reply = |from: serde_json::Value| {
+        serde_json::json!({
+            "message_id": 2,
+            "date": 1_700_000_000,
+            "chat": { "id": -7, "type": "supergroup" },
+            "from": from,
+            "text": "старое"
+        })
+    };
+    assert_eq!(target(human.clone(), None), ReplyTarget::None);
+    assert_eq!(target(human.clone(), Some(reply(bot))), ReplyTarget::Bot);
+    assert_eq!(
+        target(human.clone(), Some(reply(human))),
+        ReplyTarget::Other
+    );
+}
+
+/// # Panics
+///
+/// Panics when a vocative imperative or oblique bot-name form is misread.
+#[test]
+fn bot_vocative_is_nominative_and_keeps_imperatives() {
+    for text in [
+        "Максут пришли фото",
+        "Максут скинь стикер",
+        "Максут удали это",
+    ] {
+        assert!(
+            vocative_bot_address(text, "MyBot"),
+            "imperative address: {text}"
+        );
+    }
+    assert!(!vocative_bot_address("Максут опять выдумал факты", "MyBot"));
+    assert!(!vocative_bot_address("спроси у максута", "MyBot"));
 }

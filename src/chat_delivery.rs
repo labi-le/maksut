@@ -104,7 +104,7 @@ pub(crate) async fn deliver_chat_reply(
     mut reply: ChatReply,
     stub: Option<MessageId>,
 ) {
-    if deliver_pass(bot, message, cfg, chat, followup, &reply, stub).await {
+    if deliver_pass(bot, message, cfg, followup, &reply, stub).await {
         return;
     }
     let sticker_delivered = deliver_sticker_with_incident(bot, message, cfg, &reply).await;
@@ -118,7 +118,7 @@ pub(crate) async fn deliver_chat_reply(
         delivered = true;
         spawn_attachments(bot, message, chat, attachments);
     }
-    settle_followup(message, chat, followup, delivered).await;
+    settle_followup(message, chat, followup, delivered, &reply).await;
     chat_reply_delivered(&reply, delivered, delivered_text_present, sticker_delivered);
 }
 
@@ -129,7 +129,6 @@ async fn deliver_pass(
     bot: &Bot,
     message: &Message,
     cfg: &Settings,
-    chat: &ChatConfig,
     followup: bool,
     reply: &ChatReply,
     stub: Option<MessageId>,
@@ -145,9 +144,7 @@ async fn deliver_pass(
     if keeps_address {
         attachment_send::cleanup(&reply.attachments).await;
         chat_stub::discard(bot, message.chat.id, stub).await;
-        chat.note_reply(message.chat.id, message.from.as_ref().map(|user| user.id))
-            .await;
-        tracing::debug!("PASS reply kept followup active, nothing delivered");
+        tracing::debug!("PASS reply delivered silently");
         return true;
     }
     if followup {
@@ -351,14 +348,22 @@ fn spawn_attachments(
 }
 
 /// Clears or refreshes the followup window after a delivery.
-async fn settle_followup(message: &Message, chat: &ChatConfig, followup: bool, delivered: bool) {
+async fn settle_followup(
+    message: &Message,
+    chat: &ChatConfig,
+    followup: bool,
+    delivered: bool,
+    reply: &ChatReply,
+) {
     let prompt = message.text().or_else(|| message.caption()).unwrap_or("");
+    let sender = message.from.as_ref().map(|user| user.id);
     if is_stop_followup(prompt) && (followup || prompt.split_whitespace().count() <= 7) {
-        chat.clear_followup(message.chat.id).await;
+        chat.clear_followup_for(message.chat.id, sender).await;
         return;
     }
-    if delivered {
-        chat.note_reply(message.chat.id, message.from.as_ref().map(|user| user.id))
+    if delivered && !reply.initiative && !reply.pass {
+        let _: bool = chat
+            .note_reply_after(message.chat.id, sender, reply.started_at)
             .await;
     }
 }

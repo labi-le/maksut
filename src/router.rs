@@ -1,8 +1,15 @@
-use crate::addressing::{AddressKind, addresses_other_participant};
-use crate::chat_style::is_stop_followup;
+use crate::addressing::{AddressKind, BotMention, ReplyTarget, addresses_other_participant};
 use crate::jev::JevClient;
 use crate::prelude::*;
-use crate::{ChatRouterSettings, RouterMode, RouterSettings, parse_http_endpoint};
+pub(crate) use crate::router_gate::{ambient_question, history_needed};
+use crate::router_gate::{
+    gate_outcome as run_gate_outcome, history_expects_answer, history_has_bot_turn, jev_state,
+    third_person_reference,
+};
+use crate::{
+    ChatConfig, ChatRouterSettings, ResolvedChatInput, RouterMode, RouterSettings,
+    parse_http_endpoint,
+};
 
 /// What the router does with one candidate message.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -17,14 +24,42 @@ pub(crate) enum Decision {
     Sticker,
 }
 
+/// Whether the routing happens in a private or group chat.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ChatKind {
+    /// A group or supergroup chat.
+    Group,
+    /// A one-to-one private chat.
+    Private,
+}
+
+impl ChatKind {
+    /// Whether this is a private chat.
+    pub(crate) const fn is_private(self) -> bool {
+        matches!(self, Self::Private)
+    }
+}
+
+/// Whether the message was forwarded from another chat.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Forwarded {
+    /// The message is not forwarded.
+    No,
+    /// The message is forwarded.
+    Yes,
+}
+
+impl Forwarded {
+    /// Whether the message is forwarded.
+    pub(crate) const fn is_forwarded(self) -> bool {
+        matches!(self, Self::Yes)
+    }
+}
+
 /// Everything the decision may look at.
 ///
 /// The caller supplies bounded history; the router itself does no database
 /// reads and stays O(1) plus one bounded HTTP call.
-#[expect(
-    clippy::struct_excessive_bools,
-    reason = "independent routing facts read as named flags at the decision boundary"
-)]
 pub(crate) struct RouterInput<'text> {
     /// The candidate message text.
     pub text: &'text str,
@@ -34,16 +69,31 @@ pub(crate) struct RouterInput<'text> {
     pub followup: bool,
     /// The message is a stop phrase.
     pub stop: bool,
-    /// The chat is private.
-    pub private: bool,
-    /// The message is forwarded.
-    pub forwarded: bool,
+    /// Whether the chat is private or a group.
+    pub chat_kind: ChatKind,
+    /// Whether the message is forwarded.
+    pub forwarded: Forwarded,
     /// Text of the message being replied to, if any.
     pub reply_context: Option<&'text str>,
+    /// Who the Telegram reply targets.
+    pub reply_target: ReplyTarget,
+    /// How the message mentions the bot by name.
+    pub bot_mention: BotMention,
+    /// The sender's bounded display label.
+    pub sender: &'text str,
     /// The message is only a bot name, a wake word.
     pub wake_name: bool,
     /// Recent chat messages for the classifier, oldest first.
     pub history: &'text str,
+}
+
+/// Router decision plus whether it claimed an unsolicited intervention.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct GateOutcome {
+    /// Resulting router decision.
+    pub decision: Decision,
+    /// Whether an unsolicited intervention slot was claimed.
+    pub initiative: bool,
 }
 /// The jev client is built whenever its credentials exist, not only when the
 /// global mode is `jev`: a single chat can turn the router on while every other
@@ -57,6 +107,17 @@ pub(crate) struct Router {
 }
 
 impl Router {
+    /// Applies stop, attention, peer, and classifier rules to one message.
+    pub(crate) async fn gate_outcome(
+        &self,
+        settings: ChatRouterSettings,
+        chat: &ChatConfig,
+        message: &Message,
+        input: &ResolvedChatInput,
+    ) -> GateOutcome {
+        run_gate_outcome(self, settings, chat, message, input).await
+    }
+
     /// Builds a router from an optional classifier and its semaphore.
     pub(crate) const fn new(jev: Option<JevClient>, jev_slots: Option<Arc<Semaphore>>) -> Self {
         Self { jev, jev_slots }
@@ -104,81 +165,6 @@ impl Router {
         ))
     }
 
-    /// Decides one candidate message for this chat.
-    pub(crate) async fn gate(
-        &self,
-        settings: ChatRouterSettings,
-        chat: &crate::ChatConfig,
-        message: &Message,
-        input: &crate::ResolvedChatInput,
-    ) -> Decision {
-        let stop = is_stop_followup(&input.prompt)
-            && (input.followup || input.prompt.split_whitespace().count() <= 7);
-        let sender_id = message.from.as_ref().map(|user| user.id);
-        let active_speaker = if settings.mode != RouterMode::Off && input.followup {
-            chat.followup_speaker(message.chat.id).await
-        } else {
-            None
-        };
-        let cross_speaker_followup = settings.mode != RouterMode::Off
-            && input.followup
-            && input.address == AddressKind::None
-            && !input.wake_name
-            && active_speaker.is_some_and(|sp| sp.is_some() && sp != sender_id);
-        let decision = if !stop
-            && cross_speaker_followup
-            && (input.reply_context.is_some()
-                || addresses_other(&input.prompt)
-                || !expects_answer(&input.prompt))
-        {
-            Decision::Wait
-        } else if settings.mode != RouterMode::Off
-            && !stop
-            && input.address == AddressKind::None
-            && is_short_reaction(&input.prompt)
-        {
-            Decision::Silent
-        } else {
-            self.decide(
-                settings,
-                &RouterInput {
-                    text: &input.prompt,
-                    address: input.address,
-                    followup: input.followup,
-                    stop,
-                    private: message.chat.is_private(),
-                    forwarded: message.forward_origin().is_some(),
-                    reply_context: input.reply_context.as_deref(),
-                    wake_name: input.wake_name,
-                    history: &input.router_history,
-                },
-            )
-            .await
-        };
-        if settings.mode != RouterMode::Off {
-            tracing::info!(
-                chat_id = message.chat.id.0,
-                msg_id = message.id.0,
-                mode = ?settings.mode,
-                address = ?input.address,
-                followup = input.followup,
-                stop,
-                wake_name = input.wake_name,
-                decision = ?decision,
-                "router decision"
-            );
-        }
-        let unaddressed_peer_turn = input.address == AddressKind::None
-            && !cross_speaker_followup
-            && (input.reply_context.is_some() || addresses_other(&input.prompt));
-        if (decision == Decision::Silent && (!cross_speaker_followup || stop))
-            || (decision == Decision::Wait && unaddressed_peer_turn)
-        {
-            chat.clear_followup(message.chat.id).await;
-        }
-        decision
-    }
-
     /// Applies stop, address, followup, and classifier rules in order.
     pub(crate) async fn decide(
         &self,
@@ -186,8 +172,6 @@ impl Router {
         input: &RouterInput<'_>,
     ) -> Decision {
         if input.stop {
-            // `off` keeps the historical path, where stop phrases are handled
-            // after the model turn; `jev` closes the window at once.
             return match settings.mode {
                 RouterMode::Off => Decision::Reply,
                 RouterMode::Jev => Decision::Silent,
@@ -209,12 +193,20 @@ impl Router {
         if input.wake_name {
             return self.decide_wake(input, settings, rules, text).await;
         }
-        if !addressed && input.followup && matches!(rules, Decision::Reply | Decision::Silent) {
-            return rules;
+        if !addressed && is_short_reaction(text) {
+            return Decision::Silent;
         }
-        if !addressed && input.followup && (input.reply_context.is_some() || addresses_other(text))
+        if !addressed
+            && !input.bot_mention.is_any()
+            && (input.reply_target.is_other()
+                || input.reply_context.is_some()
+                || addresses_other(text))
         {
-            return Decision::Wait;
+            return if input.followup {
+                Decision::Wait
+            } else {
+                Decision::Silent
+            };
         }
         if !addressed && !input.followup && !can_wake_ambient(input, text) {
             return Decision::Silent;
@@ -364,7 +356,7 @@ pub(crate) fn decide_rules(input: &RouterInput<'_>) -> Decision {
     if text.is_empty() || is_short_reaction(text) {
         return Decision::Silent;
     }
-    if input.reply_context.is_some() || addresses_other(text) {
+    if input.reply_target.is_other() || input.reply_context.is_some() || addresses_other(text) {
         return Decision::Wait;
     }
     if expects_answer(text) {
@@ -384,7 +376,7 @@ const REQUEST_STEMS: &str = "скаж расскаж найд покаж объ�
     посчита помог пришл скин поищ обнов запус постав удал исправ добав сравн cравн подскаж \
     дай напомн нарису состав придум предлож попробу кинь глян оформ созда запиш сохран запомн \
     забуд извин выбер прочит откро разбер поясн изуч посмотри чекн оцен проанализир \
-    проресерч заресерч ресерч ресерчн загугл погугл нагугл";
+    проресерч заресерч ресерч ресерчн загугл погугл нагугл продолж присыл";
 
 /// Whether the word is an imperative request verb rather than a past-tense form.
 fn is_request_verb(w: &str) -> bool {
@@ -403,7 +395,7 @@ fn is_request_verb(w: &str) -> bool {
 }
 
 /// Whether any word of the text is an imperative request verb.
-fn lower_has_action_verb(text: &str) -> bool {
+pub(crate) fn lower_has_action_verb(text: &str) -> bool {
     text.to_lowercase()
         .split(|ch: char| !ch.is_alphanumeric())
         .filter(|w| !w.is_empty())
@@ -411,12 +403,12 @@ fn lower_has_action_verb(text: &str) -> bool {
 }
 
 /// Whether the text is addressed to another participant.
-fn addresses_other(text: &str) -> bool {
+pub(crate) fn addresses_other(text: &str) -> bool {
     addresses_other_participant(text, expects_answer(text))
 }
 
 /// Whether the text asks for or continues a question.
-fn expects_answer(text: &str) -> bool {
+pub(crate) fn expects_answer(text: &str) -> bool {
     const FOLLOWUP_PREFIXES: &str = "а если \nа про \nа по \nа насчет \nа насчёт \nа без \nа с \n\
         а не \nа давай\nа может\nа щас\nа сейчас\nа теперь\nа тут\nа там\nа ты\nа эту\nа этот\n\
         а это\nа вот \nа другой\nа другая\nа другое\nа другие\nа еще \nа ещё \nи эту\nи этот\n\
@@ -461,7 +453,7 @@ fn is_conjunction_followup(lower: &str) -> bool {
 }
 
 /// Whether the text contains a question word or a request verb.
-fn has_question_or_request(lower: &str) -> bool {
+pub(crate) fn has_question_or_request(lower: &str) -> bool {
     lower.contains('?')
         || lower
             .split(|ch: char| !ch.is_alphanumeric())
@@ -474,49 +466,19 @@ fn has_question_or_request(lower: &str) -> bool {
             })
 }
 
-/// Whether an unaddressed message has the shape that can wake the bot.
-pub(crate) fn ambient_question(text: &str, forwarded: bool, has_reply: bool) -> bool {
-    let lower = text.to_lowercase();
-    !has_reply
-        && !forwarded
-        && !addresses_other(text)
-        && !is_short_reaction(text)
-        && !lower.starts_with("[переслано]")
-        && (has_question_or_request(&lower)
-            || lower.split(|ch: char| !ch.is_alphanumeric()).any(|word| {
-                ["бот", "нейронк", "иишк"]
-                    .iter()
-                    .any(|stem| word.starts_with(stem))
-            }))
-}
-
 /// Whether the router's ambient wake rule applies to one input.
 fn can_wake_ambient(input: &RouterInput<'_>, text: &str) -> bool {
-    ambient_question(text, input.forwarded, input.reply_context.is_some())
-}
-
-/// Whether the router needs the bounded recent history for this input.
-pub(crate) fn history_needed(input: &crate::ResolvedChatInput, forwarded: bool) -> bool {
-    input.address == AddressKind::None
-        && (input.wake_name
-            || (!input.followup
-                && ambient_question(&input.prompt, forwarded, input.reply_context.is_some())))
-}
-
-/// Whether the recent packet holds a question or a bot turn.
-fn history_expects_answer(history: &str) -> bool {
-    history.lines().any(|line| {
-        let Some((role, rest)) = line.split_once(' ') else {
-            return false;
-        };
-        if role == "assistant" {
-            return true;
-        }
-        role == "user"
-            && rest
-                .split_once(": ")
-                .is_some_and(|(_, body)| expects_answer(body))
-    })
+    if input.forwarded.is_forwarded() {
+        return false;
+    }
+    input.bot_mention.is_any()
+        || (third_person_reference(text) && history_has_bot_turn(input.history))
+        || ambient_question(
+            text,
+            input.forwarded.is_forwarded(),
+            input.reply_target.is_some() || input.reply_context.is_some(),
+            input.bot_mention,
+        )
 }
 
 /// Acknowledgements that need no reply.
@@ -528,7 +490,7 @@ const REACTIONS: &str = "спасибо\nспс\nсяп\nблагодарю\nо�
     блядь\nпизда\nпиздец\nпиздос\nсука\nебать\nахуеть\nохуеть\nнихуя\nнихера\nжесть\nкапец\n\
     треш\nтрэш\nкринж";
 /// Whether the text is a short acknowledgement rather than a request.
-fn is_short_reaction(text: &str) -> bool {
+pub(crate) fn is_short_reaction(text: &str) -> bool {
     if text.chars().count() > 48 {
         return false;
     }
@@ -561,34 +523,4 @@ const MAX_STATE_CHARS: usize = 2000;
 /// share one cap so an enormous message cannot inflate a classification call.
 pub(crate) fn clamp_state(value: &str) -> String {
     value.chars().take(MAX_STATE_CHARS).collect()
-}
-/// Renders the classifier prompt for one candidate message.
-fn jev_state(input: &RouterInput<'_>) -> String {
-    let chat = if input.private {
-        "личный"
-    } else {
-        "группа"
-    };
-    let address = match input.address {
-        AddressKind::Explicit => "явное",
-        AddressKind::Named => "по имени",
-        AddressKind::None => "нет",
-    };
-    let followup = if input.followup { "да" } else { "нет" };
-    let wake_name = if input.wake_name { "да" } else { "нет" };
-    let message = clamp_state(input.text.trim());
-    let mut state = format!(
-        "чат: {chat}\nобращение: {address}\nокно продолжения: {followup}\nимя отдельным сообщением: {wake_name}"
-    );
-    if !input.history.is_empty() {
-        state.push_str("\nпоследние сообщения:\n");
-        state.push_str(&clamp_state(input.history));
-    }
-    state.push_str("\nсообщение: ");
-    state.push_str(&message);
-    if let Some(context) = input.reply_context {
-        state.push_str("\nконтекст ответа: ");
-        state.push_str(&clamp_state(context));
-    }
-    state
 }

@@ -23,9 +23,6 @@ pub(crate) const BOT_NAME_FORMS: &[&str] = &[
     "maksut",
 ];
 
-/// Name forms that can act as a vocative at a message edge.
-const BOT_VOCATIVE_FORMS: &[&str] = &["максут", "максутка", "максутик", "maksut"];
-
 /// Token equality must survive a repeated-letter stretch.
 fn fold_repeats(value: &str) -> String {
     let mut folded = String::with_capacity(value.len());
@@ -44,6 +41,88 @@ fn is_name_form(word: &str, bot_name: Option<&str>) -> bool {
     let folded = fold_repeats(word);
     BOT_NAME_FORMS.contains(&folded.as_str())
         || bot_name.is_some_and(|name| folded == fold_repeats(name))
+}
+
+/// Nominative name forms that can act as an unambiguous vocative.
+const BOT_NOMINATIVE_FORMS: &[&str] = &["максут", "максутка", "максутик", "maksut"];
+
+/// Whether a word is a nominative name form or the configured bot username.
+fn is_nominative_name(word: &str, bot_name: Option<&str>) -> bool {
+    let folded = fold_repeats(word);
+    BOT_NOMINATIVE_FORMS.contains(&folded.as_str())
+        || bot_name.is_some_and(|name| folded == fold_repeats(name))
+}
+
+/// How a message mentions the bot by name.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum BotMention {
+    /// The text contains no bot name or username.
+    #[default]
+    None,
+    /// Only an oblique form appears, for example `у максута`.
+    Oblique,
+    /// A nominative name appears mid-sentence.
+    Middle,
+    /// A nominative name is the first or last token.
+    Edge,
+}
+
+impl BotMention {
+    /// Any bot-name form appears in the text.
+    pub(crate) const fn is_any(self) -> bool {
+        !matches!(self, Self::None)
+    }
+
+    /// A nominative name appears anywhere in the text.
+    pub(crate) const fn is_nominative(self) -> bool {
+        matches!(self, Self::Middle | Self::Edge)
+    }
+
+    /// A nominative name is the first or last token.
+    pub(crate) const fn at_edge(self) -> bool {
+        matches!(self, Self::Edge)
+    }
+}
+
+/// Classifies all bot-name forms in one pass over the message words.
+pub(crate) fn classify_bot_mention(text: &str, bot_username: &str) -> BotMention {
+    let folded_bot = (!bot_username.is_empty()).then(|| fold_repeats(&bot_username.to_lowercase()));
+    let mut words = text.split_whitespace().peekable();
+    let mut saw_any = false;
+    let mut saw_nominative = false;
+    let mut is_first = true;
+    while let Some(word) = words.next() {
+        let first = is_first;
+        is_first = false;
+        let last = words.peek().is_none();
+        let core = word.trim_matches(|ch: char| !ch.is_alphanumeric());
+        if core.is_empty() {
+            continue;
+        }
+        let folded = fold_repeats(&core.to_lowercase());
+        let named = BOT_NAME_FORMS.contains(&folded.as_str())
+            || folded_bot.as_deref() == Some(folded.as_str());
+        if !named {
+            continue;
+        }
+        saw_any = true;
+        let nominative = BOT_NOMINATIVE_FORMS.contains(&folded.as_str())
+            || folded_bot.as_deref() == Some(folded.as_str());
+        if !nominative {
+            continue;
+        }
+        if first || last {
+            return BotMention::Edge;
+        }
+        saw_nominative = true;
+    }
+    if saw_nominative {
+        BotMention::Middle
+    } else if saw_any {
+        BotMention::Oblique
+    } else {
+        BotMention::None
+    }
 }
 
 /// Whether the message is only a bot name, a wake word rather than content.
@@ -114,6 +193,46 @@ pub(crate) fn is_bot_media_post(reply: &Message) -> bool {
             .is_some_and(|line| line.starts_with("От ") && line.len() > "От ".len())
 }
 
+/// Who a Telegram reply points at.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum ReplyTarget {
+    /// The message is not a reply.
+    #[default]
+    None,
+    /// The message replies to one of the bot's own messages.
+    Bot,
+    /// The message replies to another participant's message.
+    Other,
+}
+
+impl ReplyTarget {
+    /// Classifies the Telegram reply target once from the message metadata.
+    pub(crate) fn classify(message: &Message, bot_username: &str) -> Self {
+        if message.reply_to_message().is_none() {
+            Self::None
+        } else if reply_to_bot(message, bot_username) {
+            Self::Bot
+        } else {
+            Self::Other
+        }
+    }
+
+    /// The reply targets the bot's own message.
+    pub(crate) const fn is_bot(self) -> bool {
+        matches!(self, Self::Bot)
+    }
+
+    /// The reply targets another participant's message.
+    pub(crate) const fn is_other(self) -> bool {
+        matches!(self, Self::Other)
+    }
+
+    /// The message replies to any Telegram message.
+    pub(crate) const fn is_some(self) -> bool {
+        !matches!(self, Self::None)
+    }
+}
+
 /// Whether the message replies to one of the bot's own messages.
 pub(crate) fn reply_to_bot(message: &Message, bot_username: &str) -> bool {
     message.reply_to_message().is_some_and(|reply| {
@@ -152,12 +271,25 @@ pub(crate) fn explicit_mention(text: &str, bot_username: &str) -> bool {
 
 /// Classifies how the message relates to the bot.
 pub(crate) fn address_kind(message: &Message, text: &str, bot_username: &str) -> AddressKind {
-    let private = message.chat.is_private() || reply_to_bot(message, bot_username);
+    address_kind_with_target(
+        message,
+        text,
+        bot_username,
+        ReplyTarget::classify(message, bot_username),
+    )
+}
+
+/// Classifies addressing with a precomputed Telegram reply target.
+pub(crate) fn address_kind_with_target(
+    message: &Message,
+    text: &str,
+    bot_username: &str,
+    reply_target: ReplyTarget,
+) -> AddressKind {
+    let private = message.chat.is_private() || reply_target.is_bot();
     let kind = if private || explicit_mention(text, bot_username) {
         AddressKind::Explicit
-    } else if named_content_left(text, bot_username)
-        && (message.reply_to_message().is_none() || vocative_bot_address(text, bot_username))
-    {
+    } else if named_content_left(text, bot_username) && vocative_bot_address(text, bot_username) {
         AddressKind::Named
     } else {
         AddressKind::None
@@ -183,12 +315,46 @@ pub(crate) fn named_content_left(text: &str, bot_username: &str) -> bool {
     named && !trim_name_edges(&cleaned).is_empty()
 }
 
-/// When a group message replies to another human, a casual third-person mention
-/// (`"это Максут"`, `"опять максут акции обрушил"`) is directed at the
-/// replied-to human, not the bot.
-///
-/// Only an edge vocative (`"максут, ..."`, `"... максут?"`) that is not a bare
-/// `"это максут"` clause addresses the bot directly.
+/// Lead words that make a leading bot name a third-person statement.
+const THIRD_PERSON_NAME_LEADERS: &[&str] = &[
+    "это",
+    "вот",
+    "опять",
+    "снова",
+    "просто",
+    "же",
+    "уже",
+    "там",
+    "тут",
+    "тоже",
+    "даже",
+    "зато",
+    "хотя",
+    "ведь",
+    "он",
+    "она",
+    "они",
+    "ему",
+    "ей",
+    "его",
+];
+
+/// Whether the first name token is followed by a direct-address delimiter.
+fn name_followed_by_punctuation(text: &str) -> bool {
+    text.split_whitespace().next().is_some_and(|word| {
+        word.trim_end_matches(|ch: char| ch.is_alphanumeric() || ch == '@' || ch == '_')
+            .chars()
+            .any(|ch| matches!(ch, ',' | ':' | '!' | '?'))
+    })
+}
+
+/// Whether a word looks like a third-person past-tense verb.
+fn looks_past_tense(word: &str) -> bool {
+    word.chars().count() > 2
+        && (word.ends_with('л') || word.ends_with("ла") || word.ends_with("ло"))
+}
+
+/// Whether the text directly addresses the bot by name at an edge.
 pub(crate) fn vocative_bot_address(text: &str, bot_username: &str) -> bool {
     let words: Vec<String> = text
         .split_whitespace()
@@ -200,29 +366,29 @@ pub(crate) fn vocative_bot_address(text: &str, bot_username: &str) -> bool {
     if words.len() < 2 {
         return false;
     }
-    let bot_name = (!bot_username.is_empty()).then(|| fold_repeats(&bot_username.to_lowercase()));
-    let is_vocative = |word: &str| {
-        let folded = fold_repeats(word);
-        BOT_VOCATIVE_FORMS.contains(&folded.as_str())
-            || bot_name.as_deref().is_some_and(|name| folded == name)
-    };
-    let first_voc = words.first().is_some_and(|w| is_vocative(w));
-    let last_voc = words.last().is_some_and(|w| is_vocative(w));
-    if !first_voc && !last_voc {
-        return false;
+    let bot_name = (!bot_username.is_empty()).then(|| bot_username.to_lowercase());
+    let is_name = |word: &str| is_nominative_name(word, bot_name.as_deref());
+    let first_named = words.first().is_some_and(|word| is_name(word));
+    let last_named = words.last().is_some_and(|word| is_name(word));
+    if first_named {
+        if name_followed_by_punctuation(text) {
+            return true;
+        }
+        let Some(second) = words.get(1) else {
+            return false;
+        };
+        return !THIRD_PERSON_NAME_LEADERS.contains(&second.as_str()) && !looks_past_tense(second);
     }
-    if !first_voc
-        && words
-            .first()
-            .is_some_and(|w| THIRD_PERSON_LEAD_WORDS.contains(&w.as_str()))
-    {
-        return false;
+    if last_named {
+        return words.first().is_some_and(|first| {
+            !THIRD_PERSON_LEAD_WORDS.contains(&first.as_str())
+                && !THIRD_PERSON_LEAD_PRONOUNS.contains(&first.as_str())
+        });
     }
-    true
+    false
 }
 
-/// The same edge punctuation `chat_prompt` removes before deciding that a
-/// prompt is empty.
+/// The edge punctuation stripped around prompt text.
 pub(crate) fn trim_name_edges(text: &str) -> &str {
     text.trim_matches(|ch: char| {
         ch.is_whitespace() || matches!(ch, ',' | '.' | ':' | ';' | '!' | '?' | '-')
@@ -302,7 +468,7 @@ pub(crate) const OTHER_PARTICIPANT_VOCATIVES: &[&str] = &[
 /// Pronouns that start a third-person statement about the bot.
 const THIRD_PERSON_LEAD_PRONOUNS: &[&str] = &["он", "она", "оно", "они", "ему", "ей", "им"];
 
-/// Second-person forms that address the bot directly.
+/// Second-person forms that address a participant directly.
 const SECOND_PERSON_WORDS: &[&str] = &[
     "ты",
     "тебя",
@@ -329,12 +495,88 @@ fn has_comma_before_last_word(text: &str) -> bool {
     without_last.trim_end().ends_with(',')
 }
 
+/// Common sentence starters that are not peer names.
+const NON_NAME_STARTERS: &[&str] = &[
+    "слушай",
+    "слушайте",
+    "смотри",
+    "смотрите",
+    "кстати",
+    "хорошо",
+    "ладно",
+    "понятно",
+    "конечно",
+    "спасибо",
+    "привет",
+    "здравствуйте",
+    "давай",
+    "давайте",
+    "блин",
+    "бля",
+    "прости",
+    "извини",
+    "значит",
+    "может",
+    "вообще",
+    "короче",
+    "просто",
+    "например",
+    "впрочем",
+    "согласен",
+    "согласна",
+    "правда",
+    "понял",
+];
+
+/// Whether a word has a common Russian imperative ending.
+fn looks_imperative(word: &str) -> bool {
+    word.chars().count() >= 2
+        && word.chars().all(char::is_alphabetic)
+        && (word.ends_with('й') || word.ends_with('ь') || word.ends_with('и'))
+}
+
+/// Whether the text opens with a peer vocative like `Костя, ...`.
+fn leading_peer_vocative(text: &str, has_question: bool) -> bool {
+    let trimmed = text.trim_start();
+    let Some((raw_name, rest)) = trimmed.split_once(',') else {
+        return false;
+    };
+    let name = raw_name.trim();
+    if name.split_whitespace().count() != 1
+        || name.chars().count() < 2
+        || !name.chars().all(char::is_alphabetic)
+        || !name.chars().next().is_some_and(char::is_uppercase)
+    {
+        return false;
+    }
+    let lower = name.to_lowercase();
+    if BOT_NAME_FORMS.contains(&fold_repeats(&lower).as_str())
+        || NON_NAME_STARTERS.contains(&lower.as_str())
+        || SECOND_PERSON_WORDS.contains(&lower.as_str())
+        || THIRD_PERSON_LEAD_PRONOUNS.contains(&lower.as_str())
+    {
+        return false;
+    }
+    let rest_lower = rest.to_lowercase();
+    let has_second_person = rest_lower
+        .split(|ch: char| !ch.is_alphanumeric())
+        .any(|word| SECOND_PERSON_WORDS.contains(&word));
+    let imperative = rest
+        .split_whitespace()
+        .next()
+        .is_some_and(|word| looks_imperative(&word.to_lowercase()));
+    has_question || has_second_person || imperative
+}
+
 /// Whether the message addresses another participant rather than the bot.
 pub(crate) fn addresses_other_participant(text: &str, has_question: bool) -> bool {
     if text
         .split_whitespace()
         .any(|w| w.starts_with('@') && w.len() > 2)
     {
+        return true;
+    }
+    if leading_peer_vocative(text, has_question) {
         return true;
     }
     let lower = text.to_lowercase();
@@ -346,15 +588,6 @@ pub(crate) fn addresses_other_participant(text: &str, has_question: bool) -> boo
         return false;
     };
     if OTHER_PARTICIPANT_VOCATIVES.contains(first) {
-        return true;
-    }
-    if THIRD_PERSON_LEAD_PRONOUNS.contains(first)
-        && !words.iter().any(|w| {
-            let folded = fold_repeats(w);
-            BOT_NAME_FORMS.contains(&folded.as_str())
-        })
-        && !has_question
-    {
         return true;
     }
     words.len() >= 2

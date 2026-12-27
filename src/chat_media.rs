@@ -1,6 +1,11 @@
 use crate::RouterMode;
-use crate::addressing::{AddressKind, address_kind, is_bare_bot_name};
-use crate::chat_style::{format_reply_context, resolve_addressed_chat};
+use crate::addressing::{
+    AddressKind, BotMention, ReplyTarget, address_kind_with_target, classify_bot_mention,
+    is_bare_bot_name,
+};
+use crate::chat_style::{
+    format_reply_context, resolve_addressed_chat, resolve_addressed_chat_with_target,
+};
 use crate::prelude::*;
 use crate::retry::{AttemptCtx, AttemptFailure, Category, RetryPolicy};
 use crate::retryable;
@@ -374,6 +379,10 @@ pub(crate) struct ResolvedChatInput {
     pub warn_missing_image: bool,
     /// Rendered reply context.
     pub reply_context: Option<String>,
+    /// Who the Telegram reply targets.
+    pub reply_target: ReplyTarget,
+    /// How the message mentions the bot by name.
+    pub bot_mention: BotMention,
 }
 
 /// Whether the message itself carries a photo or image document.
@@ -396,15 +405,20 @@ pub(crate) fn message_has_attachment(message: &Message) -> bool {
         || message.video_note().is_some()
 }
 
-/// Resolves the prompt, addressing, and media of a chat message.
-pub(crate) async fn resolve_chat_input(
-    message: &Message,
-    text: &str,
-    cfg: &crate::Settings,
-    reply_ignored: bool,
-    router_mode: RouterMode,
-) -> Option<ResolvedChatInput> {
-    let chat = cfg.chat.as_ref()?;
+/// Media facts resolved once for one incoming message.
+struct ResolvedMessageMedia {
+    /// The message carries non-blank own text or caption.
+    has_own_text: bool,
+    /// The current message itself has an image.
+    has_current_media: bool,
+    /// The replied-to message carries an image.
+    has_reply_photo: bool,
+    /// Best image carried by the message or its reply.
+    media: Option<(FileId, String)>,
+}
+
+/// Resolves message media and records uncaptioned current images.
+async fn resolve_message_media(message: &Message, reply_ignored: bool) -> ResolvedMessageMedia {
     let own_text = message.text().or_else(|| message.caption()).unwrap_or("");
     let current_media = message_image(message);
     let has_current_media = current_media.is_some();
@@ -431,27 +445,87 @@ pub(crate) async fn resolve_chat_input(
             .then(|| message.reply_to_message().and_then(message_image))
             .flatten()
     });
-    // The classifier repeats the name-form scan `resolve_addressed_chat` does
-    // next; mode `off` never reads the result, so do not pay for it.
+    ResolvedMessageMedia {
+        has_own_text: !own_text.trim().is_empty(),
+        has_current_media,
+        has_reply_photo,
+        media,
+    }
+}
+
+/// Resolves addressing, wake-name, reply-target, and mention facts once.
+fn resolve_router_facts(
+    message: &Message,
+    text: &str,
+    bot_username: &str,
+    router_mode: RouterMode,
+    private: bool,
+) -> (AddressKind, bool, ReplyTarget, BotMention) {
+    // New classifier facts are only read by a non-off group gate; skip every
+    // new scan in off mode and private chats.
+    let (reply_target, bot_mention) = if router_mode == RouterMode::Off || private {
+        (ReplyTarget::None, BotMention::None)
+    } else {
+        (
+            ReplyTarget::classify(message, bot_username),
+            classify_bot_mention(text, bot_username),
+        )
+    };
     let address = if router_mode == RouterMode::Off {
         AddressKind::None
+    } else if private {
+        AddressKind::Explicit
     } else {
-        address_kind(message, text, &cfg.bot_username)
+        address_kind_with_target(message, text, bot_username, reply_target)
     };
-    let wake_name = !message.chat.is_private() && is_bare_bot_name(text, &cfg.bot_username);
-    let (addressed, bare_sticker_reply) =
-        resolve_addressed_chat(message, text, &cfg.bot_username, media.is_some());
+    let wake_name =
+        router_mode != RouterMode::Off && !private && is_bare_bot_name(text, bot_username);
+    (address, wake_name, reply_target, bot_mention)
+}
+
+/// Resolves the prompt, addressing, and media of a chat message.
+pub(crate) async fn resolve_chat_input(
+    message: &Message,
+    text: &str,
+    cfg: &crate::Settings,
+    reply_ignored: bool,
+    router_mode: RouterMode,
+) -> Option<ResolvedChatInput> {
+    let chat = cfg.chat.as_ref()?;
+    let private = message.chat.is_private();
+    let media = resolve_message_media(message, reply_ignored).await;
+    let (address, wake_name, reply_target, bot_mention) =
+        resolve_router_facts(message, text, &cfg.bot_username, router_mode, private);
+    let (resolved_addressed, bare_sticker_reply) = if router_mode == RouterMode::Off || private {
+        resolve_addressed_chat(message, text, &cfg.bot_username, media.media.is_some())
+    } else {
+        resolve_addressed_chat_with_target(
+            message,
+            text,
+            &cfg.bot_username,
+            media.media.is_some(),
+            reply_target,
+        )
+    };
+    let addressed = if router_mode == RouterMode::Off
+        || matches!(address, AddressKind::Explicit | AddressKind::Named)
+    {
+        resolved_addressed
+    } else {
+        None
+    };
     let is_addressed = addressed.is_some();
     let (prompt, followup) = match addressed {
         Some(pair) => pair,
-        None if !message.chat.is_private() => {
+        None if !private => {
             let trimmed = text.trim();
-            let active =
-                if !trimmed.is_empty() && (!has_current_media || message_has_own_photo(message)) {
-                    chat.followup_active(message.chat.id).await
-                } else {
-                    false
-                };
+            let active = if !trimmed.is_empty()
+                && (!media.has_current_media || message_has_own_photo(message))
+            {
+                chat.followup_active(message.chat.id).await
+            } else {
+                false
+            };
             if active {
                 (trimmed.to_owned(), true)
             } else if router_mode != RouterMode::Off && !trimmed.is_empty() {
@@ -467,10 +541,12 @@ pub(crate) async fn resolve_chat_input(
     let reply_context = message
         .reply_to_message()
         .and_then(|reply| format_reply_context(reply, reply_ignored, &cfg.bot_username));
-    let direct_media = media.filter(|_| !followup || has_current_media || has_reply_photo);
+    let direct_media = media
+        .media
+        .filter(|_| !followup || media.has_current_media || media.has_reply_photo);
     let pending_media = match direct_media {
         Some(img) => {
-            if has_current_media && !own_text.trim().is_empty() {
+            if media.has_current_media && media.has_own_text {
                 drop(take_recent_image(message.chat.id).await);
             }
             Some(img)
@@ -501,6 +577,8 @@ pub(crate) async fn resolve_chat_input(
         pending_media,
         warn_missing_image,
         reply_context,
+        reply_target,
+        bot_mention,
     })
 }
 

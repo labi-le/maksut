@@ -1,5 +1,6 @@
 use crate::chat_media::ChatImage;
 use crate::{Bot, ChatId, Effort, FileId, RouterMode, UserId, research_attachments, self_improve};
+use tokio::time::Instant;
 
 /// Delivery and isolation mode of one chat turn.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -105,4 +106,8 @@ pub(crate) struct ChatReply {
     pub attachments: Vec<research_attachments::ResearchAttachment>,
     /// Whether the turn passes the reply gate.
     pub pass: bool,
+    /// Whether this was an unsolicited group intervention.
+    pub initiative: bool,
+    /// Moment the message was admitted, used to detect a stop issued during generation.
+    pub started_at: Option<Instant>,
 }

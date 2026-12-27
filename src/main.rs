@@ -118,8 +118,12 @@ mod reasoning;
 pub(crate) use reasoning::{Effort, ReasoningJudge, ReasoningMode, judge_state};
 #[cfg(test)]
 pub(crate) use reasoning::{ReasoningPolicy, classify};
+/// Bounded per-chat attention and follow-up state.
+mod chat_attention;
 /// Chat client configuration and proposal state.
 mod chat_client;
+/// Pre-model router gate and classifier state.
+mod router_gate;
 pub(crate) use chat_client::{ChatConfig, FeatureProposal};
 /// Chat attachment resolution and downloads.
 mod chat_media;
@@ -835,6 +839,8 @@ mod chat_status_test;
 #[cfg(test)]
 mod time_fmt_test;
 
+#[cfg(test)]
+mod attention_test;
 #[cfg(test)]
 mod chat_test;
 #[cfg(test)]

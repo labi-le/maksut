@@ -1949,8 +1949,8 @@ async fn private_chat_turns(cfg: &Arc<Settings>, group: ChatId) {
     cfg.chat.as_ref().unwrap().clear_followup(group).await;
 }
 
-/// A reply that returned PASS keeps the follow-up window, and stop phrases
-/// clear it silently.
+/// PASS does not create a follow-up window, and only the stopped speaker's
+/// exchange is cleared.
 ///
 /// # Panics
 ///
@@ -1985,13 +1985,15 @@ async fn stop_phrase_turns(api: &FeatureApi, cfg: &Arc<Settings>, group: ChatId)
     )
     .await;
     assert!(
-        cfg.chat.as_ref().unwrap().followup_active(group).await,
-        "PASS on a reply_to_bot turn must keep the speaker's followup window active via deliver_chat_reply"
+        !cfg.chat.as_ref().unwrap().followup_active(group).await,
+        "PASS must not create or refresh a followup window"
     );
-    assert!(
-        cfg.chat.as_ref().unwrap().followup_active(group).await,
-        "followup window is still active before stop phrase"
-    );
+    let _: bool = cfg
+        .chat
+        .as_ref()
+        .unwrap()
+        .note_reply_after(group, Some(UserId(1)), None)
+        .await;
     let non_owner_addressed_stop: Message = serde_json::from_value(serde_json::json!({
         "message_id": 209_i64,
         "date": 1_700_000_009_i64,
@@ -2002,13 +2004,14 @@ async fn stop_phrase_turns(api: &FeatureApi, cfg: &Arc<Settings>, group: ChatId)
     .unwrap();
     dispatch(&api.bot, cfg, non_owner_addressed_stop).await;
     assert!(
-        !cfg.chat.as_ref().unwrap().followup_active(group).await,
-        "addressed non-owner stop phrase must clear followup window after delivery"
+        cfg.chat.as_ref().unwrap().followup_active(group).await,
+        "another speaker's addressed stop must not erase the active speaker's exchange"
     );
-    cfg.chat
+    let _: bool = cfg
+        .chat
         .as_ref()
         .unwrap()
-        .note_reply(group, Some(UserId(1)))
+        .note_reply_after(group, Some(UserId(1)), None)
         .await;
     api.clear().await;
     let followup_stop: Message = serde_json::from_value(serde_json::json!({
@@ -2901,4 +2904,45 @@ async fn sticker_failure_classification_maps_safe_static_reasons() {
             ambiguous: true,
         }
     );
+}
+
+/// # Panics
+///
+/// Panics when the fixture or assertion fails.
+#[cfg(unix)]
+#[tokio::test]
+async fn resolve_chat_input_records_filtered_telegram_reply_target() {
+    let root = tempfile::tempdir().unwrap();
+    let mut cfg = fake_settings(root.path(), "#!/bin/sh\n").await;
+    let url = Url::parse("http://127.0.0.1:1/v1").unwrap();
+    cfg.chat = Some(ChatConfig::new(
+        url.clone(),
+        "key".into(),
+        "model".into(),
+        url,
+        SearchProvider::DuckDuckGo,
+        None,
+    ));
+    let message: Message = serde_json::from_value(serde_json::json!({
+        "message_id": 10_i64,
+        "date": 1_700_000_000_i64,
+        "chat": {"id": -100_701_i64, "type": "supergroup"},
+        "from": {"id": 28_i64, "is_bot": false, "first_name": "Вадик"},
+        "text": "а что там?",
+        "reply_to_message": {
+            "message_id": 9_i64,
+            "date": 1_700_000_000_i64,
+            "chat": {"id": -100_701_i64, "type": "supergroup"},
+            "from": {"id": 29_i64, "is_bot": false, "first_name": "Андрей"},
+            "text": "секретный ответ"
+        }
+    }))
+    .unwrap();
+    let resolved = resolve_chat_input(&message, "а что там?", &cfg, true, RouterMode::Jev)
+        .await
+        .unwrap();
+    assert!(resolved.reply_context.is_none());
+    assert_eq!(resolved.reply_target, addressing::ReplyTarget::Other);
+    assert_eq!(resolved.prompt, "а что там?");
+    assert_eq!(resolved.address, addressing::AddressKind::None);
 }

@@ -1,3 +1,3 @@
 What should the Telegram bot do with this chat message?
 
-A separate bot name (`максут`, `максууууут`) is a wake word: when the recent messages contain an unanswered question or the bot's own recent turn, choose `reply`. A name mention in the third person without addressing the bot stays `silent`.
+Use the bounded participant context, reply target, active window, and the message itself. Distinguish a direct address to the bot, a substantive question or criticism about the bot that is worth answering, and human-to-human chatter. Human-to-human chatter, a reply to another human, and a pure third-person mention without a request to the bot stay `silent`; a relevant question or criticism about the bot may be `reply`. A separate bot name (`максут`, `максууууут`) is a wake word: when the recent messages contain an unanswered question or the bot's own recent turn, choose `reply`.
