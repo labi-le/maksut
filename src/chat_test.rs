@@ -5572,7 +5572,7 @@ fn non_owner_notice_lists_available_tools() {
     let notice = non_owner_system_notice(&ToolRegistry::builtin(), false, false, false);
     assert!(
         notice.contains(
-            "Доступные инструменты: web_search, research, research_status, research_cancel, read_url, propose_feature, feature_status, inspect_code, github_issue, github_search, chat_profile, usage_stats, find_stickers, send_sticker, chat_search, send_chat_media, transcribe_image."
+            "Доступные инструменты: web_search, research, research_status, research_cancel, read_url, propose_feature, feature_status, inspect_code, github_issue, github_search, chat_profile, usage_stats, find_stickers, send_sticker, chat_search, select_reply_target, send_chat_media, transcribe_image."
         ),
         "{notice}"
     );

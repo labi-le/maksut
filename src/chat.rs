@@ -1588,6 +1588,7 @@ async fn finalize_round(
         decision: state.decision.take(),
         proposed_feature: state.proposed_feature,
         attachments: take(&mut state.research.attachments),
+        reply_target: state.reply_target.take(),
         ..Default::default()
     })
 }
@@ -1680,5 +1681,6 @@ fn sticker_only_reply(
         pass: false,
         initiative: false,
         started_at: None,
+        reply_target: state.reply_target.take(),
     })
 }

@@ -1,5 +1,6 @@
 use crate::*;
 use serde_json::json;
+use std::collections::HashSet;
 use tokio::fs::remove_file;
 use tokio::task::spawn_blocking;
 use tracing::field;
@@ -84,6 +85,10 @@ pub(crate) struct ToolState {
     pub chat_search_calls: usize,
     /// Selector-mode chat searches spent this turn.
     pub chat_search_selector_calls: usize,
+    /// SQLite row ids explicitly shown by this turn's `chat_search` results.
+    pub shown_search_ids: HashSet<i64>,
+    /// Selected `chat_search` row id for the final reply anchor.
+    pub reply_target: Option<i64>,
     /// Owner memory dumps spent this turn.
     pub self_memory_calls: usize,
     /// Archive media sends spent this turn.
@@ -141,6 +146,8 @@ impl ToolState {
             read_url_calls: 0,
             chat_search_calls: 0,
             chat_search_selector_calls: 0,
+            shown_search_ids: HashSet::new(),
+            reply_target: None,
             self_memory_calls: 0,
             send_chat_media_calls: 0,
             transcribe_calls: 0,
@@ -242,15 +249,56 @@ async fn chat_search_tool(ctx: &ToolContext<'_>, state: &mut ToolState, args: &V
             replay_ids: ctx.replay_ids,
         };
         return match chat_search_selector::search(&input).await {
-            Ok(text) => text,
+            Ok(text) => {
+                reply_target::track_shown_results(&text, &mut state.shown_search_ids);
+                text
+            }
             Err(reason) => format!("chat_search: {reason}"),
         };
     }
     state.chat_search_calls = state.chat_search_calls.saturating_add(1);
     ack_lookup(ctx, state);
     match chat_search::search(ctx.chat, ctx.pool, ctx.chat_id, ctx.message_id, &request).await {
-        Ok(text) => text,
+        Ok(text) => {
+            reply_target::track_shown_results(&text, &mut state.shown_search_ids);
+            text
+        }
         Err(reason) => format!("chat_search: {reason}"),
+    }
+}
+
+/// Selects one shown `chat_search` result as the final reply anchor.
+async fn select_reply_target_tool(
+    ctx: &ToolContext<'_>,
+    state: &mut ToolState,
+    args: &Value,
+) -> String {
+    if ctx.scheduled_run {
+        return "инструмент недоступен в плановом запуске".to_owned();
+    }
+    let row_id = match reply_target::parse_selection(args) {
+        Ok(id) => id,
+        Err(reason) => return reason,
+    };
+    if !state.shown_search_ids.contains(&row_id) {
+        return "message_id не показан в результатах chat_search этого хода; выбери message_id из выданных результатов".to_owned();
+    }
+    state.reply_target = Some(row_id);
+    let current_topic = reply_target::current_topic(ctx.pool, ctx.chat_id, ctx.message_id).await;
+    match reply_target::resolve(
+        ctx.pool,
+        ctx.chat_id,
+        ctx.message_id,
+        current_topic,
+        row_id,
+    )
+    .await
+    {
+        Ok(_) => "цель ответа выбрана: финальный ответ уйдёт реплаем на это сообщение истории чата; отдельное сообщение не отправляется".to_owned(),
+        Err(error) => format!(
+            "не удалось привязать ответ к выбранному сообщению: {}. Ответь на текущий вопрос и скажи, что привязать оригинал не удалось, не утверждай что показал сообщение",
+            error.message()
+        ),
     }
 }
 
@@ -1034,6 +1082,7 @@ pub(crate) async fn run_tool_call(
         ToolKind::WebSearch => web_search_tool(ctx, state, &args).await,
         ToolKind::Research => research_tool(ctx, state, &args).await,
         ToolKind::ChatSearch => chat_search_tool(ctx, state, &args).await,
+        ToolKind::SelectReplyTarget => select_reply_target_tool(ctx, state, &args).await,
         ToolKind::SendChatMedia => send_chat_media_tool(ctx, state, &args).await,
         ToolKind::TranscribeImage => transcribe_image_tool(ctx, state, &args).await,
         ToolKind::UsageStats => usage_stats_tool(ctx, state, &args).await,

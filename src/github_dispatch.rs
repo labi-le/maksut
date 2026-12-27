@@ -30,6 +30,7 @@ pub(crate) async fn run(
         | ToolKind::FindStickers
         | ToolKind::SendSticker
         | ToolKind::ChatSearch
+        | ToolKind::SelectReplyTarget
         | ToolKind::ChatIndex
         | ToolKind::SendChatMedia
         | ToolKind::TranscribeImage

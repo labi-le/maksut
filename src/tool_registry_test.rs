@@ -45,6 +45,7 @@ fn builtin_visibility_matches_current_roles() {
         "find_stickers",
         "send_sticker",
         "chat_search",
+        "select_reply_target",
         "send_chat_media",
         "transcribe_image",
         "python",
@@ -134,6 +135,7 @@ fn owner_names() -> Vec<String> {
         "find_stickers".to_owned(),
         "send_sticker".to_owned(),
         "chat_search".to_owned(),
+        "select_reply_target".to_owned(),
         "send_chat_media".to_owned(),
         "transcribe_image".to_owned(),
         "chat_index".to_owned(),
@@ -169,6 +171,7 @@ fn assert_default_payload_lists(registry: &ToolRegistry) {
             "find_stickers".to_owned(),
             "send_sticker".to_owned(),
             "chat_search".to_owned(),
+            "select_reply_target".to_owned(),
             "send_chat_media".to_owned(),
             "transcribe_image".to_owned(),
         ],
@@ -191,6 +194,7 @@ fn assert_default_payload_lists(registry: &ToolRegistry) {
             "find_stickers".to_owned(),
             "send_sticker".to_owned(),
             "chat_search".to_owned(),
+            "select_reply_target".to_owned(),
             "send_chat_media".to_owned(),
             "transcribe_image".to_owned(),
         ],
@@ -216,6 +220,7 @@ fn assert_default_payload_lists(registry: &ToolRegistry) {
             "find_stickers".to_owned(),
             "send_sticker".to_owned(),
             "chat_search".to_owned(),
+            "select_reply_target".to_owned(),
             "send_chat_media".to_owned(),
             "transcribe_image".to_owned(),
             "chat_index".to_owned(),
@@ -336,7 +341,7 @@ fn list_scheduled_tasks_schema_takes_no_arguments() {
     assert!(parameters.get("required").is_none());
 }
 
-fn expected_builtin_tools() -> [(ToolKind, &'static str, ToolVisibility); 31] {
+fn expected_builtin_tools() -> [(ToolKind, &'static str, ToolVisibility); 32] {
     use ToolVisibility::{All, Owner};
     [
         (ToolKind::WebSearch, "web_search", All),
@@ -359,6 +364,7 @@ fn expected_builtin_tools() -> [(ToolKind, &'static str, ToolVisibility); 31] {
         (ToolKind::FindStickers, "find_stickers", All),
         (ToolKind::SendSticker, "send_sticker", All),
         (ToolKind::ChatSearch, "chat_search", All),
+        (ToolKind::SelectReplyTarget, "select_reply_target", All),
         (ToolKind::SendChatMedia, "send_chat_media", All),
         (ToolKind::TranscribeImage, "transcribe_image", All),
         (ToolKind::ChatIndex, "chat_index", Owner),

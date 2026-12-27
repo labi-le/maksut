@@ -511,6 +511,7 @@ async fn selector_media_result_is_send_chat_media_compatible() {
     assert_eq!(media["message_id"], 2);
     assert_eq!(media["storage_key"], key);
     assert_eq!(media["media_description"], "фото кота");
+    assert!(state.shown_search_ids.contains(&2));
     let send = json!({
         "function": {
             "name": "send_chat_media",
@@ -617,6 +618,7 @@ async fn selector_tool_excludes_replayed_prompt_ids() {
     let output = run_tool_call(&call, &ctx, &mut state).await;
     let parsed: Value = serde_json::from_str(&output).unwrap();
     assert_eq!(parsed["rows"][0]["message_id"], "2");
+    assert!(state.shown_search_ids.contains(&2));
     assert_eq!(state.chat_search_selector_calls, 1);
     embed.task.abort();
     qdrant_server.task.abort();

@@ -44,9 +44,10 @@ const SCHEMA: &[&str] = &[
     "CREATE TABLE IF NOT EXISTS download_failure_events (failure_rowid INTEGER NOT NULL, event_index INTEGER NOT NULL, stage TEXT NOT NULL, detail TEXT NOT NULL, exit_code INTEGER, PRIMARY KEY(failure_rowid, event_index))",
     "CREATE TABLE IF NOT EXISTS chat_turns (id INTEGER PRIMARY KEY AUTOINCREMENT, chat_id INTEGER NOT NULL, user_id INTEGER NOT NULL, role TEXT NOT NULL CHECK(role IN ('user', 'assistant')), content TEXT NOT NULL, created_at INTEGER NOT NULL)",
     "CREATE INDEX IF NOT EXISTS chat_turns_lookup ON chat_turns(chat_id, user_id, created_at)",
-    "CREATE TABLE IF NOT EXISTS chat_messages (id INTEGER PRIMARY KEY AUTOINCREMENT, chat_id INTEGER NOT NULL, author_id INTEGER NOT NULL, author_name TEXT NOT NULL, role TEXT NOT NULL CHECK(role IN ('user', 'assistant')), text TEXT NOT NULL, message_id INTEGER, flags INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL, compacted_at INTEGER)",
+    "CREATE TABLE IF NOT EXISTS chat_messages (id INTEGER PRIMARY KEY AUTOINCREMENT, chat_id INTEGER NOT NULL, author_id INTEGER NOT NULL, author_name TEXT NOT NULL, role TEXT NOT NULL CHECK(role IN ('user', 'assistant')), text TEXT NOT NULL, message_id INTEGER, flags INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL, compacted_at INTEGER, thread_id INTEGER)",
     "CREATE INDEX IF NOT EXISTS chat_messages_lookup ON chat_messages(chat_id, compacted_at, id)",
     "CREATE INDEX IF NOT EXISTS chat_messages_chat_id ON chat_messages(chat_id, id)",
+    "CREATE INDEX IF NOT EXISTS chat_messages_telegram_lookup ON chat_messages(chat_id, message_id)",
     "CREATE INDEX IF NOT EXISTS chat_messages_selector_eligible ON chat_messages(chat_id, id) WHERE flags = 0 AND role IN ('user', 'assistant') AND trim(text) <> ''",
     "CREATE INDEX IF NOT EXISTS chat_messages_recall_authors ON chat_messages(chat_id, author_id, id) WHERE role = 'user' AND author_id > 0 AND flags = 0",
     "CREATE INDEX IF NOT EXISTS chat_messages_router_window ON chat_messages(chat_id, created_at, id) WHERE compacted_at IS NULL AND flags = 0",
@@ -98,6 +99,7 @@ async fn ensure_schema(pool: &SqlitePool) -> Result<(), sqlx::Error> {
         let _: SqliteQueryResult = sqlx::query(statement).execute(pool).await?;
     }
     migrate_chat_turns(pool).await?;
+    migrate_chat_message_threads(pool).await?;
     migrate_scheduled_runs(pool).await?;
     init_cache(pool).await?;
     media_store::init_media_store(pool).await?;
@@ -221,6 +223,26 @@ pub(crate) async fn delete_chat_router_row(
         .execute(pool)
         .await?;
     Ok(rows.rows_affected() > 0)
+}
+
+/// Adds the forum topic column to `chat_messages` when upgrading an old DB.
+///
+/// # Errors
+///
+/// Returns the SQLite error when the schema lookup or migration fails.
+async fn migrate_chat_message_threads(pool: &SqlitePool) -> Result<(), sqlx::Error> {
+    let present: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM pragma_table_info('chat_messages') WHERE name = 'thread_id'",
+    )
+    .fetch_one(pool)
+    .await?;
+    if present == 0 {
+        let _: SqliteQueryResult =
+            sqlx::query("ALTER TABLE chat_messages ADD COLUMN thread_id INTEGER")
+                .execute(pool)
+                .await?;
+    }
+    Ok(())
 }
 
 /// Adds scheduled-run columns introduced after the table first shipped and

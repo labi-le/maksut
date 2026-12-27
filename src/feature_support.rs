@@ -125,6 +125,10 @@ pub(crate) struct FeatureApiState {
     pub send_message_failure_permanent: bool,
     /// `sendMessage` calls observed while the limit is active.
     pub send_message_calls: usize,
+    /// Reply target id that Telegram rejects as missing for strict replies.
+    pub missing_reply_id: Option<i64>,
+    /// Reply target id whose strict send fails ambiguously.
+    pub ambiguous_reply_id: Option<i64>,
 }
 
 pub(crate) struct FeatureApi {
@@ -313,6 +317,14 @@ impl FeatureApi {
     pub(crate) async fn reject_send_message(&self) {
         self.state.lock().await.send_message_fails = true;
     }
+    /// Makes strict replies to `id` fail as if the old message were deleted.
+    pub(crate) async fn reject_reply_target(&self, id: i64) {
+        self.state.lock().await.missing_reply_id = Some(id);
+    }
+    /// Makes strict replies to `id` fail ambiguously as a server error.
+    pub(crate) async fn fail_reply_target_ambiguously(&self, id: i64) {
+        self.state.lock().await.ambiguous_reply_id = Some(id);
+    }
     /// Lets `successes` `sendMessage` calls succeed, then fails non-permanently.
     pub(crate) async fn fail_send_message_after(&self, successes: usize) {
         let mut state = self.state.lock().await;
@@ -400,6 +412,8 @@ async fn serve_request(
     };
     let delete_fails = api_state.delete_fails;
     let send_message_failure_permanent = api_state.send_message_failure_permanent;
+    let missing_reply_id = api_state.missing_reply_id;
+    let ambiguous_reply_id = api_state.ambiguous_reply_id;
     let send_message_fails = if method == "sendmessage" {
         let limited = api_state
             .send_message_success_limit
@@ -418,7 +432,35 @@ async fn serve_request(
         .as_str()
         .unwrap_or("file-1")
         .to_owned();
+    let reply_target = request
+        .fields
+        .pointer("/reply_parameters/message_id")
+        .and_then(Value::as_i64);
+    let reply_allow_missing = request
+        .fields
+        .pointer("/reply_parameters/allow_sending_without_reply")
+        .and_then(Value::as_bool)
+        == Some(true);
+    let is_text_send = matches!(method.as_str(), "sendmessage" | "sendrichmessage");
     records.lock().await.push(request);
+    if let Some(ambiguous) = ambiguous_reply_id
+        && is_text_send
+        && reply_target == Some(ambiguous)
+        && !reply_allow_missing
+    {
+        return Some(reject_response(500, "Internal Server Error 500", None));
+    }
+    if let Some(missing) = missing_reply_id
+        && is_text_send
+        && reply_target == Some(missing)
+        && !reply_allow_missing
+    {
+        return Some(reject_response(
+            400,
+            "Bad Request: message to be replied not found",
+            None,
+        ));
+    }
     if send_message_fails {
         let description = if send_message_failure_permanent {
             "Bad Request: not enough rights to send messages"

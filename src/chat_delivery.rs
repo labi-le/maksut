@@ -91,6 +91,39 @@ async fn record_assistant_reply(
     .await;
 }
 
+/// Deterministic notice prepended when the selected old message cannot be used.
+const TARGET_UNAVAILABLE_NOTE: &str = "Не удалось привязать ответ к выбранному сообщению: оригинал недоступен, отвечаю на текущий вопрос.";
+
+/// Where the delivered answer is anchored.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ReplyAnchor {
+    /// The triggering message, with the existing allow-missing behavior.
+    Current,
+    /// A revalidated old message in the same chat and forum topic.
+    Target(MessageId),
+    /// A target was selected but failed validation; answer the current message.
+    Fallback,
+}
+
+/// Prepends the deterministic unavailable-target notice without touching the
+/// model text when it is empty.
+fn prepend_target_note(text: &mut String) {
+    if text.trim().is_empty() {
+        text.push_str(TARGET_UNAVAILABLE_NOTE);
+        return;
+    }
+    let mut combined = String::with_capacity(
+        TARGET_UNAVAILABLE_NOTE
+            .len()
+            .saturating_add(2)
+            .saturating_add(text.len()),
+    );
+    combined.push_str(TARGET_UNAVAILABLE_NOTE);
+    combined.push_str("\n\n");
+    combined.push_str(text);
+    *text = combined;
+}
+
 /// Delivers a prepared chat reply: sticker, text, attachments, then followup.
 ///
 /// A `stub` (the thought-cloud placeholder) is replaced by the first text chunk
@@ -109,7 +142,16 @@ pub(crate) async fn deliver_chat_reply(
     }
     let sticker_delivered = deliver_sticker_with_incident(bot, message, cfg, &reply).await;
     let mut delivered = sticker_delivered;
-    let delivered_text_present = deliver_text_with_stub(bot, message, cfg, &reply, stub).await;
+    let thread_id = reply_target::message_thread_id(message);
+    let topic_key = reply_target::topic_key(message);
+    let anchor = resolve_reply_anchor(cfg, message, topic_key, &mut reply).await;
+    // Editing the stub cannot change its reply anchor, so a chosen target gets
+    // a fresh message in the selected position while the stub is removed.
+    if matches!(anchor, ReplyAnchor::Target(_)) && stub.is_some() {
+        chat_stub::discard(bot, message.chat.id, stub).await;
+    }
+    let delivered_text_present =
+        deliver_text_for_anchor(bot, message, cfg, &mut reply, anchor, stub, thread_id).await;
     if delivered_text_present {
         delivered = true;
     }
@@ -120,6 +162,89 @@ pub(crate) async fn deliver_chat_reply(
     }
     settle_followup(message, chat, followup, delivered, &reply).await;
     chat_reply_delivered(&reply, delivered, delivered_text_present, sticker_delivered);
+}
+
+/// Resolves the selected target row to a Telegram message id for this turn.
+async fn resolve_reply_anchor(
+    cfg: &Settings,
+    message: &Message,
+    topic_key: Option<i32>,
+    reply: &mut ChatReply,
+) -> ReplyAnchor {
+    let anchor = match reply.reply_target.take() {
+        None => ReplyAnchor::Current,
+        Some(row_id) => match reply_target::resolve(
+            &cfg.database,
+            message.chat.id,
+            message.id.0,
+            topic_key,
+            row_id,
+        )
+        .await
+        {
+            Ok(target) => ReplyAnchor::Target(target),
+            Err(error) => {
+                tracing::info!(reason = error.message(), "chat reply target unavailable");
+                ReplyAnchor::Fallback
+            }
+        },
+    };
+    if matches!(anchor, ReplyAnchor::Fallback) {
+        prepend_target_note(&mut reply.text);
+    }
+    anchor
+}
+
+/// Sends the reply text for the resolved anchor, retrying once on the current
+/// message when Telegram reports the chosen old message missing.
+async fn deliver_text_for_anchor(
+    bot: &Bot,
+    message: &Message,
+    cfg: &Settings,
+    reply: &mut ChatReply,
+    anchor: ReplyAnchor,
+    stub: Option<MessageId>,
+    thread_id: Option<i32>,
+) -> bool {
+    match anchor {
+        ReplyAnchor::Target(target) => {
+            let delivery = deliver_text_to(
+                bot,
+                message,
+                cfg,
+                reply,
+                rich_message::ReplyOptions {
+                    reply_to: Some(target),
+                    allow_missing: false,
+                    thread_id,
+                },
+            )
+            .await;
+            if delivery.target_missing && delivery.first.is_none() {
+                tracing::info!("chat reply target missing at send; replying to current message");
+                prepend_target_note(&mut reply.text);
+                deliver_text_to(
+                    bot,
+                    message,
+                    cfg,
+                    reply,
+                    rich_message::ReplyOptions {
+                        reply_to: Some(message.id),
+                        allow_missing: true,
+                        thread_id,
+                    },
+                )
+                .await
+                .first
+                .is_some()
+            } else {
+                delivery.first.is_some()
+            }
+        }
+        ReplyAnchor::Current | ReplyAnchor::Fallback => {
+            deliver_text_with_stub(bot, message, cfg, reply, stub, thread_id).await
+        }
+    }
 }
 
 /// Handles a PASS reply, which is delivered only when it keeps a followup
@@ -163,6 +288,7 @@ async fn deliver_text_with_stub(
     cfg: &Settings,
     reply: &ChatReply,
     stub: Option<MessageId>,
+    thread_id: Option<i32>,
 ) -> bool {
     if let Some(id) = stub
         && can_edit_text(reply)
@@ -173,7 +299,20 @@ async fn deliver_text_with_stub(
     if stub.is_some() {
         chat_stub::discard(bot, message.chat.id, stub).await;
     }
-    deliver_text(bot, message, cfg, reply).await
+    deliver_text_to(
+        bot,
+        message,
+        cfg,
+        reply,
+        rich_message::ReplyOptions {
+            reply_to: Some(message.id),
+            allow_missing: true,
+            thread_id,
+        },
+    )
+    .await
+    .first
+    .is_some()
 }
 
 /// Whether the reply can replace the stub: text only, no buttons, and not a
@@ -265,20 +404,25 @@ async fn deliver_sticker_with_incident(
     }
 }
 
-/// Sends the reply text and records what was published.
-///
-/// Returns whether a text message was delivered.
-async fn deliver_text(bot: &Bot, message: &Message, cfg: &Settings, reply: &ChatReply) -> bool {
+/// Sends the reply text with the given anchor options and records what was
+/// published.
+async fn deliver_text_to(
+    bot: &Bot,
+    message: &Message,
+    cfg: &Settings,
+    reply: &ChatReply,
+    options: rich_message::ReplyOptions,
+) -> rich_message::TextDelivery {
     let markup = reply
         .decision
         .as_ref()
         .and_then(self_improve::decision_markup);
     let prompt = message.text().or_else(|| message.caption()).unwrap_or("");
     let skip_text = is_pass_reply(&reply.text);
-    let delivered = rich_message::deliver_reply_text(
+    let delivered = rich_message::deliver_reply_text_with_options(
         bot,
         message.chat.id,
-        message.id,
+        options,
         prompt,
         skip_text,
         markup,
@@ -286,7 +430,7 @@ async fn deliver_text(bot: &Bot, message: &Message, cfg: &Settings, reply: &Chat
     )
     .await;
     let Some((message_id, output)) = delivered.first.as_ref() else {
-        return false;
+        return delivered;
     };
     let record = match output.as_deref() {
         Some(published) => published,
@@ -304,7 +448,7 @@ async fn deliver_text(bot: &Bot, message: &Message, cfg: &Settings, reply: &Chat
         0,
     )
     .await;
-    true
+    delivered
 }
 
 /// Sends attachment files from a detached task so the chat lock is released.

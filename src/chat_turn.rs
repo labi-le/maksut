@@ -110,4 +110,7 @@ pub(crate) struct ChatReply {
     pub initiative: bool,
     /// Moment the message was admitted, used to detect a stop issued during generation.
     pub started_at: Option<Instant>,
+    /// SQLite row id selected from `chat_search` to anchor the final reply, if
+    /// any. Revalidated right before delivery.
+    pub reply_target: Option<i64>,
 }
