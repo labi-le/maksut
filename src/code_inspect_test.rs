@@ -134,7 +134,7 @@ fn tree_search_counts_only_files_actually_checked() {
 #[tokio::test]
 async fn inspect_with_progress_publishes_one_stub_for_the_resolved_path() {
     let api = FeatureApi::new().await;
-    let progress = TurnProgress::new(api.bot.clone(), ChatId(-920_013), MessageId(83));
+    let progress = TurnProgress::new(api.bot.clone(), ChatId(-920_013), MessageId(83), None);
     let dir = tempfile::tempdir().unwrap();
     fs::create_dir_all(dir.path().join("src")).unwrap();
     fs::write(dir.path().join("src/a.rs"), "needle\n").unwrap();
@@ -166,7 +166,7 @@ async fn inspect_with_progress_publishes_one_stub_for_the_resolved_path() {
 #[tokio::test]
 async fn inspect_validation_failure_does_not_create_a_stub() {
     let api = FeatureApi::new().await;
-    let progress = TurnProgress::new(api.bot.clone(), ChatId(-920_014), MessageId(84));
+    let progress = TurnProgress::new(api.bot.clone(), ChatId(-920_014), MessageId(84), None);
     let dir = tempfile::tempdir().unwrap();
 
     let empty = inspect_with_progress(dir.path(), "", None, Some(&progress)).await;

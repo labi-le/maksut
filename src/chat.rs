@@ -63,7 +63,14 @@ pub(crate) async fn reply_with_chat(
         .then(|| spawn_typing_keepalive(bot.clone(), message.chat.id));
     let progress = chat_prefs::thinking_stub(&cfg.database, message.chat.id)
         .await
-        .then(|| chat_stub::TurnProgress::new(bot.clone(), message.chat.id, message.id));
+        .then(|| {
+            chat_stub::TurnProgress::new(
+                bot.clone(),
+                message.chat.id,
+                message.id,
+                reply_target::message_thread_id(message),
+            )
+        });
     let fb;
     let effective_prompt = if input.warn_missing_image && downloaded_image.is_none() {
         fb = format!("{}\n[не удалось загрузить вложение]", input.prompt);
@@ -1554,6 +1561,7 @@ async fn finalize_round(
             sticker: state.sticker.take(),
             decision: state.decision.take(),
             pass: true,
+            reply_target: state.reply_target.take(),
             ..Default::default()
         });
     }
@@ -1588,6 +1596,7 @@ async fn finalize_round(
         decision: state.decision.take(),
         proposed_feature: state.proposed_feature,
         attachments: take(&mut state.research.attachments),
+        reply_target: state.reply_target.take(),
         ..Default::default()
     })
 }
@@ -1680,5 +1689,6 @@ fn sticker_only_reply(
         pass: false,
         initiative: false,
         started_at: None,
+        reply_target: state.reply_target.take(),
     })
 }

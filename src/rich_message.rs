@@ -10,13 +10,16 @@
 use crate::retryable;
 use crate::*;
 use teloxide::requests::{JsonRequest, Payload};
-use teloxide::types::InlineKeyboardMarkup;
+use teloxide::types::{InlineKeyboardMarkup, ThreadId};
 
-/// Payload of Bot API `sendRichMessage`.
+/// Reply payload of `sendRichMessage`.
 #[derive(serde::Serialize)]
 struct SendRichMessage {
     /// Target chat.
     chat_id: ChatId,
+    /// Forum topic to send into, when the triggering message is in a topic.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    message_thread_id: Option<i32>,
     /// Rendered rich body.
     rich_message: InputRichMessage,
     /// Reply anchor, when the reply continues a message.
@@ -278,6 +281,52 @@ pub(crate) struct TextDelivery {
     pub complete: bool,
     /// Text that actually reached the chat when `complete` is false.
     pub delivered_text: String,
+    /// Telegram definitively rejected the selected reply anchor as missing;
+    /// nothing was sent and the caller may retry on the current message.
+    pub target_missing: bool,
+}
+
+/// Where and how one reply text delivery anchors its first message.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct ReplyOptions {
+    /// Reply target, when the delivery should carry `reply_parameters`.
+    pub reply_to: Option<MessageId>,
+    /// Whether Telegram may send without the target (normal current replies).
+    /// A selected old message is strict: missing targets must not silently send.
+    pub allow_missing: bool,
+    /// Current forum topic of the triggering message, kept for every chunk.
+    pub thread_id: Option<i32>,
+    /// Whether a long reply may be published to `telegra.ph`.
+    pub publish: bool,
+}
+
+/// Builds reply parameters with the requested missing-target behavior.
+fn reply_parameters(reply_to: MessageId, allow_missing: bool) -> ReplyParameters {
+    let parameters = ReplyParameters::new(reply_to);
+    if allow_missing {
+        parameters.allow_sending_without_reply()
+    } else {
+        parameters
+    }
+}
+
+/// Whether Telegram definitively rejected a reply target as not found.
+fn reply_target_missing(error: &teloxide::RequestError) -> bool {
+    match error {
+        teloxide::RequestError::Api(teloxide::ApiError::MessageToReplyNotFound) => true,
+        teloxide::RequestError::Api(teloxide::ApiError::Unknown(description)) => {
+            let lowered = description.to_ascii_lowercase();
+            lowered.contains("message to be replied not found")
+                || lowered.contains("reply message not found")
+                || lowered.contains("replied message not found")
+        }
+        teloxide::RequestError::Api(_)
+        | teloxide::RequestError::MigrateToChatId(_)
+        | teloxide::RequestError::Network(_)
+        | teloxide::RequestError::InvalidJson { source: _, raw: _ }
+        | teloxide::RequestError::RetryAfter(_)
+        | teloxide::RequestError::Io(_) => false,
+    }
 }
 
 /// Outcome of one rich-message delivery attempt.
@@ -285,6 +334,8 @@ pub(crate) struct TextDelivery {
 pub(crate) enum RichOutcome {
     /// Delivered as a rich message with this message id.
     Sent(i32),
+    /// Telegram definitively rejected the selected reply target as missing.
+    TargetMissing,
     /// Definitively rejected; the caller may fall back.
     Failed,
     /// The outcome is unknown; the caller must not resend.
@@ -301,16 +352,19 @@ async fn rich_once(
     _deadline: time::Instant,
     bot: &Bot,
     chat_id: ChatId,
-    reply_to: Option<MessageId>,
+    options: ReplyOptions,
     html: &str,
     markup: &Option<InlineKeyboardMarkup>,
 ) -> Result<Message, AttemptFailure<teloxide::RequestError>> {
     let payload = SendRichMessage {
         chat_id,
+        message_thread_id: options.thread_id,
         rich_message: InputRichMessage {
             html: html.to_owned(),
         },
-        reply_parameters: reply_to.map(|id| ReplyParameters::new(id).allow_sending_without_reply()),
+        reply_parameters: options
+            .reply_to
+            .map(|id| reply_parameters(id, options.allow_missing)),
         reply_markup: markup.clone(),
         disable_notification: true,
     };
@@ -323,13 +377,13 @@ async fn rich_once(
 async fn send_rich_outcome(
     bot: &Bot,
     chat_id: ChatId,
-    reply_to: Option<MessageId>,
+    options: ReplyOptions,
     text: &str,
     markup: Option<InlineKeyboardMarkup>,
 ) -> (RichOutcome, bool) {
     let raw_html = render_telegram_html(text).unwrap_or_else(|| escape_html(text));
     let html = preserve_rich_linebreaks(&raw_html);
-    match rich_once(delivery_deadline(), bot, chat_id, reply_to, &html, &markup).await {
+    match rich_once(delivery_deadline(), bot, chat_id, options, &html, &markup).await {
         Ok(message) => (RichOutcome::Sent(message.id.0), false),
         Err(failure) if failure.ambiguous => {
             log_send_failure(
@@ -337,6 +391,14 @@ async fn send_rich_outcome(
                 &failure.error,
             );
             (RichOutcome::Ambiguous, false)
+        }
+        Err(failure)
+            if options.reply_to.is_some()
+                && !options.allow_missing
+                && reply_target_missing(&failure.error) =>
+        {
+            log_send_failure("sendRichMessage reply target missing", &failure.error);
+            (RichOutcome::TargetMissing, false)
         }
         Err(failure) => {
             let permanent = permanent_chat_error(&failure.error);
@@ -355,18 +417,23 @@ async fn send_rich_outcome(
 
 /// Where a reply is delivered: a normal chat reply or an unattended plain one.
 enum ReplyDestination {
-    /// Normal reply anchored to the triggering message.
-    Chat(MessageId),
+    /// Normal reply anchored to the triggering message or a selected old one.
+    Chat(ReplyOptions),
     /// Scheduled reply without `reply_to` or `telegra.ph` publishing.
     Plain,
 }
 
 impl ReplyDestination {
-    /// Returns the optional reply anchor and whether publishing is allowed.
-    const fn parts(self) -> (Option<MessageId>, bool) {
+    /// Returns the reply options for this destination.
+    const fn options(self) -> ReplyOptions {
         match self {
-            Self::Chat(id) => (Some(id), true),
-            Self::Plain => (None, false),
+            Self::Chat(options) => options,
+            Self::Plain => ReplyOptions {
+                reply_to: None,
+                allow_missing: false,
+                thread_id: None,
+                publish: false,
+            },
         }
     }
 }
@@ -377,10 +444,10 @@ impl ReplyDestination {
 /// Returns the first message id plus the `telegra.ph` teaser when publishing
 /// happened, the completion flag, and the delivered prefix when incomplete, so
 /// the caller records exactly what the chat saw.
-pub(crate) async fn deliver_reply_text(
+pub(crate) async fn deliver_reply_text_with_options(
     bot: &Bot,
     chat_id: ChatId,
-    reply_to: MessageId,
+    options: ReplyOptions,
     prompt: &str,
     skip_text: bool,
     markup: Option<InlineKeyboardMarkup>,
@@ -389,7 +456,7 @@ pub(crate) async fn deliver_reply_text(
     deliver_reply_text_inner(
         bot,
         chat_id,
-        ReplyDestination::Chat(reply_to),
+        ReplyDestination::Chat(options),
         prompt,
         skip_text,
         markup,
@@ -425,6 +492,53 @@ pub(crate) async fn deliver_plain_reply(
     }
 }
 
+/// Tries one rich delivery; `None` means fall through to plain chunks.
+async fn try_rich_delivery(
+    bot: &Bot,
+    chat_id: ChatId,
+    options: ReplyOptions,
+    prompt: &str,
+    skip_text: bool,
+    markup: Option<InlineKeyboardMarkup>,
+    reply: &ChatReply,
+) -> Option<TextDelivery> {
+    if skip_text || !prefer_rich(prompt, &reply.text) {
+        return None;
+    }
+    let (outcome, permanent) = send_rich_outcome(bot, chat_id, options, &reply.text, markup).await;
+    match outcome {
+        RichOutcome::Sent(id) => Some(TextDelivery {
+            first: Some((id, None)),
+            permanent: false,
+            complete: true,
+            delivered_text: String::new(),
+            target_missing: false,
+        }),
+        RichOutcome::TargetMissing => Some(TextDelivery {
+            first: None,
+            permanent: false,
+            complete: false,
+            delivered_text: String::new(),
+            target_missing: true,
+        }),
+        RichOutcome::Ambiguous => Some(TextDelivery {
+            first: None,
+            permanent: false,
+            complete: false,
+            delivered_text: String::new(),
+            target_missing: false,
+        }),
+        RichOutcome::Failed if permanent => Some(TextDelivery {
+            first: None,
+            permanent: true,
+            complete: false,
+            delivered_text: String::new(),
+            target_missing: false,
+        }),
+        RichOutcome::Failed => None,
+    }
+}
+
 /// Shared delivery path parameterized by the reply destination.
 async fn deliver_reply_text_inner(
     bot: &Bot,
@@ -435,44 +549,25 @@ async fn deliver_reply_text_inner(
     markup: Option<InlineKeyboardMarkup>,
     reply: &ChatReply,
 ) -> TextDelivery {
-    let (reply_to, publish) = destination.parts();
-    if !skip_text && prefer_rich(prompt, &reply.text) {
-        let (outcome, permanent) =
-            send_rich_outcome(bot, chat_id, reply_to, &reply.text, markup.clone()).await;
-        match outcome {
-            RichOutcome::Sent(id) => {
-                return TextDelivery {
-                    first: Some((id, None)),
-                    permanent: false,
-                    complete: true,
-                    delivered_text: String::new(),
-                };
-            }
-            RichOutcome::Ambiguous => {
-                return TextDelivery {
-                    first: None,
-                    permanent: false,
-                    complete: false,
-                    delivered_text: String::new(),
-                };
-            }
-            RichOutcome::Failed if permanent => {
-                return TextDelivery {
-                    first: None,
-                    permanent: true,
-                    complete: false,
-                    delivered_text: String::new(),
-                };
-            }
-            RichOutcome::Failed => {}
-        }
+    let options = destination.options();
+    if let Some(delivered) = try_rich_delivery(
+        bot,
+        chat_id,
+        options,
+        prompt,
+        skip_text,
+        markup.clone(),
+        reply,
+    )
+    .await
+    {
+        return delivered;
     }
     let mut out = None;
     let mut chunks = if skip_text {
         Vec::new()
     } else {
-        // Feature replies never leave for `telegra.ph`; they stay in the chat.
-        if publish && !reply.proposed_feature {
+        if options.publish && !reply.proposed_feature {
             out = telegraph::maybe_publish_reply(prompt, &reply.text).await;
         }
         split_message(out.as_deref().unwrap_or(&reply.text))
@@ -485,17 +580,27 @@ async fn deliver_reply_text_inner(
     let mut complete = true;
     for (index, chunk) in chunks.iter().enumerate() {
         let chunk_markup = (index == 0).then(|| markup.clone()).flatten();
-        let (chunk_id, permanent) =
-            send_chunk_outcome(bot, chat_id, reply_to, chunk, index == 0, chunk_markup).await;
-        if permanent {
+        let outcome =
+            send_chunk_outcome(bot, chat_id, options, chunk, index == 0, chunk_markup).await;
+        if outcome.target_missing {
+            return TextDelivery {
+                first: first_id.map(|id| (id, out)),
+                permanent: false,
+                complete: false,
+                delivered_text: delivered_prefix(&chunks, delivered_chunks),
+                target_missing: true,
+            };
+        }
+        if outcome.permanent {
             return TextDelivery {
                 first: first_id.map(|id| (id, out)),
                 permanent: true,
                 complete: false,
                 delivered_text: delivered_prefix(&chunks, delivered_chunks),
+                target_missing: false,
             };
         }
-        let Some(id) = chunk_id else {
+        let Some(id) = outcome.id else {
             complete = false;
             break;
         };
@@ -513,6 +618,7 @@ async fn deliver_reply_text_inner(
         } else {
             delivered_prefix(&chunks, delivered_chunks)
         },
+        target_missing: false,
     }
 }
 
@@ -525,14 +631,14 @@ fn delivered_prefix(chunks: &[String], count: usize) -> String {
     prefix
 }
 
-/// One `sendMessage` attempt with optional HTML parsing and reply markup.
+/// One `sendMessage` attempt with anchor, topic and reply markup options.
 struct ChunkRequest<'msg> {
     /// Bot used for the request.
     bot: &'msg Bot,
     /// Target chat.
     chat_id: ChatId,
-    /// Message this chunk replies to, absent for scheduled replies.
-    reply_to: Option<MessageId>,
+    /// Reply anchor, allow-missing mode and forum topic.
+    options: ReplyOptions,
     /// Chunk text, HTML-escaped when `html` is set.
     text: &'msg str,
     /// Whether this is the first chunk and may carry the reply markup.
@@ -563,10 +669,13 @@ async fn chunk_once(
             .bot
             .send_message(request.chat_id, request.text.to_owned())
     };
+    if let Some(thread_id) = request.options.thread_id {
+        request_builder = request_builder.message_thread_id(ThreadId(MessageId(thread_id)));
+    }
     if request.first {
-        if let Some(reply_to) = request.reply_to {
+        if let Some(reply_to) = request.options.reply_to {
             request_builder = request_builder
-                .reply_parameters(ReplyParameters::new(reply_to).allow_sending_without_reply());
+                .reply_parameters(reply_parameters(reply_to, request.options.allow_missing));
         }
         if let Some(markup) = request.markup.clone() {
             request_builder = request_builder.reply_markup(markup);
@@ -578,50 +687,95 @@ async fn chunk_once(
         .map_err(delivery_failure)
 }
 
+/// Result of one chunk send attempt.
+struct ChunkOutcome {
+    /// Delivered message id, when Telegram accepted it.
+    id: Option<i32>,
+    /// Telegram permanently rejected the chat.
+    permanent: bool,
+    /// Strict reply target was definitively rejected as missing.
+    target_missing: bool,
+}
+
 /// Sends one chunk, preferring Telegram HTML and retrying without `parse_mode`
 /// when Telegram rejects the entities.
 async fn send_chunk_outcome(
     bot: &Bot,
     chat_id: ChatId,
-    reply_to: Option<MessageId>,
+    options: ReplyOptions,
     chunk: &str,
     first: bool,
     markup: Option<InlineKeyboardMarkup>,
-) -> (Option<i32>, bool) {
+) -> ChunkOutcome {
     let deadline = delivery_deadline();
+    let strict_target = options.reply_to.is_some() && !options.allow_missing;
     if let Some(html) = render_telegram_html(chunk) {
         let request = ChunkRequest {
             bot,
             chat_id,
-            reply_to,
+            options,
             text: &html,
             first,
             markup: &markup,
             html: true,
         };
         match chunk_once(deadline, &request).await {
-            Ok(message) => return (Some(message.id.0), false),
+            Ok(message) => {
+                return ChunkOutcome {
+                    id: Some(message.id.0),
+                    permanent: false,
+                    target_missing: false,
+                };
+            }
             Err(failure) if !failure.ambiguous && parse_entities_rejected(&failure.error) => {}
+            Err(failure) if strict_target && reply_target_missing(&failure.error) => {
+                log_send_failure("sendMessage HTML reply target missing", &failure.error);
+                return ChunkOutcome {
+                    id: None,
+                    permanent: false,
+                    target_missing: true,
+                };
+            }
             Err(failure) => {
                 log_send_failure("sendMessage HTML failed", &failure.error);
-                return (None, permanent_chat_error(&failure.error));
+                return ChunkOutcome {
+                    id: None,
+                    permanent: permanent_chat_error(&failure.error),
+                    target_missing: false,
+                };
             }
         }
     }
     let request = ChunkRequest {
         bot,
         chat_id,
-        reply_to,
+        options,
         text: chunk,
         first,
         markup: &markup,
         html: false,
     };
     match chunk_once(deadline, &request).await {
-        Ok(message) => (Some(message.id.0), false),
+        Ok(message) => ChunkOutcome {
+            id: Some(message.id.0),
+            permanent: false,
+            target_missing: false,
+        },
+        Err(failure) if strict_target && reply_target_missing(&failure.error) => {
+            log_send_failure("sendMessage plain reply target missing", &failure.error);
+            ChunkOutcome {
+                id: None,
+                permanent: false,
+                target_missing: true,
+            }
+        }
         Err(failure) => {
             log_send_failure("sendMessage plain failed", &failure.error);
-            (None, permanent_chat_error(&failure.error))
+            ChunkOutcome {
+                id: None,
+                permanent: permanent_chat_error(&failure.error),
+                target_missing: false,
+            }
         }
     }
 }
@@ -632,13 +786,26 @@ pub(crate) async fn send_chat_chunk(
     bot: &Bot,
     chat_id: ChatId,
     reply_to: MessageId,
+    thread_id: Option<i32>,
     chunk: &str,
     first: bool,
     markup: Option<InlineKeyboardMarkup>,
 ) -> Option<i32> {
-    send_chunk_outcome(bot, chat_id, Some(reply_to), chunk, first, markup)
-        .await
-        .0
+    send_chunk_outcome(
+        bot,
+        chat_id,
+        ReplyOptions {
+            reply_to: Some(reply_to),
+            allow_missing: true,
+            thread_id,
+            publish: false,
+        },
+        chunk,
+        first,
+        markup,
+    )
+    .await
+    .id
 }
 
 #[retryable(plan = Delivery, at_most_once)]

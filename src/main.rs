@@ -194,6 +194,8 @@ mod jev;
 mod message_edit;
 /// Reaction lookups.
 mod reaction;
+/// Selection and revalidation of an old chat message as the reply target.
+mod reply_target;
 /// Rich message rendering.
 mod rich_message;
 /// Chat routing decisions.
@@ -925,6 +927,10 @@ mod read_url_attachment_test;
 mod read_url_test;
 #[cfg(test)]
 mod reasoning_test;
+#[cfg(test)]
+mod reply_target_regression_test;
+#[cfg(test)]
+mod reply_target_test;
 #[cfg(test)]
 mod research_attachments_test;
 #[cfg(test)]

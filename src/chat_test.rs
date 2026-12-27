@@ -3452,10 +3452,15 @@ async fn rich_reply_sends_one_send_rich_message_instead_of_chunking() {
         text: text.clone(),
         ..Default::default()
     };
-    let delivery = rich_message::deliver_reply_text(
+    let delivery = rich_message::deliver_reply_text_with_options(
         &bot,
         ChatId(1),
-        MessageId(7),
+        rich_message::ReplyOptions {
+            reply_to: Some(MessageId(7)),
+            allow_missing: true,
+            thread_id: None,
+            publish: true,
+        },
         "привет",
         false,
         Some(markup),
@@ -3494,10 +3499,15 @@ async fn rich_reply_falls_back_to_send_message_when_bot_api_rejects_it() {
         proposed_feature: true,
         ..Default::default()
     };
-    let delivery = rich_message::deliver_reply_text(
+    let delivery = rich_message::deliver_reply_text_with_options(
         &bot,
         ChatId(1),
-        MessageId(7),
+        rich_message::ReplyOptions {
+            reply_to: Some(MessageId(7)),
+            allow_missing: true,
+            thread_id: None,
+            publish: true,
+        },
         "привет",
         false,
         None,
@@ -3565,10 +3575,15 @@ async fn rich_reply_retries_transient_disconnect_before_falling_back() {
         text: "а".repeat(4000),
         ..Default::default()
     };
-    let delivery = rich_message::deliver_reply_text(
+    let delivery = rich_message::deliver_reply_text_with_options(
         &bot,
         ChatId(1),
-        MessageId(7),
+        rich_message::ReplyOptions {
+            reply_to: Some(MessageId(7)),
+            allow_missing: true,
+            thread_id: None,
+            publish: true,
+        },
         "привет",
         false,
         None,
@@ -5182,7 +5197,7 @@ async fn ordinary_chat_does_not_create_a_terminal_progress_stub() {
         SearchProvider::DuckDuckGo,
         None,
     );
-    let progress = chat_stub::TurnProgress::new(bot.clone(), ChatId(1), MessageId(7));
+    let progress = chat_stub::TurnProgress::new(bot.clone(), ChatId(1), MessageId(7), None);
     let turn = ChatTurn {
         mode: TurnMode::Chat,
         chat_id: ChatId(1),
@@ -5252,7 +5267,7 @@ async fn research_turn_ends_with_processing_and_answer_phases() {
         SearchProvider::Firecrawl,
         None,
     );
-    let progress = chat_stub::TurnProgress::new(bot.clone(), ChatId(1), MessageId(7));
+    let progress = chat_stub::TurnProgress::new(bot.clone(), ChatId(1), MessageId(7), None);
     let turn = ChatTurn {
         mode: TurnMode::Chat,
         chat_id: ChatId(1),
@@ -5572,7 +5587,7 @@ fn non_owner_notice_lists_available_tools() {
     let notice = non_owner_system_notice(&ToolRegistry::builtin(), false, false, false);
     assert!(
         notice.contains(
-            "Доступные инструменты: web_search, research, research_status, research_cancel, read_url, propose_feature, feature_status, inspect_code, github_issue, github_search, chat_profile, usage_stats, find_stickers, send_sticker, chat_search, send_chat_media, transcribe_image."
+            "Доступные инструменты: web_search, research, research_status, research_cancel, read_url, propose_feature, feature_status, inspect_code, github_issue, github_search, chat_profile, usage_stats, find_stickers, send_sticker, chat_search, select_reply_target, send_chat_media, transcribe_image."
         ),
         "{notice}"
     );

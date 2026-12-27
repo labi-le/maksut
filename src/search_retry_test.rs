@@ -37,7 +37,7 @@ async fn slow_progress_edit_does_not_consume_the_auto_search_deadline() {
         }
         drop(held);
     });
-    let progress = TurnProgress::new(bot, ChatId(-920_020), MessageId(90));
+    let progress = TurnProgress::new(bot, ChatId(-920_020), MessageId(90), None);
     let delay = ProgressDelay::default();
     let deadline = time::Instant::now()
         .checked_add(Duration::from_millis(100))

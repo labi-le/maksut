@@ -40,7 +40,7 @@ pub(crate) fn unix_now() -> i64 {
 }
 
 /// A `chat_messages` row built from an incoming user message.
-pub(crate) const fn user_record<'input>(
+pub(crate) fn user_record<'input>(
     message: &Message,
     author_id: i64,
     author_name: &'input str,
@@ -49,6 +49,7 @@ pub(crate) const fn user_record<'input>(
 ) -> RecordMessage<'input> {
     RecordMessage::new(message.chat.id, author_id, author_name, "user", text)
         .with_message_id(Some(message.id.0))
+        .with_thread_id(reply_target::topic_key(message).stored())
         .with_flags(flags)
 }
 
@@ -200,6 +201,8 @@ pub(crate) struct RecordMessage<'input> {
     pub message_id: Option<i32>,
     /// Bitmask of `FLAG_*` values.
     pub flags: i64,
+    /// Forum topic id of the message, when it belongs to one.
+    pub thread_id: Option<i32>,
 }
 
 impl<'input> RecordMessage<'input> {
@@ -219,6 +222,7 @@ impl<'input> RecordMessage<'input> {
             text,
             message_id: None,
             flags: 0,
+            thread_id: None,
         }
     }
 
@@ -233,6 +237,12 @@ impl<'input> RecordMessage<'input> {
         self.flags = flags;
         self
     }
+
+    /// Sets the forum topic id.
+    pub(crate) const fn with_thread_id(mut self, thread_id: Option<i32>) -> Self {
+        self.thread_id = thread_id;
+        self
+    }
 }
 
 /// Inserts one chat message and logs a redacted summary of it.
@@ -245,7 +255,7 @@ pub(crate) async fn record_message(
     message: RecordMessage<'_>,
 ) -> Result<(), sqlx::Error> {
     let _result: SqliteQueryResult = sqlx::query(
-        "INSERT INTO chat_messages (chat_id, author_id, author_name, role, text, message_id, flags, created_at, compacted_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL)",
+        "INSERT INTO chat_messages (chat_id, author_id, author_name, role, text, message_id, flags, created_at, compacted_at, thread_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, ?)",
     )
     .bind(message.chat_id.0)
     .bind(message.author_id)
@@ -255,6 +265,7 @@ pub(crate) async fn record_message(
     .bind(message.message_id.map(i64::from))
     .bind(message.flags)
     .bind(unix_now())
+    .bind(message.thread_id)
     .execute(pool)
     .await?;
     tracing::debug!(

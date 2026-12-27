@@ -746,7 +746,7 @@ async fn invalid_photo_url_does_not_publish_a_progress_stub() {
     let stickers = StickerReplies::for_tests();
     let catalog = StickerCatalog::for_tests(&[]);
     let api = FeatureApi::new().await;
-    let progress = TurnProgress::new(api.bot.clone(), ChatId(-920_045), MessageId(115));
+    let progress = TurnProgress::new(api.bot.clone(), ChatId(-920_045), MessageId(115), None);
     let mut ctx = context(&chat, &pool, &stickers, &catalog);
     ctx.progress = Some(&progress);
     let mut state = ToolState::new(false, false);
@@ -792,7 +792,7 @@ async fn photo_progress_publishes_download_phase_on_one_stub() {
     let stickers = StickerReplies::for_tests();
     let catalog = StickerCatalog::for_tests(&[]);
     let api = FeatureApi::new().await;
-    let progress = TurnProgress::new(api.bot.clone(), ChatId(-920_043), MessageId(113));
+    let progress = TurnProgress::new(api.bot.clone(), ChatId(-920_043), MessageId(113), None);
     let mut ctx = context(&chat, &pool, &stickers, &catalog);
     ctx.progress = Some(&progress);
     let mut state = ToolState::new(false, false);
@@ -831,7 +831,7 @@ async fn photo_progress_publishes_download_phase_on_one_stub() {
     assert_eq!(edit.fields["message_id"], json!(stub.0));
 
     api.clear().await;
-    let rejected = TurnProgress::new(api.bot.clone(), ChatId(-920_044), MessageId(114));
+    let rejected = TurnProgress::new(api.bot.clone(), ChatId(-920_044), MessageId(114), None);
     let mut rejected_ctx = context(&chat, &pool, &stickers, &catalog);
     rejected_ctx.progress = Some(&rejected);
     let mut empty_state = ToolState::new(false, false);

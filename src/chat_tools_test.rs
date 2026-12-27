@@ -908,7 +908,7 @@ async fn web_search_publishes_search_and_processing_phases_on_one_stub() {
     let stickers = StickerReplies::for_tests();
     let catalog = StickerCatalog::for_tests(&[]);
     let api = FeatureApi::new().await;
-    let progress = TurnProgress::new(api.bot.clone(), ChatId(-920_031), MessageId(101));
+    let progress = TurnProgress::new(api.bot.clone(), ChatId(-920_031), MessageId(101), None);
     let mut ctx = tool_context(&chat, &pool, &stickers, &catalog, true);
     ctx.progress = Some(&progress);
     let mut state = ToolState::new(false, false);
@@ -969,7 +969,7 @@ async fn validation_failures_do_not_create_a_progress_stub() {
     let stickers = StickerReplies::for_tests();
     let catalog = StickerCatalog::for_tests(&[]);
     let api = FeatureApi::new().await;
-    let progress = TurnProgress::new(api.bot.clone(), ChatId(-920_032), MessageId(102));
+    let progress = TurnProgress::new(api.bot.clone(), ChatId(-920_032), MessageId(102), None);
     let mut ctx = tool_context(&chat, &pool, &stickers, &catalog, true);
     ctx.progress = Some(&progress);
     let mut state = ToolState::new(false, false);
@@ -1124,7 +1124,7 @@ async fn malformed_arguments_return_static_error_without_dispatch() {
     let catalog =
         StickerCatalog::for_tests(&[("sticker-file", "pack", "Pack", "🙂", "test sticker")]);
     let api = FeatureApi::new().await;
-    let progress = TurnProgress::new(api.bot.clone(), ChatId(-920_032), MessageId(102));
+    let progress = TurnProgress::new(api.bot.clone(), ChatId(-920_032), MessageId(102), None);
     let mut ctx = tool_context(&chat, &pool, &stickers, &catalog, true);
     ctx.bot = Some(&api.bot);
     ctx.progress = Some(&progress);

@@ -63,6 +63,8 @@ pub(crate) enum ToolKind {
     SendSticker,
     /// Search this chat's logged history.
     ChatSearch,
+    /// Select one found history message as the final reply anchor.
+    SelectReplyTarget,
     /// Index unseen chat messages.
     ChatIndex,
     /// Read or change per-chat router and thought-cloud stub settings.
@@ -112,6 +114,7 @@ impl ToolKind {
             Self::FindStickers => "find_stickers",
             Self::SendSticker => "send_sticker",
             Self::ChatSearch => "chat_search",
+            Self::SelectReplyTarget => "select_reply_target",
             Self::ChatIndex => "chat_index",
             Self::ChatSettings => "chat_settings",
             Self::InlineAccess => "inline_access",
@@ -157,9 +160,12 @@ impl ToolKind {
             || (allow_sticker && matches!(self, Self::FindStickers | Self::SendSticker))
     }
 
-    /// Interactive owner-session tools unavailable unattended or after research.
+    /// Interactive-session-only tools unavailable unattended or after research.
     pub(crate) const fn interactive_only(self) -> bool {
-        matches!(self, Self::UpdateScheduledTask | Self::DeleteScheduledTask)
+        matches!(
+            self,
+            Self::UpdateScheduledTask | Self::DeleteScheduledTask | Self::SelectReplyTarget
+        )
     }
 }
 
@@ -624,6 +630,13 @@ fn chat_specs() -> Vec<ToolSpec> {
             kind: ToolKind::ChatSearch,
         },
         ToolSpec {
+            name: ToolKind::SelectReplyTarget.name(),
+            description: "Select one message from this turn's chat_search results as the target of the final answer, so the answer is sent as a Telegram reply to that old message instead of the current question. Does not send a separate message. Pass message_id from a result explicitly shown by chat_search in this turn; only text messages from participants in this chat are accepted, and foreign or hidden ids are refused. Use only when a participant explicitly asks to answer a specific old message and one result clearly matches; if several plausible messages or authors fit, ask the participant to clarify instead of guessing.",
+            parameters: select_reply_target_parameters,
+            visibility: ToolVisibility::All,
+            kind: ToolKind::SelectReplyTarget,
+        },
+        ToolSpec {
             name: ToolKind::SendChatMedia.name(),
             description: "Send an archived photo, video, animation, document, audio, voice note, or sticker from this chat's history back into the chat. Pass message_id (or telegram_message_id) or storage_key returned by chat_search. Tries the cached Telegram file_id first and falls back to the sha256 object in Garage. Only media recorded in the current chat can be sent.",
             parameters: send_chat_media_parameters,
@@ -939,6 +952,21 @@ fn chat_search_parameters() -> Value {
             "limit": {"type": "integer", "description": "Max semantic matches (default 5)"},
         },
         "required": ["query"],
+    })
+}
+
+/// JSON schema for `select_reply_target` arguments.
+fn select_reply_target_parameters() -> Value {
+    json!({
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+            "message_id": {
+                "type": "integer",
+                "description": "message_id of a chat_search result shown in this turn (SQLite row id, not a Telegram id)"
+            }
+        },
+        "required": ["message_id"],
     })
 }
 

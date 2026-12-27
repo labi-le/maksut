@@ -693,7 +693,7 @@ async fn issue_progress_publishes_open_and_comment_phases_on_one_stub() {
     .await;
     let cfg = settings(llm.url.as_str());
     let api = FeatureApi::new().await;
-    let progress = TurnProgress::new(api.bot.clone(), ChatId(-920_021), MessageId(91));
+    let progress = TurnProgress::new(api.bot.clone(), ChatId(-920_021), MessageId(91), None);
 
     let text = github_tools::issue(&cfg, None, 9501, true, Some(&progress)).await;
     assert!(text.contains("#9501"), "{text}");
@@ -716,7 +716,7 @@ async fn issue_progress_publishes_open_and_comment_phases_on_one_stub() {
     }
 
     api.clear().await;
-    let cached_progress = TurnProgress::new(api.bot.clone(), ChatId(-920_022), MessageId(92));
+    let cached_progress = TurnProgress::new(api.bot.clone(), ChatId(-920_022), MessageId(92), None);
     let cached = github_tools::issue(&cfg, None, 9501, true, Some(&cached_progress)).await;
     assert_eq!(cached, text);
     assert_eq!(cached_progress.message_id().await, None);
@@ -747,7 +747,7 @@ async fn search_progress_publishes_processing_phase_on_the_same_stub() {
     let llm = timed_mock_server(vec![(Duration::from_millis(1_300), response)]).await;
     let cfg = settings(llm.url.as_str());
     let api = FeatureApi::new().await;
-    let progress = TurnProgress::new(api.bot.clone(), ChatId(-920_023), MessageId(93));
+    let progress = TurnProgress::new(api.bot.clone(), ChatId(-920_023), MessageId(93), None);
 
     let text = github_tools::search(
         &cfg,
@@ -803,7 +803,7 @@ async fn comment_progress_publishes_publication_phase() {
     .await;
     let cfg = settings(llm.url.as_str());
     let api = FeatureApi::new().await;
-    let progress = TurnProgress::new(api.bot.clone(), ChatId(-920_024), MessageId(94));
+    let progress = TurnProgress::new(api.bot.clone(), ChatId(-920_024), MessageId(94), None);
 
     let text = github_tools::comment(&cfg, Some("token"), 9502, "thanks", Some(&progress)).await;
     assert!(text.contains("комментарий отправлен"), "{text}");
@@ -831,7 +831,7 @@ async fn invalid_github_arguments_never_create_a_progress_stub() {
     let llm = mock_server(vec![]).await;
     let cfg = settings(llm.url.as_str());
     let api = FeatureApi::new().await;
-    let progress = TurnProgress::new(api.bot.clone(), ChatId(-920_025), MessageId(95));
+    let progress = TurnProgress::new(api.bot.clone(), ChatId(-920_025), MessageId(95), None);
 
     assert_eq!(
         github_tools::issue(&cfg, None, 0, true, Some(&progress)).await,
