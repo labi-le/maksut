@@ -1,7 +1,19 @@
 use crate::retryable;
 use crate::*;
 use core::mem;
+use teloxide::types::ThreadId;
 use tracing::Instrument as _;
+
+/// Telegram anchor for one sticker send.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct StickerAnchor {
+    /// Message the sticker replies to.
+    pub reply_to: MessageId,
+    /// Whether Telegram may deliver without the reply target.
+    pub allow_missing: bool,
+    /// Forum topic to keep the sticker in.
+    pub thread_id: Option<i32>,
+}
 
 /// Sends one sticker reply attempt under the `Delivery` retry plan.
 ///
@@ -14,16 +26,23 @@ pub(crate) async fn sticker_once(
     deadline: time::Instant,
     bot: &Bot,
     chat_id: ChatId,
-    reply_to: MessageId,
+    anchor: StickerAnchor,
     file_id: &FileId,
 ) -> Result<Message, AttemptFailure<teloxide::RequestError>> {
     let _: AttemptCtx<'_> = ctx;
     let _: time::Instant = deadline;
-    bot.send_sticker(chat_id, InputFile::file_id(file_id.clone()))
-        .reply_parameters(ReplyParameters::new(reply_to).allow_sending_without_reply())
-        .disable_notification(true)
-        .await
-        .map_err(rich_message::delivery_failure)
+    let mut reply = ReplyParameters::new(anchor.reply_to);
+    if anchor.allow_missing {
+        reply = reply.allow_sending_without_reply();
+    }
+    let mut request = bot
+        .send_sticker(chat_id, InputFile::file_id(file_id.clone()))
+        .reply_parameters(reply)
+        .disable_notification(true);
+    if let Some(thread_id) = anchor.thread_id {
+        request = request.message_thread_id(ThreadId(MessageId(thread_id)));
+    }
+    request.await.map_err(rich_message::delivery_failure)
 }
 
 /// Safe static classification of a failed sticker send.
@@ -162,8 +181,6 @@ pub(crate) async fn deliver_chat_reply(
     if deliver_pass(bot, message, cfg, followup, &reply, stub).await {
         return;
     }
-    let sticker_delivered = deliver_sticker_with_incident(bot, message, cfg, &reply).await;
-    let mut delivered = sticker_delivered;
     let thread_id = reply_target::message_thread_id(message);
     let topic_key = reply_target::topic_key(message);
     let anchor = resolve_reply_anchor(cfg, message, topic_key, &mut reply).await;
@@ -172,6 +189,9 @@ pub(crate) async fn deliver_chat_reply(
     if matches!(anchor, ReplyAnchor::Target(_)) && stub.is_some() {
         chat_stub::discard(bot, message.chat.id, stub).await;
     }
+    let sticker_delivered =
+        deliver_sticker_with_incident(bot, message, cfg, &reply, anchor, thread_id).await;
+    let mut delivered = sticker_delivered;
     let delivered_text_present =
         deliver_text_for_anchor(bot, message, cfg, &mut reply, anchor, stub, thread_id).await;
     if delivered_text_present {
@@ -374,18 +394,42 @@ async fn deliver_edited_text(
     true
 }
 
-/// Sends the sticker and records a requested sticker that never arrived.
+/// Sends the sticker at the resolved anchor and records a requested sticker
+/// that never arrived.
 async fn deliver_sticker_with_incident(
     bot: &Bot,
     message: &Message,
     cfg: &Settings,
     reply: &ChatReply,
+    anchor: ReplyAnchor,
+    thread_id: Option<i32>,
 ) -> bool {
     let Some(file_id) = &reply.sticker else {
         return false;
     };
+    let sticker_anchor = match anchor {
+        ReplyAnchor::Target(target) => StickerAnchor {
+            reply_to: target,
+            allow_missing: false,
+            thread_id,
+        },
+        ReplyAnchor::Current => StickerAnchor {
+            reply_to: message.id,
+            allow_missing: true,
+            thread_id,
+        },
+        ReplyAnchor::Fallback => {
+            let failure = StickerFailure {
+                reason: "target_unavailable",
+                ambiguous: false,
+            };
+            log_sticker_failure(message, failure);
+            record_sticker_incident(cfg, message, failure).await;
+            return false;
+        }
+    };
     let deadline = rich_message::delivery_deadline();
-    match sticker_once(deadline, bot, message.chat.id, message.id, file_id).await {
+    match sticker_once(deadline, bot, message.chat.id, sticker_anchor, file_id).await {
         Ok(sent) => {
             let user_id = message.from.as_ref().map_or(UserId(0), |user| user.id);
             record_assistant_reply(
@@ -402,25 +446,30 @@ async fn deliver_sticker_with_incident(
         Err(attempt_failure) => {
             let failure = sticker_failure(&attempt_failure);
             log_sticker_failure(message, failure);
-            let detail = if failure.ambiguous {
-                "unknown"
-            } else {
-                failure.reason
-            };
-            chat_incidents::record(
-                &cfg.database,
-                chat_incidents::Incident {
-                    chat_id: message.chat.id.0,
-                    message_id: message.id.0,
-                    kind: "sticker_nothing_delivered",
-                    detail,
-                    value: i64::from(message.id.0),
-                },
-            )
-            .await;
+            record_sticker_incident(cfg, message, failure).await;
             false
         }
     }
+}
+
+/// Records a requested sticker that did not reach the chat.
+async fn record_sticker_incident(cfg: &Settings, message: &Message, failure: StickerFailure) {
+    let detail = if failure.ambiguous {
+        "unknown"
+    } else {
+        failure.reason
+    };
+    chat_incidents::record(
+        &cfg.database,
+        chat_incidents::Incident {
+            chat_id: message.chat.id.0,
+            message_id: message.id.0,
+            kind: "sticker_nothing_delivered",
+            detail,
+            value: i64::from(message.id.0),
+        },
+    )
+    .await;
 }
 
 /// Sends the reply text with the given anchor options and records what was

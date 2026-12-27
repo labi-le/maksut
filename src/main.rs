@@ -86,6 +86,8 @@ pub(crate) use media_cache::{
 mod addressing;
 /// Compile-time embedded prompt catalog.
 mod prompts;
+/// Sticker request intent and third-party target detection.
+mod sticker_intent;
 pub(crate) use prompts::{
     CHAT_AUDIT_PROMPT, CHAT_SEARCH_SELECTOR_PROMPT, EXPLICIT_STICKER_PROMPT, FOLLOWUP_PROMPT,
     INSPECT_REMINDER_PROMPT, JEV_INSTRUCTIONS_PROMPT, JEV_REPLY_PROMPT, JEV_SILENT_PROMPT,

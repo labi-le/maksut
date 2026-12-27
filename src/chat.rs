@@ -1,6 +1,7 @@
 use crate::chat_recall::{RECALL_DATA_INSTRUCTION, RecallOutcome, recall_for_turn};
 use crate::memory::{load_router_history, replay_text};
 use crate::router::{GateOutcome, history_needed};
+use crate::sticker_intent::{StickerIntent, classify_sticker_request};
 use crate::*;
 use core::fmt::Write as _;
 use core::mem::take;
@@ -798,11 +799,12 @@ async fn show_processing_progress(ctx: &ToolContext<'_>) {
 async fn maybe_sticker_reply(
     chat: &ChatConfig,
     turn: &ChatTurn<'_>,
+    prompt: &str,
     calls: &[Value],
     raw: &str,
     state: &mut ToolState,
 ) -> Option<ChatReply> {
-    let reply = sticker_only_reply(turn, calls, raw, state)?;
+    let reply = sticker_only_reply(turn, prompt, calls, raw, state)?;
     remember_turn_urls(chat, turn, &state.discovered_urls).await;
     Some(reply)
 }
@@ -906,7 +908,8 @@ async fn run_chat_rounds(
         )
         .await;
         budget.observe_calls(&calls, python_enabled);
-        if let Some(sticker_reply) = maybe_sticker_reply(chat, turn, &calls, &raw, &mut state).await
+        if let Some(sticker_reply) =
+            maybe_sticker_reply(chat, turn, prompt, &calls, &raw, &mut state).await
         {
             return Ok(sticker_reply);
         }
@@ -1566,14 +1569,7 @@ async fn finalize_round(
         });
     }
     let text = resolve_reply_text(ctx, state, messages, &content).await?;
-    let sticker = pick_reply_sticker(ctx.catalog, turn, prompt, raw_content, state, &text);
-    let sticker_text = if (turn.mode.is_sticker() && sticker.is_none() && turn.followup)
-        || (sticker.is_some() && chat_sanitize::is_sticker_status_marker(&text))
-    {
-        String::new()
-    } else {
-        text
-    };
+    let (sticker, sticker_text) = finalize_sticker(ctx, turn, prompt, raw_content, state, text);
     let has_out = state.decision.is_some()
         || !state.research.attachments.is_empty()
         || state.send_chat_media_calls > 0;
@@ -1646,6 +1642,10 @@ fn pick_reply_sticker(
     state: &mut ToolState,
     text: &str,
 ) -> Option<FileId> {
+    if state.reply_target_failed && state.reply_target.is_none() {
+        state.sticker = None;
+        return None;
+    }
     let query = sticker_request_query(prompt);
     let fallback = state.allow_sticker
         && (!turn.mode.is_sticker()
@@ -1657,22 +1657,110 @@ fn pick_reply_sticker(
         .or_else(|| fallback.then(|| catalog.pick("")).flatten())
 }
 
-/// Short-circuits a sticker round that called nothing but `send_sticker`, so the
-/// turn does not wait for a second model round.
+/// Deterministic failure when a targeted sticker reply has no selected target.
+const STICKER_TARGET_MISSING_NOTE: &str =
+    "Не удалось привязать стикер к выбранному сообщению: оригинал не выбран, стикер не отправлен.";
+
+/// Whether a searched or rejected sticker target remains unselected.
+fn has_unresolved_sticker_target(state: &ToolState) -> bool {
+    state.reply_target.is_none()
+        && (state.reply_target_failed
+            || state.chat_search_calls > 0
+            || !state.shown_search_ids.is_empty())
+}
+
+/// Whether a targeted sticker ask still lacks its selected reply anchor.
+fn sticker_target_unresolved(state: &ToolState, intent: StickerIntent) -> bool {
+    has_unresolved_sticker_target(state)
+        || (intent.is_only() && intent.has_target() && state.reply_target.is_none())
+}
+
+/// Resolves the final sticker and text, suppressing delivery when a requested
+/// target was not selected.
+fn finalize_sticker(
+    ctx: &ToolContext<'_>,
+    turn: &ChatTurn<'_>,
+    prompt: &str,
+    raw_content: &str,
+    state: &mut ToolState,
+    text: String,
+) -> (Option<FileId>, String) {
+    let had_sticker = state.sticker.is_some();
+    let intent = if state.allow_sticker || had_sticker || state.reply_target_failed {
+        classify_sticker_request(prompt)
+    } else {
+        StickerIntent::default()
+    };
+    if intent.is_only() && sticker_target_unresolved(state, intent) {
+        state.sticker = None;
+        return (None, STICKER_TARGET_MISSING_NOTE.to_owned());
+    }
+    let sticker = pick_reply_sticker(ctx.catalog, turn, prompt, raw_content, state, &text);
+    let silent_sticker =
+        sticker.is_some() && had_sticker && intent.is_only() && !has_other_reply_outputs(state);
+    let sticker_text = if (turn.mode.is_sticker() && sticker.is_none() && turn.followup)
+        || (sticker.is_some() && (chat_sanitize::is_sticker_status_marker(&text) || silent_sticker))
+    {
+        String::new()
+    } else {
+        text
+    };
+    (sticker, sticker_text)
+}
+
+/// Whether this turn already carries output other than sticker and text.
+const fn has_other_reply_outputs(state: &ToolState) -> bool {
+    state.decision.is_some()
+        || !state.research.attachments.is_empty()
+        || state.send_chat_media_calls > 0
+        || state.proposed_feature
+}
+
+/// Short-circuits a sticker-only turn once any requested reply target is resolved.
 fn sticker_only_reply(
     turn: &ChatTurn<'_>,
+    prompt: &str,
     calls: &[Value],
     raw: &str,
     state: &mut ToolState,
 ) -> Option<ChatReply> {
+    const WORKFLOW_TOOLS: [&str; 4] = [
+        "send_sticker",
+        "find_stickers",
+        "chat_search",
+        "select_reply_target",
+    ];
+    if state.sticker.is_none()
+        || !calls.iter().all(|entry| {
+            entry
+                .pointer("/function/name")
+                .and_then(Value::as_str)
+                .is_some_and(|name| WORKFLOW_TOOLS.contains(&name))
+        })
+    {
+        return None;
+    }
     let only_sticker = calls.iter().all(|entry| {
         entry.pointer("/function/name").and_then(Value::as_str) == Some("send_sticker")
     });
-    if !turn.mode.is_sticker() || state.sticker.is_none() || !only_sticker {
+    let target_ready = state.reply_target.is_some()
+        && !state.reply_target_failed
+        && !has_other_reply_outputs(state);
+    let mode_shortcut = turn.mode.is_sticker() && only_sticker;
+    if !target_ready && !mode_shortcut {
+        return None;
+    }
+    let intent = classify_sticker_request(prompt);
+    if sticker_target_unresolved(state, intent) {
+        return None;
+    }
+    let explicit_shortcut = target_ready && intent.is_only();
+    if !(explicit_shortcut || mode_shortcut) {
         return None;
     }
     let (cleaned, _) = chat_sanitize::strip_raw_tool_call_tags(raw);
-    let text = if cleaned.is_empty()
+    let text = if intent.is_only()
+        || cleaned.is_empty()
         || is_pass_reply(&cleaned)
         || chat_sanitize::is_sticker_status_marker(&cleaned)
     {

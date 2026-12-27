@@ -978,7 +978,7 @@ async fn chat_reply_can_send_a_pack_sticker() {
         reply.sticker.as_ref().map(|id| id.0.as_str()),
         Some(expected.as_str())
     );
-    assert_eq!(reply.text, "держи");
+    assert_eq!(reply.text, "");
     let requests = llm.requests.lock().unwrap();
     let tools = body_of(&requests[0])["tools"].as_array().unwrap().clone();
     drop(requests);
@@ -1039,7 +1039,7 @@ async fn non_owner_can_use_stickers_and_inspect_code_but_not_remember_self() {
         reply.sticker.as_ref().map(|id| id.0.as_str()),
         Some(expected.as_str())
     );
-    assert_eq!(reply.text, "ок");
+    assert_eq!(reply.text, "");
     let requests = llm.requests.lock().unwrap();
     let first = body_of(&requests[0]);
     let tools = first["tools"].as_array().unwrap();
@@ -4019,6 +4019,9 @@ async fn sticker_mode_followup_pass(
     );
     llm_followup_pass.task.abort();
 }
+
+#[path = "chat_sticker_only_test.rs"]
+mod chat_sticker_only_test;
 
 /// # Panics
 ///

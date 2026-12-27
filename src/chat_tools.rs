@@ -89,6 +89,8 @@ pub(crate) struct ToolState {
     pub shown_search_ids: HashSet<i64>,
     /// Selected `chat_search` row id for the final reply anchor.
     pub reply_target: Option<i64>,
+    /// Whether a selection attempt failed after the last success.
+    pub reply_target_failed: bool,
     /// Owner memory dumps spent this turn.
     pub self_memory_calls: usize,
     /// Archive media sends spent this turn.
@@ -148,6 +150,7 @@ impl ToolState {
             chat_search_selector_calls: 0,
             shown_search_ids: HashSet::new(),
             reply_target: None,
+            reply_target_failed: false,
             self_memory_calls: 0,
             send_chat_media_calls: 0,
             transcribe_calls: 0,
@@ -273,6 +276,8 @@ async fn select_reply_target_tool(
     state: &mut ToolState,
     args: &Value,
 ) -> String {
+    state.reply_target = None;
+    state.reply_target_failed = true;
     if ctx.scheduled_run {
         return "инструмент недоступен в плановом запуске".to_owned();
     }
@@ -288,15 +293,13 @@ async fn select_reply_target_tool(
     {
         Ok(_) => {
             state.reply_target = Some(row_id);
+            state.reply_target_failed = false;
             "цель ответа выбрана: финальный ответ уйдёт реплаем на это сообщение истории чата; отдельное сообщение не отправляется".to_owned()
         }
-        Err(error) => {
-            state.reply_target = None;
-            format!(
-                "не удалось привязать ответ к выбранному сообщению: {}. Ответь на текущий вопрос и скажи, что привязать оригинал не удалось, не утверждай что показал сообщение",
-                error.message()
-            )
-        }
+        Err(error) => format!(
+            "не удалось привязать ответ к выбранному сообщению: {}. Ответь на текущий вопрос и скажи, что привязать оригинал не удалось, не утверждай что показал сообщение",
+            error.message()
+        ),
     }
 }
 

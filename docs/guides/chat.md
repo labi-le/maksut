@@ -156,6 +156,8 @@ Free chat is split by concern across focused modules and subsystem test files:
 
 ## Stickers (`src/stickers.rs`, `tools/build_sticker_index.py`, [ADR 010](../adr/010-sticker-replies.md), [ADR 011](../adr/011-semantic-sadness.md), [ADR 013](../adr/013-newest-sticker-packs.md))
 
+A sticker requested as the whole answer needs no confirmation, even when the bot first searches history. If `select_reply_target` selects a message, the sticker uses that same verified reply target and forum topic. If the original is unavailable, the bot must not redirect the sticker to the requester or post it without a reply. Without a selected target, a regular sticker reply still goes to the triggering message.
+
 - **Classic owner triggers (`sticker_rule`).** Standalone word/stem matches in owner messages when no supported link and no pending self-improve decision (`has_pending_decision`) is present (and in groups, only when the message is not a reply, does not address the bot, and no `followup` window is active):
   - `"да"` (in messages `<= 3` words) -> «Пизда»
   - `"нет"` (in messages `<= 3` words) -> «Пидора ответ»

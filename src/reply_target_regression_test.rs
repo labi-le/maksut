@@ -249,3 +249,6 @@ async fn early_pass_with_decision_keeps_collected_reply_target() {
     assert_eq!(reply.reply_target, Some(old_row));
     llm.task.abort();
 }
+
+#[path = "reply_target_sticker_test.rs"]
+mod reply_target_sticker_test;

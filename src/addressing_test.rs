@@ -1,10 +1,11 @@
 use crate::addressing::{
     AddressKind, BotMention, ReplyTarget, address_kind, addresses_other_participant,
-    classify_bot_mention, explicit_mention, is_bare_bot_name, named_content_left, reply_to_bot,
-    vocative_bot_address,
+    classify_bot_mention, explicit_mention, explicit_sticker_request, is_bare_bot_name,
+    named_content_left, reply_to_bot, vocative_bot_address,
 };
 use crate::chat_style::resolve_addressed_chat;
 use crate::feature_support::feature_message;
+use crate::sticker_intent::classify_sticker_request;
 use teloxide::types::Message;
 
 /// # Panics
@@ -387,4 +388,78 @@ fn bot_vocative_is_nominative_and_keeps_imperatives() {
     }
     assert!(!vocative_bot_address("Максут опять выдумал факты", "MyBot"));
     assert!(!vocative_bot_address("спроси у максута", "MyBot"));
+}
+
+/// # Panics
+///
+/// Panics when a sticker-only request or a mixed request is misclassified.
+#[test]
+fn sticker_only_request_separates_pure_sticker_asks_from_mixed_asks() {
+    for text in [
+        "найди какое-то его сообщение и ответь ему на него стикером \"иди нахуй\"",
+        "отправь именно ему стикер",
+        "скинь стикер",
+        "Максут, скинь стикер",
+        "скинь стикер без текста",
+    ] {
+        assert!(explicit_sticker_request(text), "{text}");
+        assert!(classify_sticker_request(text).is_only(), "{text}");
+    }
+    for text in [
+        "ответь стикером",
+        "просто стикер",
+        "только стикер",
+        "Максут, просто стикер",
+    ] {
+        assert!(!explicit_sticker_request(text), "{text}");
+        assert!(classify_sticker_request(text).is_only(), "{text}");
+    }
+    for text in [
+        "найди стикерпак",
+        "найди пакет",
+        "покажи девушку",
+        "давай гачимучи",
+        "не шли стикер",
+    ] {
+        assert!(explicit_sticker_request(text), "{text}");
+        assert!(!classify_sticker_request(text).is_only(), "{text}");
+    }
+    for text in [
+        "скинь грустного кота",
+        "скинь стикер и объясни его сообщение",
+        "скинь стикер и объясни",
+        "найди сообщение и перескажи историю",
+        "скинь стикер и расскажи анекдот",
+        "скинь стикер, что там по погоде",
+        "скинь стикер и скажи который час?",
+        "что значит [стикер отправлен]?",
+        "фу",
+    ] {
+        assert!(!classify_sticker_request(text).is_only(), "{text}");
+    }
+}
+
+/// # Panics
+///
+/// Panics when third-party sticker target intent is missed or over-detected.
+#[test]
+fn sticker_target_request_detects_third_party_targets() {
+    for text in [
+        "найди его сообщение и ответь на него стикером \"иди нахуй\"",
+        "отправь именно ему стикер",
+        "ответь стикером на его сообщение",
+        "ответь ему стикером",
+    ] {
+        assert!(classify_sticker_request(text).has_target(), "{text}");
+    }
+    for text in [
+        "скинь стикер",
+        "скинь стикер мне",
+        "ответь стикером",
+        "скинь стикер и объясни его сообщение",
+        "скинь стикер про него",
+        "скинь стикер с ним",
+    ] {
+        assert!(!classify_sticker_request(text).has_target(), "{text}");
+    }
 }

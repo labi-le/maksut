@@ -70,7 +70,12 @@ async fn reply_with_sticker(bot: &Bot, message: &Message, cfg: &Settings, text: 
         return false;
     }
     let deadline = rich_message::delivery_deadline();
-    match sticker_once(deadline, bot, message.chat.id, message.id, file_id).await {
+    let anchor = chat_delivery::StickerAnchor {
+        reply_to: message.id,
+        allow_missing: true,
+        thread_id: reply_target::message_thread_id(message),
+    };
+    match sticker_once(deadline, bot, message.chat.id, anchor, file_id).await {
         Ok(sent) => {
             let record = RecordMessage::new(message.chat.id, 0, "максут", "assistant", "[стикер]")
                 .with_message_id(Some(sent.id.0))
