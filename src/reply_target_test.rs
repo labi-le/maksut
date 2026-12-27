@@ -513,6 +513,62 @@ async fn delivery_uses_old_telegram_id_for_short_rich_long_and_stub_turns() {
 ///
 /// Panics when a fixture or assertion fails.
 #[tokio::test]
+async fn edited_stub_chunks_and_error_reply_keep_forum_thread_id() {
+    let (_root, cfg, api) = delivery_fixture().await;
+    let current: Message = serde_json::from_value(serde_json::json!({
+        "message_id": 900_i32,
+        "date": 1_700_000_000_i64,
+        "chat": {"id": -1_001_i64, "type": "supergroup", "is_forum": true},
+        "from": {"id": 1_i64, "is_bot": false, "first_name": "Owner"},
+        "is_topic_message": true,
+        "message_thread_id": 55_i32,
+        "text": "вопрос",
+    }))
+    .unwrap();
+    deliver_chat_reply(
+        &api.bot,
+        &current,
+        &cfg,
+        cfg.chat.as_ref().unwrap(),
+        false,
+        ChatReply {
+            text: "а".repeat(17_000),
+            proposed_feature: true,
+            ..Default::default()
+        },
+        Some(MessageId(77)),
+    )
+    .await;
+    let requests = api.snapshot().await;
+    let chunks: Vec<_> = requests
+        .iter()
+        .filter(|request| request.method == "sendmessage")
+        .collect();
+    assert!(!chunks.is_empty(), "{requests:?}");
+    for chunk in chunks {
+        assert_eq!(
+            chunk.fields["message_thread_id"],
+            serde_json::json!(55),
+            "{:?}",
+            chunk.fields
+        );
+    }
+
+    api.clear().await;
+    send_turn_error_reply(&api.bot, &current, false, "timeout").await;
+    let after = api.snapshot().await;
+    let error = after
+        .iter()
+        .find(|request| request.method == "sendmessage")
+        .expect("error sendMessage request");
+    assert_eq!(error.fields["message_thread_id"], serde_json::json!(55));
+}
+
+#[cfg(unix)]
+/// # Panics
+///
+/// Panics when a fixture or assertion fails.
+#[tokio::test]
 async fn ordinary_reply_without_target_keeps_current_anchor() {
     let (_root, cfg, api) = delivery_fixture().await;
     let current = message(1, 900, 1, "Owner", "вопрос", None);

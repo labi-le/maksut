@@ -5182,7 +5182,7 @@ async fn ordinary_chat_does_not_create_a_terminal_progress_stub() {
         SearchProvider::DuckDuckGo,
         None,
     );
-    let progress = chat_stub::TurnProgress::new(bot.clone(), ChatId(1), MessageId(7));
+    let progress = chat_stub::TurnProgress::new(bot.clone(), ChatId(1), MessageId(7), None);
     let turn = ChatTurn {
         mode: TurnMode::Chat,
         chat_id: ChatId(1),
@@ -5252,7 +5252,7 @@ async fn research_turn_ends_with_processing_and_answer_phases() {
         SearchProvider::Firecrawl,
         None,
     );
-    let progress = chat_stub::TurnProgress::new(bot.clone(), ChatId(1), MessageId(7));
+    let progress = chat_stub::TurnProgress::new(bot.clone(), ChatId(1), MessageId(7), None);
     let turn = ChatTurn {
         mode: TurnMode::Chat,
         chat_id: ChatId(1),

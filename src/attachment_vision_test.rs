@@ -136,7 +136,7 @@ async fn describe_publishes_the_vision_phase() {
         u64::try_from(ONE_PIXEL_PNG.len()).unwrap_or(u64::MAX),
     );
     let api = FeatureApi::new().await;
-    let progress = TurnProgress::new(api.bot.clone(), ChatId(-920_042), MessageId(112));
+    let progress = TurnProgress::new(api.bot.clone(), ChatId(-920_042), MessageId(112), None);
 
     let description = describe(&ctx, &prepared, budget(), Some(&progress), None).await;
     assert_eq!(description.as_deref(), Some("красная туманность"));
@@ -181,7 +181,7 @@ async fn slow_progress_edit_does_not_cancel_the_vision_call() {
         }
         drop(held);
     });
-    let progress = TurnProgress::new(bot, ChatId(-920_045), MessageId(115));
+    let progress = TurnProgress::new(bot, ChatId(-920_045), MessageId(115), None);
     let progress_delay = ProgressDelay::default();
     let deadline = time::Instant::now() + Duration::from_secs(1);
 

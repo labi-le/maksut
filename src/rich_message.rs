@@ -814,6 +814,7 @@ pub(crate) async fn send_chat_chunk(
     bot: &Bot,
     chat_id: ChatId,
     reply_to: MessageId,
+    thread_id: Option<i32>,
     chunk: &str,
     first: bool,
     markup: Option<InlineKeyboardMarkup>,
@@ -824,7 +825,7 @@ pub(crate) async fn send_chat_chunk(
         ReplyOptions {
             reply_to: Some(reply_to),
             allow_missing: true,
-            thread_id: None,
+            thread_id,
         },
         chunk,
         first,

@@ -10,7 +10,8 @@ use tokio::net::TcpListener;
 /// Panics when the stub server does not receive the expected requests.
 async fn the_stub_is_sent_and_deleted() {
     let api = FeatureApi::new().await;
-    let progress = chat_stub::TurnProgress::new(api.bot.clone(), ChatId(-920_002), MessageId(12));
+    let progress =
+        chat_stub::TurnProgress::new(api.bot.clone(), ChatId(-920_002), MessageId(12), None);
     assert_eq!(progress.message_id().await, None);
     assert!(api.snapshot().await.is_empty());
 
@@ -41,6 +42,25 @@ async fn the_stub_is_sent_and_deleted() {
 #[tokio::test]
 /// # Panics
 ///
+/// Panics when the forum stub is sent without its topic id.
+async fn topic_stub_sends_message_thread_id() {
+    let api = FeatureApi::new().await;
+    let progress =
+        chat_stub::TurnProgress::new(api.bot.clone(), ChatId(-920_010), MessageId(13), Some(55));
+
+    progress.show("🔎 Ищу: «rust»").await;
+
+    let requests = api.snapshot().await;
+    let sent = requests
+        .iter()
+        .find(|request| request.method == "sendmessage")
+        .expect("sendMessage request");
+    assert_eq!(sent.fields["message_thread_id"], json!(55));
+}
+
+#[tokio::test]
+/// # Panics
+///
 /// Panics when a no-op discard performs a request.
 async fn discarding_no_stub_touches_nothing() {
     let api = FeatureApi::new().await;
@@ -54,7 +74,8 @@ async fn discarding_no_stub_touches_nothing() {
 /// Panics when terminal phases create a stub without a prior tool phase.
 async fn finish_without_a_stub_touches_nothing() {
     let api = FeatureApi::new().await;
-    let progress = chat_stub::TurnProgress::new(api.bot.clone(), ChatId(-920_008), MessageId(75));
+    let progress =
+        chat_stub::TurnProgress::new(api.bot.clone(), ChatId(-920_008), MessageId(75), None);
 
     progress.transition("Обрабатываю результаты").await;
     progress.finish("Формирую ответ").await;
@@ -69,7 +90,8 @@ async fn finish_without_a_stub_touches_nothing() {
 /// Panics when forced phases are dropped by the interval or send a second stub.
 async fn forced_phases_replace_the_stub_without_waiting() {
     let api = FeatureApi::new().await;
-    let progress = chat_stub::TurnProgress::new(api.bot.clone(), ChatId(-920_009), MessageId(76));
+    let progress =
+        chat_stub::TurnProgress::new(api.bot.clone(), ChatId(-920_009), MessageId(76), None);
 
     progress.begin("🔎 Ищу: «a»").await;
     progress.begin("📚 1/2 запроса · источников: 1").await;
@@ -118,7 +140,8 @@ async fn edit_requests(api: &FeatureApi) -> Vec<FeatureRequest> {
 /// Panics when an assertion on the edit requests fails.
 async fn thinking_progress_edits_only_when_due() {
     let api = FeatureApi::new().await;
-    let progress = chat_stub::TurnProgress::new(api.bot.clone(), ChatId(-920_004), MessageId(71));
+    let progress =
+        chat_stub::TurnProgress::new(api.bot.clone(), ChatId(-920_004), MessageId(71), None);
 
     progress.show("🔎 Ищу: «a»").await;
     progress.show("🔎 Ищу: «a»").await;
@@ -174,7 +197,7 @@ async fn a_stalled_edit_is_bounded_and_disables_progress() {
         }
         drop(held);
     });
-    let progress = chat_stub::TurnProgress::new(bot, ChatId(-920_005), MessageId(72));
+    let progress = chat_stub::TurnProgress::new(bot, ChatId(-920_005), MessageId(72), None);
 
     let started = time::Instant::now();
     progress.show("🔎 Ищу: «a»").await;

@@ -26,6 +26,8 @@ pub(crate) struct TurnProgress {
     chat_id: ChatId,
     /// Inbound message the stub replies to.
     reply_to: MessageId,
+    /// Current forum topic of the inbound message, kept for the stub send.
+    thread_id: Option<i32>,
     /// Serializes creation and edits so concurrent phases cannot duplicate the stub.
     inner: Mutex<ProgressState>,
 }
@@ -57,11 +59,17 @@ enum EditMode {
 
 impl TurnProgress {
     /// Creates a writer that does not touch Telegram until the first phase.
-    pub(crate) fn new(bot: Bot, chat_id: ChatId, reply_to: MessageId) -> Self {
+    pub(crate) fn new(
+        bot: Bot,
+        chat_id: ChatId,
+        reply_to: MessageId,
+        thread_id: Option<i32>,
+    ) -> Self {
         Self {
             bot,
             chat_id,
             reply_to,
+            thread_id,
             inner: Mutex::new(ProgressState::default()),
         }
     }
@@ -125,6 +133,7 @@ impl TurnProgress {
                     &self.bot,
                     self.chat_id,
                     self.reply_to,
+                    self.thread_id,
                     STUB_TEXT,
                     true,
                     None,

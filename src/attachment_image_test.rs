@@ -513,7 +513,7 @@ fn a_page_preview_does_not_use_the_requested_file_name() {
 #[tokio::test]
 async fn prepare_publishes_the_format_check_phase() {
     let api = FeatureApi::new().await;
-    let progress = TurnProgress::new(api.bot.clone(), ChatId(-920_041), MessageId(111));
+    let progress = TurnProgress::new(api.bot.clone(), ChatId(-920_041), MessageId(111), None);
     let dir = tempfile::tempdir().unwrap();
     let fetcher = MockAttachmentFetcher::new();
     fetcher.push(Ok(Fetched {
@@ -575,7 +575,7 @@ async fn slow_format_progress_edit_keeps_the_preview_deadline() {
         }
         drop(held);
     });
-    let progress = TurnProgress::new(bot, ChatId(-920_046), MessageId(116));
+    let progress = TurnProgress::new(bot, ChatId(-920_046), MessageId(116), None);
     let progress_delay = ProgressDelay::default();
     let dir = tempfile::tempdir().unwrap();
     let fetcher = MockAttachmentFetcher::new();

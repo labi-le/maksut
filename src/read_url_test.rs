@@ -618,7 +618,7 @@ fn read_url_phase_labels_are_sanitized_and_bounded() {
 #[tokio::test]
 async fn read_once_publishes_the_download_phase() {
     let api = FeatureApi::new().await;
-    let progress = TurnProgress::new(api.bot.clone(), ChatId(-920_011), MessageId(81));
+    let progress = TurnProgress::new(api.bot.clone(), ChatId(-920_011), MessageId(81), None);
     let server = mock_server(vec![r#"{"ok":true}"#.to_owned()]).await;
     let client = direct_client(&server.url);
     let page = read_once(
@@ -672,7 +672,7 @@ async fn slow_progress_edit_does_not_consume_the_read_deadline() {
         }
         drop(held);
     });
-    let progress = TurnProgress::new(bot, ChatId(-920_015), MessageId(85));
+    let progress = TurnProgress::new(bot, ChatId(-920_015), MessageId(85), None);
     let delay = ProgressDelay::default();
     let server = mock_server(vec![r#"{"ok":true}"#.to_owned()]).await;
     let client = direct_client(&server.url);
@@ -704,7 +704,7 @@ async fn slow_progress_edit_does_not_consume_the_read_deadline() {
 #[tokio::test]
 async fn cache_hit_does_not_create_a_progress_stub() {
     let api = FeatureApi::new().await;
-    let progress = TurnProgress::new(api.bot.clone(), ChatId(-920_012), MessageId(82));
+    let progress = TurnProgress::new(api.bot.clone(), ChatId(-920_012), MessageId(82), None);
     let url = "https://cache-hit.example/page";
     cache_put(
         url.to_owned(),

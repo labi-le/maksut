@@ -292,7 +292,7 @@ async fn deliver_text_with_stub(
 ) -> bool {
     if let Some(id) = stub
         && can_edit_text(reply)
-        && deliver_edited_text(bot, message, cfg, reply, id).await
+        && deliver_edited_text(bot, message, cfg, reply, id, thread_id).await
     {
         return true;
     }
@@ -329,6 +329,7 @@ async fn deliver_edited_text(
     cfg: &Settings,
     reply: &ChatReply,
     stub: MessageId,
+    thread_id: Option<i32>,
 ) -> bool {
     let chunks = split_message(&reply.text);
     let Some(first) = chunks.first() else {
@@ -338,9 +339,16 @@ async fn deliver_edited_text(
         return false;
     }
     for chunk in chunks.iter().skip(1) {
-        let _sent: Option<i32> =
-            rich_message::send_chat_chunk(bot, message.chat.id, message.id, chunk, false, None)
-                .await;
+        let _sent: Option<i32> = rich_message::send_chat_chunk(
+            bot,
+            message.chat.id,
+            message.id,
+            thread_id,
+            chunk,
+            false,
+            None,
+        )
+        .await;
     }
     let user_id = message.from.as_ref().map_or(UserId(0), |user| user.id);
     record_assistant_reply(
@@ -462,6 +470,7 @@ fn spawn_attachments(
     let fetcher = Arc::clone(&chat.attachment_fetcher);
     let chat_id = message.chat.id;
     let reply_to = message.id;
+    let thread_id = reply_target::message_thread_id(message);
     let span = tracing::info_span!(
         "send_attachments",
         chat_id = chat_id.0,
@@ -482,9 +491,10 @@ fn spawn_attachments(
             );
             if report.failed > 0 {
                 let note = format!("не удалось приложить файлов: {}", report.failed);
-                let _sent: Option<i32> =
-                    rich_message::send_chat_chunk(&task_bot, chat_id, reply_to, &note, true, None)
-                        .await;
+                let _sent: Option<i32> = rich_message::send_chat_chunk(
+                    &task_bot, chat_id, reply_to, thread_id, &note, true, None,
+                )
+                .await;
             }
         }
         .instrument(span),
@@ -560,6 +570,14 @@ pub(crate) async fn send_turn_error_reply(
         return;
     }
     let msg = turn_error_text(message.chat.is_private(), reason);
-    let _sent: Option<i32> =
-        rich_message::send_chat_chunk(bot, message.chat.id, message.id, &msg, true, None).await;
+    let _sent: Option<i32> = rich_message::send_chat_chunk(
+        bot,
+        message.chat.id,
+        message.id,
+        reply_target::message_thread_id(message),
+        &msg,
+        true,
+        None,
+    )
+    .await;
 }
