@@ -152,7 +152,7 @@ async fn resolve_rejects_archived_media_and_attachment_placeholders() {
 /// Panics when an assertion fails.
 #[test]
 fn selected_target_options_never_publish_to_telegraph() {
-    use crate::chat_delivery::{ReplyAnchor, reply_options};
+    use crate::reply_target::{ReplyAnchor, reply_options};
     let ordinary = reply_options(ReplyAnchor::Current, MessageId(900), true, None);
     assert!(ordinary.publish);
 

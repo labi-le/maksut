@@ -10,6 +10,137 @@ use crate::*;
 use std::collections::HashSet;
 use teloxide::types::{ChatKind, PublicChatKind};
 
+/// Deterministic notice prepended when the selected old message cannot be used.
+const TARGET_UNAVAILABLE_NOTE: &str = "Не удалось привязать ответ к выбранному сообщению: оригинал недоступен, отвечаю на текущий вопрос.";
+
+/// Where the delivered answer is anchored.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ReplyAnchor {
+    /// The triggering message, with the existing allow-missing behavior.
+    Current,
+    /// A revalidated old message in the same chat and forum topic.
+    Target(MessageId),
+    /// A target was selected but failed validation; answer the current message.
+    Fallback,
+}
+
+impl ReplyAnchor {
+    /// Only ordinary replies may publish long text to `telegra.ph`.
+    pub(crate) const fn may_publish(self) -> bool {
+        matches!(self, Self::Current)
+    }
+}
+
+/// Reply options for one resolved anchor.
+pub(crate) fn reply_options(
+    anchor: ReplyAnchor,
+    reply_to: MessageId,
+    allow_missing: bool,
+    thread_id: Option<i32>,
+) -> rich_message::ReplyOptions {
+    rich_message::ReplyOptions {
+        reply_to: Some(reply_to),
+        allow_missing,
+        thread_id,
+        publish: anchor.may_publish(),
+    }
+}
+
+/// Prepends the deterministic unavailable-target notice without touching the
+/// model text when it is empty.
+fn prepend_target_note(text: &mut String) {
+    if text.trim().is_empty() {
+        text.push_str(TARGET_UNAVAILABLE_NOTE);
+        return;
+    }
+    let mut combined = String::with_capacity(
+        TARGET_UNAVAILABLE_NOTE
+            .len()
+            .saturating_add(2)
+            .saturating_add(text.len()),
+    );
+    combined.push_str(TARGET_UNAVAILABLE_NOTE);
+    combined.push_str("\n\n");
+    combined.push_str(text);
+    *text = combined;
+}
+
+/// Resolves the selected target row to a Telegram message id for this turn.
+pub(crate) async fn resolve_reply_anchor(
+    cfg: &Settings,
+    message: &Message,
+    topic_key: TopicKey,
+    reply: &mut ChatReply,
+) -> ReplyAnchor {
+    let anchor = match reply.reply_target.take() {
+        None => ReplyAnchor::Current,
+        Some(row_id) => match resolve(
+            &cfg.database,
+            message.chat.id,
+            message.id.0,
+            topic_key,
+            row_id,
+        )
+        .await
+        {
+            Ok(target) => ReplyAnchor::Target(target),
+            Err(error) => {
+                tracing::info!(reason = error.message(), "chat reply target unavailable");
+                ReplyAnchor::Fallback
+            }
+        },
+    };
+    if matches!(anchor, ReplyAnchor::Fallback) {
+        prepend_target_note(&mut reply.text);
+    }
+    anchor
+}
+
+/// Sends the reply text for the resolved anchor, retrying once on the current
+/// message when Telegram reports the chosen old message missing.
+pub(crate) async fn deliver_text_for_anchor(
+    bot: &Bot,
+    message: &Message,
+    cfg: &Settings,
+    reply: &mut ChatReply,
+    anchor: ReplyAnchor,
+    stub: Option<MessageId>,
+    thread_id: Option<i32>,
+) -> bool {
+    match anchor {
+        ReplyAnchor::Target(target) => {
+            let delivery = chat_delivery::deliver_text_to(
+                bot,
+                message,
+                cfg,
+                reply,
+                reply_options(anchor, target, false, thread_id),
+            )
+            .await;
+            if delivery.target_missing && delivery.first.is_none() {
+                tracing::info!("chat reply target missing at send; replying to current message");
+                prepend_target_note(&mut reply.text);
+                chat_delivery::deliver_text_to(
+                    bot,
+                    message,
+                    cfg,
+                    reply,
+                    reply_options(anchor, message.id, true, thread_id),
+                )
+                .await
+                .first
+                .is_some()
+            } else {
+                delivery.first.is_some()
+            }
+        }
+        ReplyAnchor::Current | ReplyAnchor::Fallback => {
+            chat_delivery::deliver_text_with_stub(bot, message, cfg, reply, anchor, stub, thread_id)
+                .await
+        }
+    }
+}
+
 /// Upper bound on result ids tracked from one turn's `chat_search` outputs.
 const TRACKED_RESULTS_MAX: usize = 512;
 
