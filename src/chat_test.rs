@@ -3740,6 +3740,75 @@ async fn sticker_mode_turn_finishes_in_one_round_without_verbose_second_round() 
     sticker_mode_followup_pass(&pool, &catalog, &followup_sticker_turn).await;
 }
 
+/// # Panics
+///
+/// When a sticker-only reply leaks a status marker or waits for another round.
+#[tokio::test]
+async fn sticker_only_reply_suppresses_status_marker_in_one_round() {
+    let dir = tempfile::tempdir().unwrap();
+    let pool = open_database(&format!(
+        "sqlite://{}",
+        dir.path().join("state.db").display()
+    ))
+    .await
+    .unwrap();
+    let llm = mock_server(vec![
+        r#"{"choices":[{"message":{"role":"assistant","content":"  [СТИКЕР ОТПРАВЛЕН]  ","tool_calls":[{"id":"call_1","type":"function","function":{"name":"send_sticker","arguments":"{\"query\":\"девушка\"}"}}]}}]}"#.to_owned(),
+    ])
+    .await;
+    let config = ChatConfig::new(
+        llm.url.clone(),
+        "key".into(),
+        "deepseek-v4.1-flash".into(),
+        llm.url.clone(),
+        SearchProvider::DuckDuckGo,
+        None,
+    );
+    let catalog = StickerCatalog::for_tests(&[(
+        "girl-1",
+        "pack",
+        "девушки",
+        "😂",
+        "девушка смеется в камеру",
+    )]);
+    let turn = ChatTurn {
+        mode: TurnMode::Sticker,
+        chat_id: ChatId(1),
+        user_id: UserId(2),
+        sender_name: "tester",
+        username: None,
+        message_id: 1,
+        reply_user_id: None,
+        owner: false,
+        prompt: "ору с этого деплоя",
+        original_prompt_blank: false,
+        image: None,
+        effort: None,
+        followup: false,
+        router_mode: RouterMode::Off,
+        reply_context: None,
+        bot: None,
+    };
+    let reply = chat_reply_with_proposal(
+        &config,
+        &pool,
+        &StickerReplies::for_tests(),
+        &catalog,
+        &turn,
+        None,
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        reply.sticker.as_ref().map(|id| id.0.as_str()),
+        Some("girl-1")
+    );
+    assert_eq!(reply.text, "");
+    assert_eq!(llm.requests.lock().unwrap().len(), 1);
+    llm.task.abort();
+}
+
 /// Asserts the `[стикер]`/`PASS` fallback keeps the reply silent.
 ///
 /// # Panics
@@ -4007,6 +4076,116 @@ async fn normal_turn_sticker_placeholder_picks_sticker_and_burst_dedup_detects_a
     assert_burst_dedup(&pool).await;
 }
 
+/// # Panics
+///
+/// When a chosen sticker still delivers a literal status marker.
+#[tokio::test]
+async fn chosen_sticker_suppresses_standalone_status_marker_but_keeps_caption() {
+    let dir = tempfile::tempdir().unwrap();
+    let pool = open_database(&format!(
+        "sqlite://{}",
+        dir.path().join("state.db").display()
+    ))
+    .await
+    .unwrap();
+    let llm = mock_server(vec![
+        tool_response("send_sticker", serde_json::json!({"name": "pizda"})),
+        reply_response("  [СТИКЕР ОТПРАВЛЕН]  "),
+        tool_response("send_sticker", serde_json::json!({"name": "pizda"})),
+        reply_response("держи [стикер отправлен]"),
+    ])
+    .await;
+    let config = ChatConfig::new(
+        llm.url.clone(),
+        "key".into(),
+        "deepseek-v4.1-flash".into(),
+        llm.url.clone(),
+        SearchProvider::DuckDuckGo,
+        None,
+    );
+    let marker = chat_reply!(
+        &config,
+        &pool,
+        &StickerReplies::for_tests(),
+        &StickerCatalog::default(),
+        ChatId(1),
+        UserId(2),
+        "tester",
+        0_i32,
+        true,
+        "фу",
+        None,
+    )
+    .await
+    .unwrap();
+    assert!(marker.sticker.is_some());
+    assert_eq!(marker.text, "");
+    let caption = chat_reply!(
+        &config,
+        &pool,
+        &StickerReplies::for_tests(),
+        &StickerCatalog::default(),
+        ChatId(1),
+        UserId(2),
+        "tester",
+        1_i32,
+        true,
+        "фу",
+        None,
+    )
+    .await
+    .unwrap();
+    assert!(caption.sticker.is_some());
+    assert!(caption.text.contains("держи"), "{:?}", caption.text);
+    assert!(
+        caption.text.contains("[стикер отправлен]"),
+        "{:?}",
+        caption.text
+    );
+    llm.task.abort();
+}
+
+/// # Panics
+///
+/// When marker text without a chosen sticker is suppressed or picks a sticker.
+#[tokio::test]
+async fn status_marker_without_sticker_stays_visible_text() {
+    let dir = tempfile::tempdir().unwrap();
+    let pool = open_database(&format!(
+        "sqlite://{}",
+        dir.path().join("state.db").display()
+    ))
+    .await
+    .unwrap();
+    let llm = mock_server(vec![reply_response("[стикер отправлен]")]).await;
+    let config = ChatConfig::new(
+        llm.url.clone(),
+        "key".into(),
+        "deepseek-v4.1-flash".into(),
+        llm.url.clone(),
+        SearchProvider::DuckDuckGo,
+        None,
+    );
+    let reply = chat_reply!(
+        &config,
+        &pool,
+        &StickerReplies::for_tests(),
+        &StickerCatalog::default(),
+        ChatId(1),
+        UserId(2),
+        "tester",
+        0_i32,
+        true,
+        "что значит [стикер отправлен]?",
+        None,
+    )
+    .await
+    .unwrap();
+    assert!(reply.sticker.is_none());
+    assert_eq!(reply.text, "[стикер отправлен]");
+    llm.task.abort();
+}
+
 /// Asserts answered bursts are detected across interleaved messages.
 ///
 /// # Panics
@@ -4208,6 +4387,33 @@ fn strip_provider_tool_markup_leaves_plain_text_untouched() {
     let text = "частота 6.5 кГц < 8 кГц\n\n\n\nдальше без тегов";
     assert_eq!(chat_sanitize::strip_provider_tool_markup(text), text);
     assert_eq!(chat_sanitize::strip_provider_tool_markup("<"), "<");
+}
+
+/// # Panics
+///
+/// When marker matching accepts prose or misses case/whitespace variants.
+#[test]
+fn sticker_status_marker_matches_only_exact_bracket_placeholders() {
+    for marker in [
+        "[стикер отправлен]",
+        "  [СТИКЕР ОТПРАВЛЕН]  ",
+        "[ Стикер  Отправлен ]",
+        "[стикер]",
+        " [ СТИКЕР ] ",
+    ] {
+        assert!(chat_sanitize::is_sticker_status_marker(marker), "{marker}");
+    }
+    for text in [
+        "стикер отправлен",
+        "[стикер отправлено]",
+        "[стикер будет отправлен]",
+        "держи [стикер отправлен]",
+        "[стикер] и всё",
+        "PASS",
+        "",
+    ] {
+        assert!(!chat_sanitize::is_sticker_status_marker(text), "{text}");
+    }
 }
 
 /// # Panics

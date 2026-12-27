@@ -113,6 +113,8 @@ impl FeatureReply {
 pub(crate) struct FeatureApiState {
     /// Queued canned replies for media requests.
     pub replies: VecDeque<FeatureReply>,
+    /// Queued canned replies for sticker requests.
+    pub sticker_replies: VecDeque<FeatureReply>,
     /// Whether `deleteMessage` should fail.
     pub delete_fails: bool,
     /// Whether `sendMessage` should fail with a non-permanent error.
@@ -303,6 +305,10 @@ impl FeatureApi {
     pub(crate) async fn reject_next(&self, reply: FeatureReply) {
         self.state.lock().await.replies.push_back(reply);
     }
+    /// Queues one failure for the next `sendSticker` request.
+    pub(crate) async fn fail_sticker_next(&self, reply: FeatureReply) {
+        self.state.lock().await.sticker_replies.push_back(reply);
+    }
     /// Makes every subsequent `sendMessage` fail non-permanently.
     pub(crate) async fn reject_send_message(&self) {
         self.state.lock().await.send_message_fails = true;
@@ -387,6 +393,8 @@ async fn serve_request(
     let mut api_state = replies.lock().await;
     let reply = if request.is_media() {
         api_state.replies.pop_front()
+    } else if method == "sendsticker" {
+        api_state.sticker_replies.pop_front()
     } else {
         None
     };

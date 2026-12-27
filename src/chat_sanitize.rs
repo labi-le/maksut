@@ -13,6 +13,37 @@ pub(crate) fn strip_raw_tool_call_tags(text: &str) -> (String, Option<String>) {
     (strip_provider_tool_markup(&cleaned), hint)
 }
 
+/// Reports whether text is only a bracketed sticker status placeholder.
+pub(crate) fn is_sticker_status_marker(text: &str) -> bool {
+    let Some(inner) = text
+        .trim()
+        .strip_prefix('[')
+        .and_then(|value| value.strip_suffix(']'))
+    else {
+        return false;
+    };
+    let mut words = inner.split_whitespace();
+    let Some(first) = words.next() else {
+        return false;
+    };
+    if !lowercase_eq(first, "стикер") {
+        return false;
+    }
+    match words.next() {
+        None => true,
+        Some(second) if lowercase_eq(second, "отправлен") => words.next().is_none(),
+        Some(_) => false,
+    }
+}
+
+/// Compares one word to a lowercase literal without allocating.
+fn lowercase_eq(actual: &str, expected: &str) -> bool {
+    actual
+        .chars()
+        .flat_map(char::to_lowercase)
+        .eq(expected.chars())
+}
+
 /// Strips `<tool_call>` blocks and keeps the first inline sticker hint.
 fn strip_xml_tool_tags(text: &str) -> (String, Option<String>) {
     if !text.contains("<tool_call>") && !text.contains("</tool_call>") {

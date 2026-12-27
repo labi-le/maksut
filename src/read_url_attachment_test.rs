@@ -114,7 +114,7 @@ async fn non_photo_is_queued_only_when_accepted() {
 
     assert_eq!(
         output,
-        "файл book.pdf добавлен в очередь на отправку. Доставка в Telegram ещё не подтверждена. Не говори, что файл уже отправлен."
+        "файл book.pdf добавлен в очередь на отправку; содержимое файла не читалось, известны только имя файла и статус очереди. Доставка в Telegram ещё не подтверждена. Не говори, что файл уже отправлен или прочитан."
     );
     assert_eq!(state.read_url_calls, 1);
     assert_eq!(state.research.attachments.len(), 1);
@@ -140,13 +140,13 @@ async fn non_photo_duplicate_is_not_queued_twice() {
     let output = queue(&ctx, &mut state, first.clone(), 3).await;
     assert_eq!(
         output,
-        "файл book.pdf добавлен в очередь на отправку. Доставка в Telegram ещё не подтверждена. Не говори, что файл уже отправлен."
+        "файл book.pdf добавлен в очередь на отправку; содержимое файла не читалось, известны только имя файла и статус очереди. Доставка в Telegram ещё не подтверждена. Не говори, что файл уже отправлен или прочитан."
     );
     let duplicate = queue(&ctx, &mut state, first, 3).await;
 
     assert_eq!(
         duplicate,
-        "файл book.pdf уже в очереди на отправку. Доставка в Telegram ещё не подтверждена. Не говори, что файл уже отправлен."
+        "файл book.pdf уже в очереди на отправку; содержимое файла не читалось, известны только имя файла и статус очереди. Доставка в Telegram ещё не подтверждена. Не говори, что файл уже отправлен или прочитан."
     );
     assert_eq!(state.research.attachments.len(), 1);
     assert_eq!(fetcher.calls(), 0);
@@ -158,7 +158,9 @@ async fn non_photo_duplicate_is_not_queued_twice() {
 #[tokio::test]
 async fn a_full_non_photo_queue_rejects_a_new_file() {
     let (_dir, pool) = test_pool().await;
-    let chat = chat_config();
+    let mut chat = chat_config();
+    let fetcher = Arc::new(MockAttachmentFetcher::new());
+    chat.attachment_fetcher = Arc::<MockAttachmentFetcher>::clone(&fetcher);
     let stickers = StickerReplies::for_tests();
     let catalog = StickerCatalog::for_tests(&[]);
     let ctx = context(&chat, &pool, &stickers, &catalog);
@@ -178,6 +180,7 @@ async fn a_full_non_photo_queue_rejects_a_new_file() {
 
     assert_eq!(output, "лимит вложений на ответ");
     assert_eq!(state.research.attachments.len(), 1);
+    assert_eq!(fetcher.calls(), 0);
 }
 
 /// # Panics
@@ -206,7 +209,7 @@ async fn a_duplicate_non_photo_is_reported_even_when_the_queue_is_full() {
 
     assert_eq!(
         output,
-        "файл one.pdf уже в очереди на отправку. Доставка в Telegram ещё не подтверждена. Не говори, что файл уже отправлен."
+        "файл one.pdf уже в очереди на отправку; содержимое файла не читалось, известны только имя файла и статус очереди. Доставка в Telegram ещё не подтверждена. Не говори, что файл уже отправлен или прочитан."
     );
     assert_eq!(state.research.attachments.len(), 1);
 }
@@ -268,7 +271,7 @@ async fn read_url_reports_a_duplicate_before_the_full_limit() {
     let output = run_tool_call(&duplicate, &ctx, &mut state).await;
     assert_eq!(
         output,
-        "файл queued.pdf уже в очереди на отправку. Доставка в Telegram ещё не подтверждена. Не говори, что файл уже отправлен."
+        "файл queued.pdf уже в очереди на отправку; содержимое файла не читалось, известны только имя файла и статус очереди. Доставка в Telegram ещё не подтверждена. Не говори, что файл уже отправлен или прочитан."
     );
     assert_eq!(state.research.attachments.len(), limit);
 
@@ -281,6 +284,147 @@ async fn read_url_reports_a_duplicate_before_the_full_limit() {
     let output = run_tool_call(&fresh, &ctx, &mut state).await;
     assert_eq!(output, "лимит вложений на ответ");
     assert_eq!(state.research.attachments.len(), limit);
+}
+
+/// # Panics
+///
+/// Panics when a direct PDF is fetched or worded without the read warning.
+#[tokio::test]
+async fn run_tool_call_queues_direct_pdf_without_fetching() {
+    let (_dir, pool) = test_pool().await;
+    let mut chat = chat_config();
+    let fetcher = Arc::new(MockAttachmentFetcher::new());
+    chat.attachment_fetcher = Arc::<MockAttachmentFetcher>::clone(&fetcher);
+    let stickers = StickerReplies::for_tests();
+    let catalog = StickerCatalog::for_tests(&[]);
+    let ctx = context(&chat, &pool, &stickers, &catalog);
+    let mut state = ToolState::new(false, false);
+    let call = json!({
+        "function": {
+            "name": "read_url",
+            "arguments": json!({"url": "https://files.example.com/report.pdf"}).to_string(),
+        }
+    });
+
+    let output = run_tool_call(&call, &ctx, &mut state).await;
+
+    assert_eq!(
+        output,
+        "файл report.pdf добавлен в очередь на отправку; содержимое файла не читалось, известны только имя файла и статус очереди. Доставка в Telegram ещё не подтверждена. Не говори, что файл уже отправлен или прочитан."
+    );
+    assert_eq!(state.read_url_calls, 1);
+    assert_eq!(state.research.attachments.len(), 1);
+    assert!(state.research.attachments[0].prepared.is_none());
+    assert_eq!(fetcher.calls(), 0);
+}
+
+/// # Panics
+///
+/// Panics when a duplicate PDF is fetched or queued twice.
+#[tokio::test]
+async fn run_tool_call_duplicate_direct_pdf_does_not_queue_or_fetch_twice() {
+    let (_dir, pool) = test_pool().await;
+    let mut chat = chat_config();
+    let fetcher = Arc::new(MockAttachmentFetcher::new());
+    chat.attachment_fetcher = Arc::<MockAttachmentFetcher>::clone(&fetcher);
+    let stickers = StickerReplies::for_tests();
+    let catalog = StickerCatalog::for_tests(&[]);
+    let ctx = context(&chat, &pool, &stickers, &catalog);
+    let mut state = ToolState::new(false, false);
+    let call = json!({
+        "function": {
+            "name": "read_url",
+            "arguments": json!({"url": "https://files.example.com/report.pdf"}).to_string(),
+        }
+    });
+
+    let first = run_tool_call(&call, &ctx, &mut state).await;
+    let duplicate = run_tool_call(&call, &ctx, &mut state).await;
+
+    assert_eq!(
+        first,
+        "файл report.pdf добавлен в очередь на отправку; содержимое файла не читалось, известны только имя файла и статус очереди. Доставка в Telegram ещё не подтверждена. Не говори, что файл уже отправлен или прочитан."
+    );
+    assert_eq!(
+        duplicate,
+        "файл report.pdf уже в очереди на отправку; содержимое файла не читалось, известны только имя файла и статус очереди. Доставка в Telegram ещё не подтверждена. Не говори, что файл уже отправлен или прочитан."
+    );
+    assert_eq!(state.research.attachments.len(), 1);
+    assert!(state.research.attachments[0].prepared.is_none());
+    assert_eq!(fetcher.calls(), 0);
+}
+
+/// # Panics
+///
+/// Panics when a full queue fetches the new PDF or changes the refusal.
+#[tokio::test]
+async fn run_tool_call_refuses_direct_pdf_when_queue_is_full_without_fetch() {
+    let (_dir, pool) = test_pool().await;
+    let mut chat = chat_config();
+    let fetcher = Arc::new(MockAttachmentFetcher::new());
+    chat.attachment_fetcher = Arc::<MockAttachmentFetcher>::clone(&fetcher);
+    let stickers = StickerReplies::for_tests();
+    let catalog = StickerCatalog::for_tests(&[]);
+    let ctx = context(&chat, &pool, &stickers, &catalog);
+    let mut state = ToolState::new(false, false);
+    let limit = config().research.max_attachments;
+    assert!(limit > 0, "default attachment limit must be positive");
+    for index in 0..limit {
+        state.research.attachments.push(attachment(
+            &format!("https://files.example.com/queued-{index}.pdf"),
+            &format!("queued-{index}.pdf"),
+        ));
+    }
+    let call = json!({
+        "function": {
+            "name": "read_url",
+            "arguments": json!({"url": "https://files.example.com/full-new.pdf"}).to_string(),
+        }
+    });
+
+    let output = run_tool_call(&call, &ctx, &mut state).await;
+
+    assert_eq!(output, "лимит вложений на ответ");
+    assert_eq!(state.research.attachments.len(), limit);
+    assert_eq!(fetcher.calls(), 0);
+}
+
+/// # Panics
+///
+/// Panics when a page URL returns queue wording or not its cached text.
+#[tokio::test]
+async fn run_tool_call_returns_cached_page_text_for_page_url() {
+    let (_dir, pool) = test_pool().await;
+    let mut chat = chat_config();
+    let fetcher = Arc::new(MockAttachmentFetcher::new());
+    chat.attachment_fetcher = Arc::<MockAttachmentFetcher>::clone(&fetcher);
+    let stickers = StickerReplies::for_tests();
+    let catalog = StickerCatalog::for_tests(&[]);
+    let ctx = context(&chat, &pool, &stickers, &catalog);
+    let mut state = ToolState::new(false, false);
+    let url = "https://page-read-test.example/article";
+    let page_text =
+        "Городской совет утвердил бюджет на 2027 год\nРасходы на транспорт вырастут на 12%.";
+    read_url::cache_put(
+        url.to_owned(),
+        read_url::ReadPage {
+            text: page_text.to_owned(),
+            links: Vec::new(),
+        },
+    );
+    let call = json!({
+        "function": {
+            "name": "read_url",
+            "arguments": json!({"url": url}).to_string(),
+        }
+    });
+
+    let output = run_tool_call(&call, &ctx, &mut state).await;
+
+    assert_eq!(output, page_text);
+    assert_eq!(state.read_url_calls, 1);
+    assert!(state.research.attachments.is_empty());
+    assert_eq!(fetcher.calls(), 0);
 }
 
 /// # Panics

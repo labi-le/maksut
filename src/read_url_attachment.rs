@@ -9,9 +9,8 @@ use crate::prelude::*;
 use crate::research_attachments::{QueueRejection, ResearchAttachment, queue_rejection};
 use crate::tool_progress::{self, ProgressDelay};
 
-/// Keeps file queue answers from claiming Telegram delivery already happened.
-const FILE_DELIVERY_WARNING: &str =
-    ". Доставка в Telegram ещё не подтверждена. Не говори, что файл уже отправлен.";
+/// Keeps queued file answers from claiming delivery, reading, or file contents.
+const FILE_DELIVERY_WARNING: &str = "; содержимое файла не читалось, известны только имя файла и статус очереди. Доставка в Telegram ещё не подтверждена. Не говори, что файл уже отправлен или прочитан.";
 
 /// Keeps photo queue answers from claiming Telegram delivery already happened.
 const IMAGE_DELIVERY_WARNING: &str =

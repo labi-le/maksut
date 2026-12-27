@@ -2,9 +2,14 @@ use crate::feature_support::*;
 use crate::qdrant::QdrantClient;
 use crate::router::history_needed;
 use crate::*;
+use std::io::{Error as IoError, Result as IoResult, Write as IoWrite};
+use std::sync::Mutex as StdMutex;
 use test_support::*;
 #[cfg(unix)]
 use tokio::sync::Mutex as TokioMutex;
+use tracing::subscriber;
+use tracing_subscriber::filter::LevelFilter;
+use tracing_subscriber::fmt::MakeWriter;
 
 /// Sends one update through the handler and panics when handling fails.
 ///
@@ -2367,4 +2372,533 @@ async fn document_failure_with_explicit_caption_runs_proactive_recall() {
     );
     llm.task.abort();
     qdrant.task.abort();
+}
+
+#[derive(Clone, Default)]
+struct StickerLogSink(Arc<StdMutex<Vec<u8>>>);
+
+struct StickerLogWriter(Arc<StdMutex<Vec<u8>>>);
+
+impl IoWrite for StickerLogWriter {
+    fn write(&mut self, buf: &[u8]) -> IoResult<usize> {
+        self.0
+            .lock()
+            .map_err(|error| IoError::other(format!("log sink mutex poisoned: {error}")))?
+            .extend_from_slice(buf);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> IoResult<()> {
+        Ok(())
+    }
+}
+
+impl<'writer> MakeWriter<'writer> for StickerLogSink {
+    type Writer = StickerLogWriter;
+
+    fn make_writer(&'writer self) -> Self::Writer {
+        StickerLogWriter(Arc::clone(&self.0))
+    }
+}
+
+impl StickerLogSink {
+    fn text(&self) -> String {
+        String::from_utf8(self.0.lock().unwrap().clone()).unwrap()
+    }
+}
+
+fn capture_sticker_logs(sink: &StickerLogSink) -> subscriber::DefaultGuard {
+    let subscriber = tracing_subscriber::fmt()
+        .with_max_level(LevelFilter::INFO)
+        .with_ansi(false)
+        .with_writer(sink.clone())
+        .finish();
+    subscriber::set_default(subscriber)
+}
+
+async fn sticker_assistant_rows(database: &SqlitePool, chat_id: i64) -> i64 {
+    sqlx::query_scalar(
+        "SELECT COUNT(*) FROM chat_messages WHERE chat_id = ? AND role = 'assistant'",
+    )
+    .bind(chat_id)
+    .fetch_one(database)
+    .await
+    .unwrap()
+}
+
+/// # Panics
+///
+/// Panics when fixture delivery or assertions fail.
+#[cfg(unix)]
+#[tokio::test]
+async fn sticker_delivery_success_logs_requested_and_delivered() {
+    let root = tempfile::tempdir().unwrap();
+    let mut settings = fake_settings(root.path(), "#!/bin/sh\n").await;
+    settings.chat = Some(offline_chat());
+    let cfg = Arc::new(settings);
+    let api = FeatureApi::new().await;
+    let sink = StickerLogSink::default();
+    let _guard = capture_sticker_logs(&sink);
+    let message = handler_message(1, 1, "привет");
+    let reply = ChatReply {
+        sticker: Some(FileId("sticker-success".into())),
+        ..Default::default()
+    };
+    deliver_chat_reply(
+        &api.bot,
+        &message,
+        &cfg,
+        cfg.chat.as_ref().unwrap(),
+        false,
+        reply,
+        None,
+    )
+    .await;
+    let requests = api.snapshot().await;
+    assert_eq!(
+        requests
+            .iter()
+            .filter(|request| request.method == "sendsticker")
+            .count(),
+        1,
+        "one sticker must be delivered"
+    );
+    assert!(
+        requests
+            .iter()
+            .all(|request| request.method != "sendmessage"),
+        "sticker-only reply must not invent text"
+    );
+    assert_eq!(sticker_assistant_rows(&cfg.database, 1).await, 1);
+    let stored: String = sqlx::query_scalar(
+        "SELECT text FROM chat_messages WHERE chat_id = ? AND role = 'assistant'",
+    )
+    .bind(1_i64)
+    .fetch_one(&cfg.database)
+    .await
+    .unwrap();
+    assert_eq!(stored, "[стикер]");
+    let incidents: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM chat_incidents WHERE chat_id = ?")
+            .bind(1_i64)
+            .fetch_one(&cfg.database)
+            .await
+            .unwrap();
+    assert_eq!(incidents, 0);
+    let logs = sink.text();
+    assert!(
+        logs.contains("sticker=true") && logs.contains("sticker_delivered=true"),
+        "{logs}"
+    );
+}
+
+/// # Panics
+///
+/// Panics when fixture delivery or assertions fail.
+#[cfg(unix)]
+#[tokio::test]
+async fn sticker_delivery_rejection_logs_static_reason_without_assistant_row() {
+    let root = tempfile::tempdir().unwrap();
+    let mut settings = fake_settings(root.path(), "#!/bin/sh\n").await;
+    settings.chat = Some(offline_chat());
+    let cfg = Arc::new(settings);
+    let api = FeatureApi::new().await;
+    api.fail_sticker_next(FeatureReply::reject(
+        "Bad Request: wrong file identifier/HTTP URL specified",
+    ))
+    .await;
+    let sink = StickerLogSink::default();
+    let _guard = capture_sticker_logs(&sink);
+    let message = handler_message(1, 1, "привет");
+    let reply = ChatReply {
+        sticker: Some(FileId("sticker-rejected".into())),
+        ..Default::default()
+    };
+    deliver_chat_reply(
+        &api.bot,
+        &message,
+        &cfg,
+        cfg.chat.as_ref().unwrap(),
+        false,
+        reply,
+        None,
+    )
+    .await;
+    let requests = api.snapshot().await;
+    assert_eq!(
+        requests
+            .iter()
+            .filter(|request| request.method == "sendsticker")
+            .count(),
+        1,
+        "a definitive rejection must not be replayed"
+    );
+    assert!(
+        requests
+            .iter()
+            .all(|request| request.method != "sendmessage"),
+        "sticker-only rejection must not invent text"
+    );
+    assert_eq!(
+        sticker_assistant_rows(&cfg.database, 1).await,
+        0,
+        "a rejected sticker must not leave an assistant row"
+    );
+    let incidents: Vec<(String, String)> =
+        sqlx::query_as("SELECT kind, detail FROM chat_incidents WHERE chat_id = ?")
+            .bind(1_i64)
+            .fetch_all(&cfg.database)
+            .await
+            .unwrap();
+    assert_eq!(
+        incidents,
+        [(
+            "sticker_nothing_delivered".to_owned(),
+            "rejected".to_owned()
+        )]
+    );
+    let logs = sink.text();
+    assert!(logs.contains("sticker delivery failed"), "{logs}");
+    assert!(logs.contains("reason=\"rejected\""), "{logs}");
+    assert!(logs.contains("ambiguous=false"), "{logs}");
+    assert!(
+        logs.contains("sticker=true") && logs.contains("sticker_delivered=false"),
+        "{logs}"
+    );
+    assert!(
+        !logs.contains("features-token-one")
+            && !logs.contains("wrong file identifier")
+            && !logs.contains("Bad Request")
+            && !logs.contains("127.0.0.1"),
+        "{logs}"
+    );
+}
+
+/// # Panics
+///
+/// Panics when fixture delivery or assertions fail.
+#[cfg(unix)]
+#[tokio::test]
+async fn sticker_delivery_ambiguous_failure_records_unknown_detail() {
+    let root = tempfile::tempdir().unwrap();
+    let mut settings = fake_settings(root.path(), "#!/bin/sh\n").await;
+    settings.chat = Some(offline_chat());
+    let cfg = Arc::new(settings);
+    let api = FeatureApi::new().await;
+    api.fail_sticker_next(FeatureReply::Reject {
+        code: 500,
+        description: "Internal Server Error 502".into(),
+        retry_after: None,
+    })
+    .await;
+    let sink = StickerLogSink::default();
+    let _guard = capture_sticker_logs(&sink);
+    let message = handler_message(1, 1, "привет");
+    let reply = ChatReply {
+        sticker: Some(FileId("sticker-ambiguous".into())),
+        ..Default::default()
+    };
+    deliver_chat_reply(
+        &api.bot,
+        &message,
+        &cfg,
+        cfg.chat.as_ref().unwrap(),
+        false,
+        reply,
+        None,
+    )
+    .await;
+    let requests = api.snapshot().await;
+    assert_eq!(
+        requests
+            .iter()
+            .filter(|request| request.method == "sendsticker")
+            .count(),
+        1,
+        "an ambiguous server failure must not be replayed"
+    );
+    assert_eq!(
+        sticker_assistant_rows(&cfg.database, 1).await,
+        0,
+        "an ambiguous sticker failure must not leave an assistant row"
+    );
+    let incidents: Vec<(String, String)> =
+        sqlx::query_as("SELECT kind, detail FROM chat_incidents WHERE chat_id = ?")
+            .bind(1_i64)
+            .fetch_all(&cfg.database)
+            .await
+            .unwrap();
+    assert_eq!(
+        incidents,
+        [("sticker_nothing_delivered".to_owned(), "unknown".to_owned())]
+    );
+    let logs = sink.text();
+    assert!(logs.contains("reason=\"server_error\""), "{logs}");
+    assert!(logs.contains("ambiguous=true"), "{logs}");
+    assert!(logs.contains("sticker_delivered=false"), "{logs}");
+    assert!(
+        !logs.contains("Internal Server Error") && !logs.contains("502"),
+        "{logs}"
+    );
+}
+
+/// # Panics
+///
+/// Panics when fixture delivery or assertions fail.
+#[cfg(unix)]
+#[tokio::test]
+async fn sticker_delivery_invalid_json_records_unknown_detail_without_secret() {
+    let root = tempfile::tempdir().unwrap();
+    let mut settings = fake_settings(root.path(), "#!/bin/sh\n").await;
+    settings.chat = Some(offline_chat());
+    let cfg = Arc::new(settings);
+    let api = FeatureApi::new().await;
+    api.fail_sticker_next(FeatureReply::InvalidResponse).await;
+    let sink = StickerLogSink::default();
+    let _guard = capture_sticker_logs(&sink);
+    let message = handler_message(1, 1, "привет");
+    let reply = ChatReply {
+        sticker: Some(FileId("sticker-invalid-json".into())),
+        ..Default::default()
+    };
+    deliver_chat_reply(
+        &api.bot,
+        &message,
+        &cfg,
+        cfg.chat.as_ref().unwrap(),
+        false,
+        reply,
+        None,
+    )
+    .await;
+    let requests = api.snapshot().await;
+    assert_eq!(
+        requests
+            .iter()
+            .filter(|request| request.method == "sendsticker")
+            .count(),
+        1,
+        "an invalid response must not be replayed"
+    );
+    assert_eq!(
+        sticker_assistant_rows(&cfg.database, 1).await,
+        0,
+        "an invalid response must not leave an assistant row"
+    );
+    let incidents: Vec<(String, String)> =
+        sqlx::query_as("SELECT kind, detail FROM chat_incidents WHERE chat_id = ?")
+            .bind(1_i64)
+            .fetch_all(&cfg.database)
+            .await
+            .unwrap();
+    assert_eq!(
+        incidents,
+        [("sticker_nothing_delivered".to_owned(), "unknown".to_owned())]
+    );
+    let logs = sink.text();
+    assert!(logs.contains("reason=\"invalid_response\""), "{logs}");
+    assert!(logs.contains("ambiguous=true"), "{logs}");
+    assert!(logs.contains("sticker_delivered=false"), "{logs}");
+    assert!(
+        !logs.contains("features-token-one") && !logs.contains("evil.invalid"),
+        "{logs}"
+    );
+}
+
+/// # Panics
+///
+/// Panics when fixture dispatch or assertions fail.
+#[cfg(unix)]
+#[tokio::test]
+async fn sticker_handler_failure_logs_safe_reason_without_assistant_row() {
+    let fixture = FeatureFixture::new(&[], "exit 0").await;
+    fixture
+        .api
+        .fail_sticker_next(FeatureReply::reject(
+            "Bad Request: wrong file identifier/HTTP URL specified",
+        ))
+        .await;
+    let sink = StickerLogSink::default();
+    let _guard = capture_sticker_logs(&sink);
+    fixture.send_text(1, 1, "Owner", "да").await;
+    let requests = fixture.api.snapshot().await;
+    assert_eq!(
+        requests
+            .iter()
+            .filter(|request| request.method == "sendsticker")
+            .count(),
+        1,
+        "the standalone handler must send the mapped sticker once"
+    );
+    assert!(
+        requests
+            .iter()
+            .all(|request| request.method != "sendmessage"),
+        "a failed standalone sticker must not fall through to chat"
+    );
+    assert_eq!(
+        sticker_assistant_rows(&fixture.cfg.database, 1).await,
+        0,
+        "a failed standalone sticker must not leave an assistant row"
+    );
+    let logs = sink.text();
+    assert!(logs.contains("sticker delivery failed"), "{logs}");
+    assert!(logs.contains("reason=\"rejected\""), "{logs}");
+    assert!(logs.contains("ambiguous=false"), "{logs}");
+    assert!(
+        !logs.contains("features-token-one")
+            && !logs.contains("wrong file identifier")
+            && !logs.contains("Bad Request"),
+        "{logs}"
+    );
+}
+
+/// # Panics
+///
+/// Panics when fixture assertions fail.
+#[cfg(unix)]
+#[tokio::test]
+async fn sticker_failure_classification_maps_safe_static_reasons() {
+    use crate::chat_delivery::{StickerFailure, sticker_failure};
+    let rejected = AttemptFailure::stop(
+        teloxide::RequestError::Api(teloxide::ApiError::WrongFileId),
+        "rejected",
+    );
+    assert_eq!(
+        sticker_failure(&rejected),
+        StickerFailure {
+            reason: "rejected",
+            ambiguous: false,
+        }
+    );
+    let rate = AttemptFailure::stop(
+        teloxide::RequestError::RetryAfter(teloxide::types::Seconds::from_seconds(5)),
+        "rate limited",
+    );
+    assert_eq!(
+        sticker_failure(&rate),
+        StickerFailure {
+            reason: "rate_limit",
+            ambiguous: false,
+        }
+    );
+    let timeout_listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+        .await
+        .unwrap();
+    let timeout_address = timeout_listener.local_addr().unwrap();
+    let timeout_server = tokio::spawn(async move {
+        let (mut stream, _) = timeout_listener.accept().await.unwrap();
+        drop(read_bot_api_request(&mut stream).await);
+        time::sleep(Duration::from_secs(1)).await;
+    });
+    let timeout_error = reqwest::Client::builder()
+        .no_proxy()
+        .timeout(Duration::from_millis(50))
+        .build()
+        .unwrap()
+        .get(format!("http://{timeout_address}/"))
+        .send()
+        .await
+        .unwrap_err();
+    timeout_server.abort();
+    assert!(
+        timeout_error.is_timeout(),
+        "a stalled loopback response must time out: {timeout_error:?}"
+    );
+    let timeout = AttemptFailure::stop(
+        teloxide::RequestError::Network(Arc::new(timeout_error)),
+        "timeout",
+    )
+    .ambiguous();
+    assert_eq!(
+        sticker_failure(&timeout),
+        StickerFailure {
+            reason: "timeout",
+            ambiguous: true,
+        }
+    );
+    let server = AttemptFailure::stop(
+        teloxide::RequestError::Api(teloxide::ApiError::Unknown("raw".into())),
+        "server error",
+    )
+    .ambiguous();
+    assert_eq!(
+        sticker_failure(&server),
+        StickerFailure {
+            reason: "server_error",
+            ambiguous: true,
+        }
+    );
+    let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let address = listener.local_addr().unwrap();
+    drop(listener);
+    let error = reqwest::Client::builder()
+        .no_proxy()
+        .build()
+        .unwrap()
+        .get(format!("http://{address}/"))
+        .send()
+        .await
+        .unwrap_err();
+    assert!(
+        error.is_connect() && !error.is_timeout(),
+        "closed loopback port must be a connect failure: {error:?}"
+    );
+    let connect = AttemptFailure::stop(teloxide::RequestError::Network(Arc::new(error)), "network");
+    assert_eq!(
+        sticker_failure(&connect),
+        StickerFailure {
+            reason: "connect",
+            ambiguous: false,
+        }
+    );
+    use tokio::io::AsyncWriteExt as _;
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+        .await
+        .unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        drop(read_bot_api_request(&mut stream).await);
+        stream
+            .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 10\r\nConnection: close\r\n\r\nabc")
+            .await
+            .unwrap();
+    });
+    let response = reqwest::Client::builder()
+        .no_proxy()
+        .build()
+        .unwrap()
+        .get(format!("http://{address}/"))
+        .send()
+        .await
+        .unwrap();
+    let error = response.bytes().await.unwrap_err();
+    server.abort();
+    assert!(
+        !error.is_timeout() && !error.is_connect(),
+        "a truncated response must stay an unknown network failure: {error:?}"
+    );
+    let unknown = AttemptFailure::stop(teloxide::RequestError::Network(Arc::new(error)), "network");
+    assert_eq!(
+        sticker_failure(&unknown),
+        StickerFailure {
+            reason: "network_unknown",
+            ambiguous: true,
+        }
+    );
+    let invalid_json = AttemptFailure::stop(
+        teloxide::RequestError::InvalidJson {
+            source: serde_json::from_str::<Value>("invalid").unwrap_err().into(),
+            raw: "synthetic raw response".into(),
+        },
+        "rejected",
+    );
+    assert_eq!(
+        sticker_failure(&invalid_json),
+        StickerFailure {
+            reason: "invalid_response",
+            ambiguous: true,
+        }
+    );
 }

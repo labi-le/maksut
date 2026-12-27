@@ -254,12 +254,19 @@ pub(crate) fn llm_round(round: usize, max_tokens: u32, reasoning: bool, research
     tracing::debug!(round, max_tokens, reasoning, research, "llm round");
 }
 
-/// Logs what a delivered chat reply carried.
-pub(crate) fn chat_reply_delivered(reply: &ChatReply, delivered: bool, text: bool) {
+/// Logs what a delivered chat reply carried; `sticker` is the requested flag
+/// while `sticker_delivered` records the Telegram outcome.
+pub(crate) fn chat_reply_delivered(
+    reply: &ChatReply,
+    delivered: bool,
+    text: bool,
+    sticker_delivered: bool,
+) {
     tracing::info!(
         delivered,
         text,
         sticker = reply.sticker.is_some(),
+        sticker_delivered,
         decision = reply.decision.is_some(),
         "chat reply delivered"
     );

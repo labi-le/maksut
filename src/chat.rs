@@ -1544,7 +1544,9 @@ async fn finalize_round(
     }
     let text = resolve_reply_text(ctx, state, messages, &content).await?;
     let sticker = pick_reply_sticker(ctx.catalog, turn, prompt, raw_content, state, &text);
-    let sticker_text = if turn.mode.is_sticker() && sticker.is_none() && turn.followup {
+    let sticker_text = if (turn.mode.is_sticker() && sticker.is_none() && turn.followup)
+        || (sticker.is_some() && chat_sanitize::is_sticker_status_marker(&text))
+    {
         String::new()
     } else {
         text
@@ -1646,7 +1648,10 @@ fn sticker_only_reply(
         return None;
     }
     let (cleaned, _) = chat_sanitize::strip_raw_tool_call_tags(raw);
-    let text = if cleaned.is_empty() || is_pass_reply(&cleaned) {
+    let text = if cleaned.is_empty()
+        || is_pass_reply(&cleaned)
+        || chat_sanitize::is_sticker_status_marker(&cleaned)
+    {
         String::new()
     } else {
         style_chat_reply(&cleaned)

@@ -70,12 +70,17 @@ async fn reply_with_sticker(bot: &Bot, message: &Message, cfg: &Settings, text: 
         return false;
     }
     let deadline = rich_message::delivery_deadline();
-    if let Ok(sent) = sticker_once(deadline, bot, message.chat.id, message.id, file_id).await {
-        let record = RecordMessage::new(message.chat.id, 0, "максут", "assistant", "[стикер]")
-            .with_message_id(Some(sent.id.0))
-            .with_flags(FLAG_JUNK);
-        if let Err(error) = record_message(&cfg.database, record).await {
-            tracing::debug!(%error, "sticker record failed");
+    match sticker_once(deadline, bot, message.chat.id, message.id, file_id).await {
+        Ok(sent) => {
+            let record = RecordMessage::new(message.chat.id, 0, "максут", "assistant", "[стикер]")
+                .with_message_id(Some(sent.id.0))
+                .with_flags(FLAG_JUNK);
+            if let Err(error) = record_message(&cfg.database, record).await {
+                tracing::debug!(%error, "sticker record failed");
+            }
+        }
+        Err(failure) => {
+            chat_delivery::log_sticker_failure(message, chat_delivery::sticker_failure(&failure));
         }
     }
     true

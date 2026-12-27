@@ -26,6 +26,47 @@ pub(crate) async fn sticker_once(
         .map_err(rich_message::delivery_failure)
 }
 
+/// Safe static classification of a failed sticker send.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct StickerFailure {
+    /// Static category; never raw transport or Telegram text.
+    pub reason: &'static str,
+    /// Whether Telegram may have delivered the sticker before the failure.
+    pub ambiguous: bool,
+}
+
+/// Reduces a sticker attempt failure to a log-safe static reason.
+pub(crate) fn sticker_failure(failure: &AttemptFailure<teloxide::RequestError>) -> StickerFailure {
+    let reason = match &failure.error {
+        teloxide::RequestError::Network(err) if err.is_timeout() => "timeout",
+        teloxide::RequestError::Network(err) if err.is_connect() => "connect",
+        teloxide::RequestError::Network(_) => "network_unknown",
+        teloxide::RequestError::InvalidJson { source: _, raw: _ } => "invalid_response",
+        teloxide::RequestError::RetryAfter(_) => "rate_limit",
+        teloxide::RequestError::Api(_) if failure.detail == "server error" => "server_error",
+        teloxide::RequestError::Api(_)
+        | teloxide::RequestError::Io(_)
+        | teloxide::RequestError::MigrateToChatId(_) => "rejected",
+    };
+    let ambiguous = failure.ambiguous
+        || matches!(
+            reason,
+            "timeout" | "server_error" | "network_unknown" | "invalid_response"
+        );
+    StickerFailure { reason, ambiguous }
+}
+
+/// Logs a failed sticker send with its safe reason and ambiguity.
+pub(crate) fn log_sticker_failure(message: &Message, failure: StickerFailure) {
+    tracing::warn!(
+        chat_id = message.chat.id.0,
+        message_id = message.id.0,
+        reason = failure.reason,
+        ambiguous = failure.ambiguous,
+        "sticker delivery failed"
+    );
+}
+
 /// Records one assistant message, ignoring storage failures.
 async fn record_assistant_reply(
     pool: &SqlitePool,
@@ -66,7 +107,8 @@ pub(crate) async fn deliver_chat_reply(
     if deliver_pass(bot, message, cfg, chat, followup, &reply, stub).await {
         return;
     }
-    let mut delivered = deliver_sticker_with_incident(bot, message, cfg, &reply).await;
+    let sticker_delivered = deliver_sticker_with_incident(bot, message, cfg, &reply).await;
+    let mut delivered = sticker_delivered;
     let delivered_text_present = deliver_text_with_stub(bot, message, cfg, &reply, stub).await;
     if delivered_text_present {
         delivered = true;
@@ -77,7 +119,7 @@ pub(crate) async fn deliver_chat_reply(
         spawn_attachments(bot, message, chat, attachments);
     }
     settle_followup(message, chat, followup, delivered).await;
-    chat_reply_delivered(&reply, delivered, delivered_text_present);
+    chat_reply_delivered(&reply, delivered, delivered_text_present, sticker_delivered);
 }
 
 /// Handles a PASS reply, which is delivered only when it keeps a followup
@@ -177,30 +219,6 @@ async fn deliver_edited_text(
     true
 }
 
-/// Sends the sticker reply when present and records it.
-///
-/// Returns whether a sticker was delivered.
-async fn deliver_sticker(bot: &Bot, message: &Message, cfg: &Settings, reply: &ChatReply) -> bool {
-    let Some(file_id) = &reply.sticker else {
-        return false;
-    };
-    let deadline = rich_message::delivery_deadline();
-    let Ok(sent) = sticker_once(deadline, bot, message.chat.id, message.id, file_id).await else {
-        return false;
-    };
-    let user_id = message.from.as_ref().map_or(UserId(0), |user| user.id);
-    record_assistant_reply(
-        &cfg.database,
-        message.chat.id,
-        user_id,
-        "[стикер]",
-        sent.id.0,
-        FLAG_JUNK,
-    )
-    .await;
-    true
-}
-
 /// Sends the sticker and records a requested sticker that never arrived.
 async fn deliver_sticker_with_incident(
     bot: &Bot,
@@ -208,22 +226,46 @@ async fn deliver_sticker_with_incident(
     cfg: &Settings,
     reply: &ChatReply,
 ) -> bool {
-    let expected = reply.sticker.is_some();
-    let delivered = deliver_sticker(bot, message, cfg, reply).await;
-    if expected && !delivered {
-        chat_incidents::record(
-            &cfg.database,
-            chat_incidents::Incident {
-                chat_id: message.chat.id.0,
-                message_id: message.id.0,
-                kind: "sticker_nothing_delivered",
-                detail: "telegram",
-                value: i64::from(message.id.0),
-            },
-        )
-        .await;
+    let Some(file_id) = &reply.sticker else {
+        return false;
+    };
+    let deadline = rich_message::delivery_deadline();
+    match sticker_once(deadline, bot, message.chat.id, message.id, file_id).await {
+        Ok(sent) => {
+            let user_id = message.from.as_ref().map_or(UserId(0), |user| user.id);
+            record_assistant_reply(
+                &cfg.database,
+                message.chat.id,
+                user_id,
+                "[стикер]",
+                sent.id.0,
+                FLAG_JUNK,
+            )
+            .await;
+            true
+        }
+        Err(attempt_failure) => {
+            let failure = sticker_failure(&attempt_failure);
+            log_sticker_failure(message, failure);
+            let detail = if failure.ambiguous {
+                "unknown"
+            } else {
+                failure.reason
+            };
+            chat_incidents::record(
+                &cfg.database,
+                chat_incidents::Incident {
+                    chat_id: message.chat.id.0,
+                    message_id: message.id.0,
+                    kind: "sticker_nothing_delivered",
+                    detail,
+                    value: i64::from(message.id.0),
+                },
+            )
+            .await;
+            false
+        }
     }
-    delivered
 }
 
 /// Sends the reply text and records what was published.
