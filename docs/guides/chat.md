@@ -156,7 +156,7 @@ Free chat is split by concern across focused modules and subsystem test files:
 
 ## Stickers (`src/stickers.rs`, `tools/build_sticker_index.py`, [ADR 010](../adr/010-sticker-replies.md), [ADR 011](../adr/011-semantic-sadness.md), [ADR 013](../adr/013-newest-sticker-packs.md))
 
-A sticker requested as the whole answer needs no confirmation, even when the bot first searches history. If `select_reply_target` selects a message, the sticker uses that same verified reply target and forum topic. If the original is unavailable, the bot must not redirect the sticker to the requester or post it without a reply. Without a selected target, a regular sticker reply still goes to the triggering message.
+A sticker requested as the whole answer needs no confirmation, even when the bot first searches history. For a direct request to answer the participant whose message the user replied to, verify the Telegram reply against the current chat and topic. For a history lookup, `select_reply_target` must use a row returned by `chat_search` in this turn. Neither a previous turn nor automatic recall proves that selection. If the requested original is unavailable, the bot must not redirect the sticker to the requester or post it without a reply. A standalone sticker request targets the triggering message. An explicit request for an explanation keeps the text.
 
 - **Classic owner triggers (`sticker_rule`).** Standalone word/stem matches in owner messages when no supported link and no pending self-improve decision (`has_pending_decision`) is present (and in groups, only when the message is not a reply, does not address the bot, and no `followup` window is active):
   - `"да"` (in messages `<= 3` words) -> «Пизда»

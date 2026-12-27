@@ -16,20 +16,23 @@ const STICKER_ACTIONS: &[&str] = &[
     "только",
 ];
 
-/// Verbs that select an old chat message as the reply target.
-const STICKER_TARGET_VERBS: &[&str] = &[
-    "найд",
-    "найт",
-    "поищ",
-    "отыщ",
-    "ищ",
-    "выбер",
-    "выбир",
-    "выбра",
-];
+/// Verb stems that search chat history for an old message.
+const STICKER_SEARCH_VERBS: &[&str] = &["найд", "найт", "поищ", "отыщ", "ищ"];
+
+/// Verb stems that select an already found message.
+const STICKER_SELECT_VERBS: &[&str] = &["выбер", "выбир", "выбра"];
 
 /// Nouns that name the old chat message selected as the reply target.
-const STICKER_MESSAGE_NOUNS: &[&str] = &["сообщ", "пост", "репла", "коммент", "мессаг"];
+const STICKER_MESSAGE_NOUNS: &[&str] = &["сообщ", "пост", "репла", "коммент", "мессаг", "оригинал"];
+
+/// Tool that searches this chat's history for old messages.
+const CHAT_SEARCH_TOOL: &str = "chat_search";
+
+/// Tool that selects one found message as the reply target.
+const SELECT_REPLY_TARGET_TOOL: &str = "select_reply_target";
+
+/// Sentinel emitted in place of each removed non-empty quote.
+const QUOTE_MARKER: &str = "\u{0}";
 
 /// Clause separators for the sticker-only check.
 const CLAUSE_SEPARATORS: [char; 7] = ['.', '!', ';', ',', ':', '\n', '—'];
@@ -37,142 +40,228 @@ const CLAUSE_SEPARATORS: [char; 7] = ['.', '!', ';', ',', ':', '\n', '—'];
 /// Words that split a segment into clauses.
 const CONJUNCTIONS: &[&str] = &["и", "а", "но", "плюс", "потом", "затем", "также"];
 
+/// The classification saw an explicit sticker noun.
+const STATE_SEEN_STICKER: u8 = 1;
+/// At least one clause disallowed sticker-only intent.
+const STATE_ONLY_FAILED: u8 = 1 << 1;
+/// At least one clause disallowed bare-sticker intent.
+const STATE_BARE_FAILED: u8 = 1 << 2;
+/// The request targets another message or participant.
+const STATE_TARGET: u8 = 1 << 3;
+/// The request explicitly searches or selects an old chat message.
+const STATE_SEARCHES_HISTORY: u8 = 1 << 4;
+
+/// Intent flag for sticker-only requests.
+const INTENT_ONLY: u8 = 1;
+/// Intent flag for third-party target requests.
+const INTENT_TARGET: u8 = 1 << 1;
+/// Intent flag for bare standalone sticker requests.
+const INTENT_BARE: u8 = 1 << 2;
+/// Intent flag for explicit chat history search/selection requests.
+const INTENT_SEARCHES_HISTORY: u8 = 1 << 3;
+
 /// Normalized sticker request classification.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct StickerIntent {
-    /// Whether the message asks only for a sticker.
-    only: bool,
-    /// Whether the request explicitly targets another message or participant.
-    target: bool,
+    /// Packed intent flags.
+    flags: u8,
 }
 
 impl StickerIntent {
     /// Whether the message asks only for a sticker.
     pub(crate) const fn is_only(self) -> bool {
-        self.only
+        self.flags & INTENT_ONLY != 0
     }
 
     /// Whether the request explicitly targets another message or participant.
     pub(crate) const fn has_target(self) -> bool {
-        self.target
+        self.flags & INTENT_TARGET != 0
+    }
+
+    /// Whether the request is a bare standalone sticker ask.
+    pub(crate) const fn is_bare(self) -> bool {
+        self.flags & INTENT_BARE != 0
+    }
+
+    /// Whether the request explicitly searches or selects an old chat message.
+    pub(crate) const fn searches_history(self) -> bool {
+        self.flags & INTENT_SEARCHES_HISTORY != 0
     }
 }
 
 /// Classifies one sticker request from a single normalized pass.
 pub(crate) fn classify_sticker_request(text: &str) -> StickerIntent {
     let lowered = lowercase_unquoted(text);
-    if !sticker_action_and_noun(&lowered) {
+    let mut has_noun = false;
+    let mut has_action = false;
+    let mut negated = false;
+    let mut state = 0_u8;
+    for segment in lowered.split(CLAUSE_SEPARATORS) {
+        let mut flags = ClauseFlags::default();
+        let mut previous = "";
+        for word in segment.split_whitespace() {
+            let bare = word_stem(word);
+            has_noun |= is_sticker_noun(bare);
+            has_action |= STICKER_ACTIONS.iter().any(|action| bare.contains(action));
+            negated |= matches!(
+                bare,
+                "не" | "нет" | "нельзя" | "перестань" | "перестал" | "перестаньте" | "хватит"
+            );
+            if CONJUNCTIONS.contains(&bare) {
+                if flags.words > 0 {
+                    finish_clause(&flags, &mut state);
+                }
+                flags = ClauseFlags::default();
+                previous = "";
+                continue;
+            }
+            flags.push(word, bare, previous);
+            if word != QUOTE_MARKER {
+                previous = bare;
+            }
+        }
+        if flags.words > 0 {
+            finish_clause(&flags, &mut state);
+        }
+    }
+    if !(has_noun && has_action && !negated) {
         return StickerIntent::default();
     }
-    StickerIntent {
-        only: !lowered.contains('?') && sticker_only_lowered(&lowered),
-        target: sticker_target_lowered(&lowered),
+    let only =
+        !lowered.contains('?') && state & STATE_SEEN_STICKER != 0 && state & STATE_ONLY_FAILED == 0;
+    let target = state & STATE_TARGET != 0;
+    let bare = only && !target && state & STATE_BARE_FAILED == 0;
+    let searches_history = state & STATE_SEARCHES_HISTORY != 0;
+    let mut flags = 0_u8;
+    if only {
+        flags |= INTENT_ONLY;
+    }
+    if target {
+        flags |= INTENT_TARGET;
+    }
+    if bare {
+        flags |= INTENT_BARE;
+    }
+    if searches_history {
+        flags |= INTENT_SEARCHES_HISTORY;
+    }
+    StickerIntent { flags }
+}
+
+/// Folds one completed clause into the aggregate intent state.
+const fn finish_clause(flags: &ClauseFlags, state: &mut u8) {
+    let seen_sticker = *state & STATE_SEEN_STICKER != 0;
+    let sticker = flags.has(ClauseFlags::STICKER);
+    let workflow = flags.workflow_target();
+    let only_allowed = sticker || workflow || (!seen_sticker && flags.words <= 1);
+    if !only_allowed {
+        *state |= STATE_ONLY_FAILED;
+    }
+    let bare_allowed = !flags.has(ClauseFlags::UNEXPECTED) || (!seen_sticker && flags.words == 1);
+    if !bare_allowed {
+        *state |= STATE_BARE_FAILED;
+    }
+    if sticker {
+        *state |= STATE_SEEN_STICKER;
+    }
+    if flags.targets_other() {
+        *state |= STATE_TARGET;
+    }
+    if workflow {
+        *state |= STATE_SEARCHES_HISTORY;
     }
 }
 
-/// Whether the normalized message asks only for a sticker.
-fn sticker_only_lowered(lowered: &str) -> bool {
-    let mut seen_sticker = false;
-    for segment in lowered.split(CLAUSE_SEPARATORS) {
-        let mut words = 0_usize;
-        let mut sticker = false;
-        let mut target_verb = false;
-        let mut target_noun = false;
-        for word in segment.split_whitespace() {
-            let bare = word.trim_matches(|ch: char| !ch.is_alphanumeric());
-            if CONJUNCTIONS.contains(&bare) {
-                if words > 0
-                    && !sticker_clause_ok(
-                        words,
-                        sticker,
-                        target_verb && target_noun,
-                        &mut seen_sticker,
-                    )
-                {
-                    return false;
-                }
-                words = 0;
-                sticker = false;
-                target_verb = false;
-                target_noun = false;
-                continue;
-            }
-            words = words.saturating_add(1);
-            sticker |= is_sticker_noun(bare);
-            target_verb |= STICKER_TARGET_VERBS.iter().any(|verb| bare.contains(verb));
-            target_noun |= STICKER_MESSAGE_NOUNS.iter().any(|noun| bare.contains(noun));
+/// Features of one clause split from the normalized message.
+#[derive(Default)]
+struct ClauseFlags {
+    /// Words outside removed quotes.
+    words: usize,
+    /// Packed clause feature bits.
+    flags: u16,
+}
+
+impl ClauseFlags {
+    /// Explicit sticker noun.
+    const STICKER: u16 = 1;
+    /// Sticker noun or request action.
+    const ACTION: u16 = 1 << 1;
+    /// Chat history search or selection verb.
+    const HISTORY_VERB: u16 = 1 << 2;
+    /// Old-message noun.
+    const MESSAGE: u16 = 1 << 3;
+    /// Pronoun pointing at a message or participant.
+    const POINTER: u16 = 1 << 4;
+    /// Quoted message, author handle or date qualifier.
+    const QUALIFIER: u16 = 1 << 5;
+    /// Explicit chat search or reply-target tool name.
+    const TOOL: u16 = 1 << 6;
+    /// Dative recipient or `на него`-style target.
+    const DATIVE: u16 = 1 << 7;
+    /// Word outside the standalone sticker vocabulary.
+    const UNEXPECTED: u16 = 1 << 8;
+
+    /// Whether any of the requested feature bits is present.
+    const fn has(&self, flag: u16) -> bool {
+        self.flags & flag != 0
+    }
+
+    /// Whether the clause searches for or selects an old message.
+    const fn workflow_target(&self) -> bool {
+        self.has(Self::TOOL)
+            || (self.has(Self::HISTORY_VERB)
+                && (self.has(Self::MESSAGE)
+                    || (!self.has(Self::STICKER)
+                        && (self.has(Self::POINTER) || self.has(Self::QUALIFIER)))))
+    }
+
+    /// Whether the clause names or points at another message or participant.
+    const fn targets_other(&self) -> bool {
+        self.has(Self::DATIVE)
+            || self.workflow_target()
+            || (self.has(Self::MESSAGE) && self.has(Self::POINTER) && self.has(Self::ACTION))
+    }
+
+    /// Adds one non-conjunction word to this clause.
+    fn push(&mut self, raw: &str, bare: &str, previous: &str) {
+        if raw == QUOTE_MARKER {
+            self.flags |= Self::QUALIFIER;
+            return;
         }
-        if words > 0
-            && !sticker_clause_ok(
-                words,
-                sticker,
-                target_verb && target_noun,
-                &mut seen_sticker,
-            )
+        self.words = self.words.saturating_add(1);
+        let sticker = is_sticker_noun(bare);
+        if sticker {
+            self.flags |= Self::STICKER;
+        }
+        if sticker || STICKER_ACTIONS.iter().any(|action| bare.contains(action)) {
+            self.flags |= Self::ACTION;
+        }
+        if STICKER_SEARCH_VERBS.iter().any(|verb| bare.contains(verb))
+            || STICKER_SELECT_VERBS.iter().any(|verb| bare.contains(verb))
         {
-            return false;
+            self.flags |= Self::HISTORY_VERB;
+        }
+        if STICKER_MESSAGE_NOUNS.iter().any(|noun| bare.contains(noun)) {
+            self.flags |= Self::MESSAGE;
+        }
+        if is_pointer(bare) {
+            self.flags |= Self::POINTER;
+        }
+        if is_author(raw, bare, previous) || is_date_word(bare) {
+            self.flags |= Self::QUALIFIER;
+        }
+        if bare == CHAT_SEARCH_TOOL || bare == SELECT_REPLY_TARGET_TOOL {
+            self.flags |= Self::TOOL;
+        }
+        if is_dative_target(bare, previous)
+            || (previous == "на" && matches!(bare, "него" | "неё" | "нее" | "них"))
+        {
+            self.flags |= Self::DATIVE;
+        }
+        if !is_bare_word(bare) {
+            self.flags |= Self::UNEXPECTED;
         }
     }
-    seen_sticker
-}
-
-/// Whether the normalized request explicitly targets another message or participant.
-fn sticker_target_lowered(lowered: &str) -> bool {
-    for segment in lowered.split(CLAUSE_SEPARATORS) {
-        let mut previous = "";
-        let mut message = false;
-        let mut search = false;
-        let mut pointer = false;
-        let mut sticker = false;
-        for word in segment.split_whitespace() {
-            let bare = word.trim_matches(|ch: char| !ch.is_alphanumeric());
-            if CONJUNCTIONS.contains(&bare) {
-                if message && (search || (pointer && sticker)) {
-                    return true;
-                }
-                previous = "";
-                message = false;
-                search = false;
-                pointer = false;
-                sticker = false;
-                continue;
-            }
-            if is_dative_target(bare, previous) {
-                return true;
-            }
-            if previous == "на" && matches!(bare, "него" | "неё" | "нее" | "них") {
-                return true;
-            }
-            message |= STICKER_MESSAGE_NOUNS.iter().any(|noun| bare.contains(noun));
-            search |= STICKER_TARGET_VERBS.iter().any(|verb| bare.contains(verb));
-            pointer |= matches!(
-                bare,
-                "его"
-                    | "её"
-                    | "ее"
-                    | "их"
-                    | "него"
-                    | "неё"
-                    | "нее"
-                    | "них"
-                    | "то"
-                    | "тот"
-                    | "та"
-                    | "тому"
-                    | "той"
-                    | "это"
-                    | "этот"
-                    | "эта"
-            );
-            sticker |=
-                is_sticker_noun(bare) || STICKER_ACTIONS.iter().any(|action| bare.contains(action));
-            previous = bare;
-        }
-        if message && (search || (pointer && sticker)) {
-            return true;
-        }
-    }
-    false
 }
 
 /// Whether a word is a third-person recipient pronoun for the target.
@@ -187,21 +276,105 @@ fn is_dative_target(word: &str, previous: &str) -> bool {
     }
 }
 
-/// Whether the message has an explicit sticker noun and a request action.
-fn sticker_action_and_noun(lowered: &str) -> bool {
-    let mut has_noun = false;
-    let mut has_action = false;
-    let mut negated = false;
-    for word in lowered.split_whitespace() {
-        let bare = word.trim_matches(|ch: char| !ch.is_alphanumeric());
-        has_noun |= is_sticker_noun(bare);
-        has_action |= STICKER_ACTIONS.iter().any(|action| bare.contains(action));
-        negated |= matches!(
-            bare,
-            "не" | "нет" | "нельзя" | "перестань" | "перестал" | "перестаньте" | "хватит"
-        );
+/// Whether a word points at a message or participant.
+fn is_pointer(word: &str) -> bool {
+    matches!(
+        word,
+        "его"
+            | "её"
+            | "ее"
+            | "их"
+            | "него"
+            | "неё"
+            | "нее"
+            | "них"
+            | "то"
+            | "тот"
+            | "та"
+            | "тому"
+            | "той"
+            | "это"
+            | "этот"
+            | "эта"
+    )
+}
+
+/// Whether a word identifies an author by handle or preposition phrase.
+fn is_author(raw: &str, bare: &str, previous: &str) -> bool {
+    if raw.starts_with('@') && bare.len() > 1 {
+        return true;
     }
-    has_noun && has_action && !negated
+    matches!(previous, "у" | "от")
+        && bare.len() >= 3
+        && bare.chars().any(char::is_alphabetic)
+        && !matches!(
+            bare,
+            "меня"
+                | "тебя"
+                | "него"
+                | "нее"
+                | "неё"
+                | "нас"
+                | "вас"
+                | "них"
+                | "себя"
+                | "этого"
+                | "того"
+        )
+}
+
+/// Whether a word supplies an author or date style history-search qualifier.
+fn is_date_word(word: &str) -> bool {
+    is_month_word(word) || matches!(word, "вчера" | "позавчера") || is_numeric_date(word)
+}
+
+/// Whether a word is a Russian month name form.
+fn is_month_word(word: &str) -> bool {
+    const STEMS: &[&str] = &[
+        "январ",
+        "феврал",
+        "март",
+        "апрел",
+        "июн",
+        "июл",
+        "август",
+        "сентябр",
+        "октябр",
+        "ноябр",
+        "декабр",
+    ];
+    if matches!(word, "май" | "мая" | "маю" | "маем" | "мае" | "маи") {
+        return true;
+    }
+    STEMS.iter().any(|stem| {
+        word.strip_prefix(stem).is_some_and(|ending| {
+            matches!(
+                ending,
+                "" | "ь" | "я" | "е" | "ю" | "ем" | "и" | "а" | "у" | "ом" | "ы"
+            )
+        })
+    })
+}
+
+/// Whether a word is a numeric date with slash, dot or hyphen separators.
+fn is_numeric_date(word: &str) -> bool {
+    let (separator, minimum_parts) = if word.contains('/') {
+        ('/', 2)
+    } else if word.contains('.') {
+        ('.', 2)
+    } else if word.contains('-') {
+        ('-', 3)
+    } else {
+        return false;
+    };
+    let mut parts = 0_usize;
+    for part in word.split(separator) {
+        if part.is_empty() || !part.bytes().all(|byte| byte.is_ascii_digit()) {
+            return false;
+        }
+        parts = parts.saturating_add(1);
+    }
+    parts >= minimum_parts
 }
 
 /// Whether a word is an explicit sticker noun, excluding pack names.
@@ -214,35 +387,75 @@ fn is_sticker_noun(word: &str) -> bool {
     })
 }
 
-/// Whether a clause is the sticker ask, its target selection, or leading address.
-const fn sticker_clause_ok(
-    words: usize,
-    sticker: bool,
-    target: bool,
-    seen_sticker: &mut bool,
-) -> bool {
-    let allowed = sticker || target || (!*seen_sticker && words <= 1);
-    *seen_sticker |= sticker;
-    allowed
+/// Whether a word belongs to a bare sticker request without a recipient.
+fn is_bare_word(word: &str) -> bool {
+    is_sticker_noun(word)
+        || STICKER_ACTIONS.iter().any(|action| word.contains(action))
+        || matches!(
+            word,
+            "без"
+                | "текста"
+                | "подписи"
+                | "слов"
+                | "комментариев"
+                | "мне"
+                | "пожалуйста"
+                | "сейчас"
+        )
 }
 
-/// Lowercases text outside quoted segments in one allocation.
+/// Trims surrounding punctuation from one whitespace-separated word.
+fn word_stem(word: &str) -> &str {
+    word.trim_matches(|ch: char| !ch.is_alphanumeric())
+}
+
+/// Lowercases text outside quotes and replaces each non-empty quote with a marker.
 fn lowercase_unquoted(text: &str) -> String {
     let mut output = String::with_capacity(text.len());
     let mut closing = None;
-    for ch in text.chars() {
+    let mut quoted = false;
+    let mut previous_digit = false;
+    let mut chars = text.chars().peekable();
+    while let Some(ch) = chars.next() {
         if let Some(quote) = closing {
             if ch == quote {
                 closing = None;
+                if quoted {
+                    output.push(' ');
+                    output.push_str(QUOTE_MARKER);
+                    output.push(' ');
+                    quoted = false;
+                }
+            } else {
+                quoted |= !ch.is_whitespace();
             }
             continue;
         }
         match ch {
-            '"' => closing = Some('"'),
-            '«' => closing = Some('»'),
-            '“' => closing = Some('”'),
-            '`' => closing = Some('`'),
-            _ => output.extend(ch.to_lowercase()),
+            '"' => {
+                closing = Some('"');
+                previous_digit = false;
+            }
+            '«' => {
+                closing = Some('»');
+                previous_digit = false;
+            }
+            '“' => {
+                closing = Some('”');
+                previous_digit = false;
+            }
+            '`' => {
+                closing = Some('`');
+                previous_digit = false;
+            }
+            '.' if previous_digit && chars.peek().is_some_and(char::is_ascii_digit) => {
+                output.push('/');
+                previous_digit = false;
+            }
+            _ => {
+                output.extend(ch.to_lowercase());
+                previous_digit = ch.is_ascii_digit();
+            }
         }
     }
     output

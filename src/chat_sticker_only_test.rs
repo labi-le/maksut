@@ -687,3 +687,252 @@ async fn sticker_mode_third_party_target_without_search_never_routes_requester()
     drop(requests);
     llm.task.abort();
 }
+
+/// # Panics
+///
+/// When rejected selection skips search or signals sticker readiness.
+#[tokio::test]
+async fn sticker_only_rejected_target_without_search_orders_search_before_sticker() {
+    let dir = tempfile::tempdir().unwrap();
+    let pool = open_database(&format!(
+        "sqlite://{}",
+        dir.path().join("state.db").display()
+    ))
+    .await
+    .unwrap();
+    let old_row = seed_history_message(&pool, 77, 33, "зораон", "покажи ишью", 995_773).await;
+    let llm = mock_server(vec![
+        multi_tool_response(&[
+            (
+                "select_reply_target",
+                serde_json::json!({"message_id": old_row}),
+            ),
+            ("find_stickers", serde_json::json!({"query": "иди нахуй"})),
+            ("send_sticker", serde_json::json!({"query": "иди нахуй"})),
+        ]),
+        reply_response("не удалось привязать оригинал, стикер не отправил"),
+    ])
+    .await;
+    let config = ChatConfig::new(
+        llm.url.clone(),
+        "key".into(),
+        "deepseek-v4.1-flash".into(),
+        llm.url.clone(),
+        SearchProvider::DuckDuckGo,
+        None,
+    );
+    let catalog =
+        StickerCatalog::for_tests(&[("monkey", "pack", "обезьяны", "🐒", "обезьяна иди нахуй")]);
+    let turn = sticker_chat_turn(
+        "Максут, найди сообщение Зораона «покажи ишью» от 21 ноября и ответь ему на него только стикером 👍 без текста",
+        1_026_944,
+        false,
+    );
+    let reply = chat_reply_with_proposal(
+        &config,
+        &pool,
+        &StickerReplies::for_tests(),
+        &catalog,
+        &turn,
+        None,
+        None,
+    )
+    .await
+    .unwrap();
+    assert!(reply.sticker.is_none());
+    assert_eq!(reply.reply_target, None);
+    assert_eq!(
+        reply.text,
+        "Не удалось привязать стикер к выбранному сообщению: оригинал не выбран, стикер не отправлен."
+    );
+    let requests = llm.requests.lock().unwrap();
+    assert_eq!(requests.len(), 2);
+    let outputs = tool_contents(&requests[1]);
+    let select = outputs
+        .iter()
+        .find(|output| output.contains("не показан"))
+        .expect("selection rejection must be returned to the model");
+    assert!(select.contains("chat_search ещё не вызывался"), "{select}");
+    assert!(select.contains("Сначала вызови chat_search"), "{select}");
+    assert!(
+        select.contains("select_reply_target с message_id из его результатов"),
+        "{select}"
+    );
+    assert!(
+        select.contains("только после этого send_sticker"),
+        "{select}"
+    );
+    assert!(select.contains("ответ ещё не отправлен"), "{select}");
+    let send = outputs
+        .iter()
+        .find(|output| output.contains("пока не готов"))
+        .expect("sticker readiness must be withheld after rejected selection");
+    assert!(send.contains("сначала вызови chat_search"), "{send}");
+    assert!(send.contains("select_reply_target"), "{send}");
+    assert!(
+        !outputs
+            .iter()
+            .any(|output| output == "стикер будет отправлен вместе с ответом"),
+        "{outputs:?}"
+    );
+    drop(requests);
+    llm.task.abort();
+}
+
+/// # Panics
+///
+/// When a rejected target does not recover after search and selection.
+#[tokio::test]
+async fn sticker_only_rejected_target_recovers_after_search_and_select() {
+    let dir = tempfile::tempdir().unwrap();
+    let pool = open_database(&format!(
+        "sqlite://{}",
+        dir.path().join("state.db").display()
+    ))
+    .await
+    .unwrap();
+    let old_row = seed_history_message(&pool, 77, 33, "зораон", "покажи ишью", 995_774).await;
+    let llm = mock_server(vec![
+        multi_tool_response(&[
+            (
+                "select_reply_target",
+                serde_json::json!({"message_id": old_row}),
+            ),
+            ("send_sticker", serde_json::json!({"query": "иди нахуй"})),
+        ]),
+        multi_tool_response(&[("chat_search", serde_json::json!({"query": "покажи ишью"}))]),
+        multi_tool_response(&[
+            (
+                "select_reply_target",
+                serde_json::json!({"message_id": old_row}),
+            ),
+            ("send_sticker", serde_json::json!({"query": "иди нахуй"})),
+        ]),
+    ])
+    .await;
+    let config = ChatConfig::new(
+        llm.url.clone(),
+        "key".into(),
+        "deepseek-v4.1-flash".into(),
+        llm.url.clone(),
+        SearchProvider::DuckDuckGo,
+        None,
+    );
+    let catalog =
+        StickerCatalog::for_tests(&[("monkey", "pack", "обезьяны", "🐒", "обезьяна иди нахуй")]);
+    let turn = sticker_chat_turn(
+        "найди его сообщение «покажи ишью» и ответь ему стикером",
+        1_026_945,
+        false,
+    );
+    let reply = chat_reply_with_proposal(
+        &config,
+        &pool,
+        &StickerReplies::for_tests(),
+        &catalog,
+        &turn,
+        None,
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(reply.text, "");
+    assert_eq!(
+        reply.sticker.as_ref().map(|id| id.0.as_str()),
+        Some("monkey")
+    );
+    assert_eq!(reply.reply_target, Some(old_row));
+    let requests = llm.requests.lock().unwrap();
+    assert_eq!(requests.len(), 3);
+    let first_outputs = tool_contents(&requests[1]);
+    assert!(
+        first_outputs
+            .iter()
+            .any(|output| output.contains("пока не готов") && output.contains("chat_search")),
+        "{first_outputs:?}"
+    );
+    assert!(
+        !first_outputs
+            .iter()
+            .any(|output| output == "стикер будет отправлен вместе с ответом"),
+        "{first_outputs:?}"
+    );
+    let search_outputs = tool_contents(&requests[2]);
+    assert!(
+        search_outputs
+            .iter()
+            .any(|output| output.contains(&old_row.to_string())),
+        "{search_outputs:?}"
+    );
+    drop(requests);
+    llm.task.abort();
+}
+
+/// # Panics
+///
+/// When send-first then select loses the sticker or requires another send.
+#[tokio::test]
+async fn sticker_only_send_first_then_select_keeps_single_sticker_and_target() {
+    let dir = tempfile::tempdir().unwrap();
+    let pool = open_database(&format!(
+        "sqlite://{}",
+        dir.path().join("state.db").display()
+    ))
+    .await
+    .unwrap();
+    let old_row = seed_history_message(&pool, 77, 33, "зораон", "покажи ишью", 995_775).await;
+    let llm = mock_server(vec![
+        multi_tool_response(&[
+            ("send_sticker", serde_json::json!({"query": "иди нахуй"})),
+            ("chat_search", serde_json::json!({"query": "покажи ишью"})),
+        ]),
+        multi_tool_response(&[(
+            "select_reply_target",
+            serde_json::json!({"message_id": old_row}),
+        )]),
+    ])
+    .await;
+    let config = ChatConfig::new(
+        llm.url.clone(),
+        "key".into(),
+        "deepseek-v4.1-flash".into(),
+        llm.url.clone(),
+        SearchProvider::DuckDuckGo,
+        None,
+    );
+    let catalog =
+        StickerCatalog::for_tests(&[("monkey", "pack", "обезьяны", "🐒", "обезьяна иди нахуй")]);
+    let turn = sticker_chat_turn(
+        "найди его сообщение «покажи ишью» и ответь ему стикером",
+        1_026_946,
+        false,
+    );
+    let reply = chat_reply_with_proposal(
+        &config,
+        &pool,
+        &StickerReplies::for_tests(),
+        &catalog,
+        &turn,
+        None,
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(reply.text, "");
+    assert_eq!(
+        reply.sticker.as_ref().map(|id| id.0.as_str()),
+        Some("monkey")
+    );
+    assert_eq!(reply.reply_target, Some(old_row));
+    let requests = llm.requests.lock().unwrap();
+    assert_eq!(requests.len(), 2);
+    let outputs = tool_contents(&requests[1]);
+    assert!(
+        outputs
+            .iter()
+            .any(|output| output == "стикер будет отправлен вместе с ответом"),
+        "{outputs:?}"
+    );
+    drop(requests);
+    llm.task.abort();
+}

@@ -286,7 +286,11 @@ async fn select_reply_target_tool(
         Err(reason) => return reason,
     };
     if !state.shown_search_ids.contains(&row_id) {
-        return "message_id не показан в результатах chat_search этого хода; выбери message_id из выданных результатов".to_owned();
+        return if state.chat_search_calls == 0 {
+            "выбор цели отклонён (ответ ещё не отправлен): message_id не показан в результатах chat_search этого хода, потому что chat_search ещё не вызывался. Сначала вызови chat_search по нужному сообщению, затем select_reply_target с message_id из его результатов, и только после этого send_sticker.".to_owned()
+        } else {
+            "выбор цели отклонён (ответ ещё не отправлен): message_id не показан в результатах chat_search этого хода. Вызови chat_search и выбери message_id из выданных результатов, затем повтори select_reply_target, и только после этого send_sticker.".to_owned()
+        };
     }
     let current_topic = reply_target::current_topic(ctx.pool, ctx.chat_id, ctx.message_id).await;
     match reply_target::resolve(ctx.pool, ctx.chat_id, ctx.message_id, current_topic, row_id).await
@@ -297,7 +301,7 @@ async fn select_reply_target_tool(
             "цель ответа выбрана: финальный ответ уйдёт реплаем на это сообщение истории чата; отдельное сообщение не отправляется".to_owned()
         }
         Err(error) => format!(
-            "не удалось привязать ответ к выбранному сообщению: {}. Ответь на текущий вопрос и скажи, что привязать оригинал не удалось, не утверждай что показал сообщение",
+            "выбор цели отклонён (ответ ещё не отправлен): не удалось привязать ответ к выбранному сообщению: {}. Ответь на текущий вопрос и скажи, что привязать оригинал не удалось, не утверждай что показал сообщение",
             error.message()
         ),
     }
@@ -456,6 +460,14 @@ async fn transcribe_image_tool(
     media_transcribe::run_tool(ctx, message_id).await
 }
 
+fn rejected_target_sticker_feedback(searched: bool) -> &'static str {
+    if searched {
+        "стикер выбран, но пока не готов и не отправлен (выбор цели отклонён, это не ошибка доставки): выбери message_id из результатов chat_search этого хода через select_reply_target, и только потом стикер уйдёт вместе с ответом; не утверждай, что стикер готов или отправлен."
+    } else {
+        "стикер выбран, но пока не готов и не отправлен (выбор цели отклонён, это не ошибка доставки): сначала вызови chat_search, затем select_reply_target с message_id из его результатов, и только потом стикер уйдёт вместе с ответом; не утверждай, что стикер готов или отправлен."
+    }
+}
+
 /// Picks and records the sticker for this reply.
 fn send_sticker_tool(ctx: &ToolContext<'_>, state: &mut ToolState, args: &Value) -> String {
     let sticker_name = args.get("name").and_then(Value::as_str).unwrap_or("");
@@ -464,8 +476,13 @@ fn send_sticker_tool(ctx: &ToolContext<'_>, state: &mut ToolState, args: &Value)
     if state.research.used && !state.allow_sticker {
         return "в режиме ресерча стикер автоматически не отправляется".to_owned();
     }
+    let ready_blocked = state.reply_target_failed && state.reply_target.is_none();
     if state.sticker.is_some() {
-        return "один стикер за ответ".to_owned();
+        return if ready_blocked {
+            rejected_target_sticker_feedback(state.chat_search_calls > 0).to_owned()
+        } else {
+            "один стикер за ответ".to_owned()
+        };
     }
     let chosen = if !sticker_id.is_empty() {
         ctx.catalog
@@ -481,7 +498,11 @@ fn send_sticker_tool(ctx: &ToolContext<'_>, state: &mut ToolState, args: &Value)
     match chosen {
         Some(file_id) => {
             state.sticker = Some(file_id);
-            "стикер будет отправлен вместе с ответом".to_owned()
+            if ready_blocked {
+                rejected_target_sticker_feedback(state.chat_search_calls > 0).to_owned()
+            } else {
+                "стикер будет отправлен вместе с ответом".to_owned()
+            }
         }
         None => "нет подходящего стикера".to_owned(),
     }

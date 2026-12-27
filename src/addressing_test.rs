@@ -463,3 +463,59 @@ fn sticker_target_request_detects_third_party_targets() {
         assert!(!classify_sticker_request(text).has_target(), "{text}");
     }
 }
+
+/// # Panics
+///
+/// Panics when search or selection workflow clauses distort sticker-only intent.
+#[test]
+fn sticker_only_request_handles_search_and_selection_workflow() {
+    let live = "Максут, сначала через chat_search найди у @zoraon за 21 ноября «покажи что ты ему покажешь», выбери оригинал через select_reply_target и ответь ему только стикером без текста";
+    assert!(explicit_sticker_request(live));
+    for text in [
+        live,
+        "Максут, найди у @user за 21 ноября «покажи ...», выбери оригинал через select_reply_target и ответь только стикером без текста",
+        "через chat_search поищи у @user за 21.11.2025 «...», выбери оригинал и отправь стикер",
+        "найди сообщение @user за 21 ноября, выбери через select_reply_target и ответь стикером",
+        "поищи у user за ноябрь то сообщение и отправь стикер",
+        "найди «...» и отправь стикер",
+        "выбери оригинал через select_reply_target и скинь стикер",
+    ] {
+        let intent = classify_sticker_request(text);
+        assert!(intent.is_only(), "{text}");
+        assert!(intent.has_target(), "{text}");
+    }
+    for text in [
+        "найди у @user за 21 ноября «...», выбери оригинал и ответь стикером, но объясни почему",
+        "через chat_search найди сообщение за 21 ноября и перескажи его",
+        "найди у @user за 21 ноября «...» и объясни что там написано",
+        "выбери оригинал через select_reply_target и расскажи анекдот",
+        "найди у @user за 21 ноября «...», выбери оригинал и ответь стикером. Потом проверь логи",
+    ] {
+        assert!(!classify_sticker_request(text).is_only(), "{text}");
+    }
+    let sticker_search = classify_sticker_request("найди стикер с котом за 21 ноября");
+    assert!(sticker_search.is_only());
+    assert!(!sticker_search.has_target());
+    for text in [
+        "просто стикер",
+        "только стикер",
+        "скинь стикер",
+        "Максут, скинь стикер",
+        "скинь стикер без текста",
+        "ответь стикером",
+        "Максут, просто стикер",
+    ] {
+        assert!(classify_sticker_request(text).is_bare(), "{text}");
+    }
+    for text in [
+        live,
+        "скинь стикер ему",
+        "скинь стикер Вадику",
+        "скинь стикер про него",
+        "найди стикер с котом за 21 ноября",
+        "скинь стикер и объясни",
+        "скинь стикер, что там по погоде",
+    ] {
+        assert!(!classify_sticker_request(text).is_bare(), "{text}");
+    }
+}

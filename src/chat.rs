@@ -97,20 +97,38 @@ pub(crate) async fn reply_with_chat(
         reply_context: input.reply_context.as_deref(),
         bot: Some(bot),
     };
+    let native_target = if message.reply_to_message().is_some() {
+        if reply_ignored {
+            Some(Err(reply_target::TargetError::Unavailable))
+        } else {
+            let intent = classify_sticker_request(effective_prompt);
+            if intent.is_only() && intent.has_target() && !intent.searches_history() {
+                reply_target::native_reply_target(&cfg.database, message, sender.id, reply_ignored)
+                    .await
+            } else {
+                None
+            }
+        }
+    } else {
+        None
+    };
     let catalog = cfg.sticker_catalog.read().await;
     let proposal = FeatureProposal {
         dir: cfg.self_improve_dir.clone(),
         owner_id: cfg.owner_id,
     };
     let turn_started = time::Instant::now();
-    let result = chat_reply_with_proposal(
+    let result = chat_reply_with_options(
         chat,
         &cfg.database,
         &cfg.sticker_replies,
         &catalog,
         turn,
-        Some(&proposal),
-        progress.as_ref(),
+        ChatTurnOptions {
+            proposal: Some(&proposal),
+            progress: progress.as_ref(),
+            native_target,
+        },
     )
     .await;
     drop((catalog, typing));
@@ -337,6 +355,19 @@ struct RenderedPrompt {
     user_text: String,
 }
 
+/// Verified native Telegram reply target state passed into a turn.
+type NativeReplyTarget = Option<Result<i64, reply_target::TargetError>>;
+
+/// Optional proposal, progress stub, and native reply target for a turn.
+struct ChatTurnOptions<'turn> {
+    /// Pending feature proposal awaiting approval.
+    proposal: Option<&'turn FeatureProposal>,
+    /// Thought-cloud progress stub, when enabled.
+    progress: Option<&'turn chat_stub::TurnProgress>,
+    /// Native Telegram reply target resolved from the triggering message.
+    native_target: NativeReplyTarget,
+}
+
 /// Runs one chat turn: prepares the prompt and tool context, then executes the
 /// bounded model/tool rounds.
 ///
@@ -355,6 +386,42 @@ pub(crate) async fn chat_reply_with_proposal(
     proposal: Option<&FeatureProposal>,
     progress: Option<&chat_stub::TurnProgress>,
 ) -> Result<ChatReply, String> {
+    chat_reply_with_options(
+        chat,
+        pool,
+        stickers,
+        catalog,
+        turn,
+        ChatTurnOptions {
+            proposal,
+            progress,
+            native_target: None,
+        },
+    )
+    .await
+}
+
+/// Runs one chat turn with its optional proposal, progress stub, and native
+/// Telegram reply target.
+///
+/// # Errors
+///
+/// Returns a user-safe reason when the context cannot be loaded, the model
+/// request fails, a research reply cannot be styled, or the tool rounds end
+/// without a reply.
+async fn chat_reply_with_options(
+    chat: &ChatConfig,
+    pool: &SqlitePool,
+    stickers: &StickerReplies,
+    catalog: &StickerCatalog,
+    turn: &ChatTurn<'_>,
+    options: ChatTurnOptions<'_>,
+) -> Result<ChatReply, String> {
+    let ChatTurnOptions {
+        proposal,
+        progress,
+        native_target,
+    } = options;
     let Some((prompt, memory)) = prepare_turn(chat, pool, turn).await? else {
         return Ok(ChatReply::default());
     };
@@ -408,7 +475,7 @@ pub(crate) async fn chat_reply_with_proposal(
         scheduled_run: turn.mode.is_scheduled(),
     };
     let state = ToolState::new(allow_sticker, allow_feature);
-    run_chat_rounds(chat, &ctx, turn, prompt, rendered, state).await
+    run_chat_rounds(chat, &ctx, turn, prompt, rendered, state, native_target).await
 }
 
 /// Optional recall data and feature proposal for prompt assembly.
@@ -755,6 +822,8 @@ struct NoCallInput<'reply> {
     reply: &'reply Value,
     /// Whether tools were withheld for this round.
     force_synthesis: bool,
+    /// Native Telegram reply target resolved for the turn.
+    native_target: NativeReplyTarget,
 }
 
 /// Handles a round without tool calls: markup recovery or final answer.
@@ -783,9 +852,18 @@ async fn handle_no_tool_calls(
     if let Some(writer) = ctx.progress {
         writer.finish(&tool_progress::answer_text()).await;
     }
-    finalize_round(ctx, turn, prompt, raw_content, state, messages)
-        .await
-        .map(Some)
+    let native_target = input.native_target;
+    finalize_round(
+        ctx,
+        turn,
+        prompt,
+        raw_content,
+        state,
+        messages,
+        native_target,
+    )
+    .await
+    .map(Some)
 }
 
 /// Transitions a chat progress stub to the processing phase, when present.
@@ -803,8 +881,9 @@ async fn maybe_sticker_reply(
     calls: &[Value],
     raw: &str,
     state: &mut ToolState,
+    native_target: NativeReplyTarget,
 ) -> Option<ChatReply> {
-    let reply = sticker_only_reply(turn, prompt, calls, raw, state)?;
+    let reply = sticker_only_reply(turn, prompt, calls, raw, state, native_target)?;
     remember_turn_urls(chat, turn, &state.discovered_urls).await;
     Some(reply)
 }
@@ -822,6 +901,7 @@ async fn run_chat_rounds(
     prompt: &str,
     rendered: RenderedPrompt,
     mut state: ToolState,
+    native_target: NativeReplyTarget,
 ) -> Result<ChatReply, String> {
     let RenderedPrompt {
         mut messages,
@@ -879,6 +959,7 @@ async fn run_chat_rounds(
             let input = NoCallInput {
                 reply: &reply,
                 force_synthesis,
+                native_target,
             };
             let no_call = handle_no_tool_calls(
                 ctx,
@@ -909,7 +990,7 @@ async fn run_chat_rounds(
         .await;
         budget.observe_calls(&calls, python_enabled);
         if let Some(sticker_reply) =
-            maybe_sticker_reply(chat, turn, prompt, &calls, &raw, &mut state).await
+            maybe_sticker_reply(chat, turn, prompt, &calls, &raw, &mut state, native_target).await
         {
             return Ok(sticker_reply);
         }
@@ -1520,6 +1601,7 @@ async fn finalize_round(
     raw_content: &str,
     state: &mut ToolState,
     messages: &mut Vec<Value>,
+    native_target: NativeReplyTarget,
 ) -> Result<ChatReply, String> {
     let content = chat_urls::apply_inline_sticker_and_clean(raw_content, ctx, state);
     let stripped_all =
@@ -1538,6 +1620,7 @@ async fn finalize_round(
         .await;
     }
     remember_turn_urls(ctx.chat, turn, &state.discovered_urls).await;
+    let sticker_intent = prepare_sticker_state(state, prompt, native_target);
     let bare_prompt = turn.prompt.trim().is_empty();
     let explicit_pass = is_pass_reply(raw_content);
     let can_pass = turn.followup || bare_prompt || state.sticker.is_some() || explicit_pass;
@@ -1559,6 +1642,13 @@ async fn finalize_round(
         && state.research.attachments.is_empty()
         && state.send_chat_media_calls == 0;
     if can_pass && content.is_empty() && !stripped_all && (no_extra || pass_without_output) {
+        if sticker_intent.is_only() && sticker_target_unresolved(state, sticker_intent) {
+            state.sticker = None;
+            return Ok(ChatReply {
+                text: STICKER_TARGET_MISSING_NOTE.to_owned(),
+                ..Default::default()
+            });
+        }
         tracing::debug!("model chose PASS");
         return Ok(ChatReply {
             sticker: state.sticker.take(),
@@ -1569,7 +1659,8 @@ async fn finalize_round(
         });
     }
     let text = resolve_reply_text(ctx, state, messages, &content).await?;
-    let (sticker, sticker_text) = finalize_sticker(ctx, turn, prompt, raw_content, state, text);
+    let (sticker, sticker_text) =
+        finalize_sticker(ctx, turn, prompt, raw_content, state, text, sticker_intent);
     let has_out = state.decision.is_some()
         || !state.research.attachments.is_empty()
         || state.send_chat_media_calls > 0;
@@ -1662,8 +1753,9 @@ const STICKER_TARGET_MISSING_NOTE: &str =
     "Не удалось привязать стикер к выбранному сообщению: оригинал не выбран, стикер не отправлен.";
 
 /// Whether a searched or rejected sticker target remains unselected.
-fn has_unresolved_sticker_target(state: &ToolState) -> bool {
-    state.reply_target.is_none()
+fn has_unresolved_sticker_target(state: &ToolState, intent: StickerIntent) -> bool {
+    !intent.is_bare()
+        && state.reply_target.is_none()
         && (state.reply_target_failed
             || state.chat_search_calls > 0
             || !state.shown_search_ids.is_empty())
@@ -1671,8 +1763,60 @@ fn has_unresolved_sticker_target(state: &ToolState) -> bool {
 
 /// Whether a targeted sticker ask still lacks its selected reply anchor.
 fn sticker_target_unresolved(state: &ToolState, intent: StickerIntent) -> bool {
-    has_unresolved_sticker_target(state)
+    has_unresolved_sticker_target(state, intent)
         || (intent.is_only() && intent.has_target() && state.reply_target.is_none())
+}
+
+/// Applies deterministic bare-standalone and native Telegram reply targeting.
+fn prepare_sticker_state(
+    state: &mut ToolState,
+    prompt: &str,
+    native_target: NativeReplyTarget,
+) -> StickerIntent {
+    let intent = if state.allow_sticker
+        || state.sticker.is_some()
+        || state.reply_target.is_some()
+        || state.reply_target_failed
+    {
+        classify_sticker_request(prompt)
+    } else {
+        StickerIntent::default()
+    };
+    if !intent.is_only() {
+        return intent;
+    }
+    if intent.is_bare() {
+        if state.reply_target.is_some() || state.reply_target_failed {
+            state.reply_target = None;
+            state.reply_target_failed = false;
+        }
+        return intent;
+    }
+    if !intent.has_target() {
+        return intent;
+    }
+    if state.reply_target.is_some() && !state.reply_target_failed {
+        return intent;
+    }
+    if intent.searches_history()
+        || state.chat_search_calls > 0
+        || !state.shown_search_ids.is_empty()
+        || state.reply_target_failed
+    {
+        return intent;
+    }
+    match native_target {
+        Some(Ok(row_id)) => {
+            state.reply_target = Some(row_id);
+            state.reply_target_failed = false;
+        }
+        Some(Err(_error)) => {
+            state.reply_target = None;
+            state.reply_target_failed = true;
+        }
+        None => {}
+    }
+    intent
 }
 
 /// Resolves the final sticker and text, suppressing delivery when a requested
@@ -1684,13 +1828,9 @@ fn finalize_sticker(
     raw_content: &str,
     state: &mut ToolState,
     text: String,
+    intent: StickerIntent,
 ) -> (Option<FileId>, String) {
     let had_sticker = state.sticker.is_some();
-    let intent = if state.allow_sticker || had_sticker || state.reply_target_failed {
-        classify_sticker_request(prompt)
-    } else {
-        StickerIntent::default()
-    };
     if intent.is_only() && sticker_target_unresolved(state, intent) {
         state.sticker = None;
         return (None, STICKER_TARGET_MISSING_NOTE.to_owned());
@@ -1723,6 +1863,7 @@ fn sticker_only_reply(
     calls: &[Value],
     raw: &str,
     state: &mut ToolState,
+    native_target: NativeReplyTarget,
 ) -> Option<ChatReply> {
     const WORKFLOW_TOOLS: [&str; 4] = [
         "send_sticker",
@@ -1740,21 +1881,23 @@ fn sticker_only_reply(
     {
         return None;
     }
+    let intent = prepare_sticker_state(state, prompt, native_target);
     let only_sticker = calls.iter().all(|entry| {
         entry.pointer("/function/name").and_then(Value::as_str) == Some("send_sticker")
     });
     let target_ready = state.reply_target.is_some()
         && !state.reply_target_failed
         && !has_other_reply_outputs(state);
+    let bare_ready =
+        intent.is_bare() && !state.reply_target_failed && !has_other_reply_outputs(state);
     let mode_shortcut = turn.mode.is_sticker() && only_sticker;
-    if !target_ready && !mode_shortcut {
+    if !target_ready && !bare_ready && !mode_shortcut {
         return None;
     }
-    let intent = classify_sticker_request(prompt);
     if sticker_target_unresolved(state, intent) {
         return None;
     }
-    let explicit_shortcut = target_ready && intent.is_only();
+    let explicit_shortcut = intent.is_only() && (target_ready || bare_ready);
     if !(explicit_shortcut || mode_shortcut) {
         return None;
     }

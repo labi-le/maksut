@@ -209,3 +209,68 @@ pub(crate) async fn resolve(
     let telegram_id = i32::try_from(raw_telegram_id).map_err(|_error| TargetError::Unavailable)?;
     Ok(MessageId(telegram_id))
 }
+
+/// Canonical row id of the human message referenced by a Telegram reply.
+///
+/// Returns `None` when the message is not a Telegram reply. A present reply is
+/// verified under the current chat and topic and fails closed on a missing,
+/// duplicate, ignored, bot, self, or otherwise ineligible target row.
+pub(crate) async fn native_reply_target(
+    pool: &SqlitePool,
+    message: &Message,
+    sender_id: UserId,
+    reply_ignored: bool,
+) -> Option<Result<i64, TargetError>> {
+    let reply = message.reply_to_message()?;
+    Some(resolve_native_target(pool, message, reply, sender_id, reply_ignored).await)
+}
+
+/// Validates the Telegram reply and its unique canonical participant row.
+///
+/// # Errors
+///
+/// Returns the rejection reason when the reply is ineligible or its row fails
+/// revalidation.
+async fn resolve_native_target(
+    pool: &SqlitePool,
+    message: &Message,
+    reply: &Message,
+    sender_id: UserId,
+    reply_ignored: bool,
+) -> Result<i64, TargetError> {
+    if reply_ignored || reply.chat.id != message.chat.id {
+        return Err(TargetError::Unavailable);
+    }
+    let current_topic = topic_key(message);
+    if current_topic == TopicKey::Unverifiable
+        || ((reply.is_topic_message || reply.thread_id.is_some())
+            && topic_key(reply) != current_topic)
+    {
+        return Err(TargetError::WrongTopic);
+    }
+    let author = reply
+        .from
+        .as_ref()
+        .filter(|user| !user.is_bot && user.id != sender_id && user.id.0 != 0)
+        .ok_or(TargetError::Unavailable)?;
+    let author_id = i64::try_from(author.id.0).map_err(|_error| TargetError::Unavailable)?;
+    let rows: Vec<i64> = sqlx::query_scalar(
+        "SELECT id FROM chat_messages \
+         WHERE chat_id = ? AND message_id = ? AND author_id = ? \
+         ORDER BY id LIMIT 2",
+    )
+    .bind(message.chat.id.0)
+    .bind(i64::from(reply.id.0))
+    .bind(author_id)
+    .fetch_all(pool)
+    .await
+    .map_err(|_error| TargetError::Unavailable)?;
+    if rows.len() != 1 {
+        return Err(TargetError::Unavailable);
+    }
+    let Some(row_id) = rows.first().copied() else {
+        return Err(TargetError::Unavailable);
+    };
+    let _telegram_id = resolve(pool, message.chat.id, message.id.0, current_topic, row_id).await?;
+    Ok(row_id)
+}

@@ -617,7 +617,7 @@ fn chat_specs() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: ToolKind::SendSticker.name(),
-            description: "Send one sticker on your own initiative when it improves the reply; do not wait for an explicit request. At most one per reply. Use sticker_id from find_stickers for a precise choice, query for an automatic semantic pick, or name for a known classic sticker.",
+            description: "Choose at most one sticker per reply, including on your own initiative when appropriate. Use sticker_id from find_stickers, query for semantic matching, or name for a classic sticker. For «просто стикер» answer the current message without text. For a direct sticker reply to the quoted participant, the bot verifies the Telegram reply automatically. For a recipient who must be found in history, use chat_search then select_reply_target first. Selection does not confirm delivery.",
             parameters: send_sticker_parameters,
             visibility: ToolVisibility::All,
             kind: ToolKind::SendSticker,
@@ -631,7 +631,7 @@ fn chat_specs() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: ToolKind::SelectReplyTarget.name(),
-            description: "Select one message from this turn's chat_search results as the target of the final answer, so the answer is sent as a Telegram reply to that old message instead of the current question. Does not send a separate message. Pass message_id from a result explicitly shown by chat_search in this turn; only text messages from participants in this chat are accepted, and foreign or hidden ids are refused. Use only when a participant explicitly asks to answer a specific old message and one result clearly matches; if several plausible messages or authors fit, ask the participant to clarify instead of guessing.",
+            description: "Select one message from this turn's chat_search results as the target of the final answer, so the answer is sent as a Telegram reply to that old message instead of the current question. Does not send a separate message. Pass message_id from a result explicitly shown by chat_search in this turn; only text messages from participants in this chat are accepted, and foreign or hidden ids are refused. Use only when a participant explicitly asks to answer a specific old message and one result clearly matches; if several plausible messages or authors fit, ask the participant to clarify instead of guessing. Never reuse a previous turn's recipient for a standalone sticker request.",
             parameters: select_reply_target_parameters,
             visibility: ToolVisibility::All,
             kind: ToolKind::SelectReplyTarget,
