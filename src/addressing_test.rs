@@ -289,6 +289,33 @@ fn peer_vocatives_are_general_but_discourse_markers_are_not() {
 
 /// # Panics
 ///
+/// Panics when a comma-delimited bot vocative or a real peer vocative is missed.
+#[test]
+fn comma_delimited_bot_vocative_is_direct_not_peer() {
+    for text in [
+        "Нет, Максут, продолжай: сколько будет 19 плюс 17? Только число.",
+        "Нет, максут, продолжай сколько будет 19 плюс 17",
+        "Ладно, Максутик, проверь это",
+        "Слушай, максутка, а что там?",
+    ] {
+        assert_eq!(kind("supergroup", text), AddressKind::Named, "{text}");
+        assert!(!addresses_other_participant(text, true), "{text}");
+    }
+    for text in ["Роман, а твой бот при чем?", "Вадик, Максут снова ошибся?"]
+    {
+        assert_eq!(kind("supergroup", text), AddressKind::None, "{text}");
+        assert!(addresses_other_participant(text, true), "{text}");
+    }
+    assert_eq!(kind("supergroup", "Нет, а что дальше?"), AddressKind::None);
+    assert!(!addresses_other_participant("Нет, а что дальше?", true));
+    assert_eq!(
+        kind("supergroup", "Нет, Максута, спроси"),
+        AddressKind::None
+    );
+}
+
+/// # Panics
+///
 /// Panics when mention or reply-target classification loses a distinction.
 #[test]
 fn mention_and_reply_target_enums_classify_once() {

@@ -1,4 +1,4 @@
-use crate::addressing::{AddressKind, BotMention, ReplyTarget};
+use crate::addressing::{AddressKind, BotMention, ReplyTarget, address_kind};
 use crate::prelude::*;
 use crate::router::Decision;
 use crate::router_test::{
@@ -6,6 +6,76 @@ use crate::router_test::{
 };
 use crate::test_support::jev_stub;
 use core::sync::atomic::Ordering;
+
+/// # Panics
+///
+/// Panics when an assertion fails.
+#[tokio::test]
+async fn comma_delimited_bot_vocative_resumes_after_stop_and_preserves_peers() {
+    let chat = chat_fixture();
+    let chat_id = ChatId(7);
+    let text = "Нет, Максут, продолжай: сколько будет 19 плюс 17? Только число.";
+    let message = routed_message(10, 1_700_000_010, 7, Some((28, "Вадик")), text);
+    let address = address_kind(&message, text, "MyBot");
+    assert_eq!(address, AddressKind::Named);
+    assert!(
+        !chat
+            .attention_status(chat_id, Some(UserId(28)), time::Instant::now())
+            .await
+            .stop_suppressed
+    );
+    chat.record_stop_at(chat_id, Some(UserId(28)), time::Instant::now())
+        .await;
+    assert!(
+        chat.attention_status(chat_id, Some(UserId(28)), time::Instant::now())
+            .await
+            .stop_suppressed
+    );
+    let stub = jev_stub("200 OK", choice_body("silent", 0.99), Duration::ZERO).await;
+    let router = jev_router(&stub, Duration::from_secs(2));
+    let input = resolved_input(text, false, address, None);
+    let outcome = router.gate_outcome(JEV, &chat, &message, &input).await;
+    assert_eq!(outcome.decision, Decision::Reply);
+    assert!(!outcome.initiative);
+    assert_eq!(stub.requests.load(Ordering::SeqCst), 0);
+    assert!(
+        !chat
+            .attention_status(chat_id, Some(UserId(28)), time::Instant::now())
+            .await
+            .stop_suppressed,
+        "an explicit in-sentence bot vocative resumes immediately after a stop"
+    );
+    let peer_stub = jev_stub("200 OK", choice_body("reply", 0.99), Duration::ZERO).await;
+    let peer_router = jev_router(&peer_stub, Duration::from_secs(2));
+    for (id, peer_text) in [
+        (11, "Роман, а твой бот при чем?"),
+        (12, "Вадик, Максут снова ошибся?"),
+    ] {
+        let peer_chat = chat_fixture();
+        let peer_message = routed_message(
+            id,
+            1_700_000_000 + i64::from(id),
+            7,
+            Some((28, "Вадик")),
+            peer_text,
+        );
+        assert_eq!(
+            address_kind(&peer_message, peer_text, "MyBot"),
+            AddressKind::None,
+            "{peer_text}"
+        );
+        let peer_input = resolved_input(peer_text, false, AddressKind::None, None);
+        assert_eq!(
+            peer_router
+                .gate_outcome(JEV, &peer_chat, &peer_message, &peer_input)
+                .await
+                .decision,
+            Decision::Silent,
+            "{peer_text}"
+        );
+    }
+    assert_eq!(peer_stub.requests.load(Ordering::SeqCst), 0);
+}
 
 /// # Panics
 ///

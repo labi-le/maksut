@@ -354,7 +354,34 @@ fn looks_past_tense(word: &str) -> bool {
         && (word.ends_with('л') || word.ends_with("ла") || word.ends_with("ло"))
 }
 
-/// Whether the text directly addresses the bot by name at an edge.
+/// Whether a comma-delimited nominative bot name acts as a vocative
+/// inside a sentence, such as `Нет, Максут, продолжай`.
+fn comma_delimited_bot_vocative(text: &str, bot_name: Option<&str>) -> bool {
+    let mut previous_had_comma = false;
+    let mut first = true;
+    for token in text.split_whitespace() {
+        let preceded_by_comma = first || previous_had_comma;
+        first = false;
+        previous_had_comma = token.trim_end_matches(char::is_alphanumeric).contains(',');
+        if !preceded_by_comma {
+            continue;
+        }
+        let core = token.trim_matches(|ch: char| !ch.is_alphanumeric());
+        if core.is_empty() || !is_nominative_name(&core.to_lowercase(), bot_name) {
+            continue;
+        }
+        let suffix = token
+            .trim_start_matches(|ch: char| !ch.is_alphanumeric())
+            .trim_start_matches(char::is_alphanumeric);
+        if suffix.contains(',') {
+            return true;
+        }
+    }
+    false
+}
+
+/// Whether the text directly addresses the bot by name at an edge or as a
+/// comma-delimited vocative inside a sentence.
 pub(crate) fn vocative_bot_address(text: &str, bot_username: &str) -> bool {
     let words: Vec<String> = text
         .split_whitespace()
@@ -367,6 +394,9 @@ pub(crate) fn vocative_bot_address(text: &str, bot_username: &str) -> bool {
         return false;
     }
     let bot_name = (!bot_username.is_empty()).then(|| bot_username.to_lowercase());
+    if comma_delimited_bot_vocative(text, bot_name.as_deref()) {
+        return true;
+    }
     let is_name = |word: &str| is_nominative_name(word, bot_name.as_deref());
     let first_named = words.first().is_some_and(|word| is_name(word));
     let last_named = words.last().is_some_and(|word| is_name(word));
@@ -497,6 +527,9 @@ fn has_comma_before_last_word(text: &str) -> bool {
 
 /// Common sentence starters that are not peer names.
 const NON_NAME_STARTERS: &[&str] = &[
+    "да",
+    "нет",
+    "не",
     "слушай",
     "слушайте",
     "смотри",
