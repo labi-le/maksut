@@ -47,6 +47,26 @@ async fn resolves_named_dative_and_handle() {
             &pool,
             chat,
             0,
+            "отправь стикер @danya на его сообщение «покажи ишью» от 21 ноября"
+        )
+        .await,
+        Recipient::Author(102)
+    );
+    assert_eq!(
+        resolve(
+            &pool,
+            chat,
+            0,
+            "отправь стикер @danya на сообщение от Андрея"
+        )
+        .await,
+        Recipient::Unclear
+    );
+    assert_eq!(
+        resolve(
+            &pool,
+            chat,
+            0,
             "а @danya на его сообщение отправь стикер няшек"
         )
         .await,

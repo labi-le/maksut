@@ -202,7 +202,9 @@ fn candidate_slots(tokens: &[Token]) -> Option<Vec<(usize, Slot)>> {
         let prior_same = prior_slot
             .filter(|(_, slot_clause)| *slot_clause == clause)
             .map(|(kind, _)| kind);
-        let after_message_prep = previous.is_some_and(|candidate| candidate.word == "от")
+        // «сообщение от 21 ноября» gives a date, not a second recipient.
+        let after_message_prep = !token.word.bytes().all(|byte| byte.is_ascii_digit())
+            && previous.is_some_and(|candidate| candidate.word == "от")
             && index
                 .checked_sub(2)
                 .and_then(|position| tokens.get(position))
