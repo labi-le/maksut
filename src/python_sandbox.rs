@@ -3,7 +3,8 @@
 //! The bot never touches Docker or runsc. It sends one bounded NDJSON request
 //! over the dedicated Unix socket (`version`, `request_id`, trusted `chat_id`
 //! and `user_id`, `code`) and reads one bounded response line with a static
-//! category and capped stdout/stderr. Source code and output never reach logs.
+//! category, capped stdout/stderr, and optional bounded artifacts. Source code,
+//! output, and artifact bytes never reach logs.
 
 use crate::*;
 use core::hash::Hash;
@@ -15,19 +16,43 @@ use tokio::net::UnixStream;
 
 /// Wire protocol version shared with `tools/python_sandbox_supervisor.py`.
 pub(crate) const PROTOCOL_VERSION: u64 = 1;
-/// Largest response line accepted from the supervisor; output caps and JSON
-/// escaping fit well inside this bound.
-const MAX_RESPONSE_LINE_BYTES: usize = 512 * 1024;
-/// Response keys the supervisor may send; anything else is a protocol error.
-const RESPONSE_KEYS: [&str; 7] = [
-    "version",
-    "request_id",
-    "category",
-    "exit_code",
-    "stdout",
-    "stderr",
-    "truncated",
-];
+/// Largest response line accepted from the supervisor, including artifacts.
+const MAX_RESPONSE_LINE_BYTES: usize = 10 * 1024 * 1024;
+/// Strict wire schema for one supervisor NDJSON response line.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WireResponse {
+    /// Wire protocol version.
+    version: u64,
+    /// Request id echoed by the supervisor.
+    request_id: String,
+    /// Static category label.
+    category: String,
+    /// Process exit code when the runtime reported one.
+    #[serde(default)]
+    exit_code: Option<i64>,
+    /// Capped stdout text.
+    stdout: String,
+    /// Capped stderr text.
+    stderr: String,
+    /// Whether stdout/stderr was truncated.
+    truncated: bool,
+    /// Optional bounded artifact frames.
+    #[serde(default)]
+    artifacts: Vec<WireArtifact>,
+}
+
+/// Strict wire schema for one exported artifact entry.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WireArtifact {
+    /// Basename of the exported file.
+    name: String,
+    /// Base64-encoded file bytes.
+    data_b64: String,
+}
+/// Most files one sandbox call may return.
+const MAX_ARTIFACTS: usize = 3;
 /// Request id counter; paired with the pid so restarts never collide.
 static REQUEST_SEQ: AtomicU64 = AtomicU64::new(0);
 
@@ -70,6 +95,15 @@ impl SandboxCategory {
     }
 }
 
+/// One file exported by the sandbox with its display name and base64 bytes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct SandboxArtifact {
+    /// Filename the sandbox wrote under `/tmp/out`.
+    pub name: String,
+    /// Standard base64 of the raw file bytes.
+    pub data_b64: String,
+}
+
 /// Bounded outcome of one sandbox call.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct SandboxResult {
@@ -83,6 +117,8 @@ pub(crate) struct SandboxResult {
     pub stderr: String,
     /// Whether stdout/stderr were truncated to fit the cap.
     pub truncated: bool,
+    /// Exported files; empty when the response omitted them.
+    pub artifacts: Vec<SandboxArtifact>,
 }
 
 impl SandboxResult {
@@ -94,6 +130,7 @@ impl SandboxResult {
             stdout: String::new(),
             stderr: String::new(),
             truncated: false,
+            artifacts: Vec::new(),
         }
     }
 }
@@ -290,40 +327,38 @@ pub(crate) fn parse_response(
     expected_request_id: &str,
     max_output_bytes: usize,
 ) -> Option<SandboxResult> {
-    let parsed: Value = serde_json::from_str(line).ok()?;
-    let object = parsed.as_object()?;
-    if object
-        .keys()
-        .any(|key| !RESPONSE_KEYS.contains(&key.as_str()))
-    {
+    let parsed: WireResponse = serde_json::from_str(line).ok()?;
+    if parsed.version != PROTOCOL_VERSION || parsed.request_id != expected_request_id {
         return None;
     }
-    if object.get("version")?.as_u64()? != PROTOCOL_VERSION {
+    if parsed.artifacts.len() > MAX_ARTIFACTS {
         return None;
     }
-    if object.get("request_id")?.as_str()? != expected_request_id {
-        return None;
-    }
-    let category = SandboxCategory::from_wire(object.get("category")?.as_str()?)?;
-    let exit_code = match object.get("exit_code") {
-        None | Some(Value::Null) => None,
-        Some(exit_value) => {
-            let code = exit_value.as_i64()?;
-            i32::try_from(code).ok()
-        }
+    let category = SandboxCategory::from_wire(&parsed.category)?;
+    let exit_code = match parsed.exit_code {
+        None => None,
+        Some(code) => Some(i32::try_from(code).ok()?),
     };
-    let stdout_raw = object.get("stdout")?.as_str()?;
-    let stderr_raw = object.get("stderr")?.as_str()?;
-    let truncated = object.get("truncated")?.as_bool()?;
-    let (stdout_kept, cut_stdout) = truncate_utf8(stdout_raw, max_output_bytes);
+    let (stdout_kept, cut_stdout) = truncate_utf8(&parsed.stdout, max_output_bytes);
     let remaining = max_output_bytes.saturating_sub(stdout_kept.len());
-    let (stderr_kept, cut_stderr) = truncate_utf8(stderr_raw, remaining);
+    let (stderr_kept, cut_stderr) = truncate_utf8(&parsed.stderr, remaining);
+    let stdout = stdout_kept.to_owned();
+    let stderr = stderr_kept.to_owned();
+    let artifacts = parsed
+        .artifacts
+        .into_iter()
+        .map(|entry| SandboxArtifact {
+            name: entry.name,
+            data_b64: entry.data_b64,
+        })
+        .collect();
     Some(SandboxResult {
         category,
         exit_code,
-        stdout: stdout_kept.to_owned(),
-        stderr: stderr_kept.to_owned(),
-        truncated: truncated || cut_stdout || cut_stderr,
+        stdout,
+        stderr,
+        truncated: parsed.truncated || cut_stdout || cut_stderr,
+        artifacts,
     })
 }
 
@@ -345,7 +380,16 @@ pub(crate) fn truncate_utf8(text: &str, max: usize) -> (&str, bool) {
 
 /// Renders one sandbox result as bounded untrusted data for the model.
 pub(crate) fn format_for_model(result: &SandboxResult, max_output_bytes: usize) -> String {
-    match result.category {
+    format_for_model_with_artifacts(result, max_output_bytes, None)
+}
+
+/// Renders the sandbox output and an optional queued-artifact summary.
+pub(crate) fn format_for_model_with_artifacts(
+    result: &SandboxResult,
+    max_output_bytes: usize,
+    artifacts: Option<&python_sandbox_artifacts::PreparedArtifactsOutcome>,
+) -> String {
+    let mut out = match result.category {
         SandboxCategory::Timeout => "ошибка: превышен таймаут выполнения Python".to_owned(),
         SandboxCategory::MemoryLimit => "ошибка: превышен лимит памяти песочницы".to_owned(),
         SandboxCategory::OutputLimit => "ошибка: превышен лимит вывода песочницы".to_owned(),
@@ -355,7 +399,14 @@ pub(crate) fn format_for_model(result: &SandboxResult, max_output_bytes: usize) 
         SandboxCategory::Ok | SandboxCategory::NonzeroExit => {
             format_output(result, max_output_bytes)
         }
+    };
+    if let Some(outcome) = artifacts
+        && let Some(summary) = python_sandbox_artifacts::format_summary(outcome)
+    {
+        out.push('\n');
+        out.push_str(&summary);
     }
+    out
 }
 
 /// Formats bounded stdout/stderr with an explicit untrusted-data header.

@@ -185,8 +185,8 @@ impl ToolState {
         }
     }
 
-    /// Removes files prepared by `read_url` when the turn ends without moving
-    /// them into a reply.
+    /// Removes files prepared by `read_url` or `python` when the turn ends
+    /// without moving them into a reply.
     pub(crate) async fn cleanup_prepared(&mut self) {
         for attachment in self.research.attachments.drain(..) {
             if let Some(prepared) = attachment.prepared
@@ -1084,6 +1084,28 @@ pub(crate) async fn python_tool_with(
     state.python_calls = state.python_calls.saturating_add(1);
     ack_lookup(ctx, state);
     let result = python_sandbox::run(settings, ctx.chat_id, ctx.user_id, code).await;
+    if result.category == python_sandbox::SandboxCategory::Ok && !result.artifacts.is_empty() {
+        let cfg = config();
+        let max_file_bytes = cfg
+            .research
+            .attachment_max_bytes
+            .min(cfg.telegram.file_limit_bytes);
+        let outcome = python_sandbox_artifacts::prepare_artifacts(
+            &result.artifacts,
+            Path::new(&cfg.paths.download_dir),
+            state.research.attachments.len(),
+            cfg.research.max_attachments,
+            max_file_bytes,
+        )
+        .await;
+        let formatted = python_sandbox::format_for_model_with_artifacts(
+            &result,
+            settings.max_output_bytes,
+            Some(&outcome),
+        );
+        state.research.attachments.extend(outcome.attachments);
+        return formatted;
+    }
     python_sandbox::format_for_model(&result, settings.max_output_bytes)
 }
 

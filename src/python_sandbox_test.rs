@@ -1,6 +1,8 @@
+use crate::attachment_image::AttachmentOrigin;
 use crate::chat::round_request;
 use crate::chat_tools::python_tool_with;
 use crate::python_sandbox::*;
+use crate::python_sandbox_artifacts::prepare_artifacts;
 use crate::test_support::*;
 use crate::*;
 use serde_json::json;
@@ -33,6 +35,287 @@ fn parse_response_rejects_malformed_and_foreign_frames() {
     assert!(parse_response(&extra_key.to_string(), "r1", 1024).is_none());
 }
 
+/// Builds a valid response frame with an optional `artifacts` value.
+fn response_frame(request_id: &str, artifacts: Option<Value>) -> String {
+    let mut frame = json!({
+        "version": 1_u64,
+        "request_id": request_id,
+        "category": "ok",
+        "exit_code": 0_i32,
+        "stdout": "",
+        "stderr": "",
+        "truncated": false,
+    });
+    if let Some(extra) = artifacts
+        && let Some(object) = frame.as_object_mut()
+    {
+        drop(object.insert("artifacts".to_owned(), extra));
+    }
+    frame.to_string()
+}
+
+/// # Panics
+///
+/// Panics when optional artifacts are accepted malformed or dropped.
+#[test]
+fn parse_response_validates_optional_artifacts() {
+    let plain = parse_response(&response_frame("r1", None), "r1", 1024).expect("plain frame");
+    assert!(plain.artifacts.is_empty());
+    let with_artifacts = parse_response(
+        &response_frame(
+            "r1",
+            Some(json!([{"name": "chart.png", "data_b64": "AA=="}])),
+        ),
+        "r1",
+        1024,
+    )
+    .expect("artifact frame");
+    assert_eq!(
+        with_artifacts.artifacts,
+        vec![SandboxArtifact {
+            name: "chart.png".to_owned(),
+            data_b64: "AA==".to_owned(),
+        }]
+    );
+    let four = vec![json!({"name": "a.txt", "data_b64": ""}); 4];
+    for bad in [
+        json!("not-an-array"),
+        json!(null),
+        json!(four),
+        json!([{"name": "a.png"}]),
+        json!([{"name": "a.png", "data_b64": "AA==", "extra": 1_i32}]),
+        json!([{"name": 1_i32, "data_b64": "AA=="}]),
+        json!([{"name": "a.png", "data_b64": 2_i32}]),
+    ] {
+        assert!(
+            parse_response(&response_frame("r1", Some(bad.clone())), "r1", 1024).is_none(),
+            "{bad}"
+        );
+    }
+}
+
+/// PNG signature bytes accepted by `sniff_image`.
+fn png_bytes() -> Vec<u8> {
+    vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 0]
+}
+
+/// Builds a `SandboxArtifact` with base64-encoded bytes.
+fn artifact(name: &str, bytes: &[u8]) -> SandboxArtifact {
+    SandboxArtifact {
+        name: name.to_owned(),
+        data_b64: base64_encode(bytes),
+    }
+}
+
+/// # Panics
+///
+/// Panics when a valid PNG is not queued as a photo with a queue summary.
+#[tokio::test]
+async fn prepare_artifacts_queues_valid_png_as_photo() {
+    let dir = tempfile::tempdir().unwrap();
+    let outcome = prepare_artifacts(
+        &[artifact("chart.png", &png_bytes())],
+        dir.path(),
+        0,
+        3,
+        45 * 1024 * 1024,
+    )
+    .await;
+    assert_eq!(outcome.rejected, 0);
+    assert_eq!(outcome.skipped, 0);
+    assert_eq!(outcome.attachments.len(), 1);
+    let attachment = &outcome.attachments[0];
+    assert_eq!(attachment.filename, "chart.png");
+    assert!(
+        attachment.url.starts_with("python://artifact/"),
+        "{}",
+        attachment.url
+    );
+    assert!(attachment.url.ends_with("/chart.png"), "{}", attachment.url);
+    let prepared = attachment.prepared.as_ref().expect("prepared photo");
+    assert_eq!(prepared.kind, MediaKind::Photo);
+    assert_eq!(prepared.filename, "chart.png");
+    assert_eq!(prepared.origin, AttachmentOrigin::Direct);
+    assert_eq!(prepared.bytes, 12_u64);
+    assert_eq!(tokio::fs::read(&prepared.path).await.unwrap(), png_bytes());
+    let formatted = format_for_model_with_artifacts(
+        &SandboxResult::failure(SandboxCategory::Ok),
+        1024,
+        Some(&outcome),
+    );
+    assert!(
+        formatted.contains("вложения в очереди: chart.png (")
+            && formatted.contains("доставка в Telegram ещё не подтверждена"),
+        "{formatted}"
+    );
+}
+
+/// # Panics
+///
+/// Panics when non-image bytes with a `.png` name are accepted as a photo.
+#[tokio::test]
+async fn prepare_artifacts_rejects_spoofed_png() {
+    let dir = tempfile::tempdir().unwrap();
+    let outcome = prepare_artifacts(
+        &[artifact("fake.png", b"<html>not an image</html>")],
+        dir.path(),
+        0,
+        3,
+        45 * 1024 * 1024,
+    )
+    .await;
+    assert!(outcome.attachments.is_empty());
+    assert_eq!(outcome.rejected, 1);
+    assert_eq!(outcome.skipped, 0);
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
+}
+
+/// # Panics
+///
+/// Panics when allowed non-image artifacts are not queued as documents.
+#[tokio::test]
+async fn prepare_artifacts_queues_csv_pdf_and_gif_as_documents() {
+    let dir = tempfile::tempdir().unwrap();
+    let outcome = prepare_artifacts(
+        &[
+            artifact("table.csv", b"a,b\n1,2\n"),
+            artifact("report.pdf", b"%PDF-1.4\n"),
+            artifact("plot.gif", b"GIF89a"),
+        ],
+        dir.path(),
+        0,
+        3,
+        45 * 1024 * 1024,
+    )
+    .await;
+    assert_eq!(outcome.rejected, 0);
+    assert_eq!(outcome.skipped, 0);
+    assert_eq!(
+        outcome
+            .attachments
+            .iter()
+            .map(|item| item.filename.as_str())
+            .collect::<Vec<_>>(),
+        vec!["table.csv", "report.pdf", "plot.gif"]
+    );
+    for attachment in &outcome.attachments {
+        let prepared = attachment.prepared.as_ref().expect("prepared document");
+        assert_eq!(prepared.kind, MediaKind::Document);
+    }
+}
+
+/// # Panics
+///
+/// Panics when unsafe names or disallowed extensions reach the queue.
+#[tokio::test]
+async fn prepare_artifacts_rejects_traversal_and_disallowed_extensions() {
+    let dir = tempfile::tempdir().unwrap();
+    let bidi = char::from_u32(0x202E).expect("bidi char");
+    let bidi_name = format!("evil{bidi}gnp.png");
+    let long_name = format!("{}.txt", "a".repeat(80));
+    let outcome = prepare_artifacts(
+        &[
+            artifact("../evil.png", &png_bytes()),
+            artifact("dir\\chart.png", &png_bytes()),
+            artifact("chart.exe", b"MZ"),
+            artifact(&bidi_name, &png_bytes()),
+            artifact("bad\nname.png", &png_bytes()),
+            artifact(&long_name, b"x"),
+        ],
+        dir.path(),
+        0,
+        3,
+        45 * 1024 * 1024,
+    )
+    .await;
+    assert!(outcome.attachments.is_empty());
+    assert_eq!(outcome.rejected, 6);
+    assert_eq!(outcome.skipped, 0);
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
+}
+
+/// # Panics
+///
+/// Panics when the reply attachment limit is exceeded or skips are unreported.
+#[tokio::test]
+async fn prepare_artifacts_respects_max_attachments() {
+    let dir = tempfile::tempdir().unwrap();
+    let outcome = prepare_artifacts(
+        &[artifact("one.csv", b"1"), artifact("two.csv", b"2")],
+        dir.path(),
+        2,
+        3,
+        45 * 1024 * 1024,
+    )
+    .await;
+    assert_eq!(outcome.attachments.len(), 1);
+    assert_eq!(outcome.attachments[0].filename, "one.csv");
+    assert_eq!(outcome.rejected, 0);
+    assert_eq!(outcome.skipped, 1);
+    let formatted = format_for_model_with_artifacts(
+        &SandboxResult::failure(SandboxCategory::Ok),
+        1024,
+        Some(&outcome),
+    );
+    assert!(
+        formatted.contains("вложения в очереди: one.csv (")
+            && formatted.contains("пропущено из-за лимита вложений: 1"),
+        "{formatted}"
+    );
+    let full_dir = tempfile::tempdir().unwrap();
+    let full = prepare_artifacts(
+        &[artifact("three.pdf", b"%PDF-1.4")],
+        full_dir.path(),
+        3,
+        3,
+        45 * 1024 * 1024,
+    )
+    .await;
+    assert!(full.attachments.is_empty());
+    assert_eq!(full.skipped, 1);
+    assert_eq!(fs::read_dir(full_dir.path()).unwrap().count(), 0);
+}
+
+/// # Panics
+///
+/// Panics when per-file or total artifact byte caps stop applying.
+#[tokio::test]
+async fn prepare_artifacts_enforces_file_and_total_byte_caps() {
+    let small_dir = tempfile::tempdir().unwrap();
+    let per_file =
+        prepare_artifacts(&[artifact("note.txt", b"12345")], small_dir.path(), 0, 3, 4).await;
+    assert!(per_file.attachments.is_empty());
+    assert_eq!(per_file.rejected, 1);
+    let total_dir = tempfile::tempdir().unwrap();
+    let big = vec![b'a'; 3_500_000];
+    let encoded = base64_encode(&big);
+    let two = [
+        SandboxArtifact {
+            name: "one.txt".to_owned(),
+            data_b64: encoded.clone(),
+        },
+        SandboxArtifact {
+            name: "two.txt".to_owned(),
+            data_b64: encoded,
+        },
+    ];
+    let oversized_total = prepare_artifacts(&two, total_dir.path(), 0, 3, 45 * 1024 * 1024).await;
+    assert_eq!(oversized_total.attachments.len(), 1);
+    assert_eq!(oversized_total.rejected, 0);
+    assert_eq!(oversized_total.skipped, 1);
+}
+
+/// # Panics
+///
+/// Panics when the system prompt stops documenting the Python sandbox.
+#[test]
+fn system_prompt_documents_python_sandbox() {
+    assert!(SYSTEM_PROMPT.contains("# Python Sandbox"));
+    assert!(SYSTEM_PROMPT.contains("/tmp/out/<name>"));
+    assert!(SYSTEM_PROMPT.contains("DejaVu Sans"));
+    assert!(SYSTEM_PROMPT.contains("доставка в Telegram ещё не подтверждена"));
+}
+
 /// # Panics
 ///
 /// Panics when UTF-8 truncation splits a character or exceeds the cap.
@@ -49,6 +332,7 @@ fn truncates_on_char_boundary_and_caps_combined_output() {
         stdout: "a".repeat(20),
         stderr: "b".repeat(20),
         truncated: false,
+        artifacts: Vec::new(),
     };
     let formatted = format_for_model(&result, 16);
     assert!(formatted.contains("[вывод обрезан]"), "{formatted}");

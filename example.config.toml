@@ -455,7 +455,7 @@ enabled = false
 # local-interface discovery. Local discovery is additive only.
 public_egress = false
 socket_path = "/run/maksut-python-sandbox/sandbox.sock"
-request_timeout_secs = 15
+request_timeout_secs = 25
 max_code_bytes = 32768
 max_output_bytes = 32768
 # Owner calls skip these cooldowns only; chat.python_calls_per_reply applies to

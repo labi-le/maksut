@@ -54,6 +54,8 @@ pub(crate) use config_sections::{
 };
 /// Disposable Python sandbox client and quotas.
 mod python_sandbox;
+/// Validation and storage of Python sandbox output artifacts.
+mod python_sandbox_artifacts;
 pub(crate) use log_fields::{
     chat_context, chat_reply_delivered, code_inspect_finished, content_kind, delivery_batch,
     download_failed, elapsed_ms, llm_request_built, llm_response, llm_round, media_finished,

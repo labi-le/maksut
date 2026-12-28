@@ -1130,7 +1130,7 @@ defaults!(PythonSandboxSettings {
     enabled: false,
     public_egress: false,
     socket_path: "/run/maksut-python-sandbox/sandbox.sock".into(),
-    request_timeout_secs: 15,
+    request_timeout_secs: 25,
     max_code_bytes: 32 * 1024,
     max_output_bytes: 32 * 1024,
     user_cooldown_secs: 15,

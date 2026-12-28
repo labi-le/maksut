@@ -1,4 +1,5 @@
 import asyncio
+import base64
 import importlib.util
 import ipaddress
 import json
@@ -21,6 +22,7 @@ policy_module = sys.modules["python_sandbox_policy"]
 network_module = sys.modules["python_sandbox_network"]
 
 FAKE_DOCKER = r'''#!/usr/bin/env python3
+import base64
 import json
 import os
 import pathlib
@@ -327,6 +329,54 @@ def main():
         try:
             stream.write(data)
             stream.flush()
+        except BrokenPipeError:
+            pass
+        return 0
+    if "emit_artifact" in code:
+        finish(name, 0)
+        if "bad_name" in code:
+            payloads = [("../evil.png", b"pngbytes")]
+        elif "many" in code:
+            payloads = [(f"f{index}.txt", b"x") for index in range(4)]
+        else:
+            payloads = [
+                ("plot.png", b"\x89PNG\r\n\x1a\n"),
+                ("data.csv", b"a,b\n1,2\n"),
+            ]
+        document = {
+            "files": [
+                {
+                    "name": artifact_name,
+                    "data_b64": base64.b64encode(data).decode("ascii"),
+                }
+                for artifact_name, data in payloads
+            ]
+        }
+        encoded = json.dumps(document, ensure_ascii=True, separators=(",", ":"))
+        print("before-marker", flush=True)
+        sys.stdout.buffer.write(
+            b"\n__MAKSUT_ARTIFACTS_V1__:" + encoded.encode("ascii") + b"\n"
+        )
+        sys.stdout.buffer.flush()
+        return 0
+    if "bigout_artifact" in code:
+        finish(name, 0)
+        try:
+            sys.stdout.buffer.write(b"x" * (1024 * 1024))
+            sys.stdout.buffer.flush()
+            document = {
+                "files": [
+                    {
+                        "name": "plot.png",
+                        "data_b64": base64.b64encode(b"png").decode("ascii"),
+                    }
+                ]
+            }
+            encoded = json.dumps(document, ensure_ascii=True, separators=(",", ":"))
+            sys.stdout.buffer.write(
+                b"\n__MAKSUT_ARTIFACTS_V1__:" + encoded.encode("ascii") + b"\n"
+            )
+            sys.stdout.buffer.flush()
         except BrokenPipeError:
             pass
         return 0
@@ -961,6 +1011,8 @@ class ProtocolAndSchemaTests(SupervisorHarness):
         self.assertIn("python3", call)
         self.assertIn("-I", call)
         self.assertIn("-B", call)
+        self.assertIn("/opt/maksut/runner.py", call)
+        self.assertNotIn("artifacts", response)
         self.assertNotIn("--network=bridge", call)
         self.assertNotIn("--privileged", call)
         self.assertFalse(any(str(arg).startswith("--volume") or str(arg).startswith("-v") for arg in call))
@@ -1933,6 +1985,64 @@ class ContainerListingTests(SupervisorHarness):
         response = await self.send(self.request("echo blocked"))
         self.assertEqual(response["category"], "unhealthy")
         self.assertEqual(self.run_calls(), [])
+
+
+class ArtifactResponseTests(SupervisorHarness):
+    async def test_valid_artifacts_are_returned_only_for_ok(self):
+        await self.start()
+        response = await self.send(self.request("emit_artifact"))
+        self.assertEqual(response["category"], "ok")
+        self.assertEqual(response["stdout"], "before-marker\n")
+        self.assertNotIn("__MAKSUT_ARTIFACTS_V1__", response["stdout"])
+        self.assertEqual(
+            response["artifacts"],
+            [
+                {
+                    "name": "plot.png",
+                    "data_b64": base64.b64encode(b"\x89PNG\r\n\x1a\n").decode("ascii"),
+                },
+                {
+                    "name": "data.csv",
+                    "data_b64": base64.b64encode(b"a,b\n1,2\n").decode("ascii"),
+                },
+            ],
+        )
+        plain = await self.send(self.request("echo plain", request_id="plain"))
+        self.assertEqual(plain["category"], "ok")
+        self.assertNotIn("artifacts", plain)
+
+    async def test_invalid_or_excess_artifacts_are_dropped(self):
+        await self.start()
+        bad_name = await self.send(self.request("emit_artifact_bad_name"))
+        self.assertEqual(bad_name["category"], "ok")
+        self.assertNotIn("artifacts", bad_name)
+        many = await self.send(
+            self.request("emit_artifact_many", request_id="many")
+        )
+        self.assertEqual(many["category"], "ok")
+        self.assertNotIn("artifacts", many)
+
+    async def test_stdout_limit_before_marker_wins_over_artifacts(self):
+        await self.start(max_output_bytes=1024)
+        response = await self.send(
+            self.request("bigout_artifact"), timeout=4.0
+        )
+        self.assertEqual(response["category"], "output_limit")
+        self.assertTrue(response["truncated"])
+        self.assertNotIn("artifacts", response)
+
+    async def test_default_deadline_and_response_timeout(self):
+        self.assertEqual(
+            runtime_module.PYTHON_COMMAND,
+            ("python3", "-I", "-B", "/opt/maksut/runner.py"),
+        )
+        self.assertEqual(runtime_module.RESPONSE_WRITE_TIMEOUT_SECS, 5.0)
+        config = supervisor_module.Config(
+            socket_path=self.root / "defaults.sock",
+            docker_bin=str(self.fake),
+            image="maksut-python-sandbox@sha256:" + "a" * 64,
+        )
+        self.assertEqual(config.wall_deadline_secs, 20.0)
 
 
 class LifecycleTests(SupervisorHarness):

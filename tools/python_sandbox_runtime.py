@@ -7,6 +7,8 @@ Every command and pipe read is bounded; nothing from a request reaches argv.
 from __future__ import annotations
 
 import argparse
+import base64
+import binascii
 import json
 import os
 import re
@@ -14,6 +16,7 @@ import select
 import subprocess
 import threading
 import time
+import unicodedata
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -28,7 +31,7 @@ PROTOCOL_VERSION = 1
 MAX_REQUEST_LINE_BYTES = 512 * 1024
 MAX_CONNECTIONS = 8
 REQUEST_READ_TIMEOUT_SECS = 2.0
-RESPONSE_WRITE_TIMEOUT_SECS = 2.0
+RESPONSE_WRITE_TIMEOUT_SECS = 5.0
 DIAGNOSTIC_OUTPUT_CAP = 64 * 1024
 DOCKER_VERIFY_CAP = 4096
 # Static container flags. Nothing from a request can alter this list.
@@ -51,7 +54,32 @@ CONTAINER_FLAGS = (
     "--pids-limit=64",
     "--tmpfs=/tmp:rw,noexec,nosuid,nodev,size=64m,mode=1777",
 )
-PYTHON_COMMAND = ("python3", "-I", "-B", "-")
+PYTHON_COMMAND = ("python3", "-I", "-B", "/opt/maksut/runner.py")
+ARTIFACT_MARKER = b"__MAKSUT_ARTIFACTS_V1__:"
+_MARKER_DELIMITED = b"\n" + ARTIFACT_MARKER
+_MAX_MARKER_HOLD = len(_MARKER_DELIMITED) - 1
+MAX_ARTIFACTS = 3
+MAX_ARTIFACT_FILE_BYTES = 4 * 1024 * 1024
+MAX_ARTIFACT_TOTAL_BYTES = 6 * 1024 * 1024
+MAX_ARTIFACT_WIRE_BYTES = 10 * 1024 * 1024
+MAX_ARTIFACT_NAME_CHARS = 80
+ALLOWED_ARTIFACT_EXTENSIONS = frozenset(
+    {
+        "png",
+        "jpg",
+        "jpeg",
+        "webp",
+        "gif",
+        "pdf",
+        "csv",
+        "txt",
+        "json",
+        "svg",
+        "xlsx",
+        "docx",
+        "zip",
+    }
+)
 REQUEST_KEYS = frozenset({"version", "request_id", "chat_id", "user_id", "code"})
 OPTIONAL_REQUEST_KEYS = frozenset({"public_egress"})
 REQUEST_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
@@ -83,7 +111,7 @@ class Config:
     docker_bin: str
     image: str
     max_slots: int = 2
-    wall_deadline_secs: float = 10.0
+    wall_deadline_secs: float = 20.0
     max_code_bytes: int = 32 * 1024
     max_output_bytes: int = 32 * 1024
     probe_timeout_secs: float = 3.0
@@ -148,7 +176,7 @@ class Config:
         parser.add_argument("--image", required=True)
         parser.add_argument("--docker-bin", default="/usr/bin/docker")
         parser.add_argument("--max-slots", type=int, default=2)
-        parser.add_argument("--wall-deadline-secs", type=float, default=10.0)
+        parser.add_argument("--wall-deadline-secs", type=float, default=20.0)
         parser.add_argument("--max-code-bytes", type=int, default=32 * 1024)
         parser.add_argument("--max-output-bytes", type=int, default=32 * 1024)
         parser.add_argument("--probe-timeout-secs", type=float, default=3.0)
@@ -207,34 +235,134 @@ class Config:
 
 @dataclass
 class Capture:
-    """Shared bounded output accumulator for the stdout/stderr readers."""
+    """Shared bounded output accumulator for the stdout/stderr readers.
+
+    User stdout before the artifact marker shares the normal output cap with
+    stderr. Once the marker line starts, the remaining stdout goes into a
+    separate bounded artifact buffer so large artifact frames never count as
+    user output or trigger `output_limit`.
+    """
 
     cap: int
     buffer_out: bytearray = field(default_factory=bytearray)
     buffer_err: bytearray = field(default_factory=bytearray)
+    artifact_buf: bytearray = field(default_factory=bytearray)
     total: int = 0
     limit_hit: bool = False
+    artifact_overflow: bool = False
+    marker_seen: bool = False
     lock: threading.Lock = field(default_factory=threading.Lock)
     limit_event: threading.Event = field(default_factory=threading.Event)
+    _stdout_pending: bytearray = field(default_factory=bytearray)
+    _stdout_received: int = 0
+
+    def _append_capped_locked(self, sink: bytearray, data: bytes) -> None:
+        if not data or self.limit_hit:
+            return
+        remaining = self.cap - self.total
+        if len(data) > remaining:
+            if remaining > 0:
+                sink.extend(data[:remaining])
+            self.total = self.cap
+            self.limit_hit = True
+            self.limit_event.set()
+            return
+        sink.extend(data)
+        self.total += len(data)
+
+    def _append_artifact_locked(self, chunk: bytes) -> None:
+        if not chunk or self.artifact_overflow:
+            return
+        if len(self.artifact_buf) + len(chunk) > MAX_ARTIFACT_WIRE_BYTES:
+            self.artifact_overflow = True
+            self.artifact_buf.clear()
+            return
+        self.artifact_buf.extend(chunk)
+
+    @staticmethod
+    def _find_marker(data: bytes, base_offset: int) -> tuple[int, int] | None:
+        found: tuple[int, int] | None = None
+        if base_offset == 0 and data.startswith(ARTIFACT_MARKER):
+            found = (0, len(ARTIFACT_MARKER))
+        index = data.find(_MARKER_DELIMITED)
+        if index != -1 and (found is None or index < found[0]):
+            found = (index, index + len(_MARKER_DELIMITED))
+        return found
+
+    @staticmethod
+    def _marker_hold(data: bytes, base_offset: int) -> int:
+        limit = min(len(data), _MAX_MARKER_HOLD)
+        for size in range(limit, 0, -1):
+            suffix = data[-size:]
+            if _MARKER_DELIMITED.startswith(suffix):
+                return size
+            if (
+                base_offset == 0
+                and size == len(data)
+                and ARTIFACT_MARKER.startswith(suffix)
+            ):
+                return size
+        return 0
+
+    def _add_stdout_locked(self, chunk: bytes) -> None:
+        if self.marker_seen:
+            self._append_artifact_locked(chunk)
+            return
+        if self.limit_hit:
+            return
+        base_offset = self._stdout_received - len(self._stdout_pending)
+        data = bytes(self._stdout_pending) + chunk
+        self._stdout_received += len(chunk)
+        marker = self._find_marker(data, base_offset)
+        if marker is not None:
+            start, end = marker
+            self._stdout_pending.clear()
+            self._append_capped_locked(self.buffer_out, data[:start])
+            self.marker_seen = True
+            if not self.limit_hit:
+                self._append_artifact_locked(data[end:])
+            return
+        hold = self._marker_hold(data, base_offset)
+        if hold:
+            self._append_capped_locked(self.buffer_out, data[:-hold])
+            self._stdout_pending = bytearray(data[-hold:])
+        else:
+            self._stdout_pending.clear()
+            self._append_capped_locked(self.buffer_out, data)
+
+    def _flush_pending_locked(self) -> None:
+        if not self._stdout_pending:
+            return
+        data = bytes(self._stdout_pending)
+        self._stdout_pending.clear()
+        if not self.marker_seen and not self.limit_hit:
+            self._append_capped_locked(self.buffer_out, data)
 
     def add(self, sink: bytearray, chunk: bytes) -> None:
+        if not chunk:
+            return
+        if sink is self.buffer_out:
+            with self.lock:
+                self._add_stdout_locked(chunk)
+            return
         with self.lock:
-            if self.limit_hit:
-                return
-            remaining = self.cap - self.total
-            if len(chunk) > remaining:
-                if remaining > 0:
-                    sink.extend(chunk[:remaining])
-                self.total = self.cap
-                self.limit_hit = True
-                self.limit_event.set()
-                return
-            sink.extend(chunk)
-            self.total += len(chunk)
+            self._append_capped_locked(sink, chunk)
+
+    def finish_stdout(self) -> None:
+        with self.lock:
+            self._flush_pending_locked()
 
     def snapshot(self) -> tuple[bytes, bytes, bool]:
         with self.lock:
+            self._flush_pending_locked()
             return bytes(self.buffer_out), bytes(self.buffer_err), self.limit_hit
+
+    def artifact_bytes(self) -> bytes | None:
+        with self.lock:
+            self._flush_pending_locked()
+            if self.artifact_overflow or not self.marker_seen:
+                return None
+            return bytes(self.artifact_buf)
 
 
 def validate_request(value: Any, max_code_bytes: int) -> dict[str, Any] | None:
@@ -277,10 +405,11 @@ def response_frame(
     stdout: str = "",
     stderr: str = "",
     truncated: bool = False,
+    artifacts: list[dict[str, str]] | None = None,
 ) -> dict[str, Any]:
     if category not in STATIC_CATEGORIES:
         category = "unhealthy"
-    return {
+    frame: dict[str, Any] = {
         "version": PROTOCOL_VERSION,
         "request_id": request_id,
         "category": category,
@@ -289,6 +418,71 @@ def response_frame(
         "stderr": stderr,
         "truncated": truncated,
     }
+    if category == "ok" and artifacts:
+        frame["artifacts"] = artifacts
+    return frame
+
+
+def _valid_artifact_name(name: object) -> str | None:
+    if not isinstance(name, str) or not name:
+        return None
+    if len(name) > MAX_ARTIFACT_NAME_CHARS or name != name.strip():
+        return None
+    if "/" in name or "\\" in name or ".." in name:
+        return None
+    for ch in name:
+        if unicodedata.category(ch) in ("Cc", "Cf", "Cs"):
+            return None
+    if "." not in name:
+        return None
+    extension = name.rsplit(".", 1)[1].lower()
+    if extension not in ALLOWED_ARTIFACT_EXTENSIONS:
+        return None
+    return name
+
+
+def parse_artifacts(raw: bytes) -> list[dict[str, str]]:
+    """Strictly validates the single-line JSON artifact frame from the runner."""
+    if not isinstance(raw, (bytes, bytearray)) or not raw:
+        return []
+    # Bound JSON container/separator counts before materializing Python objects
+    # so a hostile stdout frame cannot expand 10 MiB into hundreds of MiB.
+    if raw.count(b"{") > 64 or raw.count(b"[") > 64 or raw.count(b",") > 256:
+        return []
+    try:
+        document = json.loads(raw)
+    except (ValueError, UnicodeDecodeError, RecursionError):
+        return []
+    if not isinstance(document, dict):
+        return []
+    files = document.get("files")
+    if not isinstance(files, list) or len(files) > MAX_ARTIFACTS:
+        return []
+    artifacts: list[dict[str, str]] = []
+    total = 0
+    max_encoded = ((MAX_ARTIFACT_FILE_BYTES + 2) // 3) * 4
+    for entry in files:
+        if not isinstance(entry, dict):
+            return []
+        name = _valid_artifact_name(entry.get("name"))
+        if name is None:
+            return []
+        data_b64 = entry.get("data_b64")
+        if not isinstance(data_b64, str) or len(data_b64) > max_encoded:
+            return []
+        try:
+            payload = base64.b64decode(data_b64.encode("ascii"), validate=True)
+        except (ValueError, binascii.Error, UnicodeEncodeError):
+            return []
+        payload_len = len(payload)
+        del payload
+        if payload_len > MAX_ARTIFACT_FILE_BYTES:
+            return []
+        total += payload_len
+        if total > MAX_ARTIFACT_TOTAL_BYTES:
+            return []
+        artifacts.append({"name": name, "data_b64": data_b64})
+    return artifacts
 
 
 def decode_bounded(data: bytes, cap: int) -> tuple[str, bool]:
@@ -340,6 +534,8 @@ def read_bounded_pipe(
                 break
             capture.add(sink, chunk)
     finally:
+        if sink is capture.buffer_out:
+            capture.finish_stdout()
         done.set()
 
 

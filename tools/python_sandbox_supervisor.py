@@ -4,8 +4,9 @@
 The bot container holds no Docker socket and no runsc. It sends one bounded
 NDJSON request over a dedicated Unix socket; this process runs exactly one new
 gVisor (`runsc`) OCI container per request, feeds the code to
-`python3 -I -B -` on stdin, returns only a bounded static-category result, and
-destroys the container before reporting or freeing the execution slot.
+`python3 -I -B /opt/maksut/runner.py` on stdin, returns only a bounded
+static-category result with validated artifacts, and destroys the container
+before reporting or freeing the execution slot.
 
 No request field selects the image, runtime, mounts, environment, timeout, or
 container name. Raw runtime errors never cross the socket.
@@ -46,6 +47,7 @@ from python_sandbox_runtime import (  # noqa: E402
     destroy_container,
     inspect_container_state,
     list_containers,
+    parse_artifacts,
     probe_runtime,
     read_bounded_pipe,
     response_frame,
@@ -466,6 +468,8 @@ class Supervisor:
                 category = "ok"
             else:
                 category = "nonzero_exit"
+            artifact_wire = capture.artifact_bytes() if category == "ok" else None
+            artifacts = parse_artifacts(artifact_wire) if artifact_wire else []
             return (
                 response_frame(
                     request_id,
@@ -474,6 +478,7 @@ class Supervisor:
                     stdout_text,
                     stderr_text,
                     truncated,
+                    artifacts,
                 ),
                 True,
                 started,
