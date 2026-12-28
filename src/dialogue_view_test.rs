@@ -143,7 +143,7 @@ fn history_renders_roles_aliases_and_links() {
         "Вася [p2] [m3] (trigger=m2): ещё",
         "user links omit missing targets and keep resolved links"
     );
-    assert_eq!(view.visible_count(), 3, "metadata is not a history row");
+    assert_eq!(view.visible_ids().len(), 3, "metadata is not a history row");
     let all = rendered
         .iter()
         .map(|row| row.get("content").and_then(Value::as_str).unwrap())
@@ -208,7 +208,7 @@ fn metadata_omits_absent_links_and_unlinked_assistants() {
         "trigger-only metadata omits the absent reply: {trigger_meta}"
     );
     assert_eq!(content_at(&rendered, 6), "третий");
-    assert_eq!(view.visible_count(), 4);
+    assert_eq!(view.visible_ids().len(), 4);
 }
 
 /// Maps human targets to p aliases while bot and zero targets keep only m.
@@ -308,7 +308,7 @@ fn aliases_stay_stable_for_appended_nodes() {
     assert!(metadata.contains("[m2]") && metadata.contains("reply_to=m1"));
     assert_eq!(content_at(&again, 2), "ответ");
     assert_eq!(
-        view.visible_count(),
+        view.visible_ids().len(),
         2,
         "metadata is excluded from kept count"
     );
@@ -537,7 +537,7 @@ fn metadata_never_counts_as_a_history_row() {
     assert!(content_at(&rendered, 1).contains("reply_to=m1"));
     assert_eq!(role_at(&rendered, 2), "assistant");
     assert_eq!(content_at(&rendered, 2), "ответ");
-    assert_eq!(view.visible_count(), 2, "metadata is not a history row");
+    assert_eq!(view.visible_ids().len(), 2, "metadata is not a history row");
     assert!(!content_at(&rendered, 0).contains("старое"));
 }
 
@@ -590,7 +590,7 @@ fn metadata_descriptor_counts_toward_character_budget() {
         compact.chars().count() + clipped.chars().count() <= target_len + answer_len,
         "metadata and content stay within the character budget"
     );
-    assert_eq!(tight_view.visible_count(), 1);
+    assert_eq!(tight_view.visible_ids().len(), 1);
     assert_eq!(tight_view.message_reference(target.id), None);
     assert_eq!(
         tight_view.message_reference(answer.id).as_deref(),
@@ -620,7 +620,7 @@ fn history_clips_current_and_resets_unused_aliases() {
     assert!(content.chars().count() <= 220, "row exceeds budget");
     assert!(content.starts_with("A [p1] [m2]: длинно") && content.contains("длинно"));
     assert!(!content.contains("старое"), "old content must be omitted");
-    assert_eq!(view.visible_count(), 1);
+    assert_eq!(view.visible_ids().len(), 1);
     assert_eq!(view.message_reference(old.id), None);
     assert_eq!(view.message_reference(current.id).as_deref(), Some("m2"));
 }
@@ -655,7 +655,7 @@ fn budget_dropped_target_produces_no_dangling_link() {
     );
     assert_eq!(role_at(&rendered, 1), "assistant");
     assert_eq!(content_at(&rendered, 1), "ответ");
-    assert_eq!(view.visible_count(), 1);
+    assert_eq!(view.visible_ids().len(), 1);
     assert_eq!(view.message_reference(811), None);
     assert_eq!(view.message_reference(812).as_deref(), Some("m2"));
 }
@@ -690,7 +690,7 @@ fn links_never_dangle_or_point_to_self() {
         "A [p1] [m3] (trigger=m1): цель",
         "missing reply is omitted while the trigger stays inline"
     );
-    assert_eq!(view.visible_count(), 3);
+    assert_eq!(view.visible_ids().len(), 3);
 }
 
 /// Keeps links absent after a trimmed target and restores them on a later render.
@@ -723,7 +723,7 @@ fn trimmed_target_drops_links_and_aliases_recover() {
         "trimmed target removes both links: {tight_meta}"
     );
     assert_eq!(content_at(&tight, 1), "ответ");
-    assert_eq!(view.visible_count(), 1);
+    assert_eq!(view.visible_ids().len(), 1);
     assert_eq!(view.message_reference(base.id), None);
     assert_eq!(view.message_reference(reply.id).as_deref(), Some("m2"));
     let full = view.render_history(&[&base, &reply], budget());
@@ -734,7 +734,7 @@ fn trimmed_target_drops_links_and_aliases_recover() {
         "both links return after the target fits: {metadata}"
     );
     assert_eq!(content_at(&full, 2), "ответ");
-    assert_eq!(view.visible_count(), 2);
+    assert_eq!(view.visible_ids().len(), 2);
     assert_eq!(view.message_reference(base.id).as_deref(), Some("m1"));
 }
 
@@ -761,7 +761,7 @@ fn message_reference_tracks_visible_kept_rows() {
     );
     assert_eq!(tight.len(), 2, "compact metadata plus the reply");
     assert_eq!(content_at(&tight, 1), "ответ");
-    assert_eq!(view.visible_count(), 1);
+    assert_eq!(view.visible_ids().len(), 1);
     assert_eq!(view.message_reference(821), None);
     assert_eq!(view.message_reference(822).as_deref(), Some("m2"));
     let _both = view.render_history(&[&base, &reply], budget());
@@ -968,9 +968,14 @@ fn blank_assistants_are_never_emitted() {
     let empty = make_node(882, 0, "assistant", "бот", "[m5]");
     let mut view = DialogueView::new(None, None);
     let rendered = view.render_history(&[&old, &empty], budget());
-    assert!(rendered.is_empty(), "legacy-only assistant is dropped");
-    assert_eq!(view.visible_count(), 0);
-    assert_eq!(view.message_reference(old.id), None);
+    assert_eq!(
+        rendered.len(),
+        1,
+        "legacy-only assistant is dropped locally"
+    );
+    assert_eq!(content_at(&rendered, 0), "A [p1] [m1]: старое");
+    assert_eq!(view.visible_ids().len(), 1);
+    assert_eq!(view.message_reference(old.id).as_deref(), Some("m1"));
     assert_eq!(view.message_reference(empty.id), None);
     let indented = make_node(883, 0, "assistant", "бот", "    code");
     let mut tight = DialogueView::new(None, None);
@@ -985,7 +990,7 @@ fn blank_assistants_are_never_emitted() {
         clipped.is_empty(),
         "clipping to whitespace must not emit a blank assistant"
     );
-    assert_eq!(tight.visible_count(), 0);
+    assert_eq!(tight.visible_ids().len(), 0);
     assert_eq!(tight.message_reference(indented.id), None);
 }
 
@@ -1036,7 +1041,7 @@ fn view_reuse_keeps_stable_aliases_without_dangling_edges() {
     );
     assert_eq!(content_at(&reused, 1), "b");
     assert_eq!(content_at(&reused, 2), "A [p1] [m3] (trigger=m2): c");
-    assert_eq!(view.visible_count(), 2);
+    assert_eq!(view.visible_ids().len(), 2);
     assert_eq!(view.message_reference(921), None);
     assert_eq!(view.message_reference(922).as_deref(), Some("m2"));
     assert_eq!(view.message_reference(923).as_deref(), Some("m3"));
@@ -1175,4 +1180,47 @@ fn history_budget_from_config_matches_memory_settings() {
         budget.max_chars, memory.recent_max_chars,
         "character bound comes from config"
     );
+}
+
+/// Skips an empty legacy assistant row locally and omits links to it.
+///
+/// # Panics
+///
+/// Panics when an assertion fails.
+#[test]
+fn empty_assistant_in_middle_is_skipped_without_dropping_history() {
+    let user = make_node(931, 1, "user", "A", "вопрос");
+    let empty = with_links(
+        make_node(932, 0, "assistant", "бот", "[m1]"),
+        Some(931),
+        None,
+    );
+    let follow = with_links(make_node(933, 1, "user", "A", "дальше"), Some(932), None);
+    let answer = with_links(
+        make_node(934, 0, "assistant", "бот", "ответ"),
+        Some(933),
+        None,
+    );
+    let mut view = DialogueView::new(None, None);
+    let rendered = view.render_history(&[&user, &empty, &follow, &answer], budget());
+    assert_eq!(rendered.len(), 4, "user, follow-up, metadata, and answer");
+    assert_eq!(content_at(&rendered, 0), "A [p1] [m1]: вопрос");
+    assert_eq!(
+        content_at(&rendered, 1),
+        "A [p1] [m2]: дальше",
+        "link to the skipped assistant must be omitted"
+    );
+    assert_eq!(role_at(&rendered, 2), "user");
+    let metadata = content_at(&rendered, 2);
+    assert!(
+        metadata.contains("[m3]") && metadata.contains("reply_to=m2"),
+        "answer still binds to the surviving follow-up: {metadata}"
+    );
+    assert_eq!(role_at(&rendered, 3), "assistant");
+    assert_eq!(content_at(&rendered, 3), "ответ");
+    assert_eq!(view.visible_ids().len(), 3);
+    assert_eq!(view.message_reference(user.id).as_deref(), Some("m1"));
+    assert_eq!(view.message_reference(follow.id).as_deref(), Some("m2"));
+    assert_eq!(view.message_reference(answer.id).as_deref(), Some("m3"));
+    assert_eq!(view.message_reference(empty.id), None);
 }

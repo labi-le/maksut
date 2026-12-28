@@ -44,6 +44,7 @@ fn input(text: &str, address: AddressKind) -> RouterInput<'_> {
         reply_context: None,
         reply_target: ReplyTarget::None,
         bot_mention: BotMention::None,
+        generic_address: false,
         sender: "",
         wake_name: false,
         history: "",
@@ -365,14 +366,7 @@ fn followup_remarks_and_stop_phrases_stay_silent() {
             "{phrase}"
         );
     }
-    for phrase in [
-        "влудик когда уже ты выпустишь анаконду",
-        "денис сделай",
-        "анрюх когда релиз",
-        "что это значит вадик",
-        "ему не понравился",
-        "тут создаются тикеты",
-    ] {
+    for phrase in ["ему не понравился", "тут создаются тикеты"] {
         assert_eq!(decide_rules(&followup(phrase)), Decision::Wait, "{phrase}");
     }
     assert_eq!(
@@ -388,10 +382,6 @@ fn followup_remarks_and_stop_phrases_stay_silent() {
     assert!(
         !addresses_other_participant("твоя мама андрей", false),
         "second-person statement without vocative comma before trailing name addresses the current interlocutor"
-    );
-    assert!(
-        addresses_other_participant("ты где, андрей?", true),
-        "vocative comma before trailing name still addresses that participant"
     );
     let mut dot_reply = followup(".");
     dot_reply.reply_context = Some("(в ответ Александр: «[вложение]»)");
@@ -844,7 +834,6 @@ async fn record_question_branch(chat: &ChatConfig, message: &Message, sender: Us
             ReplyReceipt {
                 scope: BranchScope::from_message(message),
                 message_id: MessageId(500),
-                trigger_id: MessageId(10),
                 sender: Some(sender),
                 initiative: false,
                 since: None,
@@ -1228,7 +1217,6 @@ async fn nine_second_clarification_after_initiative_reaches_jev() {
             ReplyReceipt {
                 scope,
                 message_id: MessageId(100),
-                trigger_id: MessageId(10),
                 sender: Some(UserId(28)),
                 initiative: true,
                 since: None,
@@ -1268,7 +1256,6 @@ async fn nine_second_clarification_after_initiative_reaches_jev() {
             ReplyReceipt {
                 scope: cross_scope,
                 message_id: MessageId(100),
-                trigger_id: MessageId(10),
                 sender: Some(UserId(28)),
                 initiative: true,
                 since: None,
@@ -1352,7 +1339,6 @@ async fn peer_reply_clarification_needs_this_senders_pending_question() {
             ReplyReceipt {
                 scope: BranchScope::from_message(&message),
                 message_id: MessageId(501),
-                trigger_id: MessageId(12),
                 sender: Some(UserId(1)),
                 initiative: false,
                 since: None,
@@ -1518,7 +1504,6 @@ async fn peer_reply_clarification_validates_native_parent_and_context() {
             ReplyReceipt {
                 scope: BranchScope::from_message(&message),
                 message_id: MessageId(500),
-                trigger_id: MessageId(10),
                 sender: Some(UserId(1)),
                 initiative: false,
                 since: None,
@@ -1539,11 +1524,7 @@ async fn peer_reply_clarification_validates_native_parent_and_context() {
 /// Panics when an assertion fails.
 #[tokio::test]
 async fn peer_reply_clarification_keeps_peer_vocatives_and_stop() {
-    for text in [
-        "Вадик, эту проверь",
-        "Костя, эту проверь",
-        "эту проверь, Вадик",
-    ] {
+    for text in ["Вадик, эту проверь", "Костя, эту проверь"] {
         let chat = chat_fixture();
         let parent = peer_parent_json(11, 7, 28, "Вадик", "https://example.com/item");
         let message = peer_reply_message(20, 7, 1, "Денис", text, parent);
@@ -1565,7 +1546,6 @@ async fn peer_reply_clarification_keeps_peer_vocatives_and_stop() {
             ReplyReceipt {
                 scope,
                 message_id: MessageId(500),
-                trigger_id: MessageId(10),
                 sender: Some(UserId(1)),
                 initiative: false,
                 since: None,
@@ -1630,6 +1610,61 @@ async fn stop_suppression_blocks_branch_clarification() {
 ///
 /// Panics when an assertion fails.
 #[tokio::test]
+async fn at_handle_needs_a_vocative_position_in_active_followup() {
+    let chat = chat_fixture();
+    let chat_id = ChatId(7);
+    record_branch(&chat, chat_id, Some(UserId(1))).await;
+    let stub = jev_stub("200 OK", choice_body("reply", 0.99), Duration::ZERO).await;
+    let router = jev_router(&stub, Duration::from_secs(2));
+    let inline = routed_message(
+        10,
+        1_700_000_010,
+        7,
+        Some((1, "Денис")),
+        "посмотри профиль @vasya",
+    );
+    let inline_input = resolved_input("посмотри профиль @vasya", true, AddressKind::None, None);
+    let outcome = router
+        .gate_outcome(JEV, &chat, &inline, &inline_input)
+        .await;
+    assert_eq!(outcome.decision, Decision::Reply);
+    assert!(
+        chat.followup_active(BranchScope::non_forum(chat_id)).await,
+        "an @handle outside vocative position must not clear the followup"
+    );
+    for (id, text) in [
+        (11_i32, "@vasya посмотри профиль"),
+        (12_i32, "посмотри профиль, @vasya"),
+    ] {
+        let peer = chat_fixture();
+        record_branch(&peer, chat_id, Some(UserId(1))).await;
+        let message = routed_message(
+            id,
+            1_700_000_000 + i64::from(id),
+            7,
+            Some((1, "Денис")),
+            text,
+        );
+        let input = resolved_input(text, true, AddressKind::None, None);
+        assert_eq!(
+            router
+                .gate_outcome(JEV, &peer, &message, &input)
+                .await
+                .decision,
+            Decision::Wait,
+            "{text}"
+        );
+        assert!(
+            !peer.followup_active(BranchScope::non_forum(chat_id)).await,
+            "{text}"
+        );
+    }
+}
+
+/// # Panics
+///
+/// Panics when an assertion fails.
+#[tokio::test]
 async fn mode_and_min_confidence_are_per_call_not_per_router() {
     // 0.5 is below the 0.6 threshold and above 0.4, so one request can prove
     // which threshold was applied without changing the router.
@@ -1674,13 +1709,14 @@ pub(crate) async fn gate_decision(
 
 /// Records one delivered bot branch in the non-forum scope for a gate test.
 pub(crate) async fn record_branch(chat: &ChatConfig, chat_id: ChatId, sender: Option<UserId>) {
-    let offset = sender.map_or(0, |user| i32::try_from(user.0).unwrap_or(0).min(100_000));
+    let offset = sender.map_or(0_i32, |user| {
+        i32::try_from(user.0).unwrap_or(0_i32).min(100_000_i32)
+    });
     let base = 900_000_i32.saturating_add(offset.saturating_mul(2));
     let _: bool = chat
         .record_reply(ReplyReceipt {
             scope: BranchScope::non_forum(chat_id),
             message_id: MessageId(base),
-            trigger_id: MessageId(base.saturating_add(1)),
             sender,
             initiative: false,
             since: None,

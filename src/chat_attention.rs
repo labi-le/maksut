@@ -10,7 +10,6 @@ mod state;
 mod stop;
 
 pub(crate) use state::AttentionState;
-use state::BranchQuery;
 
 /// How a branch scope identifies its chat topic.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -74,8 +73,6 @@ pub(crate) struct ReplyReceipt {
     pub scope: BranchScope,
     /// Actual Telegram id of the delivered bot message.
     pub message_id: MessageId,
-    /// Telegram id of the message that triggered the turn.
-    pub trigger_id: MessageId,
     /// Human participant whose turn produced the reply.
     pub sender: Option<UserId>,
     /// Whether the delivered turn was an unsolicited intervention.
@@ -86,42 +83,40 @@ pub(crate) struct ReplyReceipt {
     pub asked_question: bool,
 }
 
-/// How an inbound message relates to live branches in its chat and topic.
+/// How an inbound message relates to live speaker exchanges in its chat and topic.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum BranchRelation {
-    /// No live branch exists in this scope.
+    /// No live exchange exists in this scope.
     Inactive,
-    /// The sender belongs to one live branch or joined its anchor explicitly.
+    /// The sender has an active exchange or replied to a recent bot anchor in this scope.
     Same,
-    /// The sender's branch last asked this sender a clarification question.
+    /// The sender's last confirmed reply in this scope asked a clarification question.
     SameClarification,
-    /// A live branch belongs to another known participant.
+    /// Another known participant has a live exchange in this scope.
     Cross,
-    /// A live branch has only an unattributed participant.
+    /// Only an unattributed participant has a live exchange in this scope.
     Other,
-    /// The sender matches several live branches, or several anchors match.
-    Ambiguous,
 }
 
 impl BranchRelation {
-    /// Whether any branch is live in this scope.
+    /// Whether any exchange is live in this scope.
     pub(crate) const fn active(self) -> bool {
         !matches!(self, Self::Inactive)
     }
 
-    /// Whether the branch belongs to this sender.
+    /// Whether the exchange belongs to this sender.
     pub(crate) const fn same(self) -> bool {
         matches!(self, Self::Same | Self::SameClarification)
     }
 
-    /// Whether this sender's branch last asked them a clarification question.
+    /// Whether this sender's exchange last asked them a clarification question.
     pub(crate) const fn clarification(self) -> bool {
         matches!(self, Self::SameClarification)
     }
 
-    /// Whether the branch cannot be claimed by this sender.
+    /// Whether the live exchange belongs to another known participant.
     pub(crate) const fn cross(self) -> bool {
-        matches!(self, Self::Cross | Self::Ambiguous)
+        matches!(self, Self::Cross)
     }
 }
 
@@ -130,13 +125,11 @@ impl BranchRelation {
 pub(crate) struct AttentionStatus {
     /// The sender is still inside a 60-second stop suppression.
     pub stop_suppressed: bool,
-    /// A clear directed request may resume after the stop suppression.
-    pub stop_resume_available: bool,
     /// The group's unsolicited-intervention slot is still cooling down.
     pub initiative_cooling: bool,
 }
 
-/// Configured branch expiration window.
+/// Configured follow-up exchange expiration window.
 fn followup_window() -> Duration {
     Duration::from_secs(config().chat.followup_window_secs)
 }
@@ -173,44 +166,38 @@ pub(crate) async fn initiative_clarification_active(
     state.initiative_clarification_active(scope, sender, time::Instant::now())
 }
 
-/// Resolves how one inbound message relates to live branches in its chat and topic.
+/// Resolves how one inbound message relates to live exchanges in its chat and topic.
 pub(crate) async fn branch_relation(
     chat: &ChatConfig,
     scope: BranchScope,
     sender: Option<UserId>,
-    message_id: MessageId,
     explicit_bot_reply: Option<MessageId>,
 ) -> BranchRelation {
     let window = followup_window();
-    let limit = active_limit();
     let mut state = chat.attention.lock().await;
     state.branch_relation(
-        BranchQuery::new(
-            scope,
-            sender,
-            message_id,
-            time::Instant::now(),
-            window,
-            limit,
-        ),
+        scope,
+        sender,
+        time::Instant::now(),
+        window,
         explicit_bot_reply,
     )
 }
 
-/// Whether `scope` has any live continuation branch.
+/// Whether `scope` has any live follow-up exchange.
 pub(crate) async fn followup_active(chat: &ChatConfig, scope: BranchScope) -> bool {
     let window = followup_window();
     let mut state = chat.attention.lock().await;
     state.followup_active(scope, time::Instant::now(), window)
 }
 
-/// Forgets branches, pending joins, and clarification windows in `scope`.
+/// Forgets follow-up exchanges and clarification windows in `scope`.
 pub(crate) async fn clear_followup(chat: &ChatConfig, scope: BranchScope) {
     let mut state = chat.attention.lock().await;
     state.clear_followup(scope);
 }
 
-/// Forgets `speaker`'s membership, pending joins, and clarification window in `scope`.
+/// Forgets `speaker`'s exchange and clarification window in `scope`.
 pub(crate) async fn clear_followup_for(
     chat: &ChatConfig,
     scope: BranchScope,

@@ -23,11 +23,15 @@ pub(crate) fn render_history(
         return Vec::new();
     }
     let start = nodes.len().saturating_sub(max_messages);
-    let candidates = nodes.get(start..).unwrap_or(&[]);
-    view.messages.fit(candidates.len());
-    view.participants.fit(candidates.len());
-    let mut by_id: HashMap<i64, (usize, &Node)> = HashMap::with_capacity(candidates.len());
-    for (index, node) in candidates.iter().copied().enumerate() {
+    let raw_candidates = nodes.get(start..).unwrap_or(&[]);
+    let (surviving, assistant_bodies) = surviving_candidates(raw_candidates);
+    if surviving.is_empty() {
+        return Vec::new();
+    }
+    view.messages.fit(surviving.len());
+    view.participants.fit(surviving.len());
+    let mut by_id: HashMap<i64, (usize, &Node)> = HashMap::with_capacity(surviving.len());
+    for (index, node) in surviving.iter().copied().enumerate() {
         let _message_alias = view.messages.ensure(node.id);
         if !is_assistant(node) {
             let _participant_alias = view.participants.ensure(node.author_id);
@@ -35,14 +39,10 @@ pub(crate) fn render_history(
         let _previous = by_id.entry(node.id).or_insert((index, node));
     }
     let outside = |target: i64| !by_id.contains_key(&target);
-    let mut contents = Vec::with_capacity(candidates.len());
-    let mut metas = Vec::with_capacity(candidates.len());
-    for node in candidates.iter().copied() {
-        if is_assistant(node) {
-            let content = assistant_content(node);
-            if content.trim().is_empty() {
-                return Vec::new();
-            }
+    let mut contents = Vec::with_capacity(surviving.len());
+    let mut metas = Vec::with_capacity(surviving.len());
+    for (node, assistant_body) in surviving.iter().copied().zip(assistant_bodies) {
+        if let Some(content) = assistant_body {
             contents.push(content);
             metas.push(Some(assistant_metadata(view, node, &by_id, 0)));
         } else {
@@ -67,9 +67,9 @@ pub(crate) fn render_history(
         .map_or(0, |index| {
             index
                 .saturating_add(1)
-                .min(candidates.len().saturating_sub(1))
+                .min(surviving.len().saturating_sub(1))
         });
-    let kept = candidates.get(keep..).unwrap_or(&[]);
+    let kept = surviving.get(keep..).unwrap_or(&[]);
     let extra = metas.iter().skip(keep).flatten().count();
     let mut messages = Vec::with_capacity(kept.len().saturating_add(extra));
     for ((node, mut content), metadata) in kept
@@ -105,6 +105,28 @@ pub(crate) fn render_history(
     }
     view.visible.extend(kept.iter().map(|node| node.id));
     messages
+}
+
+/// Drops empty assistant rows while keeping assistant bodies aligned by index.
+fn surviving_candidates<'node>(
+    raw_candidates: &[&'node Node],
+) -> (Vec<&'node Node>, Vec<Option<String>>) {
+    let mut surviving = Vec::with_capacity(raw_candidates.len());
+    let mut assistant_bodies = Vec::with_capacity(raw_candidates.len());
+    for node in raw_candidates.iter().copied() {
+        if is_assistant(node) {
+            let content = assistant_content(node);
+            if content.trim().is_empty() {
+                continue;
+            }
+            surviving.push(node);
+            assistant_bodies.push(Some(content));
+        } else {
+            surviving.push(node);
+            assistant_bodies.push(None);
+        }
+    }
+    (surviving, assistant_bodies)
 }
 
 /// Resolves a visible relation target to its message and optional participant alias.

@@ -228,9 +228,9 @@ impl DialogueView {
         self.messages.get(id).map(|alias| format!("m{alias}"))
     }
 
-    /// Number of history rows kept in the latest render, excluding metadata.
-    pub(crate) const fn visible_count(&self) -> usize {
-        self.visible.len()
+    /// Canonical row ids kept in the latest render, excluding metadata.
+    pub(crate) fn visible_ids(&self) -> &[i64] {
+        &self.visible
     }
 
     /// Formats a speaker label with a stable participant alias and owner tag.

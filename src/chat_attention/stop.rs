@@ -8,8 +8,6 @@ use core::hash::Hash;
 const INITIATIVE_WINDOW_SECS: u64 = 180;
 /// How long an addressed stop suppresses its speaker.
 const STOP_SUPPRESSION_SECS: u64 = 60;
-/// How long after a stop a directed request may resume the exchange.
-const STOP_RESUME_SECS: u64 = 180;
 
 /// Personal stop state with a retained stale-completion barrier.
 #[derive(Clone, Copy, Debug)]
@@ -104,13 +102,11 @@ impl TimerState {
         now: time::Instant,
     ) -> AttentionStatus {
         let stop_suppression = Duration::from_secs(STOP_SUPPRESSION_SECS);
-        let resume = Duration::from_secs(STOP_RESUME_SECS);
         let initiative_window = Duration::from_secs(INITIATIVE_WINDOW_SECS);
-        let elapsed_stop = self.active_stop_elapsed(chat_id, sender, now);
         AttentionStatus {
-            stop_suppressed: elapsed_stop.is_some_and(|elapsed| elapsed < stop_suppression),
-            stop_resume_available: elapsed_stop
-                .is_some_and(|elapsed| elapsed >= stop_suppression && elapsed < resume),
+            stop_suppressed: self
+                .active_stop_elapsed(chat_id, sender, now)
+                .is_some_and(|elapsed| elapsed < stop_suppression),
             initiative_cooling: self
                 .initiative_at(chat_id)
                 .is_some_and(|at| now.saturating_duration_since(at) < initiative_window),
@@ -145,9 +141,9 @@ impl TimerState {
 
     /// Removes inactive entries from the bounded stop map.
     fn prune_stops(&mut self, now: time::Instant) {
-        let resume = Duration::from_secs(STOP_RESUME_SECS);
+        let barrier = Duration::from_secs(INITIATIVE_WINDOW_SECS);
         self.stops
-            .retain(|_, stop| !stop.cleared && now.saturating_duration_since(stop.at) < resume);
+            .retain(|_, stop| !stop.cleared && now.saturating_duration_since(stop.at) < barrier);
     }
 
     /// Elapsed time since the sender's active uncleared stop.

@@ -60,6 +60,10 @@ impl Forwarded {
 ///
 /// The caller supplies bounded history; the router itself does no database
 /// reads and stays O(1) plus one bounded HTTP call.
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each flag enables an independent routing signal"
+)]
 pub(crate) struct RouterInput<'text> {
     /// The candidate message text.
     pub text: &'text str,
@@ -79,6 +83,8 @@ pub(crate) struct RouterInput<'text> {
     pub reply_target: ReplyTarget,
     /// How the message mentions the bot by name.
     pub bot_mention: BotMention,
+    /// The message addresses the bot through a generic vocative.
+    pub generic_address: bool,
     /// The sender's bounded display label.
     pub sender: &'text str,
     /// The message is only a bot name, a wake word.
@@ -198,6 +204,7 @@ impl Router {
         }
         if !addressed
             && !input.bot_mention.is_any()
+            && !input.generic_address
             && (input.reply_target.is_other()
                 || input.reply_context.is_some()
                 || addresses_other(text))
@@ -472,6 +479,7 @@ fn can_wake_ambient(input: &RouterInput<'_>, text: &str) -> bool {
         return false;
     }
     input.bot_mention.is_any()
+        || input.generic_address
         || (third_person_reference(text) && history_has_bot_turn(input.history))
         || ambient_question(
             text,

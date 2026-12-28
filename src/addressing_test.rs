@@ -286,6 +286,18 @@ fn peer_vocatives_are_general_but_discourse_markers_are_not() {
         "он опять что-то выдумал",
         false
     ));
+    assert!(addresses_other_participant("@vasya посмотри", false));
+    assert!(addresses_other_participant("посмотри, @vasya", false));
+    assert!(!addresses_other_participant(
+        "посмотри профиль @vasya",
+        false
+    ));
+    assert!(!addresses_other_participant(
+        "посмотри @vasya профиль",
+        true
+    ));
+    assert!(!addresses_other_participant("просто @vasya", true));
+    assert!(!addresses_other_participant("ты где, андрей?", true));
 }
 
 /// # Panics

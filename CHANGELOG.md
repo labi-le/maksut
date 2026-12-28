@@ -68,6 +68,7 @@
 
 ### Fixed
 
+- Simplified group attention state to one active exchange per speaker per topic, eliminating multi-branch self-lockout and speculative pending-join writes on ignored messages; expired 60-second personal stops now return to normal router gating instead of bypassing the classifier, hardcoded participant-name filters are removed, mid-sentence `@handle` mentions no longer drop an active follow-up, question detection tolerates trailing emoji and closing punctuation, dialogue-graph links enforce causal row order in O(1), and an empty legacy assistant row is skipped locally instead of discarding the entire linked history.
 - Chat replies no longer start with internal dialogue labels such as `[m95]` or `[m92] (reply_to=m91 trigger=m91)`.
 
 - After the bot asks what to check, you can reply to another participant’s link with “эту проверь” without repeating the bot’s name.

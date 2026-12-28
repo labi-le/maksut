@@ -456,45 +456,6 @@ pub(crate) fn strip_name(text: &str, name: &str) -> (String, bool) {
     (kept.join(" "), true)
 }
 
-/// Other participants' name forms that act as a vocative.
-pub(crate) const OTHER_PARTICIPANT_VOCATIVES: &[&str] = &[
-    "денис",
-    "дениска",
-    "вадик",
-    "даня",
-    "дань",
-    "ваня",
-    "вань",
-    "ваньок",
-    "ванёк",
-    "влад",
-    "владулик",
-    "владик",
-    "влудик",
-    "кирилл",
-    "кирюх",
-    "андрей",
-    "андрюх",
-    "андрюха",
-    "анрюх",
-    "олег",
-    "олежа",
-    "иван",
-    "лейла",
-    "павел",
-    "паша",
-    "евгений",
-    "женя",
-    "виталий",
-    "виталик",
-    "марина",
-    "даниил",
-    "алиса",
-    "алису",
-    "алисе",
-    "алисой",
-];
-
 /// Pronouns that start a third-person statement about the bot.
 const THIRD_PERSON_LEAD_PRONOUNS: &[&str] = &["он", "она", "оно", "они", "ему", "ей", "им"];
 
@@ -520,9 +481,11 @@ const SECOND_PERSON_WORDS: &[&str] = &[
 
 /// Whether a comma precedes the last word of `text`.
 fn has_comma_before_last_word(text: &str) -> bool {
-    let trimmed = text.trim_end_matches(|ch: char| !ch.is_alphanumeric());
-    let without_last = trimmed.trim_end_matches(char::is_alphanumeric);
-    without_last.trim_end().ends_with(',')
+    let trimmed = text.trim_end();
+    let Some((before_last, _)) = trimmed.rsplit_once(char::is_whitespace) else {
+        return false;
+    };
+    before_last.trim_end().ends_with(',')
 }
 
 /// Common sentence starters that are not peer names.
@@ -603,32 +566,14 @@ fn leading_peer_vocative(text: &str, has_question: bool) -> bool {
 
 /// Whether the message addresses another participant rather than the bot.
 pub(crate) fn addresses_other_participant(text: &str, has_question: bool) -> bool {
-    if text
-        .split_whitespace()
-        .any(|w| w.starts_with('@') && w.len() > 2)
-    {
+    let handle = |word: &str| word.starts_with('@') && word.len() > 2;
+    if text.split_whitespace().next().is_some_and(handle) {
         return true;
     }
-    if leading_peer_vocative(text, has_question) {
+    if text.split_whitespace().next_back().is_some_and(handle) && has_comma_before_last_word(text) {
         return true;
     }
-    let lower = text.to_lowercase();
-    let words: Vec<&str> = lower
-        .split(|ch: char| !ch.is_alphanumeric())
-        .filter(|w| !w.is_empty())
-        .collect();
-    let Some(first) = words.first() else {
-        return false;
-    };
-    if OTHER_PARTICIPANT_VOCATIVES.contains(first) {
-        return true;
-    }
-    words.len() >= 2
-        && words
-            .last()
-            .is_some_and(|last| OTHER_PARTICIPANT_VOCATIVES.contains(last))
-        && (!words.iter().any(|w| SECOND_PERSON_WORDS.contains(w))
-            || has_comma_before_last_word(text))
+    leading_peer_vocative(text, has_question)
 }
 
 /// Whether the text asks for a sticker, matching any verb and noun pair.

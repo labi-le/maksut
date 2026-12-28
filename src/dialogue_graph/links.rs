@@ -1,4 +1,4 @@
-//! Identity resolution and cycle-safe link materialization.
+//! Identity resolution and causal link materialization.
 
 use super::{Entry, Loader, MAX_KEYS_PER_QUERY, MAX_RAW_ROWS, Request, check_deadline, sql};
 use crate::*;
@@ -56,7 +56,7 @@ pub(super) async fn ensure_identities(
     Ok(())
 }
 
-/// Resolves stored labels to included rows without cycles.
+/// Resolves stored labels to included rows older than each source row.
 ///
 /// # Errors
 ///
@@ -110,13 +110,8 @@ pub(super) async fn resolve_links(loader: &mut Loader<'_, '_, '_>) -> Result<(),
             &loader.index_by_id,
             &loader.entries,
         );
-        let accepted_reply = reply_target.filter(|target_id| {
-            loader.index_by_id.get(target_id).is_some_and(|parent| {
-                !reaches(&loader.entries, &loader.index_by_id, *parent, index)
-            })
-        });
         if let Some(target_entry) = loader.entries.get_mut(index) {
-            target_entry.reply_to = accepted_reply;
+            target_entry.reply_to = reply_target;
         }
         let trigger_target = link_target(
             raw_trigger,
@@ -126,19 +121,14 @@ pub(super) async fn resolve_links(loader: &mut Loader<'_, '_, '_>) -> Result<(),
             &loader.index_by_id,
             &loader.entries,
         );
-        let accepted_trigger = trigger_target.filter(|target_id| {
-            loader.index_by_id.get(target_id).is_some_and(|parent| {
-                !reaches(&loader.entries, &loader.index_by_id, *parent, index)
-            })
-        });
         if let Some(target_entry) = loader.entries.get_mut(index) {
-            target_entry.trigger = accepted_trigger;
+            target_entry.trigger = trigger_target;
         }
     }
     Ok(())
 }
 
-/// Resolves one raw label to an included row with matching key.
+/// Resolves one raw label to a matching included row older than the source.
 fn link_target(
     raw_key: Option<i64>,
     row_index: usize,
@@ -159,41 +149,10 @@ fn link_target(
         return None;
     }
     let target_id = key_unique.get(&key).copied().flatten()?;
-    if target_id == row.row.id {
+    if target_id >= row.row.id {
         return None;
     }
     let target_index = *index_by_id.get(&target_id)?;
     let target = entries.get(target_index)?;
     (target.row.message_id == Some(key)).then_some(target_id)
-}
-
-/// Reports whether `start` reaches `target` through accepted links.
-fn reaches(
-    entries: &[Entry],
-    index_by_id: &HashMap<i64, usize>,
-    start: usize,
-    target: usize,
-) -> bool {
-    let mut stack = vec![start];
-    let mut seen: HashSet<usize> = HashSet::new();
-    while let Some(current) = stack.pop() {
-        if current == target {
-            return true;
-        }
-        if !seen.insert(current) {
-            continue;
-        }
-        let Some(entry) = entries.get(current) else {
-            continue;
-        };
-        for link in [entry.reply_to, entry.trigger] {
-            let Some(id) = link else {
-                continue;
-            };
-            if let Some(next) = index_by_id.get(&id) {
-                stack.push(*next);
-            }
-        }
-    }
-    false
 }

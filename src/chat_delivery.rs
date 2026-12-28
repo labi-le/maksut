@@ -142,17 +142,37 @@ struct DeliveredText {
 }
 
 /// Whether actually delivered reply text asks a question.
-fn asks_question(text: &str) -> bool {
-    text.trim_end().ends_with('?')
+pub(crate) fn asks_question(text: &str) -> bool {
+    let mut rest = text.trim_end();
+    loop {
+        let before = rest;
+        if let Some(stripped) = rest.strip_suffix(":)").or_else(|| rest.strip_suffix(";)")) {
+            rest = stripped.trim_end();
+        }
+        if let Some(ch) = rest.chars().next_back()
+            && is_question_trailing_noise(ch)
+            && let Some(stripped) = rest.strip_suffix(ch)
+        {
+            rest = stripped.trim_end();
+        }
+        if rest == before {
+            break;
+        }
+    }
+    rest.ends_with('?')
+}
+
+/// Whether `ch` is closing punctuation or a non-text symbol after a question.
+fn is_question_trailing_noise(ch: char) -> bool {
+    matches!(ch, ')' | ']' | '}' | '»' | '"' | '\'' | '”')
+        || (!ch.is_ascii() && !ch.is_alphanumeric())
 }
 
 /// Receipt state attached to one asynchronous attachment delivery.
 #[derive(Clone, Copy)]
 struct AttachmentFollowup {
-    /// Dialogue branch receiving the confirmed message.
+    /// Dialogue scope receiving the confirmed message.
     scope: chat_attention::BranchScope,
-    /// Inbound message that started the turn.
-    trigger_id: MessageId,
     /// Sender of the inbound message.
     sender: Option<UserId>,
     /// Whether the turn was an unsolicited intervention.
@@ -308,7 +328,6 @@ pub(crate) async fn deliver_chat_reply(
         && !is_stop_turn(prompt, followup))
     .then(|| AttachmentFollowup {
         scope: chat_attention::BranchScope::from_message(message),
-        trigger_id: message.id,
         sender: message.from.as_ref().map(|user| user.id),
         initiative: reply.initiative,
         since: reply.started_at,
@@ -857,7 +876,6 @@ fn spawn_attachments(
                     .record_reply(chat_attention::ReplyReceipt {
                         scope: receipt_state.scope,
                         message_id: MessageId(first_id),
-                        trigger_id: receipt_state.trigger_id,
                         sender: receipt_state.sender,
                         initiative: receipt_state.initiative,
                         since: receipt_state.since,
@@ -906,7 +924,6 @@ async fn settle_followup(
             .record_reply(chat_attention::ReplyReceipt {
                 scope: chat_attention::BranchScope::from_message(message),
                 message_id: MessageId(id),
-                trigger_id: message.id,
                 sender,
                 initiative: reply.initiative,
                 since: reply.started_at,

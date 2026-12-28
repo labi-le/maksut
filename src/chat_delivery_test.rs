@@ -812,9 +812,7 @@ async fn chat_delivery_question_evidence_tracks_confirmed_text() {
     let config = cfg.chat.as_ref().unwrap();
     let scope = chat_attention::BranchScope::from_message(&current);
     assert_eq!(
-        config
-            .branch_relation(scope, Some(UserId(1)), MessageId(901), None)
-            .await,
+        config.branch_relation(scope, Some(UserId(1)), None).await,
         chat_attention::BranchRelation::SameClarification
     );
     let next = incoming_message(chat, 902, "эту", None);
@@ -832,9 +830,7 @@ async fn chat_delivery_question_evidence_tracks_confirmed_text() {
     )
     .await;
     assert_eq!(
-        config
-            .branch_relation(scope, Some(UserId(1)), MessageId(903), None)
-            .await,
+        config.branch_relation(scope, Some(UserId(1)), None).await,
         chat_attention::BranchRelation::Same
     );
     let initiative_chat = -1_002;
@@ -857,7 +853,7 @@ async fn chat_delivery_question_evidence_tracks_confirmed_text() {
     let initiative_scope = chat_attention::BranchScope::from_message(&initiative_msg);
     assert_eq!(
         config
-            .branch_relation(initiative_scope, Some(UserId(1)), MessageId(901), None)
+            .branch_relation(initiative_scope, Some(UserId(1)), None)
             .await,
         chat_attention::BranchRelation::Inactive
     );
@@ -891,9 +887,7 @@ async fn chat_delivery_question_evidence_requires_the_delivered_text() {
     let config = cfg.chat.as_ref().unwrap();
     let scope = chat_attention::BranchScope::from_message(&current);
     assert_eq!(
-        config
-            .branch_relation(scope, Some(UserId(1)), MessageId(901), None)
-            .await,
+        config.branch_relation(scope, Some(UserId(1)), None).await,
         chat_attention::BranchRelation::Same
     );
 }
@@ -924,4 +918,37 @@ async fn chat_delivery_failed_question_does_not_open_a_branch() {
     let config = cfg.chat.as_ref().unwrap();
     let scope = chat_attention::BranchScope::from_message(&current);
     assert!(!config.followup_active(scope).await);
+}
+
+/// # Panics
+///
+/// Panics when an assertion fails.
+#[test]
+fn asks_question_ignores_trailing_closers_and_emoji_but_not_a_sentence() {
+    for text in [
+        "что именно?",
+        "что именно?   ",
+        "что именно?)",
+        "что именно?]",
+        "что именно?}",
+        "что именно?»",
+        "что именно?\"",
+        "что именно?'",
+        "что именно?”",
+        "что именно? :)",
+        "что именно?;)",
+        "что именно? 😊",
+        "что именно?👍",
+    ] {
+        assert!(chat_delivery::asks_question(text), "{text}");
+    }
+    for text in [
+        "что именно? не надо.",
+        "что именно? не надо",
+        "что именно? Да)",
+        "просто текст",
+        "что? 😊 не надо",
+    ] {
+        assert!(!chat_delivery::asks_question(text), "{text}");
+    }
 }

@@ -1596,7 +1596,6 @@ async fn reply_to_raw_url_parent_prioritizes_it_over_stale_topic() {
             .record_reply(chat_attention::ReplyReceipt {
                 scope: chat_attention::BranchScope::non_forum(group),
                 message_id: MessageId(101),
-                trigger_id: MessageId(100),
                 sender: Some(UserId(42)),
                 initiative: false,
                 since: None,
@@ -2229,7 +2228,6 @@ async fn stop_phrase_turns(api: &FeatureApi, cfg: &Arc<Settings>, group: ChatId)
     let receipt = chat_attention::ReplyReceipt {
         scope,
         message_id: MessageId(900_001),
-        trigger_id: MessageId(900_000),
         sender: Some(UserId(1)),
         initiative: false,
         since: None,

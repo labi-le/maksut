@@ -4,7 +4,7 @@ use crate::reply_target::TopicKey;
 use crate::*;
 use core::fmt;
 
-/// Identity resolution and cycle-safe link materialization.
+/// Identity resolution and causal link materialization.
 mod links;
 /// Seed, forward, and reverse loading for dialogue graph traversal.
 mod loader;

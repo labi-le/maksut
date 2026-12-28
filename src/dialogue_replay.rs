@@ -426,11 +426,11 @@ fn render_replay_nodes(
     if messages.is_empty() {
         return Err(nodes.into_iter().map(node_to_memory).collect());
     }
-    let kept = nodes
-        .get(nodes.len().saturating_sub(view.visible_count())..)
-        .unwrap_or(&[]);
-    let kept_ids: HashSet<i64> = kept.iter().map(|node| node.id).collect();
-    let visible = kept.iter().any(|node| visible_edge(node, &kept_ids));
+    let kept_ids: HashSet<i64> = view.visible_ids().iter().copied().collect();
+    let visible = nodes
+        .iter()
+        .filter(|node| kept_ids.contains(&node.id))
+        .any(|node| visible_edge(node, &kept_ids));
     let parent_id = parent_row_id.filter(|id| links.contains_key(id));
     let question_relation = parent_id
         .and_then(|parent| view.message_reference(parent))

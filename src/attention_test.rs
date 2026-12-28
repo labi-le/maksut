@@ -159,15 +159,13 @@ async fn named_third_person_mention_is_classified_not_assumed_direct() {
 ///
 /// Panics when an assertion fails.
 #[tokio::test]
-async fn post_stop_resume_works_after_another_speaker_opened_a_window() {
+async fn post_stop_message_uses_normal_gate_and_cooldown() {
     let chat = chat_fixture();
     let chat_id = ChatId(7);
     let now = time::Instant::now();
     let expired = now.checked_sub(Duration::from_secs(61)).unwrap();
     record_branch(&chat, chat_id, Some(UserId(1))).await;
     chat.record_stop_at(BranchScope::non_forum(chat_id), Some(UserId(28)), expired)
-        .await;
-    chat.record_stop_at(BranchScope::non_forum(chat_id), Some(UserId(29)), expired)
         .await;
     let stub = jev_stub("200 OK", choice_body("reply", 0.99), Duration::ZERO).await;
     let router = jev_router(&stub, Duration::from_secs(2));
@@ -180,7 +178,7 @@ async fn post_stop_resume_works_after_another_speaker_opened_a_window() {
     );
     let directed_input = resolved_input(
         "а можешь всё-таки проверить?",
-        true,
+        false,
         AddressKind::None,
         None,
     );
@@ -188,8 +186,33 @@ async fn post_stop_resume_works_after_another_speaker_opened_a_window() {
         .gate_outcome(JEV, &chat, &directed_msg, &directed_input)
         .await;
     assert_eq!(outcome.decision, Decision::Reply);
-    assert!(!outcome.initiative);
-    assert_eq!(stub.requests.load(Ordering::SeqCst), 0);
+    assert!(
+        outcome.initiative,
+        "a post-stop message claims initiative through the normal gate"
+    );
+    assert_eq!(stub.requests.load(Ordering::SeqCst), 1);
+
+    let cooling = chat_fixture();
+    record_branch(&cooling, chat_id, Some(UserId(1))).await;
+    cooling
+        .record_stop_at(BranchScope::non_forum(chat_id), Some(UserId(28)), expired)
+        .await;
+    assert!(
+        cooling
+            .claim_initiative_at(chat_id, Some(UserId(1)), expired)
+            .await
+    );
+    let cooling_stub = jev_stub("200 OK", choice_body("reply", 0.99), Duration::ZERO).await;
+    let cooling_router = jev_router(&cooling_stub, Duration::from_secs(2));
+    assert_eq!(
+        cooling_router
+            .gate_outcome(JEV, &cooling, &directed_msg, &directed_input)
+            .await
+            .decision,
+        Decision::Silent
+    );
+    assert_eq!(cooling_stub.requests.load(Ordering::SeqCst), 0);
+
     let generic_msg = routed_message(11, 1_700_000_011, 7, Some((29, "Андрей")), "а?");
     let generic_input = resolved_input("а?", true, AddressKind::None, None);
     assert_eq!(
@@ -198,34 +221,9 @@ async fn post_stop_resume_works_after_another_speaker_opened_a_window() {
             .await
             .decision,
         Decision::Wait,
-        "a generic question mark is not a clear post-stop request"
+        "a cross-speaker followup still waits on the active branch"
     );
-    let checed = chat_fixture();
-    let checked_chat_id = ChatId(8);
-    let now = time::Instant::now();
-    let expired = now.checked_sub(Duration::from_secs(61)).unwrap();
-    checed
-        .record_stop_at(
-            BranchScope::non_forum(checked_chat_id),
-            Some(UserId(30)),
-            expired,
-        )
-        .await;
-    assert!(
-        checed
-            .claim_initiative_at(checked_chat_id, Some(UserId(1)), now)
-            .await
-    );
-    let bare_msg = routed_message(12, 1_700_000_012, 8, Some((30, "Павел")), "проверь");
-    let bare_input = resolved_input("проверь", false, AddressKind::None, None);
-    assert_eq!(
-        router
-            .gate_outcome(JEV, &checed, &bare_msg, &bare_input)
-            .await
-            .decision,
-        Decision::Silent,
-        "a bare imperative does not inherit post-stop forced resumption"
-    );
+
     let forwarded_msg = serde_json::from_value(serde_json::json!({
         "message_id": 13_i32,
         "date": 1_700_000_013_i64,
@@ -245,13 +243,13 @@ async fn post_stop_resume_works_after_another_speaker_opened_a_window() {
         AddressKind::None,
         None,
     );
-    let forwarded_outcome = router
-        .gate_outcome(JEV, &checed, &forwarded_msg, &forwarded_input)
-        .await;
     assert_eq!(
-        forwarded_outcome.decision,
+        router
+            .gate_outcome(JEV, &cooling, &forwarded_msg, &forwarded_input)
+            .await
+            .decision,
         Decision::Silent,
-        "a forwarded directed request does not force a post-stop reply"
+        "a forwarded directed request stays silent"
     );
 }
 
@@ -359,7 +357,6 @@ async fn stop_suppression_expires_and_clear_request_resumes_after_minute() {
     assert!(chat.followup_active(BranchScope::non_forum(chat_id)).await);
     let status = chat.attention_status(chat_id, Some(UserId(28)), now).await;
     assert!(!status.stop_suppressed);
-    assert!(status.stop_resume_available);
     assert!(
         chat.claim_initiative_at(chat_id, Some(UserId(1)), stopped)
             .await
@@ -382,16 +379,13 @@ async fn stop_suppression_expires_and_clear_request_resumes_after_minute() {
         None,
     );
     let outcome = router.gate_outcome(JEV, &chat, &msg, &input).await;
-    assert_eq!(outcome.decision, Decision::Reply);
-    assert!(
-        !outcome.initiative,
-        "a clear request after the stop minute resumes without counting as initiative"
-    );
     assert_eq!(
-        stub.requests.load(Ordering::SeqCst),
-        0,
-        "the post-stop directed request resumes deterministically"
+        outcome.decision,
+        Decision::Silent,
+        "a post-stop message follows the initiative cooldown like any other unaddressed message"
     );
+    assert!(!outcome.initiative);
+    assert_eq!(stub.requests.load(Ordering::SeqCst), 0);
     let personal = routed_message(11, 1_700_000_011, 7, Some((28, "Вадик")), "максут проверь");
     let direct = resolved_input("максут проверь", false, AddressKind::Named, None);
     assert_eq!(
@@ -832,7 +826,6 @@ async fn initiative_receipt_allows_only_clear_same_speaker_clarification() {
             ReplyReceipt {
                 scope,
                 message_id: MessageId(100),
-                trigger_id: MessageId(10),
                 sender: Some(UserId(1)),
                 initiative: true,
                 since: None,
@@ -899,7 +892,6 @@ async fn initiative_receipt_allows_only_clear_same_speaker_clarification() {
             ReplyReceipt {
                 scope,
                 message_id: MessageId(100),
-                trigger_id: MessageId(10),
                 sender: Some(UserId(1)),
                 initiative: true,
                 since: None,
@@ -937,7 +929,6 @@ async fn branch_clarification_tracks_last_confirmed_sender_and_resets() {
             ReplyReceipt {
                 scope,
                 message_id: MessageId(500),
-                trigger_id: MessageId(10),
                 sender: Some(UserId(1)),
                 initiative: false,
                 since: None,
@@ -948,7 +939,7 @@ async fn branch_clarification_tracks_last_confirmed_sender_and_resets() {
         .await
     );
     assert_eq!(
-        chat.branch_relation(scope, Some(UserId(28)), MessageId(22), Some(MessageId(500)))
+        chat.branch_relation(scope, Some(UserId(28)), Some(MessageId(500)))
             .await,
         BranchRelation::Same
     );
@@ -958,7 +949,6 @@ async fn branch_clarification_tracks_last_confirmed_sender_and_resets() {
             ReplyReceipt {
                 scope,
                 message_id: MessageId(501),
-                trigger_id: MessageId(22),
                 sender: Some(UserId(28)),
                 initiative: false,
                 since: None,
@@ -974,7 +964,6 @@ async fn branch_clarification_tracks_last_confirmed_sender_and_resets() {
             ReplyReceipt {
                 scope,
                 message_id: MessageId(502),
-                trigger_id: MessageId(30),
                 sender: Some(UserId(1)),
                 initiative: false,
                 since: None,
@@ -985,22 +974,19 @@ async fn branch_clarification_tracks_last_confirmed_sender_and_resets() {
         .await
     );
     assert_eq!(
-        chat.branch_relation(scope, Some(UserId(1)), MessageId(20), None)
-            .await,
+        chat.branch_relation(scope, Some(UserId(1)), None).await,
         BranchRelation::SameClarification
     );
     assert_eq!(
-        chat.branch_relation(scope, Some(UserId(28)), MessageId(21), None)
-            .await,
+        chat.branch_relation(scope, Some(UserId(28)), None).await,
         BranchRelation::Same
     );
     assert_eq!(
-        chat.branch_relation(scope, Some(UserId(29)), MessageId(23), None)
-            .await,
+        chat.branch_relation(scope, Some(UserId(29)), None).await,
         BranchRelation::Cross
     );
     assert_eq!(
-        chat.branch_relation(scope, Some(UserId(1)), MessageId(24), Some(MessageId(502)))
+        chat.branch_relation(scope, Some(UserId(1)), Some(MessageId(502)))
             .await,
         BranchRelation::SameClarification
     );
@@ -1010,7 +996,6 @@ async fn branch_clarification_tracks_last_confirmed_sender_and_resets() {
             ReplyReceipt {
                 scope,
                 message_id: MessageId(503),
-                trigger_id: MessageId(31),
                 sender: Some(UserId(28)),
                 initiative: false,
                 since: None,
@@ -1021,13 +1006,12 @@ async fn branch_clarification_tracks_last_confirmed_sender_and_resets() {
         .await
     );
     assert_eq!(
-        chat.branch_relation(scope, Some(UserId(1)), MessageId(25), None)
-            .await,
-        BranchRelation::Same
+        chat.branch_relation(scope, Some(UserId(1)), None).await,
+        BranchRelation::SameClarification,
+        "another speaker's reply does not reset this speaker's pending clarification"
     );
     assert_eq!(
-        chat.branch_relation(scope, Some(UserId(28)), MessageId(26), None)
-            .await,
+        chat.branch_relation(scope, Some(UserId(28)), None).await,
         BranchRelation::Same
     );
     assert!(
@@ -1036,7 +1020,25 @@ async fn branch_clarification_tracks_last_confirmed_sender_and_resets() {
             ReplyReceipt {
                 scope,
                 message_id: MessageId(504),
-                trigger_id: MessageId(32),
+                sender: Some(UserId(1)),
+                initiative: false,
+                since: None,
+                asked_question: false,
+            },
+            now,
+        )
+        .await
+    );
+    assert_eq!(
+        chat.branch_relation(scope, Some(UserId(1)), None).await,
+        BranchRelation::Same
+    );
+    assert!(
+        record_reply_at(
+            &chat,
+            ReplyReceipt {
+                scope,
+                message_id: MessageId(505),
                 sender: Some(UserId(28)),
                 initiative: false,
                 since: None,
@@ -1047,24 +1049,16 @@ async fn branch_clarification_tracks_last_confirmed_sender_and_resets() {
         .await
     );
     assert_eq!(
-        chat.branch_relation(scope, Some(UserId(1)), MessageId(27), None)
-            .await,
-        BranchRelation::Same
-    );
-    assert_eq!(
-        chat.branch_relation(scope, Some(UserId(28)), MessageId(28), None)
-            .await,
+        chat.branch_relation(scope, Some(UserId(28)), None).await,
         BranchRelation::SameClarification
     );
     chat.clear_followup_for(scope, Some(UserId(28))).await;
     assert_eq!(
-        chat.branch_relation(scope, Some(UserId(1)), MessageId(29), None)
-            .await,
+        chat.branch_relation(scope, Some(UserId(1)), None).await,
         BranchRelation::Same
     );
     assert_eq!(
-        chat.branch_relation(scope, Some(UserId(28)), MessageId(30), None)
-            .await,
+        chat.branch_relation(scope, Some(UserId(28)), None).await,
         BranchRelation::Cross
     );
 }
@@ -1092,7 +1086,6 @@ async fn unverifiable_scope_never_exposes_branch_clarification() {
             ReplyReceipt {
                 scope,
                 message_id: MessageId(401),
-                trigger_id: MessageId(40),
                 sender: Some(UserId(1)),
                 initiative: false,
                 since: None,
@@ -1103,8 +1096,7 @@ async fn unverifiable_scope_never_exposes_branch_clarification() {
         .await
     );
     assert_eq!(
-        chat.branch_relation(scope, Some(UserId(1)), MessageId(41), None)
-            .await,
+        chat.branch_relation(scope, Some(UserId(1)), None).await,
         BranchRelation::Inactive
     );
 }
@@ -1123,7 +1115,6 @@ async fn explicit_reply_to_bot_joins_anchored_branch_even_without_followup_flag(
             ReplyReceipt {
                 scope,
                 message_id: MessageId(500),
-                trigger_id: MessageId(10),
                 sender: Some(UserId(1)),
                 initiative: false,
                 since: None,
@@ -1160,14 +1151,12 @@ async fn explicit_reply_to_bot_joins_anchored_branch_even_without_followup_flag(
         Decision::Reply
     );
     assert_eq!(
-        chat.branch_relation(scope, Some(UserId(28)), MessageId(21), None)
-            .await,
+        chat.branch_relation(scope, Some(UserId(28)), None).await,
         BranchRelation::Cross,
         "an explicit bot reply joins only after the response is confirmed"
     );
     assert_eq!(
-        chat.branch_relation(scope, Some(UserId(29)), MessageId(22), None)
-            .await,
+        chat.branch_relation(scope, Some(UserId(29)), None).await,
         BranchRelation::Cross
     );
     assert!(
@@ -1176,7 +1165,6 @@ async fn explicit_reply_to_bot_joins_anchored_branch_even_without_followup_flag(
             ReplyReceipt {
                 scope,
                 message_id: MessageId(501),
-                trigger_id: MessageId(20),
                 sender: Some(UserId(28)),
                 initiative: false,
                 since: None,
@@ -1187,12 +1175,12 @@ async fn explicit_reply_to_bot_joins_anchored_branch_even_without_followup_flag(
         .await
     );
     assert_eq!(
-        chat.branch_relation(scope, Some(UserId(28)), MessageId(23), Some(MessageId(501)))
+        chat.branch_relation(scope, Some(UserId(28)), Some(MessageId(501)))
             .await,
         BranchRelation::Same
     );
     assert_eq!(
-        chat.branch_relation(scope, Some(UserId(1)), MessageId(24), Some(MessageId(999)))
+        chat.branch_relation(scope, Some(UserId(1)), Some(MessageId(999)))
             .await,
         BranchRelation::Inactive
     );
@@ -1230,7 +1218,6 @@ async fn unverifiable_topic_never_claims_branches_or_clarification() {
             ReplyReceipt {
                 scope,
                 message_id: MessageId(401),
-                trigger_id: MessageId(40),
                 sender: Some(UserId(1)),
                 initiative: false,
                 since: None,
@@ -1246,7 +1233,6 @@ async fn unverifiable_topic_never_claims_branches_or_clarification() {
             ReplyReceipt {
                 scope,
                 message_id: MessageId(402),
-                trigger_id: MessageId(41),
                 sender: Some(UserId(1)),
                 initiative: true,
                 since: None,
@@ -1262,7 +1248,7 @@ async fn unverifiable_topic_never_claims_branches_or_clarification() {
             .await
     );
     assert_eq!(
-        chat.branch_relation(scope, Some(UserId(1)), MessageId(42), Some(MessageId(401)))
+        chat.branch_relation(scope, Some(UserId(1)), Some(MessageId(401)))
             .await,
         BranchRelation::Inactive
     );
@@ -1273,7 +1259,6 @@ async fn unverifiable_topic_never_claims_branches_or_clarification() {
             ReplyReceipt {
                 scope,
                 message_id: MessageId(403),
-                trigger_id: MessageId(42),
                 sender: Some(UserId(1)),
                 initiative: false,
                 since: None,
@@ -1286,8 +1271,7 @@ async fn unverifiable_topic_never_claims_branches_or_clarification() {
     assert!(!chat.followup_active(scope).await);
     record_branch(&chat, ChatId(7), Some(UserId(1))).await;
     assert_eq!(
-        chat.branch_relation(scope, Some(UserId(1)), MessageId(43), None)
-            .await,
+        chat.branch_relation(scope, Some(UserId(1)), None).await,
         BranchRelation::Inactive,
         "an unverifiable topic must not claim the adjacent non-forum branch"
     );
@@ -1297,18 +1281,57 @@ async fn unverifiable_topic_never_claims_branches_or_clarification() {
 ///
 /// Panics when an assertion fails.
 #[tokio::test]
-async fn pending_join_requires_the_exact_trigger() {
+async fn old_or_other_speaker_anchor_never_locks_out_followup() {
     let chat = chat_fixture();
     let scope = BranchScope::non_forum(ChatId(7));
     let now = time::Instant::now();
+    for index in 0_i32..18_i32 {
+        assert!(
+            record_reply_at(
+                &chat,
+                ReplyReceipt {
+                    scope,
+                    message_id: MessageId(100 + index),
+                    sender: Some(UserId(1)),
+                    initiative: false,
+                    since: None,
+                    asked_question: index == 17_i32,
+                },
+                now,
+            )
+            .await
+        );
+    }
+    assert_eq!(
+        chat.branch_relation(scope, Some(UserId(28)), Some(MessageId(100)))
+            .await,
+        BranchRelation::Inactive,
+        "an anchor older than the retained window is not a cross-speaker branch"
+    );
+    assert_eq!(
+        chat.branch_relation(scope, Some(UserId(28)), Some(MessageId(117)))
+            .await,
+        BranchRelation::Same,
+        "a reply to another speaker's retained bot message stays same-branch"
+    );
+    assert_eq!(
+        chat.branch_relation(scope, Some(UserId(1)), Some(MessageId(100)))
+            .await,
+        BranchRelation::Inactive,
+        "replying to an old bot message never reports a cross branch"
+    );
+    assert_eq!(
+        chat.branch_relation(scope, Some(UserId(1)), None).await,
+        BranchRelation::SameClarification,
+        "the speaker's follow-up keeps its own pending clarification"
+    );
     assert!(
         record_reply_at(
             &chat,
             ReplyReceipt {
                 scope,
-                message_id: MessageId(500),
-                trigger_id: MessageId(10),
-                sender: Some(UserId(1)),
+                message_id: MessageId(118),
+                sender: Some(UserId(28)),
                 initiative: false,
                 since: None,
                 asked_question: false,
@@ -1318,47 +1341,83 @@ async fn pending_join_requires_the_exact_trigger() {
         .await
     );
     assert_eq!(
-        chat.branch_relation(scope, Some(UserId(28)), MessageId(20), Some(MessageId(500)))
-            .await,
+        chat.branch_relation(scope, Some(UserId(28)), None).await,
         BranchRelation::Same
     );
+    let router = Router::new(None, None);
+    let followup_msg = routed_message(205, 1_700_000_205, 7, Some((28, "Вадик")), "а что там?");
+    let followup_input = resolved_input("а что там?", true, AddressKind::None, None);
+    let outcome = router
+        .gate_outcome(JEV, &chat, &followup_msg, &followup_input)
+        .await;
+    assert_eq!(outcome.decision, Decision::Reply);
+    assert!(!outcome.initiative);
+}
+
+/// # Panics
+///
+/// Panics when an assertion fails.
+#[tokio::test]
+async fn branch_relation_is_read_only_for_live_exchanges() {
+    let scope = BranchScope::non_forum(ChatId(7));
+    let empty = chat_fixture();
+    for _ in 0_i32..128_i32 {
+        let _relation = empty.branch_relation(scope, Some(UserId(28)), None).await;
+    }
     assert!(
-        record_reply_at(
-            &chat,
-            ReplyReceipt {
-                scope,
-                message_id: MessageId(501),
-                trigger_id: MessageId(21),
-                sender: Some(UserId(28)),
-                initiative: false,
-                since: None,
-                asked_question: false,
-            },
-            now,
-        )
-        .await
+        !empty.followup_active(scope).await,
+        "a read-only relation query must not insert speakers"
     );
+
+    let chat = chat_fixture();
+    let now = time::Instant::now();
+    let limit = config().chat.max_active_chats;
+    for index in 0..limit {
+        let user = UserId(10_000_u64 + u64::try_from(index).unwrap_or(0));
+        let message = i32::try_from(index).unwrap_or(0_i32);
+        assert!(
+            record_reply_at(
+                &chat,
+                ReplyReceipt {
+                    scope,
+                    message_id: MessageId(1_000_000 + message),
+                    sender: Some(user),
+                    initiative: false,
+                    since: None,
+                    asked_question: false,
+                },
+                now,
+            )
+            .await
+        );
+    }
+    let router = Router::new(None, None);
+    let message = routed_message(
+        3_000_000,
+        1_700_003_000,
+        7,
+        Some((1, "Денис")),
+        "а что там?",
+    );
+    let input = resolved_input("а что там?", true, AddressKind::None, None);
+    for _ in 0_i32..128_i32 {
+        assert_eq!(
+            router
+                .gate_outcome(JEV, &chat, &message, &input)
+                .await
+                .decision,
+            Decision::Wait
+        );
+    }
     assert!(
-        record_reply_at(
-            &chat,
-            ReplyReceipt {
-                scope,
-                message_id: MessageId(502),
-                trigger_id: MessageId(20),
-                sender: Some(UserId(28)),
-                initiative: false,
-                since: None,
-                asked_question: false,
-            },
-            now,
-        )
-        .await
+        chat.followup_active(scope).await,
+        "repeated relation queries must not evict live exchanges"
     );
     assert_eq!(
-        chat.branch_relation(scope, Some(UserId(28)), MessageId(22), None)
+        chat.branch_relation(scope, Some(UserId(10_000)), None)
             .await,
-        BranchRelation::Ambiguous,
-        "a response with another trigger must not consume the pending join"
+        BranchRelation::Same,
+        "the oldest live exchange survives repeated read-only evaluations"
     );
 }
 
@@ -1366,7 +1425,7 @@ async fn pending_join_requires_the_exact_trigger() {
 ///
 /// Panics when an assertion fails.
 #[tokio::test]
-async fn parallel_participants_keep_independent_pending_joins() {
+async fn parallel_participants_keep_independent_exchanges() {
     let chat = chat_fixture();
     let scope = BranchScope::non_forum(ChatId(7));
     let now = time::Instant::now();
@@ -1376,7 +1435,6 @@ async fn parallel_participants_keep_independent_pending_joins() {
             ReplyReceipt {
                 scope,
                 message_id: MessageId(500),
-                trigger_id: MessageId(10),
                 sender: Some(UserId(1)),
                 initiative: false,
                 since: None,
@@ -1387,19 +1445,17 @@ async fn parallel_participants_keep_independent_pending_joins() {
         .await
     );
     let (first, second) = tokio::join!(
-        chat.branch_relation(scope, Some(UserId(28)), MessageId(20), Some(MessageId(500))),
-        chat.branch_relation(scope, Some(UserId(29)), MessageId(21), Some(MessageId(500)))
+        chat.branch_relation(scope, Some(UserId(28)), Some(MessageId(500))),
+        chat.branch_relation(scope, Some(UserId(29)), Some(MessageId(500)))
     );
     assert_eq!(first, BranchRelation::Same);
     assert_eq!(second, BranchRelation::Same);
     assert_eq!(
-        chat.branch_relation(scope, Some(UserId(28)), MessageId(30), None)
-            .await,
+        chat.branch_relation(scope, Some(UserId(28)), None).await,
         BranchRelation::Cross
     );
     assert_eq!(
-        chat.branch_relation(scope, Some(UserId(29)), MessageId(31), None)
-            .await,
+        chat.branch_relation(scope, Some(UserId(29)), None).await,
         BranchRelation::Cross
     );
     let (first_ok, second_ok) = tokio::join!(
@@ -1408,7 +1464,6 @@ async fn parallel_participants_keep_independent_pending_joins() {
             ReplyReceipt {
                 scope,
                 message_id: MessageId(501),
-                trigger_id: MessageId(20),
                 sender: Some(UserId(28)),
                 initiative: false,
                 since: None,
@@ -1421,7 +1476,6 @@ async fn parallel_participants_keep_independent_pending_joins() {
             ReplyReceipt {
                 scope,
                 message_id: MessageId(502),
-                trigger_id: MessageId(21),
                 sender: Some(UserId(29)),
                 initiative: false,
                 since: None,
@@ -1433,13 +1487,11 @@ async fn parallel_participants_keep_independent_pending_joins() {
     assert!(first_ok);
     assert!(second_ok);
     assert_eq!(
-        chat.branch_relation(scope, Some(UserId(28)), MessageId(32), None)
-            .await,
+        chat.branch_relation(scope, Some(UserId(28)), None).await,
         BranchRelation::Same
     );
     assert_eq!(
-        chat.branch_relation(scope, Some(UserId(29)), MessageId(33), None)
-            .await,
+        chat.branch_relation(scope, Some(UserId(29)), None).await,
         BranchRelation::Same
     );
 }
@@ -1448,7 +1500,7 @@ async fn parallel_participants_keep_independent_pending_joins() {
 ///
 /// Panics when an assertion fails.
 #[tokio::test(start_paused = true)]
-async fn explicit_reply_pending_join_does_not_renew_before_confirmation() {
+async fn explicit_reply_does_not_renew_before_confirmation() {
     let chat = chat_fixture();
     let scope = BranchScope::non_forum(ChatId(7));
     let now = time::Instant::now();
@@ -1459,7 +1511,6 @@ async fn explicit_reply_pending_join_does_not_renew_before_confirmation() {
             ReplyReceipt {
                 scope,
                 message_id: MessageId(500),
-                trigger_id: MessageId(10),
                 sender: Some(UserId(1)),
                 initiative: false,
                 since: None,
@@ -1470,7 +1521,7 @@ async fn explicit_reply_pending_join_does_not_renew_before_confirmation() {
         .await
     );
     assert_eq!(
-        chat.branch_relation(scope, Some(UserId(28)), MessageId(20), Some(MessageId(500)))
+        chat.branch_relation(scope, Some(UserId(28)), Some(MessageId(500)))
             .await,
         BranchRelation::Same
     );
@@ -1495,7 +1546,6 @@ async fn explicit_reply_to_initiative_or_untracked_bot_message_starts_on_confirm
             ReplyReceipt {
                 scope,
                 message_id: MessageId(100),
-                trigger_id: MessageId(10),
                 sender: Some(UserId(1)),
                 initiative: true,
                 since: None,
@@ -1506,7 +1556,7 @@ async fn explicit_reply_to_initiative_or_untracked_bot_message_starts_on_confirm
         .await
     );
     assert_eq!(
-        chat.branch_relation(scope, Some(UserId(28)), MessageId(20), Some(MessageId(100)))
+        chat.branch_relation(scope, Some(UserId(28)), Some(MessageId(100)))
             .await,
         BranchRelation::Same
     );
@@ -1517,7 +1567,6 @@ async fn explicit_reply_to_initiative_or_untracked_bot_message_starts_on_confirm
             ReplyReceipt {
                 scope,
                 message_id: MessageId(101),
-                trigger_id: MessageId(20),
                 sender: Some(UserId(28)),
                 initiative: false,
                 since: None,
@@ -1529,7 +1578,7 @@ async fn explicit_reply_to_initiative_or_untracked_bot_message_starts_on_confirm
     );
     assert!(chat.followup_active(scope).await);
     assert_eq!(
-        chat.branch_relation(scope, Some(UserId(29)), MessageId(21), Some(MessageId(100)))
+        chat.branch_relation(scope, Some(UserId(29)), Some(MessageId(100)))
             .await,
         BranchRelation::Same
     );
@@ -1539,7 +1588,6 @@ async fn explicit_reply_to_initiative_or_untracked_bot_message_starts_on_confirm
             ReplyReceipt {
                 scope,
                 message_id: MessageId(102),
-                trigger_id: MessageId(21),
                 sender: Some(UserId(29)),
                 initiative: false,
                 since: None,
@@ -1550,8 +1598,7 @@ async fn explicit_reply_to_initiative_or_untracked_bot_message_starts_on_confirm
         .await
     );
     assert_eq!(
-        chat.branch_relation(scope, Some(UserId(29)), MessageId(22), None)
-            .await,
+        chat.branch_relation(scope, Some(UserId(29)), None).await,
         BranchRelation::Same
     );
 }
@@ -1565,7 +1612,7 @@ async fn explicit_reply_to_untracked_bot_message_starts_branch_on_confirmation()
     let scope = BranchScope::non_forum(ChatId(7));
     let now = time::Instant::now();
     assert_eq!(
-        chat.branch_relation(scope, Some(UserId(28)), MessageId(20), Some(MessageId(999)))
+        chat.branch_relation(scope, Some(UserId(28)), Some(MessageId(999)))
             .await,
         BranchRelation::Inactive
     );
@@ -1576,7 +1623,6 @@ async fn explicit_reply_to_untracked_bot_message_starts_branch_on_confirmation()
             ReplyReceipt {
                 scope,
                 message_id: MessageId(501),
-                trigger_id: MessageId(20),
                 sender: Some(UserId(28)),
                 initiative: false,
                 since: None,
@@ -1588,8 +1634,7 @@ async fn explicit_reply_to_untracked_bot_message_starts_branch_on_confirmation()
     );
     assert!(chat.followup_active(scope).await);
     assert_eq!(
-        chat.branch_relation(scope, Some(UserId(28)), MessageId(21), None)
-            .await,
+        chat.branch_relation(scope, Some(UserId(28)), None).await,
         BranchRelation::Same
     );
 }
@@ -1611,7 +1656,6 @@ async fn explicit_reentry_does_not_let_an_earlier_completion_reopen_a_stop() {
             ReplyReceipt {
                 scope,
                 message_id: MessageId(700),
-                trigger_id: MessageId(10),
                 sender: Some(UserId(1)),
                 initiative: false,
                 since: None,
@@ -1634,10 +1678,9 @@ async fn explicit_reentry_does_not_let_an_earlier_completion_reopen_a_stop() {
         Decision::Reply
     );
     let status = chat.attention_status(chat_id, Some(UserId(1)), now).await;
-    assert!(!status.stop_suppressed);
     assert!(
-        !status.stop_resume_available,
-        "explicit re-entry clears the stop instead of leaving a resume window"
+        !status.stop_suppressed,
+        "explicit re-entry clears the stop without leaving a resume window"
     );
     assert!(
         !record_reply_at(
@@ -1645,7 +1688,6 @@ async fn explicit_reentry_does_not_let_an_earlier_completion_reopen_a_stop() {
             ReplyReceipt {
                 scope,
                 message_id: MessageId(701),
-                trigger_id: MessageId(11),
                 sender: Some(UserId(1)),
                 initiative: false,
                 since: Some(early),
@@ -1662,7 +1704,6 @@ async fn explicit_reentry_does_not_let_an_earlier_completion_reopen_a_stop() {
             ReplyReceipt {
                 scope,
                 message_id: MessageId(702),
-                trigger_id: MessageId(12),
                 sender: Some(UserId(1)),
                 initiative: false,
                 since: Some(now),
@@ -1679,7 +1720,7 @@ async fn explicit_reentry_does_not_let_an_earlier_completion_reopen_a_stop() {
 ///
 /// Panics when an assertion fails.
 #[tokio::test]
-async fn stop_isolates_only_the_stopped_speaker_and_drops_their_pending_join() {
+async fn stop_isolates_only_the_stopped_speaker_exchange() {
     let chat = chat_fixture();
     let scope = BranchScope::non_forum(ChatId(7));
     let now = time::Instant::now();
@@ -1689,7 +1730,6 @@ async fn stop_isolates_only_the_stopped_speaker_and_drops_their_pending_join() {
             ReplyReceipt {
                 scope,
                 message_id: MessageId(500),
-                trigger_id: MessageId(10),
                 sender: Some(UserId(1)),
                 initiative: false,
                 since: None,
@@ -1700,7 +1740,7 @@ async fn stop_isolates_only_the_stopped_speaker_and_drops_their_pending_join() {
         .await
     );
     assert_eq!(
-        chat.branch_relation(scope, Some(UserId(28)), MessageId(20), Some(MessageId(500)))
+        chat.branch_relation(scope, Some(UserId(28)), Some(MessageId(500)))
             .await,
         BranchRelation::Same
     );
@@ -1710,7 +1750,6 @@ async fn stop_isolates_only_the_stopped_speaker_and_drops_their_pending_join() {
             ReplyReceipt {
                 scope,
                 message_id: MessageId(501),
-                trigger_id: MessageId(20),
                 sender: Some(UserId(28)),
                 initiative: false,
                 since: None,
@@ -1721,12 +1760,12 @@ async fn stop_isolates_only_the_stopped_speaker_and_drops_their_pending_join() {
         .await
     );
     assert_eq!(
-        chat.branch_relation(scope, Some(UserId(1)), MessageId(21), Some(MessageId(501)))
+        chat.branch_relation(scope, Some(UserId(1)), Some(MessageId(501)))
             .await,
         BranchRelation::Same
     );
     assert_eq!(
-        chat.branch_relation(scope, Some(UserId(28)), MessageId(22), Some(MessageId(501)))
+        chat.branch_relation(scope, Some(UserId(28)), Some(MessageId(501)))
             .await,
         BranchRelation::Same
     );
@@ -1740,7 +1779,6 @@ async fn stop_isolates_only_the_stopped_speaker_and_drops_their_pending_join() {
             ReplyReceipt {
                 scope,
                 message_id: MessageId(502),
-                trigger_id: MessageId(21),
                 sender: Some(UserId(1)),
                 initiative: false,
                 since: Some(stale),
@@ -1756,7 +1794,6 @@ async fn stop_isolates_only_the_stopped_speaker_and_drops_their_pending_join() {
             ReplyReceipt {
                 scope,
                 message_id: MessageId(503),
-                trigger_id: MessageId(22),
                 sender: Some(UserId(28)),
                 initiative: false,
                 since: Some(now),
@@ -1767,13 +1804,11 @@ async fn stop_isolates_only_the_stopped_speaker_and_drops_their_pending_join() {
         .await
     );
     assert_eq!(
-        chat.branch_relation(scope, Some(UserId(1)), MessageId(23), None)
-            .await,
+        chat.branch_relation(scope, Some(UserId(1)), None).await,
         BranchRelation::Cross
     );
     assert_eq!(
-        chat.branch_relation(scope, Some(UserId(28)), MessageId(24), None)
-            .await,
+        chat.branch_relation(scope, Some(UserId(28)), None).await,
         BranchRelation::Same
     );
     assert!(chat.followup_active(scope).await);
@@ -1794,7 +1829,6 @@ async fn branches_are_scoped_expire_and_stop_is_personal() {
             ReplyReceipt {
                 scope,
                 message_id: MessageId(600),
-                trigger_id: MessageId(10),
                 sender: Some(UserId(1)),
                 initiative: false,
                 since: None,
@@ -1810,7 +1844,6 @@ async fn branches_are_scoped_expire_and_stop_is_personal() {
             ReplyReceipt {
                 scope,
                 message_id: MessageId(601),
-                trigger_id: MessageId(11),
                 sender: Some(UserId(28)),
                 initiative: false,
                 since: None,
@@ -1821,29 +1854,24 @@ async fn branches_are_scoped_expire_and_stop_is_personal() {
         .await
     );
     assert_eq!(
-        chat.branch_relation(scope, Some(UserId(1)), MessageId(12), None)
-            .await,
+        chat.branch_relation(scope, Some(UserId(1)), None).await,
         BranchRelation::Same
     );
     assert_eq!(
-        chat.branch_relation(scope, Some(UserId(28)), MessageId(13), None)
-            .await,
+        chat.branch_relation(scope, Some(UserId(28)), None).await,
         BranchRelation::Same
     );
     assert_eq!(
-        chat.branch_relation(scope, Some(UserId(29)), MessageId(14), None)
-            .await,
+        chat.branch_relation(scope, Some(UserId(29)), None).await,
         BranchRelation::Cross
     );
     chat.record_stop_at(scope, Some(UserId(1)), now).await;
     assert_eq!(
-        chat.branch_relation(scope, Some(UserId(1)), MessageId(15), None)
-            .await,
+        chat.branch_relation(scope, Some(UserId(1)), None).await,
         BranchRelation::Cross
     );
     assert_eq!(
-        chat.branch_relation(scope, Some(UserId(28)), MessageId(16), None)
-            .await,
+        chat.branch_relation(scope, Some(UserId(28)), None).await,
         BranchRelation::Same
     );
     assert!(chat.followup_active(scope).await);
@@ -1867,7 +1895,6 @@ async fn branches_are_scoped_expire_and_stop_is_personal() {
             ReplyReceipt {
                 scope,
                 message_id: MessageId(602),
-                trigger_id: MessageId(17),
                 sender: Some(UserId(1)),
                 initiative: false,
                 since: None,
@@ -1896,7 +1923,6 @@ async fn late_completion_after_stop_does_not_reopen_branch() {
             ReplyReceipt {
                 scope,
                 message_id: MessageId(700),
-                trigger_id: MessageId(10),
                 sender: Some(UserId(1)),
                 initiative: false,
                 since: None,
@@ -1913,7 +1939,6 @@ async fn late_completion_after_stop_does_not_reopen_branch() {
             ReplyReceipt {
                 scope,
                 message_id: MessageId(701),
-                trigger_id: MessageId(11),
                 sender: Some(UserId(1)),
                 initiative: false,
                 since: Some(started),
@@ -1924,4 +1949,85 @@ async fn late_completion_after_stop_does_not_reopen_branch() {
         .await
     );
     assert!(!chat.followup_active(scope).await);
+}
+
+/// # Panics
+///
+/// Panics when an assertion fails.
+#[tokio::test]
+async fn capacity_eviction_and_stop_clear_orphan_scope_anchors() {
+    let chat = chat_fixture();
+    let limit = config().chat.max_active_chats;
+    let base = time::Instant::now();
+    let oldest_scope = BranchScope::non_forum(ChatId(50_000));
+    assert!(
+        record_reply_at(
+            &chat,
+            ReplyReceipt {
+                scope: oldest_scope,
+                message_id: MessageId(70_000),
+                sender: Some(UserId(1)),
+                initiative: false,
+                since: None,
+                asked_question: false,
+            },
+            base,
+        )
+        .await
+    );
+    for index in 1..=limit {
+        let chat_offset = i64::try_from(index).unwrap_or(0);
+        let msg_offset = i32::try_from(index).unwrap_or(0);
+        let scope = BranchScope::non_forum(ChatId(50_000 + chat_offset));
+        assert!(
+            record_reply_at(
+                &chat,
+                ReplyReceipt {
+                    scope,
+                    message_id: MessageId(70_000 + msg_offset),
+                    sender: Some(UserId(1)),
+                    initiative: false,
+                    since: None,
+                    asked_question: false,
+                },
+                base + Duration::from_millis(u64::try_from(index).unwrap_or(0)),
+            )
+            .await
+        );
+    }
+    assert_eq!(
+        chat.branch_relation(oldest_scope, Some(UserId(28)), Some(MessageId(70_000)))
+            .await,
+        BranchRelation::Inactive,
+        "evicting the last speaker in a scope must also drop its anchors"
+    );
+
+    let stopped_scope = BranchScope::non_forum(ChatId(60_000));
+    assert!(
+        record_reply_at(
+            &chat,
+            ReplyReceipt {
+                scope: stopped_scope,
+                message_id: MessageId(80_000),
+                sender: Some(UserId(1)),
+                initiative: false,
+                since: None,
+                asked_question: false,
+            },
+            base + Duration::from_secs(1),
+        )
+        .await
+    );
+    chat.record_stop_at(
+        stopped_scope,
+        Some(UserId(1)),
+        base + Duration::from_secs(2),
+    )
+    .await;
+    assert_eq!(
+        chat.branch_relation(stopped_scope, Some(UserId(28)), Some(MessageId(80_000)))
+            .await,
+        BranchRelation::Inactive,
+        "stopping the last speaker in a scope must also drop its anchors"
+    );
 }

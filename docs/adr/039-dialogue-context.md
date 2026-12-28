@@ -26,7 +26,7 @@ A participant asks the bot to reply to somebody else's old message. The author o
 
 ### Attention and actions
 
-Participants can share a branch and one participant can join multiple branches. Scope active branches to chat, verified topic and a confirmed anchor. Maintain expiring participant references under a global size cap; keep initiative chat-wide and stops personal. When a reply is absent and branches compete, prefer clarification or silence over inventing an edge. A stop in one exchange cannot silence another speaker. Jev can suggest a continuation, never a Telegram target.
+Each participant holds at most one active exchange per `(chat, verified topic)` scope, backed by a bounded list of recent confirmed bot anchors per active scope, so replying to an older or another speaker's bot message rebinds the exchange rather than causing multi-branch ambiguity. `branch_relation` stays read-only apart from lazy expiration; only confirmed deliveries create or renew exchanges. Maintain expiring speaker exchanges and initiative clarifications under a global size cap (clearing scope anchors when no speakers remain); keep initiative chat-wide and stops personal. A stop in one exchange cannot silence another speaker. Jev can suggest a continuation, never a Telegram target.
 
 For example, if one person asks for a sticker on a second person's old message, the delivered sticker points to that original via `reply_to` and to the command via `triggered_by`. If the original disappears, do not send the sticker to the requester. A successful text fallback can point to the command instead. A queued tool result alone proves neither delivery nor a reply link.
 

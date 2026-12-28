@@ -376,15 +376,14 @@ impl ChatConfig {
         chat_attention::record_reply(self, receipt).await
     }
 
-    /// Resolves a message against live branches and queues a join for confirmed delivery.
+    /// Resolves a message against live exchanges in its scope.
     pub(crate) async fn branch_relation(
         &self,
         scope: BranchScope,
         sender: Option<UserId>,
-        message_id: MessageId,
         explicit_bot_reply: Option<MessageId>,
     ) -> BranchRelation {
-        chat_attention::branch_relation(self, scope, sender, message_id, explicit_bot_reply).await
+        chat_attention::branch_relation(self, scope, sender, explicit_bot_reply).await
     }
 
     /// Whether a same-speaker initiative reply is still open to clarification.
@@ -396,12 +395,12 @@ impl ChatConfig {
         chat_attention::initiative_clarification_active(self, scope, sender).await
     }
 
-    /// Forgets branches, pending joins, and clarification windows in `scope`.
+    /// Forgets follow-up exchanges and clarification windows in `scope`.
     pub(crate) async fn clear_followup(&self, scope: BranchScope) {
         chat_attention::clear_followup(self, scope).await;
     }
 
-    /// Forgets `speaker`'s membership, pending joins, and clarification window in `scope`.
+    /// Forgets `speaker`'s exchange and clarification window in `scope`.
     pub(crate) async fn clear_followup_for(&self, scope: BranchScope, speaker: Option<UserId>) {
         chat_attention::clear_followup_for(self, scope, speaker).await;
     }

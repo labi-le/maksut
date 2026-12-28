@@ -185,18 +185,18 @@ fn assert_links_closed(graph: &Graph) {
 async fn deep_chain_stops_after_two_hops() {
     let (_dir, pool) = graph_pool().await;
     let chat = ChatId(1);
-    let seed = insert(&pool, &RowSpec::user(1, 10, "Аня", 10, "seed").reply(11)).await;
-    let hop1 = insert(
-        &pool,
-        &RowSpec::user(1, 11, "Боря", 11, "hop one").reply(12),
-    )
-    .await;
+    let beyond = insert(&pool, &RowSpec::user(1, 13, "Гена", 13, "beyond")).await;
     let hop2 = insert(
         &pool,
         &RowSpec::user(1, 12, "Вера", 12, "hop two").reply(13),
     )
     .await;
-    let beyond = insert(&pool, &RowSpec::user(1, 13, "Гена", 13, "beyond")).await;
+    let hop1 = insert(
+        &pool,
+        &RowSpec::user(1, 11, "Боря", 11, "hop one").reply(12),
+    )
+    .await;
+    let seed = insert(&pool, &RowSpec::user(1, 10, "Аня", 10, "seed").reply(11)).await;
     let seeds = [seed];
     let request = Request::new(
         chat,
@@ -221,6 +221,8 @@ async fn deep_chain_stops_after_two_hops() {
 async fn expands_both_labels_and_keeps_assistant_role() {
     let (_dir, pool) = graph_pool().await;
     let chat = ChatId(1);
+    let parent = insert(&pool, &RowSpec::user(1, 10, "Аня", 21, "parent")).await;
+    let command = insert(&pool, &RowSpec::user(1, 11, "Боря", 22, "command")).await;
     let seed = insert(
         &pool,
         &RowSpec::assistant(1, 20, "bot answer")
@@ -229,8 +231,6 @@ async fn expands_both_labels_and_keeps_assistant_role() {
             .trigger(22),
     )
     .await;
-    let parent = insert(&pool, &RowSpec::user(1, 10, "Аня", 21, "parent")).await;
-    let command = insert(&pool, &RowSpec::user(1, 11, "Боря", 22, "command")).await;
     let seeds = [seed];
     let request = Request::new(
         chat,
@@ -258,10 +258,10 @@ async fn expands_both_labels_and_keeps_assistant_role() {
 async fn seeds_only_resolves_links_without_bodies_or_extra_rows() {
     let (_dir, pool) = graph_pool().await;
     let chat = ChatId(1);
-    let first = insert(&pool, &RowSpec::user(1, 10, "Аня", 10, "a").reply(11)).await;
-    let second = insert(&pool, &RowSpec::user(1, 11, "Боря", 11, "b").trigger(12)).await;
-    let third = insert(&pool, &RowSpec::user(1, 12, "Вера", 12, "c").reply(13)).await;
     let unselected = insert(&pool, &RowSpec::user(1, 13, "Гена", 13, "d")).await;
+    let third = insert(&pool, &RowSpec::user(1, 12, "Вера", 12, "c").reply(13)).await;
+    let second = insert(&pool, &RowSpec::user(1, 11, "Боря", 11, "b").trigger(12)).await;
+    let first = insert(&pool, &RowSpec::user(1, 10, "Аня", 10, "a").reply(11)).await;
     let seeds = [first, second, third];
     let request = Request::seeds_only(
         chat,
@@ -290,16 +290,16 @@ async fn seeds_only_resolves_links_without_bodies_or_extra_rows() {
 async fn omitted_text_still_filters_markup_and_links() {
     let (_dir, pool) = graph_pool().await;
     let chat = ChatId(1);
-    let child = insert(&pool, &RowSpec::user(1, 10, "Аня", 30, "child").reply(31)).await;
     let parent = insert(&pool, &RowSpec::user(1, 11, "Боря", 31, "parent body")).await;
-    let bad_child = insert(
-        &pool,
-        &RowSpec::user(1, 12, "Вера", 33, "bad child").reply(32),
-    )
-    .await;
+    let child = insert(&pool, &RowSpec::user(1, 10, "Аня", 30, "child").reply(31)).await;
     let _bad_parent = insert(
         &pool,
         &RowSpec::user(1, 13, "Гена", 32, "<tool_call>{\"x\":1}</tool_call>"),
+    )
+    .await;
+    let bad_child = insert(
+        &pool,
+        &RowSpec::user(1, 12, "Вера", 33, "bad child").reply(32),
     )
     .await;
     let child_seeds = [child];
@@ -555,4 +555,41 @@ async fn timeout_and_storage_failures_are_static() {
         future_deadline(),
     );
     assert_eq!(load(&pool, &storage_request).await, Err(ERR_STORAGE));
+}
+
+/// Rejects links whose target row is not older than the source row.
+///
+/// # Panics
+///
+/// Panics when an assertion fails.
+#[tokio::test]
+async fn causal_links_reject_newer_target_rows() {
+    let (_dir, pool) = graph_pool().await;
+    let earlier = insert(
+        &pool,
+        &RowSpec::user(1, 10, "А", 10, "earlier")
+            .reply(11)
+            .trigger(11),
+    )
+    .await;
+    let later = insert(
+        &pool,
+        &RowSpec::user(1, 11, "Б", 11, "later").reply(10).trigger(10),
+    )
+    .await;
+    let seeds = [earlier, later];
+    let request = Request::new(
+        ChatId(1),
+        TopicKey::NonForum,
+        &seeds,
+        0,
+        1_000,
+        future_deadline(),
+    );
+    let graph = load(&pool, &request).await.unwrap();
+    assert_eq!(node(&graph, earlier).reply_to, None);
+    assert_eq!(node(&graph, earlier).trigger, None);
+    assert_eq!(node(&graph, later).reply_to, Some(earlier));
+    assert_eq!(node(&graph, later).trigger, Some(earlier));
+    assert_links_closed(&graph);
 }

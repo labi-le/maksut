@@ -747,6 +747,14 @@ fn verify_collection() -> String {
 #[tokio::test]
 async fn selector_search_adds_linked_evidence_without_changing_rows() {
     let (_dir, pool) = test_pool().await;
+    let parent = insert(&pool, &RowSpec::user(1, 20, "собаки любят мясо", 11).at(10)).await;
+    for offset in 0_i64..3 {
+        let _filler = insert(
+            &pool,
+            &RowSpec::user(1, 30, "нейтральное сообщение", 20 + offset).at(12 + offset),
+        )
+        .await;
+    }
     let seed = insert(
         &pool,
         &RowSpec::user(1, 10, "котики любят рыбу", 10)
@@ -754,9 +762,19 @@ async fn selector_search_adds_linked_evidence_without_changing_rows() {
             .reply(11),
     )
     .await;
-    let parent = insert(&pool, &RowSpec::user(1, 20, "собаки любят мясо", 11).at(10)).await;
     let embed = mock_server(vec![
-        embeddings_body(&[axis(0), axis(1), axis(2), axis(3)]),
+        embeddings_body(&[
+            axis(0),
+            axis(1),
+            axis(2),
+            axis(3),
+            axis(0),
+            axis(1),
+            axis(2),
+            axis(3),
+            axis(0),
+            axis(1),
+        ]),
         embeddings_body(&[axis(0)]),
         json!({
             "choices": [{
@@ -777,12 +795,12 @@ async fn selector_search_adds_linked_evidence_without_changing_rows() {
                 (200, "{}".to_owned()),
                 (
                     200,
-                    json!({"result": {"points": [{"id": 1, "score": 0.9, "payload": {"message_id": 1, "chat_id": 1}}]}})
+                    json!({"result": {"points": [{"id": seed, "score": 0.9, "payload": {"message_id": seed, "chat_id": 1}}]}})
                         .to_string(),
                 ),
                 (
                     200,
-                    json!({"result": {"points": [{"id": 2, "score": 0.8, "payload": {"message_id": 2, "chat_id": 1}}]}})
+                    json!({"result": {"points": [{"id": parent, "score": 0.8, "payload": {"message_id": parent, "chat_id": 1}}]}})
                         .to_string(),
                 ),
             ],
@@ -809,7 +827,7 @@ async fn selector_search_adds_linked_evidence_without_changing_rows() {
     let outcome = chat_selector_index::index_chat_job(&chat, &pool, &qdrant, 1, "tok", 1000)
         .await
         .unwrap();
-    assert_eq!(outcome.changed, 2);
+    assert_eq!(outcome.changed, 5);
     let _current = insert(&pool, &RowSpec::user(1, 10, "current question", 900).at(30)).await;
     let input = chat_search_selector::SelectorInput {
         chat: &chat,

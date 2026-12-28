@@ -236,9 +236,9 @@ async fn cycles_self_links_and_shared_destination_labels() {
     let graph = load(&pool, &request).await.unwrap();
     let ids: Vec<i64> = graph.nodes.iter().map(|node| node.id).collect();
     assert_eq!(ids, vec![first, second, third]);
-    assert_eq!(node(&graph, first).reply_to, Some(second));
-    assert_eq!(node(&graph, second).reply_to, Some(third));
-    assert_eq!(node(&graph, third).reply_to, None);
+    assert_eq!(node(&graph, first).reply_to, None);
+    assert_eq!(node(&graph, second).reply_to, None);
+    assert_eq!(node(&graph, third).reply_to, Some(first));
     assert_links_closed(&graph);
 
     let self_row = insert(
