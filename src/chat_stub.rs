@@ -36,8 +36,8 @@ pub(crate) struct TurnProgress {
 /// stops progress after a failed or stalled edit.
 #[derive(Default)]
 struct ProgressState {
-    /// Set only after the first phase successfully sends the stub.
-    message_id: Option<MessageId>,
+    /// Receipt of the first successfully sent stub, including its confirmed parent.
+    receipt: Option<rich_message::MessageReceipt>,
     /// Text of the last requested edit.
     text: Option<String>,
     /// When the last edit was attempted; `None` before the first one.
@@ -74,9 +74,9 @@ impl TurnProgress {
         }
     }
 
-    /// Returns the stub created by any phase, if one was published.
-    pub(crate) async fn message_id(&self) -> Option<MessageId> {
-        self.inner.lock().await.message_id
+    /// Returns the confirmed receipt of the stub when one existed.
+    pub(crate) async fn receipt(&self) -> Option<rich_message::MessageReceipt> {
+        self.inner.lock().await.receipt
     }
 
     /// Publishes a mid-tool phase, dropping repeats and edits that arrive
@@ -112,7 +112,7 @@ impl TurnProgress {
         if state.broken || state.text.as_deref() == Some(phase.as_str()) {
             return;
         }
-        if matches!(mode, EditMode::Existing) && state.message_id.is_none() {
+        if matches!(mode, EditMode::Existing) && state.receipt.is_none() {
             return;
         }
         if matches!(mode, EditMode::Throttled)
@@ -124,12 +124,12 @@ impl TurnProgress {
         }
         state.text = Some(phase.clone());
         state.edited_at = Some(time::Instant::now());
-        let stub_message = if let Some(message_id) = state.message_id {
-            message_id
+        let stub_message = if let Some(receipt) = state.receipt {
+            MessageId(receipt.message_id)
         } else {
             let sent = time::timeout(
                 PROGRESS_EDIT_TIMEOUT,
-                rich_message::send_chat_chunk(
+                rich_message::send_chat_chunk_with_receipt(
                     &self.bot,
                     self.chat_id,
                     self.reply_to,
@@ -140,13 +140,13 @@ impl TurnProgress {
                 ),
             )
             .await;
-            let Ok(Some(created)) = sent else {
+            let Ok(Some(receipt)) = sent else {
                 state.broken = true;
                 tracing::debug!("thinking progress stub send failed");
                 return;
             };
-            state.message_id = Some(MessageId(created));
-            MessageId(created)
+            state.receipt = Some(receipt);
+            MessageId(receipt.message_id)
         };
         let edited = time::timeout(
             PROGRESS_EDIT_TIMEOUT,

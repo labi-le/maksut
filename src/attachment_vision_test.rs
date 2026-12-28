@@ -140,7 +140,7 @@ async fn describe_publishes_the_vision_phase() {
 
     let description = describe(&ctx, &prepared, budget(), Some(&progress), None).await;
     assert_eq!(description.as_deref(), Some("красная туманность"));
-    let stub = progress.message_id().await.expect("stub message id");
+    let stub = progress.receipt().await.expect("stub receipt").message_id;
     let requests = api.snapshot().await;
     let sends = requests
         .iter()
@@ -152,7 +152,7 @@ async fn describe_publishes_the_vision_phase() {
         .find(|request| request.method == "editmessagetext")
         .expect("vision phase edit");
     assert_eq!(edit.fields["text"], json!("👁 Описываю изображение"));
-    assert_eq!(edit.fields["message_id"], json!(stub.0));
+    assert_eq!(edit.fields["message_id"], json!(stub));
 }
 
 /// # Panics

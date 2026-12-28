@@ -1298,6 +1298,30 @@ async fn scheduled_sticker_only_reply_is_delivered_as_success() {
             && sticker.fields.get("reply_to_message_id").is_none(),
         "scheduled sticker must not reply to a message"
     );
+    let stored: (
+        Option<i64>,
+        Option<i64>,
+        Option<i64>,
+        Option<i64>,
+        i64,
+        String,
+    ) = sqlx::query_as(
+        "SELECT message_id, reply_to_message_id, trigger_message_id, thread_id, flags, text \
+             FROM chat_messages WHERE chat_id = ? AND role = 'assistant' ORDER BY id DESC LIMIT 1",
+    )
+    .bind(42_i64)
+    .fetch_one(&cfg.database)
+    .await
+    .unwrap();
+    assert_eq!(stored.0, Some(100_i64));
+    assert_eq!(stored.1, None);
+    assert_eq!(
+        stored.2, None,
+        "scheduled sticker has no interactive trigger"
+    );
+    assert_eq!(stored.3, None);
+    assert_eq!(stored.4, 0);
+    assert_eq!(stored.5, "[стикер]");
 }
 
 /// # Panics
@@ -1352,6 +1376,31 @@ async fn scheduled_text_and_sticker_reply_sends_both() {
             .any(|request| request.method == "sendsticker"
                 && request.fields["sticker"] == json!("sticker-7"))
     );
+    let stored: Vec<(
+        Option<i64>,
+        Option<i64>,
+        Option<i64>,
+        Option<i64>,
+        i64,
+        String,
+    )> = sqlx::query_as(
+        "SELECT message_id, reply_to_message_id, trigger_message_id, thread_id, flags, text \
+             FROM chat_messages WHERE chat_id = ? AND role = 'assistant' ORDER BY id",
+    )
+    .bind(42_i64)
+    .fetch_all(&cfg.database)
+    .await
+    .unwrap();
+    assert_eq!(stored.len(), 2);
+    assert_eq!(stored[0].5, "доставленный текст");
+    assert_eq!(stored[1].5, "[стикер]");
+    for (message_id, reply, trigger, thread, flags, _text) in stored {
+        assert!(message_id.is_some());
+        assert_eq!(reply, None);
+        assert_eq!(trigger, None);
+        assert_eq!(thread, None);
+        assert_eq!(flags, 0);
+    }
 }
 
 /// # Panics

@@ -1,5 +1,5 @@
 use crate::addressing::{AddressKind, BotMention, ReplyTarget};
-use crate::chat_attention::AttentionStatus;
+use crate::chat_attention::{AttentionStatus, BranchRelation, BranchScope};
 use crate::chat_style::is_stop_followup;
 use crate::prelude::{Message, UserId, time};
 use crate::router::{
@@ -11,35 +11,54 @@ use crate::{ChatConfig, ChatRouterSettings, ResolvedChatInput, RouterMode};
 /// Maximum characters of the sanitized sender label shown to the classifier.
 const MAX_SENDER_CHARS: usize = 120;
 
-/// How an unaddressed message relates to the active follow-up window.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum FollowupRelation {
-    /// No live follow-up window.
-    Inactive,
-    /// The active window belongs to this sender.
-    Same,
-    /// The active window belongs to another sender.
-    Cross,
-    /// The active window has an unattributed speaker.
-    Other,
-}
-
-impl FollowupRelation {
-    /// Whether a follow-up window is active.
-    const fn active(self) -> bool {
-        !matches!(self, Self::Inactive)
-    }
-
-    /// The active window belongs to this sender.
-    const fn same(self) -> bool {
-        matches!(self, Self::Same)
-    }
-
-    /// The active window belongs to another sender.
-    const fn cross(self) -> bool {
-        matches!(self, Self::Cross)
-    }
-}
+/// Generic bot nouns that can introduce a directed vocative.
+const GENERIC_BOT_VOCATIVES: &[&str] = &["робот", "бот", "нейросеть", "нейронка", "иишка"];
+/// Second-person forms that mark a request as directed.
+const SECOND_PERSON_FORMS: &[&str] = &[
+    "ты",
+    "тебя",
+    "тебе",
+    "тобой",
+    "тобою",
+    "твой",
+    "твоя",
+    "твое",
+    "твоё",
+    "твои",
+    "твоего",
+    "твоей",
+    "твоему",
+    "твоим",
+    "твоих",
+    "твоими",
+    "вы",
+    "вас",
+    "вам",
+    "вами",
+    "ваш",
+    "ваша",
+    "ваше",
+    "ваши",
+    "вашего",
+    "вашей",
+    "вашему",
+    "вашим",
+    "ваших",
+    "вашими",
+];
+/// Second-person modal verbs that can introduce a polite request.
+const SECOND_PERSON_MODALS: &[&str] = &["можешь", "можете"];
+/// Politeness words skipped before a leading imperative.
+const POLITE_PREFIXES: &[&str] = &[
+    "пожалуйста",
+    "плиз",
+    "пж",
+    "будь",
+    "добр",
+    "добра",
+    "любезен",
+    "любезна",
+];
 
 /// How a message relates to another participant's side of the exchange.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -64,6 +83,22 @@ impl PeerRelation {
     }
 }
 
+/// Attention-derived stop and clarification signals.
+struct AttentionSignals {
+    /// Whether the text is a stop phrase in context.
+    stop: bool,
+    /// A same-speaker clarification follows a recent initiative reply.
+    clarification: bool,
+}
+
+/// Prompt-derived evidence signals beyond explicit addressing.
+struct PromptSignals {
+    /// A third-person pronoun remark follows a recent bot turn.
+    third_person_candidate: bool,
+    /// A clear generic bot vocative with a second-person request.
+    generic_request: bool,
+}
+
 /// Facts gathered once before deciding one routed message.
 struct GateFacts<'msg> {
     /// Router settings for this chat.
@@ -76,20 +111,22 @@ struct GateFacts<'msg> {
     sender: Option<UserId>,
     /// Gate timestamp shared by all checks.
     now: time::Instant,
+    /// Chat and verified topic scope shared by attention checks.
+    scope: BranchScope,
     /// Whether the message is forwarded.
     forwarded: Forwarded,
-    /// Whether the text is a stop phrase in context.
-    stop: bool,
-    /// Relation to the active follow-up window.
-    followup: FollowupRelation,
+    /// Attention-derived stop and clarification signals.
+    attention: AttentionSignals,
+    /// Relation to live branches in the message scope.
+    followup: BranchRelation,
     /// Relation to another participant.
     peer: PeerRelation,
-    /// A third-person pronoun remark follows a recent bot turn.
-    third_person_candidate: bool,
+    /// Prompt-derived evidence signals.
+    prompt: PromptSignals,
 }
 
 impl<'msg> GateFacts<'msg> {
-    /// Collects bounded gate facts, including the active follow-up speaker.
+    /// Collects bounded gate facts, including branch and clarification state.
     async fn new(
         chat: &ChatConfig,
         settings: ChatRouterSettings,
@@ -98,29 +135,43 @@ impl<'msg> GateFacts<'msg> {
         now: time::Instant,
     ) -> Self {
         let sender = message.from.as_ref().map(|user| user.id);
-        let followup = if input.followup {
-            match chat.followup_speaker(message.chat.id).await {
-                None => FollowupRelation::Inactive,
-                Some(speaker) if speaker == sender => FollowupRelation::Same,
-                Some(Some(_)) => FollowupRelation::Cross,
-                Some(None) => FollowupRelation::Other,
-            }
+        let scope = BranchScope::from_message(message);
+        let parent = message.reply_to_message();
+        let explicit_bot_reply = if input.reply_target.is_bot()
+            || (input.reply_target == ReplyTarget::None
+                && parent.is_some_and(|reply| reply.from.as_ref().is_some_and(|user| user.is_bot)))
+        {
+            parent.map(|reply| reply.id)
         } else {
-            FollowupRelation::Inactive
+            None
+        };
+        let followup = if input.followup || explicit_bot_reply.is_some() {
+            chat.branch_relation(scope, sender, message.id, explicit_bot_reply)
+                .await
+        } else {
+            BranchRelation::Inactive
         };
         let unaddressed = input.address == AddressKind::None && !input.wake_name;
-        let third_person_candidate = unaddressed
-            && third_person_reference(&input.prompt)
-            && history_has_bot_turn(&input.router_history);
-        let stop = is_stop_followup(&input.prompt)
-            && (input.followup || input.prompt.split_whitespace().count() <= 7);
         let forwarded = if message.forward_origin().is_some() {
             Forwarded::Yes
         } else {
             Forwarded::No
         };
+        let generic_request = !forwarded.is_forwarded()
+            && !input.bot_mention.is_any()
+            && directed_generic_bot_request(&input.prompt);
+        let clarification = unaddressed
+            && !forwarded.is_forwarded()
+            && !input.bot_mention.is_any()
+            && is_clear_clarification(&input.prompt)
+            && chat.initiative_clarification_active(scope, sender).await;
+        let third_person_candidate = unaddressed
+            && third_person_reference(&input.prompt)
+            && history_has_bot_turn(&input.router_history);
+        let stop = is_stop_followup(&input.prompt)
+            && (input.followup || input.prompt.split_whitespace().count() <= 7);
         let peer = if unaddressed {
-            peer_relation(input, third_person_candidate)
+            peer_relation(input, third_person_candidate, generic_request)
         } else {
             PeerRelation::None
         };
@@ -130,11 +181,18 @@ impl<'msg> GateFacts<'msg> {
             input,
             sender,
             now,
+            scope,
             forwarded,
-            stop,
+            attention: AttentionSignals {
+                stop,
+                clarification,
+            },
             followup,
             peer,
-            third_person_candidate,
+            prompt: PromptSignals {
+                third_person_candidate,
+                generic_request,
+            },
         }
     }
 
@@ -148,6 +206,23 @@ impl<'msg> GateFacts<'msg> {
         self.input.address != AddressKind::None
             || self.input.reply_target.is_bot()
             || self.followup.active()
+    }
+
+    /// Whether the message is a solicited continuation or recent clarification.
+    fn solicited_followup(&self) -> bool {
+        self.prompt.generic_request
+            || self.attention.clarification
+            || (self.followup.same()
+                && (is_directed_request(&self.input.prompt)
+                    || is_substantive_question(&self.input.prompt)
+                    || is_choice_answer(&self.input.prompt)))
+    }
+
+    /// Whether an explicit nominative mention requests an immediate reply.
+    fn clear_solicited(&self) -> bool {
+        !self.forwarded.is_forwarded()
+            && self.input.bot_mention.is_nominative()
+            && is_directed_request(&self.input.prompt)
     }
 
     /// Logs and builds the final gate outcome.
@@ -169,11 +244,19 @@ impl<'msg> GateFacts<'msg> {
 }
 
 /// Classifies another-participant evidence for one resolved message.
-fn peer_relation(input: &ResolvedChatInput, third_person_candidate: bool) -> PeerRelation {
+fn peer_relation(
+    input: &ResolvedChatInput,
+    third_person_candidate: bool,
+    generic_request: bool,
+) -> PeerRelation {
     if input.address != AddressKind::None || input.wake_name {
         return PeerRelation::None;
     }
-    let other_vocative = addresses_other(&input.prompt);
+    let other_vocative = if generic_request {
+        generic_vocative_rest(&input.prompt).is_some_and(addresses_other)
+    } else {
+        addresses_other(&input.prompt)
+    };
     let evidence = input.reply_target.is_other() || input.reply_context.is_some() || other_vocative;
     if other_vocative || (!input.bot_mention.is_any() && !third_person_candidate && evidence) {
         PeerRelation::Directed
@@ -190,13 +273,17 @@ async fn stop_gate(
     facts: &GateFacts<'_>,
     cached_status: &mut Option<AttentionStatus>,
 ) -> Option<GateOutcome> {
-    if facts.stop && facts.unaddressed() && !facts.peer.directed() && !facts.direct_stop_context() {
+    if facts.attention.stop
+        && facts.unaddressed()
+        && !facts.peer.directed()
+        && !facts.direct_stop_context()
+    {
         *cached_status = Some(
             chat.attention_status(facts.message.chat.id, facts.sender, facts.now)
                 .await,
         );
     }
-    let in_context = facts.stop
+    let in_context = facts.attention.stop
         && !facts.peer.directed()
         && (facts.direct_stop_context()
             || cached_status.is_some_and(|status| status.initiative_cooling));
@@ -204,9 +291,9 @@ async fn stop_gate(
         return None;
     }
     if facts.message.chat.is_private() {
-        chat.clear_followup(facts.message.chat.id).await;
+        chat.clear_followup(facts.scope).await;
     } else {
-        chat.record_stop_at(facts.message.chat.id, facts.sender, facts.now)
+        chat.record_stop_at(facts.scope, facts.sender, facts.now)
             .await;
     }
     Some(facts.outcome(true, Decision::Silent, false))
@@ -223,8 +310,7 @@ async fn peer_gate(chat: &ChatConfig, facts: &GateFacts<'_>) -> Option<GateOutco
         Decision::Silent
     };
     if facts.followup.same() {
-        chat.clear_followup_for(facts.message.chat.id, facts.sender)
-            .await;
+        chat.clear_followup_for(facts.scope, facts.sender).await;
     }
     Some(facts.outcome(false, decision, false))
 }
@@ -300,7 +386,13 @@ pub(crate) async fn gate_outcome(
         Ok(cooling) => cooling,
         Err(outcome) => return outcome,
     };
-    if facts.followup.cross() && !input.bot_mention.is_any() && !facts.third_person_candidate {
+    if facts.followup.cross()
+        && facts.unaddressed()
+        && !input.bot_mention.is_any()
+        && !facts.prompt.third_person_candidate
+        && !facts.prompt.generic_request
+        && !facts.attention.clarification
+    {
         return facts.outcome(false, Decision::Wait, false);
     }
     if facts.unaddressed() && is_short_reaction(&input.prompt) {
@@ -308,18 +400,14 @@ pub(crate) async fn gate_outcome(
             Decision::Wait
         } else {
             if facts.followup.same() {
-                chat.clear_followup_for(message.chat.id, facts.sender).await;
+                chat.clear_followup_for(facts.scope, facts.sender).await;
             }
             Decision::Silent
         };
         return facts.outcome(false, decision, false);
     }
-    let directed_request = is_directed_request(&input.prompt);
-    let substantive_question = is_substantive_question(&input.prompt);
-    let solicited_followup = facts.followup.same()
-        && (directed_request || substantive_question || is_choice_answer(&input.prompt));
-    let clear_solicited =
-        !facts.forwarded.is_forwarded() && input.bot_mention.is_nominative() && directed_request;
+    let solicited_followup = facts.solicited_followup();
+    let clear_solicited = facts.clear_solicited();
     if facts.unaddressed() && !solicited_followup && !clear_solicited && initiative_cooling {
         let decision = if facts.followup.cross() {
             Decision::Wait
@@ -346,7 +434,7 @@ async fn classify_gate(
     let router_input = RouterInput {
         text: &input.prompt,
         address: input.address,
-        followup: facts.followup.active(),
+        followup: facts.followup.active() || facts.attention.clarification,
         stop: false,
         chat_kind: if message.chat.is_private() {
             ChatKind::Private
@@ -356,19 +444,20 @@ async fn classify_gate(
         forwarded: facts.forwarded,
         reply_context: input.reply_context.as_deref(),
         reply_target: input.reply_target,
-        bot_mention: input.bot_mention,
+        bot_mention: if facts.prompt.generic_request {
+            BotMention::Middle
+        } else {
+            input.bot_mention
+        },
         sender: &sender_label,
         wake_name: input.wake_name,
         history: &input.router_history,
     };
     let mut decision = router.decide(facts.settings, &router_input).await;
     let mut initiative = false;
-    let directed_request = is_directed_request(&input.prompt);
     let substantive_question = is_substantive_question(&input.prompt);
-    let solicited_followup = facts.followup.same()
-        && (directed_request || substantive_question || is_choice_answer(&input.prompt));
-    let clear_solicited =
-        !facts.forwarded.is_forwarded() && input.bot_mention.is_nominative() && directed_request;
+    let solicited_followup = facts.solicited_followup();
+    let clear_solicited = facts.clear_solicited();
     if facts.unaddressed() && matches!(decision, Decision::Reply | Decision::Sticker) {
         let mid_passing_mention = input.bot_mention.is_any()
             && !input.bot_mention.at_edge()
@@ -391,10 +480,10 @@ async fn classify_gate(
     if facts.unaddressed() && !facts.followup.cross() {
         match decision {
             Decision::Silent if facts.followup.same() => {
-                chat.clear_followup_for(message.chat.id, facts.sender).await;
+                chat.clear_followup_for(facts.scope, facts.sender).await;
             }
             Decision::Wait if facts.followup.same() && facts.peer.evidence() => {
-                chat.clear_followup_for(message.chat.id, facts.sender).await;
+                chat.clear_followup_for(facts.scope, facts.sender).await;
             }
             Decision::Silent | Decision::Wait | Decision::Reply | Decision::Sticker => {}
         }
@@ -466,6 +555,29 @@ fn is_substantive_question(text: &str) -> bool {
     text.chars().filter(|ch| ch.is_alphanumeric()).count() >= 3 && expects_answer(text)
 }
 
+/// Whether the text is a short, unambiguous question about a recent reply.
+fn is_clear_clarification(text: &str) -> bool {
+    let trimmed = text.trim();
+    let chars = trimmed.chars().count();
+    if chars == 0 || chars > 120 {
+        return false;
+    }
+    if !trimmed.ends_with('?')
+        || trimmed.contains('.')
+        || trimmed.contains('!')
+        || trimmed.contains(';')
+        || trimmed.contains("http://")
+        || trimmed.contains("https://")
+    {
+        return false;
+    }
+    let alnum = trimmed.chars().filter(|ch| ch.is_alphanumeric()).count();
+    alnum >= 2
+        && !is_short_reaction(trimmed)
+        && !addresses_other(trimmed)
+        && expects_answer(trimmed)
+}
+
 /// Whether the text is a standalone yes/no answer.
 fn is_choice_answer(text: &str) -> bool {
     let normalized: String = text
@@ -474,6 +586,110 @@ fn is_choice_answer(text: &str) -> bool {
         .filter(|ch| ch.is_alphanumeric())
         .collect();
     matches!(normalized.as_str(), "да" | "нет")
+}
+
+/// Whether `word` is one of the generic bot vocative nouns.
+fn is_generic_bot_noun(word: &str) -> bool {
+    let noun = word
+        .trim_matches(|ch: char| !ch.is_alphanumeric())
+        .to_lowercase();
+    GENERIC_BOT_VOCATIVES.contains(&noun.as_str())
+}
+
+/// Whether `word` can be the single adjective before a generic vocative.
+fn is_vocative_modifier(word: &str) -> bool {
+    word.chars().count() >= 2 && word.chars().all(|ch| ch.is_alphabetic() || ch == '-')
+}
+
+/// Splits the first whitespace-delimited word from the remaining text.
+fn split_first_word(text: &str) -> Option<(&str, &str)> {
+    let trimmed = text.trim_start();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let end = trimmed
+        .find(|ch: char| ch.is_whitespace())
+        .unwrap_or(trimmed.len());
+    let word = trimmed.get(..end)?;
+    let rest = trimmed.get(end..)?.trim_start();
+    Some((word, rest))
+}
+
+/// Returns the request text after a leading generic bot vocative.
+fn generic_vocative_rest(text: &str) -> Option<&str> {
+    let trimmed = text.trim_start();
+    if let Some(separator) = trimmed.find([',', ':', '!']) {
+        let (head, tail) = trimmed.split_at(separator);
+        let rest = tail.get(1..).unwrap_or_default().trim_start();
+        let words: Vec<&str> = head.split_whitespace().collect();
+        return match words.len() {
+            1 => words
+                .first()
+                .copied()
+                .filter(|noun| is_generic_bot_noun(noun))
+                .map(|_| rest),
+            2 => {
+                let modifier = words.first().copied()?;
+                let noun = words.last().copied()?;
+                (is_vocative_modifier(modifier) && is_generic_bot_noun(noun)).then_some(rest)
+            }
+            _ => None,
+        };
+    }
+    let (first, rest) = split_first_word(trimmed)?;
+    if is_generic_bot_noun(first) {
+        return Some(rest);
+    }
+    if !is_vocative_modifier(first) {
+        return None;
+    }
+    let (second, tail) = split_first_word(rest)?;
+    if !is_generic_bot_noun(second) {
+        return None;
+    }
+    Some(tail)
+}
+
+/// Whether `word` looks like a directed imperative request verb.
+fn is_imperative_request(word: &str) -> bool {
+    if word.chars().count() < 2 || !word.chars().all(char::is_alphabetic) {
+        return false;
+    }
+    if word.ends_with("ть") || word.ends_with("ти") || word.ends_with("чь") || word.ends_with("шь")
+    {
+        return false;
+    }
+    let direct = word.ends_with('й') || word.ends_with('ь') || word.ends_with('и');
+    let plural = word
+        .strip_suffix("те")
+        .is_some_and(|base| base.ends_with('й') || base.ends_with('ь') || base.ends_with('и'));
+    (direct || plural) && lower_has_action_verb(word)
+}
+
+/// Whether a message opens with a generic bot vocative and asks it directly.
+fn directed_generic_bot_request(text: &str) -> bool {
+    let Some(rest) = generic_vocative_rest(text) else {
+        return false;
+    };
+    let lower = rest.to_lowercase();
+    let words: Vec<&str> = lower
+        .split(|ch: char| !ch.is_alphanumeric())
+        .filter(|word| !word.is_empty())
+        .collect();
+    let has_second_person = words.iter().any(|word| SECOND_PERSON_FORMS.contains(word));
+    let has_modal = words.iter().any(|word| SECOND_PERSON_MODALS.contains(word));
+    let has_imperative = words.iter().copied().any(is_imperative_request);
+    if has_imperative {
+        if has_second_person || has_modal {
+            return true;
+        }
+        return words
+            .iter()
+            .copied()
+            .find(|word| !POLITE_PREFIXES.contains(word))
+            .is_some_and(is_imperative_request);
+    }
+    has_modal && lower_has_action_verb(&lower)
 }
 
 /// Whether an unaddressed message has the shape that can wake the bot.
@@ -507,6 +723,7 @@ pub(crate) fn history_needed(input: &ResolvedChatInput, forwarded: bool) -> bool
     input.address == AddressKind::None
         && (input.wake_name
             || (!forwarded && input.bot_mention.is_any())
+            || (!forwarded && directed_generic_bot_request(&input.prompt))
             || input.followup
             || (!forwarded
                 && input.reply_target == ReplyTarget::None

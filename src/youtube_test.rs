@@ -231,9 +231,14 @@ printf '%s\n' "$dir/result.mp4" > "$manifest"
     let _: u64 = fs::copy(av_fixture(), &selected.selection.files[0].path).unwrap();
     let (bot, calls, server) = recording_bot(true, true).await;
     drop(
-        send_media(
-            &bot,
-            ChatId(1),
+        send_media_to(
+            DeliveryTarget {
+                bot: &bot,
+                chat_id: ChatId(1),
+                thread_id: None,
+                reply_to: None,
+                allow_missing: false,
+            },
             &selected.selection.files[0],
             "caption",
             cfg.max_media_bytes,
@@ -335,9 +340,14 @@ async fn youtube_selected_format_failure_retries_once_without_losing_deadline_or
     let _: u64 = fs::copy(av_fixture(), &result.selection.files[0].path).unwrap();
     let (bot, calls, server) = recording_bot(true, true).await;
     drop(
-        send_media(
-            &bot,
-            ChatId(1),
+        send_media_to(
+            DeliveryTarget {
+                bot: &bot,
+                chat_id: ChatId(1),
+                thread_id: None,
+                reply_to: None,
+                allow_missing: false,
+            },
             &result.selection.files[0],
             "caption",
             cfg.max_media_bytes,

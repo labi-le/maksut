@@ -2,11 +2,13 @@ use crate::attachment_image::{
     AttachmentErrorKind, AttachmentFetcher, PreparedAttachment, prepare,
 };
 use crate::bounded_fetch::fetch;
-use crate::delivery::{SendPolicy, send_single_media};
+use crate::delivery::{DeliveryTarget, SendPolicy, send_single_media_to};
+use crate::dialogue_action::ActionAnchor;
 use crate::fetch_error::FetchCategory;
 use crate::log_fields::{content_kind, elapsed_ms};
 use crate::media::MediaKind;
 use crate::prelude::*;
+use crate::reply_target::TargetError;
 use crate::research_attachments::ResearchAttachment;
 use crate::torrent_providers::download_cookie;
 use std::io::ErrorKind;
@@ -24,6 +26,8 @@ pub(crate) struct AttachmentReport {
     pub failed: usize,
     /// Whether Telegram permanently rejected the target chat.
     pub permanent_failure: bool,
+    /// Confirmed Telegram id of the first uploaded attachment.
+    pub first_message_id: Option<i32>,
 }
 
 /// A file this delivery owns: `path` is a temp file removed exactly once, after
@@ -105,6 +109,44 @@ pub(crate) async fn send(
     attachments: &[ResearchAttachment],
     fetcher: &dyn AttachmentFetcher,
 ) -> AttachmentReport {
+    send_all(bot, chat_id, None, attachments, fetcher).await
+}
+
+/// Interactive attachments keep the turn's verified anchor and topic.
+pub(crate) async fn send_interactive(
+    bot: &Bot,
+    anchor: &ActionAnchor,
+    pool: &SqlitePool,
+    attachments: &[ResearchAttachment],
+    fetcher: &dyn AttachmentFetcher,
+) -> AttachmentReport {
+    send_all(
+        bot,
+        anchor.chat_id,
+        Some(InteractiveUpload { anchor, pool }),
+        attachments,
+        fetcher,
+    )
+    .await
+}
+
+/// Anchor and archive used to revalidate the destination of each upload.
+#[derive(Clone, Copy)]
+struct InteractiveUpload<'upload> {
+    /// Turn anchor supplying the reply target and topic.
+    anchor: &'upload ActionAnchor,
+    /// Pool used to revalidate the anchor before each upload.
+    pool: &'upload SqlitePool,
+}
+
+/// Delivers every attachment and summarizes the outcomes.
+async fn send_all(
+    bot: &Bot,
+    chat_id: ChatId,
+    interactive: Option<InteractiveUpload<'_>>,
+    attachments: &[ResearchAttachment],
+    fetcher: &dyn AttachmentFetcher,
+) -> AttachmentReport {
     let mut report = AttachmentReport::default();
     if attachments.is_empty() {
         return report;
@@ -117,8 +159,13 @@ pub(crate) async fn send(
     }
     tracing::debug!(count = attachments.len(), "attachments started");
     for (index, attachment) in attachments.iter().enumerate() {
-        match send_one(bot, chat_id, &dir, index, attachment, fetcher).await {
-            Ok(()) => report.sent = report.sent.saturating_add(1),
+        match send_one(bot, chat_id, interactive, &dir, index, attachment, fetcher).await {
+            Ok(message_id) => {
+                report.sent = report.sent.saturating_add(1);
+                if report.first_message_id.is_none() {
+                    report.first_message_id = Some(message_id);
+                }
+            }
             Err(SendFailure::ChatUnavailable) => {
                 report.failed = report.failed.saturating_add(1);
                 report.permanent_failure = true;
@@ -161,11 +208,12 @@ enum SendFailure {
 async fn send_one(
     bot: &Bot,
     chat_id: ChatId,
+    interactive: Option<InteractiveUpload<'_>>,
     dir: &Path,
     index: usize,
     attachment: &ResearchAttachment,
     fetcher: &dyn AttachmentFetcher,
-) -> Result<(), SendFailure> {
+) -> Result<i32, SendFailure> {
     let started = time::Instant::now();
     let kind = attachment.kind();
     let resolved = match resolve_attachment(dir, index, attachment, fetcher).await {
@@ -175,15 +223,37 @@ async fn send_one(
             return Err(SendFailure::Other);
         }
     };
+    let target = match interactive {
+        Some(upload) => match upload.anchor.destination(upload.pool).await {
+            Ok(destination) => DeliveryTarget {
+                bot,
+                chat_id,
+                thread_id: destination.thread_id,
+                reply_to: Some(destination.reply_to),
+                allow_missing: destination.allow_missing,
+            },
+            Err(error) => {
+                log_target_failure(index, &resolved, error, started);
+                remove_temp(&resolved.path).await;
+                return Err(SendFailure::Other);
+            }
+        },
+        None => DeliveryTarget {
+            bot,
+            chat_id,
+            thread_id: None,
+            reply_to: None,
+            allow_missing: false,
+        },
+    };
     let (_, max_bytes) = byte_cap();
     let send_kind = delivery_kind(resolved.kind, resolved.bytes);
     let budget = Duration::from_secs(config().telegram.request_timeout_secs);
     let deadline = time::Instant::now()
         .checked_add(budget)
         .unwrap_or_else(time::Instant::now);
-    let sent = send_single_media(
-        bot,
-        chat_id,
+    let sent = send_single_media_to(
+        target,
         InputFile::file(resolved.path.clone()).file_name(resolved.filename.clone()),
         send_kind,
         "",
@@ -197,9 +267,9 @@ async fn send_one(
     .await;
     remove_temp(&resolved.path).await;
     match sent {
-        Ok(_) => {
+        Ok(receipt) => {
             log_delivered(index, send_kind, &resolved, started);
-            Ok(())
+            Ok(receipt.message.id.0)
         }
         Err(error) => {
             log_upload_failure(
@@ -240,6 +310,28 @@ fn log_resolve_failure(
         attempt = failure.attempt,
         elapsed_ms = elapsed_ms(started),
         bytes = None::<u64>,
+        "attachment failed"
+    );
+}
+
+/// Logs a failed target recheck before upload.
+fn log_target_failure(
+    index: usize,
+    resolved: &ResolvedAttachment,
+    error: TargetError,
+    started: time::Instant,
+) {
+    tracing::warn!(
+        index,
+        kind = ?resolved.kind,
+        host = resolved.host.as_deref(),
+        path = resolved.url_path.as_deref(),
+        stage = "validate",
+        category = "target_unavailable",
+        reason = error.message(),
+        source = resolved.source,
+        elapsed_ms = elapsed_ms(started),
+        bytes = resolved.bytes,
         "attachment failed"
     );
 }

@@ -101,6 +101,10 @@ pub(crate) struct ToolState {
     pub self_memory_calls: usize,
     /// Archive media sends spent this turn.
     pub send_chat_media_calls: usize,
+    /// Interactive archived media waiting for the final reply anchor.
+    pub pending_media: Vec<media_send::PendingArchivedMedia>,
+    /// Whether a scheduled media send reached Telegram immediately.
+    pub media_delivered: bool,
     /// Image transcriptions spent this turn.
     pub transcribe_calls: usize,
     /// Code inspections spent this turn.
@@ -161,6 +165,8 @@ impl ToolState {
             sticker_intent: StickerIntent::default(),
             self_memory_calls: 0,
             send_chat_media_calls: 0,
+            pending_media: Vec::new(),
+            media_delivered: false,
             transcribe_calls: 0,
             inspect_calls: 0,
             chat_profile_calls: 0,
@@ -474,7 +480,14 @@ async fn send_chat_media_tool(
     state.send_chat_media_calls = state.send_chat_media_calls.saturating_add(1);
     ack_lookup(ctx, state);
     match media_send::run_tool(args, ctx).await {
-        Ok(output) => output,
+        Ok(media_send::MediaToolOutcome::Queued { pending, output }) => {
+            state.pending_media.push(pending);
+            output
+        }
+        Ok(media_send::MediaToolOutcome::Sent(output)) => {
+            state.media_delivered = true;
+            output
+        }
         Err(reason) => reason,
     }
 }

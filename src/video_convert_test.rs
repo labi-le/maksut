@@ -248,10 +248,16 @@ async fn assert_webm_delivery(video: &Path, audio: &Path) {
     let send_deadline = time::Instant::now()
         .checked_add(Duration::from_secs(20))
         .expect("twenty seconds must fit in the clock range");
+    let target = DeliveryTarget {
+        bot: &bot,
+        chat_id: ChatId(1),
+        thread_id: None,
+        reply_to: None,
+        allow_missing: false,
+    };
     drop(
-        send_media(
-            &bot,
-            ChatId(1),
+        send_media_to(
+            target,
             &MediaFile {
                 path: video.to_path_buf(),
                 kind: MediaKind::Document,
@@ -264,9 +270,8 @@ async fn assert_webm_delivery(video: &Path, audio: &Path) {
         .unwrap(),
     );
     drop(
-        send_media(
-            &bot,
-            ChatId(1),
+        send_media_to(
+            target,
             &MediaFile {
                 path: audio.to_path_buf(),
                 kind: MediaKind::Document,
@@ -304,10 +309,16 @@ async fn assert_webm_delivery(video: &Path, audio: &Path) {
 async fn assert_cover_delivery(mixed: &Path, cover_only: &Path, deadline: time::Instant) {
     let (bot, records, server) = recording_bot(true, true).await;
     let caption = "video caption";
+    let target = DeliveryTarget {
+        bot: &bot,
+        chat_id: ChatId(1),
+        thread_id: None,
+        reply_to: None,
+        allow_missing: false,
+    };
     drop(
-        send_media(
-            &bot,
-            ChatId(1),
+        send_media_to(
+            target,
             &MediaFile {
                 path: mixed.to_path_buf(),
                 kind: MediaKind::Document,
@@ -320,9 +331,8 @@ async fn assert_cover_delivery(mixed: &Path, cover_only: &Path, deadline: time::
         .unwrap(),
     );
     assert!(
-        send_media(
-            &bot,
-            ChatId(1),
+        send_media_to(
+            target,
             &MediaFile {
                 path: cover_only.to_path_buf(),
                 kind: MediaKind::Document

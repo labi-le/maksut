@@ -129,6 +129,8 @@ pub(crate) struct FeatureApiState {
     pub missing_reply_id: Option<i64>,
     /// Reply target id whose strict send fails ambiguously.
     pub ambiguous_reply_id: Option<i64>,
+    /// Whether successful sends echo a requested reply target in `reply_to_message`.
+    pub reply_parent_echo: bool,
 }
 
 pub(crate) struct FeatureApi {
@@ -273,6 +275,8 @@ pub(crate) fn feature_message(
         } else {
             file
         };
+    } else {
+        message["text"] = serde_json::json!("delivered");
     }
     message
 }
@@ -312,6 +316,10 @@ impl FeatureApi {
     /// Queues one failure for the next `sendSticker` request.
     pub(crate) async fn fail_sticker_next(&self, reply: FeatureReply) {
         self.state.lock().await.sticker_replies.push_back(reply);
+    }
+    /// Makes successful sends echo the requested reply target as `reply_to_message`.
+    pub(crate) async fn echo_reply_parents(&self) {
+        self.state.lock().await.reply_parent_echo = true;
     }
     /// Makes every subsequent `sendMessage` fail non-permanently.
     pub(crate) async fn reject_send_message(&self) {
@@ -414,6 +422,7 @@ async fn serve_request(
     let send_message_failure_permanent = api_state.send_message_failure_permanent;
     let missing_reply_id = api_state.missing_reply_id;
     let ambiguous_reply_id = api_state.ambiguous_reply_id;
+    let reply_parent_echo = api_state.reply_parent_echo;
     let send_message_fails = if method == "sendmessage" {
         let limited = api_state
             .send_message_success_limit
@@ -496,17 +505,37 @@ async fn serve_request(
         }
         None => {
             let messages = fallback_messages(chat, &media, ordinal);
-            let result = if method == "sendmediagroup" {
-                serde_json::json!(messages)
+            let mut result = if method == "sendmediagroup" {
+                Value::Array(messages)
             } else {
                 messages
                     .into_iter()
                     .next()
                     .unwrap_or_else(|| feature_message(chat, *ordinal, None, ""))
             };
+            if reply_parent_echo && let Some(target) = reply_target {
+                if let Value::Array(items) = &mut result {
+                    for message in items {
+                        attach_reply_parent(message, chat, target);
+                    }
+                } else {
+                    attach_reply_parent(&mut result, chat, target);
+                }
+            }
             Some(serde_json::json!({"ok": true, "result": result}))
         }
     }
+}
+
+/// Copies the echoed reply parent into one successful response message.
+fn attach_reply_parent(message: &mut Value, chat: i64, target: i64) {
+    message["reply_to_message"] = serde_json::json!({
+        "message_id": target,
+        "date": 1_700_000_000_i64,
+        "chat": {"id": chat, "type": if chat < 0 { "supergroup" } else { "private" }},
+        "from": {"id": 1_i64, "is_bot": false, "first_name": "Owner"},
+        "text": "echoed parent",
+    });
 }
 
 /// Messages for a media reply that omitted file ids.

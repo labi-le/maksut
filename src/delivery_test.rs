@@ -1,5 +1,7 @@
 use crate::attachment_image::{AttachmentOrigin, PreparedAttachment};
 use crate::bounded_fetch::Fetched;
+use crate::chat_delivery::ReplyAnchor;
+use crate::dialogue_action::ActionAnchor;
 use crate::feature_support::*;
 use crate::fetch_error::{FetchCategory, FetchError};
 use crate::research_attachments::ResearchAttachment;
@@ -1309,7 +1311,7 @@ async fn rich_response_loss_does_not_fall_back_to_plain_text() {
         proposed_feature: true,
         ..Default::default()
     };
-    let delivered = rich_message::deliver_reply_text_with_options(
+    let delivered = rich_message::deliver_reply_text_with_receipt(
         &bot,
         ChatId(1),
         rich_message::ReplyOptions {
@@ -1323,7 +1325,8 @@ async fn rich_response_loss_does_not_fall_back_to_plain_text() {
         None,
         &reply,
     )
-    .await;
+    .await
+    .0;
     assert_eq!(delivered.first, None);
     assert!(!delivered.complete);
     assert_eq!(
@@ -1341,9 +1344,14 @@ async fn rich_response_loss_does_not_fall_back_to_plain_text() {
 #[tokio::test]
 async fn video_upload_timeout_does_not_fall_back_to_document() {
     let (bot, methods, server) = hanging_telegram_api(Duration::from_millis(300)).await;
-    let result = send_single_media(
-        &bot,
-        ChatId(1),
+    let result = send_single_media_to(
+        DeliveryTarget {
+            bot: &bot,
+            chat_id: ChatId(1),
+            thread_id: None,
+            reply_to: None,
+            allow_missing: false,
+        },
         InputFile::memory(vec![0_u8; 32]),
         MediaKind::Video,
         "caption",
@@ -1638,9 +1646,14 @@ async fn throttled_photo_fails_without_leaving_a_file() {
 async fn a_video_retry_must_fit_the_media_deadline() {
     let fixture = FeatureFixture::new(&["mp4"], "exit 0").await;
     fixture.api.reject_next(FeatureReply::Disconnect).await;
-    let result = send_single_media(
-        &fixture.api.bot,
-        ChatId(1),
+    let result = send_single_media_to(
+        DeliveryTarget {
+            bot: &fixture.api.bot,
+            chat_id: ChatId(1),
+            thread_id: None,
+            reply_to: None,
+            allow_missing: false,
+        },
         InputFile::memory(vec![0_u8; 32]),
         MediaKind::Video,
         "caption",
@@ -1659,4 +1672,590 @@ async fn a_video_retry_must_fit_the_media_deadline() {
         media_count, 1,
         "the 200 ms backoff cannot fit a 1 ms media deadline"
     );
+}
+
+/// # Panics
+///
+/// Panics when a fixture cannot be created or an assertion fails.
+#[tokio::test]
+async fn media_delivery_records_telegram_parent_trigger_and_topic() {
+    let (_dir, pool) = test_pool().await;
+    let sent: Message = serde_json::from_value(serde_json::json!({
+        "message_id": 501_i64,
+        "date": 1_700_000_000_i64,
+        "chat": {"id": -100_555_i64, "type": "supergroup"},
+        "photo": [{
+            "file_id": "photo-file",
+            "file_unique_id": "photo-unique",
+            "width": 32_i64,
+            "height": 32_i64
+        }],
+        "caption": "описание",
+        "reply_to_message": {
+            "message_id": 70_i64,
+            "date": 1_700_000_000_i64,
+            "chat": {"id": -100_555_i64, "type": "supergroup"},
+            "from": {"id": 2_i64, "is_bot": false, "first_name": "Member"},
+            "text": "исходное"
+        }
+    }))
+    .unwrap();
+    let mut report = DeliveryReport::new();
+    report.push(ChatId(-100_555), MediaKind::Photo, &sent, Some("описание"));
+    let url = Url::parse("https://example.com/post?token=secret#fragment").unwrap();
+    record_media_delivery(&pool, ChatId(-100_555), &url, &report, Some(73), Some(55)).await;
+    let stored: (
+        Option<i64>,
+        Option<i64>,
+        Option<i64>,
+        Option<i64>,
+        i64,
+        String,
+    ) = sqlx::query_as(
+        "SELECT message_id, reply_to_message_id, trigger_message_id, thread_id, flags, text \
+             FROM chat_messages WHERE chat_id = ? AND role = 'assistant' ORDER BY id DESC LIMIT 1",
+    )
+    .bind(-100_555_i64)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(stored.0, Some(501));
+    assert_eq!(stored.1, Some(70), "Telegram-confirmed parent is stored");
+    assert_eq!(
+        stored.2,
+        Some(73),
+        "interactive trigger is stored separately"
+    );
+    assert_eq!(stored.3, Some(55));
+    assert_eq!(stored.4, 0);
+    assert_eq!(
+        stored.5,
+        "[отправил фото по ссылке https://example.com/post]"
+    );
+}
+
+/// # Panics
+///
+/// Panics when a fixture cannot be created or an assertion fails.
+#[cfg(unix)]
+#[tokio::test]
+async fn forum_link_delivery_keeps_topic_and_records_interactive_trigger() {
+    let fixture = FeatureFixture::new(&["jpg"], "exit 0").await;
+    let chat = ChatId(-100_555);
+    set_group_enabled(&fixture.cfg.database, chat, true)
+        .await
+        .unwrap();
+    let message: Message = serde_json::from_value(serde_json::json!({
+        "message_id": 73_i64,
+        "date": 1_700_000_000_i64,
+        "chat": {"id": chat.0, "type": "supergroup"},
+        "is_topic_message": true,
+        "message_thread_id": 77_i64,
+        "from": {"id": 1_i64, "is_bot": false, "first_name": "Owner"},
+        "text": LINK
+    }))
+    .unwrap();
+    time::timeout(
+        Duration::from_secs(15),
+        Box::pin(handle_message(
+            fixture.api.bot.clone(),
+            message,
+            Arc::clone(&fixture.cfg),
+        )),
+    )
+    .await
+    .expect("media handler stalled")
+    .unwrap();
+    let requests = fixture.api.snapshot().await;
+    let media = requests
+        .iter()
+        .find(|request| request.is_media())
+        .expect("media must be delivered");
+    assert_eq!(media.fields["message_thread_id"], serde_json::json!(77));
+    let stored: (
+        Option<i64>,
+        Option<i64>,
+        Option<i64>,
+        Option<i64>,
+        i64,
+        String,
+    ) = sqlx::query_as(
+        "SELECT message_id, reply_to_message_id, trigger_message_id, thread_id, flags, text \
+             FROM chat_messages WHERE chat_id = ? AND role = 'assistant' ORDER BY id DESC LIMIT 1",
+    )
+    .bind(chat.0)
+    .fetch_one(&fixture.cfg.database)
+    .await
+    .unwrap();
+    assert_eq!(stored.0, Some(101_i64));
+    assert_eq!(stored.1, None);
+    assert_eq!(stored.2, Some(73_i64));
+    assert_eq!(stored.3, Some(77_i64));
+    assert_eq!(stored.4, 0);
+    assert_eq!(
+        stored.5,
+        "[отправил фото по ссылке https://www.youtube.com/playlist]"
+    );
+}
+
+/// # Panics
+///
+/// Panics when a fixture cannot be created or an assertion fails.
+#[cfg(unix)]
+#[tokio::test]
+async fn forum_album_delivery_keeps_topic_and_first_message_identity() {
+    let fixture = FeatureFixture::new(&["jpg", "jpg"], "exit 0").await;
+    let chat = ChatId(-100_555);
+    set_group_enabled(&fixture.cfg.database, chat, true)
+        .await
+        .unwrap();
+    let message: Message = serde_json::from_value(serde_json::json!({
+        "message_id": 73_i64,
+        "date": 1_700_000_000_i64,
+        "chat": {"id": chat.0, "type": "supergroup"},
+        "is_topic_message": true,
+        "message_thread_id": 77_i64,
+        "from": {"id": 1_i64, "is_bot": false, "first_name": "Owner"},
+        "text": LINK
+    }))
+    .unwrap();
+    time::timeout(
+        Duration::from_secs(15),
+        Box::pin(handle_message(
+            fixture.api.bot.clone(),
+            message,
+            Arc::clone(&fixture.cfg),
+        )),
+    )
+    .await
+    .expect("media handler stalled")
+    .unwrap();
+    let requests = fixture.api.snapshot().await;
+    let album = requests
+        .iter()
+        .find(|request| request.method == "sendmediagroup")
+        .expect("multiple photos must be sent as an album");
+    assert_eq!(album.fields["message_thread_id"], serde_json::json!(77));
+    let stored: (
+        Option<i64>,
+        Option<i64>,
+        Option<i64>,
+        Option<i64>,
+        i64,
+        String,
+    ) = sqlx::query_as(
+        "SELECT message_id, reply_to_message_id, trigger_message_id, thread_id, flags, text \
+             FROM chat_messages WHERE chat_id = ? AND role = 'assistant' ORDER BY id DESC LIMIT 1",
+    )
+    .bind(chat.0)
+    .fetch_one(&fixture.cfg.database)
+    .await
+    .unwrap();
+    assert_eq!(stored.0, Some(101_i64));
+    assert_eq!(stored.1, None);
+    assert_eq!(stored.2, Some(73_i64));
+    assert_eq!(stored.3, Some(77_i64));
+    assert_eq!(stored.4, 0);
+    assert_eq!(
+        stored.5,
+        "[отправил фото (2 шт.) по ссылке https://www.youtube.com/playlist]"
+    );
+}
+
+async fn insert_anchor_row(
+    pool: &SqlitePool,
+    chat_id: i64,
+    message_id: i32,
+    thread_id: Option<i32>,
+) -> i64 {
+    let result = sqlx::query(
+        "INSERT INTO chat_messages (chat_id, author_id, author_name, role, text, message_id, flags, created_at, compacted_at, thread_id) \
+         VALUES (?, 2, 'Участник', 'user', ?, ?, 0, 1_700_000_000, NULL, ?)",
+    )
+    .bind(chat_id)
+    .bind("старая реплика")
+    .bind(i64::from(message_id))
+    .bind(thread_id)
+    .execute(pool)
+    .await
+    .unwrap();
+    result.last_insert_rowid()
+}
+
+fn topic_message(chat_id: i64, message_id: i32, topic: Option<i32>) -> Message {
+    let mut payload = serde_json::json!({
+        "message_id": message_id,
+        "date": 1_700_000_000_i64,
+        "chat": {"id": chat_id, "type": "supergroup"},
+        "from": {"id": 1_i64, "is_bot": false, "first_name": "Owner"},
+        "text": "вопрос",
+    });
+    if let Some(topic) = topic {
+        payload["is_topic_message"] = serde_json::json!(true);
+        payload["message_thread_id"] = serde_json::json!(topic);
+    }
+    serde_json::from_value(payload).unwrap()
+}
+
+fn prepared_document(dir: &Path, filename: &str) -> (ResearchAttachment, PathBuf) {
+    let path = dir.join(filename);
+    fs::write(&path, b"payload").unwrap();
+    (
+        ResearchAttachment {
+            url: format!("https://cdn.example.com/{filename}"),
+            filename: filename.to_owned(),
+            prepared: Some(PreparedAttachment {
+                path: path.clone(),
+                kind: MediaKind::Document,
+                filename: filename.to_owned(),
+                host: Some("cdn.example.com".to_owned()),
+                url_path: Some(format!("/{filename}")),
+                bytes: 7,
+                origin: AttachmentOrigin::Direct,
+            }),
+        },
+        path,
+    )
+}
+
+fn prepared_photo(dir: &Path) -> (ResearchAttachment, PathBuf) {
+    let path = dir.join("attach-photo.png");
+    fs::write(&path, ONE_PIXEL_PNG).unwrap();
+    (
+        ResearchAttachment {
+            url: "https://cdn.example.com/photo.png".to_owned(),
+            filename: "photo.png".to_owned(),
+            prepared: Some(PreparedAttachment {
+                path: path.clone(),
+                kind: MediaKind::Photo,
+                filename: "attach-photo.png".to_owned(),
+                host: Some("cdn.example.com".to_owned()),
+                url_path: Some("/photo.png".to_owned()),
+                bytes: u64::try_from(ONE_PIXEL_PNG.len()).unwrap_or(u64::MAX),
+                origin: AttachmentOrigin::Direct,
+            }),
+        },
+        path,
+    )
+}
+
+/// # Panics
+///
+/// Panics when a fixture cannot be created or an assertion fails.
+#[tokio::test]
+async fn interactive_attachment_uses_selected_anchor_topic_and_document_fallback() {
+    let api = FeatureApi::new().await;
+    let (_pool_dir, pool) = test_pool().await;
+    let chat = -100_555_i64;
+    let row = insert_anchor_row(&pool, chat, 501, Some(55)).await;
+    let message = topic_message(chat, 900, Some(55));
+    let anchor = ActionAnchor::for_turn(&message, ReplyAnchor::Target(MessageId(501)), Some(row));
+    let files = tempfile::tempdir().unwrap();
+    let (attachment, path) = prepared_photo(files.path());
+    let fetcher = MockAttachmentFetcher::new();
+    api.reject_next(FeatureReply::reject("Bad Request: IMAGE_PROCESS_FAILED"))
+        .await;
+
+    let report =
+        attachment_send::send_interactive(&api.bot, &anchor, &pool, &[attachment], &fetcher).await;
+
+    assert_eq!((report.sent, report.failed), (1, 0));
+    assert_eq!(report.first_message_id, Some(101));
+    assert!(!path.exists(), "temp file must be removed after delivery");
+    let requests = api.snapshot().await;
+    let photo = requests
+        .iter()
+        .find(|request| request.method == "sendphoto")
+        .expect("photo attempt");
+    let document = requests
+        .iter()
+        .find(|request| request.method == "senddocument")
+        .expect("document fallback");
+    for request in [photo, document] {
+        assert_eq!(request.fields["message_thread_id"], serde_json::json!(55));
+        assert_eq!(
+            request
+                .fields
+                .pointer("/reply_parameters/message_id")
+                .and_then(Value::as_i64),
+            Some(501)
+        );
+        assert_ne!(
+            request
+                .fields
+                .pointer("/reply_parameters/allow_sending_without_reply")
+                .and_then(Value::as_bool),
+            Some(true),
+            "a selected anchor stays strict through fallback"
+        );
+    }
+}
+
+/// # Panics
+///
+/// Panics when a fixture cannot be created or an assertion fails.
+#[tokio::test]
+async fn interactive_attachment_without_selection_keeps_current_anchor_and_topic() {
+    let api = FeatureApi::new().await;
+    let (_pool_dir, pool) = test_pool().await;
+    let chat = -100_555_i64;
+    let message = topic_message(chat, 900, Some(55));
+    let anchor = ActionAnchor::for_turn(&message, ReplyAnchor::Current, None);
+    let files = tempfile::tempdir().unwrap();
+    let (attachment, path) = prepared_document(files.path(), "doc.bin");
+    let fetcher = MockAttachmentFetcher::new();
+
+    let report =
+        attachment_send::send_interactive(&api.bot, &anchor, &pool, &[attachment], &fetcher).await;
+
+    assert_eq!((report.sent, report.failed), (1, 0));
+    assert_eq!(report.first_message_id, Some(101));
+    assert!(!path.exists(), "temp file must be removed after delivery");
+    let requests = api.snapshot().await;
+    let document = requests
+        .iter()
+        .find(|request| request.method == "senddocument")
+        .expect("document upload");
+    assert_eq!(document.fields["message_thread_id"], serde_json::json!(55));
+    assert_eq!(
+        document
+            .fields
+            .pointer("/reply_parameters/message_id")
+            .and_then(Value::as_i64),
+        Some(900)
+    );
+    assert_eq!(
+        document
+            .fields
+            .pointer("/reply_parameters/allow_sending_without_reply")
+            .and_then(Value::as_bool),
+        Some(true)
+    );
+}
+
+/// # Panics
+///
+/// Panics when a fixture cannot be created or an assertion fails.
+#[tokio::test]
+async fn stale_or_fallback_anchor_fails_closed_and_cleans_temp() {
+    for case in [
+        "deleted",
+        "forgotten",
+        "other_topic",
+        "changed_id",
+        "fallback",
+        "fallback_unselected",
+    ] {
+        let api = FeatureApi::new().await;
+        let (_pool_dir, pool) = test_pool().await;
+        let chat = -100_555_i64;
+        let row = insert_anchor_row(&pool, chat, 501, Some(55)).await;
+        let message = topic_message(chat, 900, Some(55));
+        let anchor = if case.starts_with("fallback") {
+            let selected = (case != "fallback_unselected").then_some(row);
+            ActionAnchor::for_turn(&message, ReplyAnchor::Fallback, selected)
+        } else {
+            ActionAnchor::for_turn(&message, ReplyAnchor::Target(MessageId(501)), Some(row))
+        };
+        match case {
+            "deleted" => {
+                let _: sqlx::sqlite::SqliteQueryResult =
+                    sqlx::query("DELETE FROM chat_messages WHERE id = ?")
+                        .bind(row)
+                        .execute(&pool)
+                        .await
+                        .unwrap();
+            }
+            "forgotten" => {
+                let _: sqlx::sqlite::SqliteQueryResult =
+                    sqlx::query("UPDATE chat_messages SET flags = ? WHERE id = ?")
+                        .bind(FLAG_FORGOTTEN)
+                        .bind(row)
+                        .execute(&pool)
+                        .await
+                        .unwrap();
+            }
+            "other_topic" => {
+                let _: sqlx::sqlite::SqliteQueryResult =
+                    sqlx::query("UPDATE chat_messages SET thread_id = 56 WHERE id = ?")
+                        .bind(row)
+                        .execute(&pool)
+                        .await
+                        .unwrap();
+            }
+            "changed_id" => {
+                let _: sqlx::sqlite::SqliteQueryResult =
+                    sqlx::query("UPDATE chat_messages SET message_id = 777 WHERE id = ?")
+                        .bind(row)
+                        .execute(&pool)
+                        .await
+                        .unwrap();
+            }
+            "fallback" | "fallback_unselected" => {}
+            _ => unreachable!(),
+        }
+        let files = tempfile::tempdir().unwrap();
+        let (attachment, path) = prepared_document(files.path(), "doc.bin");
+        let fetcher = MockAttachmentFetcher::new();
+
+        let report =
+            attachment_send::send_interactive(&api.bot, &anchor, &pool, &[attachment], &fetcher)
+                .await;
+
+        assert_eq!(
+            (report.sent, report.failed, report.permanent_failure),
+            (0, 1, false),
+            "{case}"
+        );
+        assert_eq!(report.first_message_id, None, "{case}");
+        assert!(
+            !path.exists(),
+            "{case}: temp file must be removed on failure"
+        );
+        assert!(
+            api.snapshot().await.is_empty(),
+            "{case}: a rejected anchor must not upload or redirect"
+        );
+    }
+}
+
+/// # Panics
+///
+/// Panics when a fixture cannot be created or an assertion fails.
+#[tokio::test]
+async fn selection_rejected_attachment_is_not_sent_to_requester() {
+    let api = FeatureApi::new().await;
+    let (_pool_dir, pool) = test_pool().await;
+    let message = topic_message(-100_555, 900, Some(55));
+    let anchor =
+        ActionAnchor::for_turn(&message, ReplyAnchor::Current, None).with_selection_rejected(true);
+    let files = tempfile::tempdir().unwrap();
+    let (attachment, path) = prepared_document(files.path(), "doc.bin");
+    let fetcher = MockAttachmentFetcher::new();
+
+    let report =
+        attachment_send::send_interactive(&api.bot, &anchor, &pool, &[attachment], &fetcher).await;
+
+    assert_eq!(
+        (report.sent, report.failed, report.permanent_failure),
+        (0, 1, false)
+    );
+    assert_eq!(report.first_message_id, None);
+    assert!(!path.exists(), "temp file must be removed on rejection");
+    assert!(
+        api.snapshot().await.is_empty(),
+        "a rejected selection must not fall back to the requester"
+    );
+}
+
+/// # Panics
+///
+/// Panics when a fixture cannot be created or an assertion fails.
+#[tokio::test]
+async fn attachment_only_success_settles_followup_through_shared_chat() {
+    let api = FeatureApi::new().await;
+    let root = tempfile::tempdir().unwrap();
+    let mut settings = fake_settings(root.path(), "#!/bin/sh\n").await;
+    settings.chat = Some(offline_chat());
+    let cfg = Arc::new(settings);
+    let chat = cfg.chat.as_ref().unwrap();
+    let observer = chat.clone();
+    let message = topic_message(-100_555, 900, Some(55));
+    let files = tempfile::tempdir().unwrap();
+    let (attachment, path) = prepared_document(files.path(), "doc.bin");
+
+    deliver_chat_reply(
+        &api.bot,
+        &message,
+        &cfg,
+        chat,
+        false,
+        ChatReply {
+            attachments: vec![attachment],
+            started_at: Some(time::Instant::now()),
+            ..Default::default()
+        },
+        None,
+    )
+    .await;
+
+    let scope = chat_attention::BranchScope::from_message(&message);
+    time::timeout(Duration::from_secs(5), async {
+        loop {
+            if chat.followup_active(scope).await {
+                break;
+            }
+            time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("attachment-only delivery must settle the followup");
+    assert!(observer.followup_active(scope).await);
+    assert!(!path.exists(), "temp file must be removed after delivery");
+    let requests = api.snapshot().await;
+    let document = requests
+        .iter()
+        .find(|request| request.method == "senddocument")
+        .expect("attachment upload");
+    assert_eq!(
+        document
+            .fields
+            .pointer("/reply_parameters/message_id")
+            .and_then(Value::as_i64),
+        Some(900)
+    );
+}
+
+/// # Panics
+///
+/// Panics when a fixture cannot be created or an assertion fails.
+#[tokio::test]
+async fn attachment_only_failure_does_not_settle_followup() {
+    let api = FeatureApi::new().await;
+    let root = tempfile::tempdir().unwrap();
+    let mut settings = fake_settings(root.path(), "#!/bin/sh\n").await;
+    settings.chat = Some(offline_chat());
+    let cfg = Arc::new(settings);
+    let chat = cfg.chat.as_ref().unwrap();
+    let message = topic_message(-100_555, 900, Some(55));
+    let files = tempfile::tempdir().unwrap();
+    let (attachment, path) = prepared_document(files.path(), "doc.bin");
+    api.reject_next(FeatureReply::reject(
+        "Bad Request: not enough rights to send messages",
+    ))
+    .await;
+
+    deliver_chat_reply(
+        &api.bot,
+        &message,
+        &cfg,
+        chat,
+        false,
+        ChatReply {
+            attachments: vec![attachment],
+            started_at: Some(time::Instant::now()),
+            ..Default::default()
+        },
+        None,
+    )
+    .await;
+
+    time::timeout(Duration::from_secs(5), async {
+        loop {
+            if api
+                .snapshot()
+                .await
+                .iter()
+                .any(|request| request.method == "sendmessage")
+            {
+                break;
+            }
+            time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("failed attachment must report its failure note");
+    let scope = chat_attention::BranchScope::from_message(&message);
+    assert!(!chat.followup_active(scope).await);
+    assert!(!path.exists(), "temp file must be removed after failure");
 }

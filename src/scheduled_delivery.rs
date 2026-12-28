@@ -23,7 +23,7 @@ pub(crate) async fn record_delivered_text(
         } else {
             delivery.delivered_text.as_str()
         };
-        record_assistant(cfg, chat_id, message_id, delivered).await;
+        record_assistant(cfg, chat_id, message_id, None, delivered).await;
     }
 }
 
@@ -112,7 +112,15 @@ pub(crate) async fn deliver_sticker(
         .await
     {
         Ok(message) => {
-            record_assistant(cfg, chat_id, message.id.0, "[стикер]").await;
+            let receipt = rich_message::MessageReceipt::from_message(ChatId(chat_id), &message);
+            record_assistant(
+                cfg,
+                chat_id,
+                receipt.message_id,
+                receipt.reply_to,
+                "[стикер]",
+            )
+            .await;
             true
         }
         Err(error) => {
@@ -144,9 +152,16 @@ pub(crate) async fn deliver_attachments(
 }
 
 /// Records the delivered assistant message for later chat context.
-async fn record_assistant(cfg: &Settings, chat_id: i64, message_id: i32, text: &str) {
+async fn record_assistant(
+    cfg: &Settings,
+    chat_id: i64,
+    message_id: i32,
+    reply_to_message_id: Option<i32>,
+    text: &str,
+) {
     let record = RecordMessage::new(ChatId(chat_id), 0, "максут", "assistant", text)
-        .with_message_id(Some(message_id));
+        .with_message_id(Some(message_id))
+        .with_dialogue_links(reply_to_message_id, None);
     if let Err(error) = record_message(&cfg.database, record).await {
         tracing::debug!(%error, "scheduled assistant message record failed");
     }

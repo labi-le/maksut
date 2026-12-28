@@ -1,7 +1,7 @@
 use crate::chat_search_selector::SelectorInput;
 use crate::chat_selector_media::{MediaQuery, media_results};
 use crate::chat_selector_store as store;
-use crate::feature_support::FeatureApi;
+use crate::feature_support::{FeatureApi, FeatureReply};
 use crate::qdrant::QdrantClient;
 use crate::test_support::*;
 use crate::*;
@@ -352,6 +352,7 @@ async fn selector_tool_output_urls_do_not_authorize_read_url() {
         replay_ids: &[],
     };
     let mut state = ToolState::new(false, false);
+    state.lookup_acked = true;
     let search = json!({
         "function": {
             "name": "chat_search",
@@ -499,6 +500,10 @@ async fn selector_media_result_is_send_chat_media_compatible() {
         replay_ids: &[],
     };
     let mut state = ToolState::new(false, false);
+    state.lookup_acked = true;
+    api.reject_next(FeatureReply::reject("unexpected archived media send"))
+        .await;
+    api.reject_send_message().await;
     let search = json!({
         "function": {
             "name": "chat_search",
@@ -526,9 +531,20 @@ async fn selector_media_result_is_send_chat_media_compatible() {
             "arguments": "{\"message_id\":2}"
         }
     });
-    let sent = run_tool_call(&send, &ctx, &mut state).await;
-    assert!(sent.contains("фото кота"), "{sent}");
+    let queued = run_tool_call(&send, &ctx, &mut state).await;
+    assert!(queued.contains("подготовлено"), "{queued}");
+    assert!(queued.contains("медиа ещё не доставлено в чат"), "{queued}");
+    assert!(queued.contains("message_id=777"), "{queued}");
+    assert!(queued.contains(&key), "{queued}");
+    assert!(queued.contains("фото кота"), "{queued}");
+    assert!(!queued.contains("отправлено"), "{queued}");
     assert_eq!(state.send_chat_media_calls, 1);
+    assert_eq!(state.pending_media.len(), 1);
+    assert!(!state.media_delivered);
+    assert!(
+        api.snapshot().await.is_empty(),
+        "queued archived media must not be sent during the tool round"
+    );
     embed.task.abort();
     qdrant_server.task.abort();
     raw_server.task.abort();
@@ -617,6 +633,7 @@ async fn selector_tool_excludes_replayed_prompt_ids() {
         replay_ids: &replay,
     };
     let mut state = ToolState::new(false, false);
+    state.lookup_acked = true;
     let call = json!({
         "function": {
             "name": "chat_search",

@@ -764,7 +764,7 @@ async fn invalid_photo_url_does_not_publish_a_progress_stub() {
         "{output}"
     );
     assert_eq!(fetcher.calls(), 0);
-    assert_eq!(progress.message_id().await, None);
+    assert_eq!(progress.receipt().await, None);
     assert!(api.snapshot().await.is_empty());
     assert_eq!(state.research.attachments, Vec::<ResearchAttachment>::new());
 }
@@ -813,7 +813,7 @@ async fn photo_progress_publishes_download_phase_on_one_stub() {
         .as_ref()
         .expect("prepared image");
     let _guard = FileGuard(prepared.path.clone());
-    let stub = progress.message_id().await.expect("stub message id");
+    let stub = progress.receipt().await.expect("stub receipt").message_id;
     let requests = api.snapshot().await;
     let sends = requests
         .iter()
@@ -828,7 +828,7 @@ async fn photo_progress_publishes_download_phase_on_one_stub() {
         edit.fields["text"],
         json!("🖼 Скачиваю изображение с files.example.com")
     );
-    assert_eq!(edit.fields["message_id"], json!(stub.0));
+    assert_eq!(edit.fields["message_id"], json!(stub));
 
     api.clear().await;
     let rejected = TurnProgress::new(api.bot.clone(), ChatId(-920_044), MessageId(114), None);
@@ -843,6 +843,6 @@ async fn photo_progress_publishes_download_phase_on_one_stub() {
     )
     .await;
     assert_eq!(limit, "лимит вложений на ответ");
-    assert_eq!(rejected.message_id().await, None);
+    assert_eq!(rejected.receipt().await, None);
     assert!(api.snapshot().await.is_empty());
 }

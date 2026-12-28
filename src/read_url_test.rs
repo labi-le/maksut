@@ -632,7 +632,7 @@ async fn read_once_publishes_the_download_phase() {
     .await
     .expect("page hop");
     assert!(matches!(page, Hop::Page(_, _)), "expected a page hop");
-    let stub = progress.message_id().await.expect("stub message id");
+    let stub = progress.receipt().await.expect("stub receipt").message_id;
     let requests = api.snapshot().await;
     let sends = requests
         .iter()
@@ -648,7 +648,7 @@ async fn read_once_publishes_the_download_phase() {
         edits[0].fields["text"],
         json!("📄 Загружаю application/json")
     );
-    assert_eq!(edits[0].fields["message_id"], json!(stub.0));
+    assert_eq!(edits[0].fields["message_id"], json!(stub));
     server.task.abort();
 }
 
@@ -715,7 +715,7 @@ async fn cache_hit_does_not_create_a_progress_stub() {
     );
     let page = read(url, Some(&progress)).await.expect("cached page");
     assert!(page.text.contains("cached text"), "{}", page.text);
-    assert_eq!(progress.message_id().await, None);
+    assert_eq!(progress.receipt().await, None);
     assert!(api.snapshot().await.is_empty());
 }
 

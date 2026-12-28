@@ -3452,7 +3452,7 @@ async fn rich_reply_sends_one_send_rich_message_instead_of_chunking() {
         text: text.clone(),
         ..Default::default()
     };
-    let delivery = rich_message::deliver_reply_text_with_options(
+    let delivery = rich_message::deliver_reply_text_with_receipt(
         &bot,
         ChatId(1),
         rich_message::ReplyOptions {
@@ -3466,7 +3466,8 @@ async fn rich_reply_sends_one_send_rich_message_instead_of_chunking() {
         Some(markup),
         &reply,
     )
-    .await;
+    .await
+    .0;
     assert_eq!(delivery.first, Some((99_i32, None)));
     assert!(delivery.complete);
     let locked_calls = calls.lock().await;
@@ -3499,7 +3500,7 @@ async fn rich_reply_falls_back_to_send_message_when_bot_api_rejects_it() {
         proposed_feature: true,
         ..Default::default()
     };
-    let delivery = rich_message::deliver_reply_text_with_options(
+    let delivery = rich_message::deliver_reply_text_with_receipt(
         &bot,
         ChatId(1),
         rich_message::ReplyOptions {
@@ -3513,7 +3514,8 @@ async fn rich_reply_falls_back_to_send_message_when_bot_api_rejects_it() {
         None,
         &reply,
     )
-    .await;
+    .await
+    .0;
     assert_eq!(delivery.first, Some((99_i32, None)));
     assert!(delivery.complete);
     let locked_calls = calls.lock().await;
@@ -3575,7 +3577,7 @@ async fn rich_reply_retries_transient_disconnect_before_falling_back() {
         text: "а".repeat(4000),
         ..Default::default()
     };
-    let delivery = rich_message::deliver_reply_text_with_options(
+    let delivery = rich_message::deliver_reply_text_with_receipt(
         &bot,
         ChatId(1),
         rich_message::ReplyOptions {
@@ -3589,7 +3591,8 @@ async fn rich_reply_retries_transient_disconnect_before_falling_back() {
         None,
         &reply,
     )
-    .await;
+    .await
+    .0;
     assert_eq!(delivery.first, Some((99_i32, None)));
     assert!(delivery.complete);
     let calls = requests.lock().await;
@@ -5231,7 +5234,7 @@ async fn ordinary_chat_does_not_create_a_terminal_progress_stub() {
     .await
     .unwrap();
     assert_eq!(reply.text, "просто ответ");
-    assert_eq!(progress.message_id().await, None);
+    assert_eq!(progress.receipt().await, None);
     assert!(
         calls.lock().await.is_empty(),
         "ordinary reply touched Telegram: {:?}",

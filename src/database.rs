@@ -44,7 +44,7 @@ const SCHEMA: &[&str] = &[
     "CREATE TABLE IF NOT EXISTS download_failure_events (failure_rowid INTEGER NOT NULL, event_index INTEGER NOT NULL, stage TEXT NOT NULL, detail TEXT NOT NULL, exit_code INTEGER, PRIMARY KEY(failure_rowid, event_index))",
     "CREATE TABLE IF NOT EXISTS chat_turns (id INTEGER PRIMARY KEY AUTOINCREMENT, chat_id INTEGER NOT NULL, user_id INTEGER NOT NULL, role TEXT NOT NULL CHECK(role IN ('user', 'assistant')), content TEXT NOT NULL, created_at INTEGER NOT NULL)",
     "CREATE INDEX IF NOT EXISTS chat_turns_lookup ON chat_turns(chat_id, user_id, created_at)",
-    "CREATE TABLE IF NOT EXISTS chat_messages (id INTEGER PRIMARY KEY AUTOINCREMENT, chat_id INTEGER NOT NULL, author_id INTEGER NOT NULL, author_name TEXT NOT NULL, role TEXT NOT NULL CHECK(role IN ('user', 'assistant')), text TEXT NOT NULL, message_id INTEGER, flags INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL, compacted_at INTEGER, thread_id INTEGER)",
+    "CREATE TABLE IF NOT EXISTS chat_messages (id INTEGER PRIMARY KEY AUTOINCREMENT, chat_id INTEGER NOT NULL, author_id INTEGER NOT NULL, author_name TEXT NOT NULL, role TEXT NOT NULL CHECK(role IN ('user', 'assistant')), text TEXT NOT NULL, message_id INTEGER, flags INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL, compacted_at INTEGER, thread_id INTEGER, reply_to_message_id INTEGER, trigger_message_id INTEGER)",
     "CREATE INDEX IF NOT EXISTS chat_messages_lookup ON chat_messages(chat_id, compacted_at, id)",
     "CREATE INDEX IF NOT EXISTS chat_messages_chat_id ON chat_messages(chat_id, id)",
     "CREATE INDEX IF NOT EXISTS chat_messages_telegram_lookup ON chat_messages(chat_id, message_id)",
@@ -100,6 +100,14 @@ async fn ensure_schema(pool: &SqlitePool) -> Result<(), sqlx::Error> {
     }
     migrate_chat_turns(pool).await?;
     migrate_chat_message_threads(pool).await?;
+    migrate_chat_message_dialogue_links(pool).await?;
+    // Old databases lack the parent column while SCHEMA runs.
+    let _: SqliteQueryResult = sqlx::query(
+        "CREATE INDEX IF NOT EXISTS chat_messages_replies \
+         ON chat_messages(chat_id, reply_to_message_id, id) WHERE reply_to_message_id IS NOT NULL",
+    )
+    .execute(pool)
+    .await?;
     migrate_scheduled_runs(pool).await?;
     init_cache(pool).await?;
     media_store::init_media_store(pool).await?;
@@ -241,6 +249,35 @@ async fn migrate_chat_message_threads(pool: &SqlitePool) -> Result<(), sqlx::Err
             sqlx::query("ALTER TABLE chat_messages ADD COLUMN thread_id INTEGER")
                 .execute(pool)
                 .await?;
+    }
+    Ok(())
+}
+
+/// Adds missing dialogue link columns, each independently as nullable.
+///
+/// # Errors
+///
+/// Returns the SQLite error when a schema lookup or column addition fails.
+async fn migrate_chat_message_dialogue_links(pool: &SqlitePool) -> Result<(), sqlx::Error> {
+    for (column, statement) in [
+        (
+            "reply_to_message_id",
+            "ALTER TABLE chat_messages ADD COLUMN reply_to_message_id INTEGER",
+        ),
+        (
+            "trigger_message_id",
+            "ALTER TABLE chat_messages ADD COLUMN trigger_message_id INTEGER",
+        ),
+    ] {
+        let present: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM pragma_table_info('chat_messages') WHERE name = ?",
+        )
+        .bind(column)
+        .fetch_one(pool)
+        .await?;
+        if present == 0 {
+            let _: SqliteQueryResult = sqlx::query(statement).execute(pool).await?;
+        }
     }
     Ok(())
 }

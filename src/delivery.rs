@@ -2,7 +2,7 @@ use crate::retryable;
 use crate::rich_message::{delivery_failure, permanent_chat_error};
 use crate::*;
 use core::mem::take;
-use teloxide::types::User;
+use teloxide::types::{ThreadId, User};
 
 /// A media send failure with a user-facing reason.
 #[derive(Debug)]
@@ -123,14 +123,41 @@ pub(crate) struct SendPolicy {
     pub deadline: time::Instant,
 }
 
-/// Sends one media item, falling back to a document when allowed.
+/// Destination of one media delivery.
+#[derive(Clone, Copy)]
+pub(crate) struct DeliveryTarget<'bot> {
+    /// Bot handle used for uploads.
+    pub bot: &'bot Bot,
+    /// Chat receiving the media.
+    pub chat_id: ChatId,
+    /// Forum topic to send into.
+    pub thread_id: Option<i32>,
+    /// Message the upload replies to, when anchored.
+    pub reply_to: Option<MessageId>,
+    /// Whether Telegram may omit the anchor when it was deleted.
+    pub allow_missing: bool,
+}
+
+impl DeliveryTarget<'_> {
+    /// Reply parameters for this target, when a reply anchor is set.
+    fn reply_parameters(self) -> Option<ReplyParameters> {
+        let reply_to = self.reply_to?;
+        let parameters = ReplyParameters::new(reply_to);
+        Some(if self.allow_missing {
+            parameters.allow_sending_without_reply()
+        } else {
+            parameters
+        })
+    }
+}
+
+/// Sends one media item to a chat and forum topic.
 ///
 /// # Errors
 ///
 /// Fails when Telegram rejects the upload and no fallback applies.
-pub(crate) async fn send_single_media(
-    bot: &Bot,
-    chat_id: ChatId,
+pub(crate) async fn send_single_media_to(
+    target: DeliveryTarget<'_>,
     input: InputFile,
     kind: MediaKind,
     caption: &str,
@@ -140,8 +167,7 @@ pub(crate) async fn send_single_media(
     let started = time::Instant::now();
     match send_kind_once(
         attempt_deadline(kind, &policy),
-        bot,
-        chat_id,
+        target,
         &input,
         kind,
         caption,
@@ -159,7 +185,7 @@ pub(crate) async fn send_single_media(
                 policy.max_bytes,
             )?;
             tracing::warn!(kind = ?kind, "media upload failed, sending as document");
-            send_document_fallback(bot, chat_id, caption, document_input, policy.max_bytes).await
+            send_document_fallback(target, caption, document_input, policy.max_bytes).await
         }
     }
 }
@@ -215,16 +241,24 @@ fn resolve_failed_send(
 /// Fails when Telegram rejects the document upload or the request cannot be
 /// delivered.
 async fn send_document_fallback(
-    bot: &Bot,
-    chat_id: ChatId,
+    target: DeliveryTarget<'_>,
     caption: &str,
     document_input: InputFile,
     max_bytes: u64,
 ) -> Result<DeliveryReceipt, DeliveryError> {
-    bot.send_document(chat_id, document_input)
+    let mut request = target
+        .bot
+        .send_document(target.chat_id, document_input)
         .caption(caption)
         .parse_mode(ParseMode::Html)
-        .disable_notification(true)
+        .disable_notification(true);
+    if let Some(thread_id) = target.thread_id {
+        request = request.message_thread_id(ThreadId(MessageId(thread_id)));
+    }
+    if let Some(reply) = target.reply_parameters() {
+        request = request.reply_parameters(reply);
+    }
+    request
         .await
         .map(|message| DeliveryReceipt {
             kind: MediaKind::Document,
@@ -255,14 +289,13 @@ fn document_fallback(
 async fn send_kind_once(
     ctx: AttemptCtx<'_>,
     deadline: time::Instant,
-    bot: &Bot,
-    chat_id: ChatId,
+    target: DeliveryTarget<'_>,
     input: &InputFile,
     kind: MediaKind,
     caption: &str,
 ) -> Result<Message, AttemptFailure<teloxide::RequestError>> {
     let started = time::Instant::now();
-    let result = send_kind(bot, chat_id, InputFile::clone(input), kind, caption)
+    let result = send_kind(target, InputFile::clone(input), kind, caption)
         .await
         .map_err(delivery_failure);
     let Err(failure) = result else {
@@ -289,53 +322,84 @@ async fn send_kind_once(
 ///
 /// Returns the teloxide error when the request fails.
 async fn send_kind(
-    bot: &Bot,
-    chat_id: ChatId,
+    target: DeliveryTarget<'_>,
     input: InputFile,
     kind: MediaKind,
     caption: &str,
 ) -> Result<Message, teloxide::RequestError> {
+    let thread = target.thread_id.map(|id| ThreadId(MessageId(id)));
     match kind {
         MediaKind::Photo => {
-            bot.send_photo(chat_id, input)
+            let mut request = target
+                .bot
+                .send_photo(target.chat_id, input)
                 .caption(caption)
                 .parse_mode(ParseMode::Html)
-                .disable_notification(true)
-                .await
+                .disable_notification(true);
+            if let Some(topic) = thread {
+                request = request.message_thread_id(topic);
+            }
+            if let Some(reply) = target.reply_parameters() {
+                request = request.reply_parameters(reply);
+            }
+            request.await
         }
         MediaKind::Video => {
-            bot.send_video(chat_id, input)
+            let mut request = target
+                .bot
+                .send_video(target.chat_id, input)
                 .caption(caption)
                 .parse_mode(ParseMode::Html)
                 .supports_streaming(true)
-                .disable_notification(true)
-                .await
+                .disable_notification(true);
+            if let Some(topic) = thread {
+                request = request.message_thread_id(topic);
+            }
+            if let Some(reply) = target.reply_parameters() {
+                request = request.reply_parameters(reply);
+            }
+            request.await
         }
         MediaKind::Audio => {
-            bot.send_audio(chat_id, input)
+            let mut request = target
+                .bot
+                .send_audio(target.chat_id, input)
                 .caption(caption)
                 .parse_mode(ParseMode::Html)
-                .disable_notification(true)
-                .await
+                .disable_notification(true);
+            if let Some(topic) = thread {
+                request = request.message_thread_id(topic);
+            }
+            if let Some(reply) = target.reply_parameters() {
+                request = request.reply_parameters(reply);
+            }
+            request.await
         }
         MediaKind::Document => {
-            bot.send_document(chat_id, input)
+            let mut request = target
+                .bot
+                .send_document(target.chat_id, input)
                 .caption(caption)
                 .parse_mode(ParseMode::Html)
-                .disable_notification(true)
-                .await
+                .disable_notification(true);
+            if let Some(topic) = thread {
+                request = request.message_thread_id(topic);
+            }
+            if let Some(reply) = target.reply_parameters() {
+                request = request.reply_parameters(reply);
+            }
+            request.await
         }
     }
 }
 
-/// Prepares and sends a single media file.
+/// Prepares and sends a single media file to a chat and forum topic.
 ///
 /// # Errors
 ///
 /// Fails when preparation or the upload fails.
-pub(crate) async fn send_media(
-    bot: &Bot,
-    chat_id: ChatId,
+pub(crate) async fn send_media_to(
+    target: DeliveryTarget<'_>,
     file: &MediaFile,
     caption: &str,
     max_bytes: u64,
@@ -343,9 +407,8 @@ pub(crate) async fn send_media(
 ) -> Result<DeliveryReceipt, DeliveryError> {
     let prepared = prepare_media(file, max_bytes, deadline).await?;
     // The converted TempPath remains owned here until the upload has completed.
-    let receipt = send_single_media(
-        bot,
-        chat_id,
+    let receipt = send_single_media_to(
+        target,
         prepared.input,
         prepared.kind,
         caption,
@@ -380,6 +443,8 @@ pub(crate) struct DeliveryReport {
     pub first_kind: Option<MediaKind>,
     /// Telegram id of the first delivered message.
     pub first_message_id: Option<i32>,
+    /// Telegram-confirmed reply parent of the first delivered message.
+    pub first_reply_to_message_id: Option<i32>,
     /// Cache entries to persist, or `None` when caching is off.
     pub cached_items: Option<Vec<CachedMedia>>,
     /// First failure, if any.
@@ -393,16 +458,27 @@ impl DeliveryReport {
             delivered: 0,
             first_kind: None,
             first_message_id: None,
+            first_reply_to_message_id: None,
             cached_items: Some(Vec::new()),
             error: None,
         }
     }
 
     /// Records a delivered message and its cache entry.
-    pub(crate) fn push(&mut self, kind: MediaKind, message: &Message, description: Option<&str>) {
+    pub(crate) fn push(
+        &mut self,
+        chat_id: ChatId,
+        kind: MediaKind,
+        message: &Message,
+        description: Option<&str>,
+    ) {
+        let receipt = rich_message::MessageReceipt::from_message(chat_id, message);
         self.delivered = self.delivered.saturating_add(1);
-        let _: &mut MediaKind = self.first_kind.get_or_insert(kind);
-        let _: &mut i32 = self.first_message_id.get_or_insert(message.id.0);
+        if self.first_message_id.is_none() {
+            self.first_kind = Some(kind);
+            self.first_message_id = Some(receipt.message_id);
+            self.first_reply_to_message_id = receipt.reply_to;
+        }
         let file_id = match kind {
             MediaKind::Photo => message
                 .photo()
@@ -445,6 +521,8 @@ pub(crate) async fn record_media_delivery(
     chat_id: ChatId,
     url: &Url,
     report: &DeliveryReport,
+    trigger_message_id: Option<i32>,
+    thread_id: Option<i32>,
 ) {
     let Some(kind) = report.first_kind else {
         return;
@@ -468,7 +546,9 @@ pub(crate) async fn record_media_delivery(
         record_message(
             pool,
             RecordMessage::new(chat_id, 0, "максут", "assistant", &summary)
-                .with_message_id(report.first_message_id),
+                .with_message_id(report.first_message_id)
+                .with_thread_id(thread_id)
+                .with_dialogue_links(report.first_reply_to_message_id, trigger_message_id),
         )
         .await,
     );
@@ -484,10 +564,9 @@ pub(crate) fn album_compatible(first: MediaKind, next: MediaKind) -> bool {
 }
 
 /// Delivers items in contiguous album-compatible groups.
-#[tracing::instrument(skip_all, fields(chat_id = chat_id.0, items = items.len()))]
+#[tracing::instrument(skip_all, fields(chat_id = target.chat_id.0, items = items.len()))]
 pub(crate) async fn deliver_items(
-    bot: &Bot,
-    chat_id: ChatId,
+    target: DeliveryTarget<'_>,
     mut items: Vec<DeliveryItem<'_>>,
     max_bytes: u64,
     allow_document_fallback: bool,
@@ -522,8 +601,7 @@ pub(crate) async fn deliver_items(
                 break;
             };
             deliver_single(
-                bot,
-                chat_id,
+                target,
                 &mut report,
                 item,
                 max_bytes,
@@ -532,7 +610,7 @@ pub(crate) async fn deliver_items(
             )
             .await
         } else {
-            deliver_album(bot, chat_id, &mut report, group, kind, max_bytes).await
+            deliver_album(target, &mut report, group, kind, max_bytes).await
         };
         if failed {
             break;
@@ -545,8 +623,7 @@ pub(crate) async fn deliver_items(
 
 /// Sends one item and records its outcome.
 async fn deliver_single(
-    bot: &Bot,
-    chat_id: ChatId,
+    target: DeliveryTarget<'_>,
     report: &mut DeliveryReport,
     item: &mut DeliveryItem<'_>,
     max_bytes: u64,
@@ -563,9 +640,14 @@ async fn deliver_single(
         allow_retry: allow_document_fallback,
         deadline,
     };
-    match send_single_media(bot, chat_id, input, item.kind, &item.caption, policy).await {
+    match send_single_media_to(target, input, item.kind, &item.caption, policy).await {
         Ok(receipt) => {
-            report.push(receipt.kind, &receipt.message, item.description);
+            report.push(
+                target.chat_id,
+                receipt.kind,
+                &receipt.message,
+                item.description,
+            );
             false
         }
         Err(error) => {
@@ -578,8 +660,7 @@ async fn deliver_single(
 
 /// Sends one compatible group as a single album.
 async fn deliver_album(
-    bot: &Bot,
-    chat_id: ChatId,
+    target: DeliveryTarget<'_>,
     report: &mut DeliveryReport,
     group: &mut [DeliveryItem<'_>],
     kind: MediaKind,
@@ -630,14 +711,17 @@ async fn deliver_album(
         })
         .collect();
     let expected = group.len();
-    match bot
-        .send_media_group(chat_id, media)
-        .disable_notification(true)
-        .await
-    {
+    let mut request = target
+        .bot
+        .send_media_group(target.chat_id, media)
+        .disable_notification(true);
+    if let Some(thread_id) = target.thread_id {
+        request = request.message_thread_id(ThreadId(MessageId(thread_id)));
+    }
+    match request.await {
         Ok(messages) if messages.len() == expected => {
             for (item, message) in group.iter().zip(messages) {
-                report.push(item.kind, &message, item.description);
+                report.push(target.chat_id, item.kind, &message, item.description);
             }
             false
         }
@@ -660,10 +744,9 @@ async fn deliver_album(
 }
 
 /// Prepares and delivers the files of a fresh download.
-#[tracing::instrument(skip_all, fields(chat_id = chat_id.0, items = result.selection.files.len()))]
+#[tracing::instrument(skip_all, fields(chat_id = target.chat_id.0, items = result.selection.files.len()))]
 pub(crate) async fn deliver_fresh(
-    bot: &Bot,
-    chat_id: ChatId,
+    target: DeliveryTarget<'_>,
     result: &DownloadResult,
     sender: &User,
     url: &Url,
@@ -695,8 +778,13 @@ pub(crate) async fn deliver_fresh(
                 return report;
             }
         };
-        match send_media(bot, chat_id, file, &caption, max_bytes, deadline).await {
-            Ok(receipt) => report.push(receipt.kind, &receipt.message, file_description),
+        match send_media_to(target, file, &caption, max_bytes, deadline).await {
+            Ok(receipt) => report.push(
+                target.chat_id,
+                receipt.kind,
+                &receipt.message,
+                file_description,
+            ),
             Err(error) => report.error = Some(error),
         }
         return report;
@@ -737,7 +825,7 @@ pub(crate) async fn deliver_fresh(
         }
     }
     // All conversion guards remain live while contiguous compatibility batches are uploaded.
-    let mut batch_report = deliver_items(bot, chat_id, items, max_bytes, true, deadline).await;
+    let mut batch_report = deliver_items(target, items, max_bytes, true, deadline).await;
     drop(converted);
     if batch_report.error.is_none() {
         batch_report.error = preparation_error;

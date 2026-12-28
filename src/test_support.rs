@@ -1,3 +1,4 @@
+use crate::memory::load_memory_with_scope;
 use crate::scheduled_tasks::ScheduledTask;
 use crate::*;
 extern crate alloc;
@@ -11,6 +12,16 @@ use std::sync::LazyLock;
 pub(crate) use tokio::io::AsyncWriteExt;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::Mutex as TokioMutex;
+
+impl rich_message::MessageReceipt {
+    /// A message id with no confirmed parent evidence.
+    pub(crate) const fn unconfirmed(message_id: MessageId) -> Self {
+        Self {
+            message_id: message_id.0,
+            reply_to: None,
+        }
+    }
+}
 
 /// Executes a claimed scheduled run while holding a scheduled concurrency slot.
 ///
@@ -1051,6 +1062,21 @@ pub(crate) fn notifiable_ids(dir: &Path) -> Vec<String> {
                 .map(str::to_owned)
         })
         .collect()
+}
+
+/// Loads replay memory rows through the scoped loader for tests.
+///
+/// # Errors
+///
+/// Returns the SQLite error when a query fails.
+pub(crate) async fn load_memory(
+    pool: &SqlitePool,
+    chat_id: ChatId,
+    current_id: i32,
+) -> Result<Vec<ChatMessage>, sqlx::Error> {
+    load_memory_with_scope(pool, chat_id, current_id)
+        .await
+        .map(|loaded| loaded.recent)
 }
 
 /// Creates a temporary SQLite database for a test.

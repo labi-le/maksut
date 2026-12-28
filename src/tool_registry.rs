@@ -638,7 +638,7 @@ fn chat_specs() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: ToolKind::SendChatMedia.name(),
-            description: "Send an archived photo, video, animation, document, audio, voice note, or sticker from this chat's history back into the chat. Pass message_id (or telegram_message_id) or storage_key returned by chat_search. Tries the cached Telegram file_id first and falls back to the sha256 object in Garage. Only media recorded in the current chat can be sent.",
+            description: "Return an archived photo, video, animation, document, audio, voice note, or sticker from this chat only. Pass message_id (or telegram_message_id) or storage_key returned by chat_search. Interactive requests queue the item for the final reply, including its verified reply target. Queued does not mean delivered. Never claim a send succeeded without confirmation.",
             parameters: send_chat_media_parameters,
             visibility: ToolVisibility::All,
             kind: ToolKind::SendChatMedia,

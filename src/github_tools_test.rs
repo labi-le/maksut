@@ -697,7 +697,7 @@ async fn issue_progress_publishes_open_and_comment_phases_on_one_stub() {
 
     let text = github_tools::issue(&cfg, None, 9501, true, Some(&progress)).await;
     assert!(text.contains("#9501"), "{text}");
-    let stub = progress.message_id().await.expect("stub message id");
+    let stub = progress.receipt().await.expect("stub receipt").message_id;
     let requests = api.snapshot().await;
     let sends = requests
         .iter()
@@ -712,14 +712,14 @@ async fn issue_progress_publishes_open_and_comment_phases_on_one_stub() {
         .iter()
         .filter(|request| request.method == "editmessagetext")
     {
-        assert_eq!(request.fields["message_id"], json!(stub.0));
+        assert_eq!(request.fields["message_id"], json!(stub));
     }
 
     api.clear().await;
     let cached_progress = TurnProgress::new(api.bot.clone(), ChatId(-920_022), MessageId(92), None);
     let cached = github_tools::issue(&cfg, None, 9501, true, Some(&cached_progress)).await;
     assert_eq!(cached, text);
-    assert_eq!(cached_progress.message_id().await, None);
+    assert_eq!(cached_progress.receipt().await, None);
     assert!(api.snapshot().await.is_empty());
     llm.task.abort();
 }
@@ -763,7 +763,7 @@ async fn search_progress_publishes_processing_phase_on_the_same_stub() {
     )
     .await;
     assert!(text.contains("#55"), "{text}");
-    let stub = progress.message_id().await.expect("stub message id");
+    let stub = progress.receipt().await.expect("stub receipt").message_id;
     let requests = api.snapshot().await;
     assert_eq!(
         requests
@@ -784,7 +784,7 @@ async fn search_progress_publishes_processing_phase_on_the_same_stub() {
         .iter()
         .filter(|request| request.method == "editmessagetext")
     {
-        assert_eq!(request.fields["message_id"], json!(stub.0));
+        assert_eq!(request.fields["message_id"], json!(stub));
     }
     llm.task.abort();
 }
@@ -807,7 +807,7 @@ async fn comment_progress_publishes_publication_phase() {
 
     let text = github_tools::comment(&cfg, Some("token"), 9502, "thanks", Some(&progress)).await;
     assert!(text.contains("комментарий отправлен"), "{text}");
-    let stub = progress.message_id().await.expect("stub message id");
+    let stub = progress.receipt().await.expect("stub receipt").message_id;
     let requests = api.snapshot().await;
     assert_eq!(
         progress_texts(&api).await,
@@ -815,7 +815,7 @@ async fn comment_progress_publishes_publication_phase() {
     );
     for request in &requests {
         if request.method == "editmessagetext" {
-            assert_eq!(request.fields["message_id"], json!(stub.0));
+            assert_eq!(request.fields["message_id"], json!(stub));
         }
     }
     llm.task.abort();
@@ -855,7 +855,7 @@ async fn invalid_github_arguments_never_create_a_progress_stub() {
     )
     .await;
     assert!(search.contains("репозиторий фиксирован"), "{search}");
-    assert_eq!(progress.message_id().await, None);
+    assert_eq!(progress.receipt().await, None);
     assert!(api.snapshot().await.is_empty());
     assert!(llm.requests.lock().unwrap().is_empty());
     llm.task.abort();

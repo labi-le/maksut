@@ -42,6 +42,9 @@
 
 ### Changed
 
+- In group conversations, the bot can distinguish who asked a question from the person whose message it answered. A short follow-up from the same speaker can reach the router even while the bot is holding back unsolicited comments ([ADR 039](docs/adr/039-dialogue-context.md)).
+- Archived media and attachments now follow the verified reply target in interactive chat. If that target disappears, the bot does not redirect the files to the requester.
+
 - Chat turns no longer inject the obsolete chat summary archive into prompts and the owner web panel no longer shows or edits summaries; canonical `chat_messages` history, bounded recent replay, search/recall and `POST /api/chats/{chat_id}/forget` remain available, and historically compacted messages can still be forgotten without losing their text or timestamp.
 - Automatic recall now keeps author filtering for large chats with many messages and up to 2048 distinct authors instead of degrading after the newest 2048 total messages; chats with more authors, an overlong name, 256 KiB of selected author names, duplicate current-message rows or incomplete membership backfill still disable the author filter with one `metadata_truncated` log and keep dense/date recall ([ADR 035](docs/adr/035-bounded-author-metadata-membership.md)).
 - Scheduled task prompts are now capped at 10 KB (10240 characters) through `scheduled.max_prompt_chars`, up from 500

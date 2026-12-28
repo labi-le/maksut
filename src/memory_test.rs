@@ -310,7 +310,7 @@ async fn router_history_uses_time_window_index_against_old_tail() {
     let _: SqliteQueryResult = sqlx::query(sqlx::AssertSqlSafe(
         "WITH RECURSIVE seq(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM seq WHERE n < 5000) \
          INSERT INTO chat_messages (chat_id, author_id, author_name, role, text, message_id, flags, created_at, compacted_at) \
-         SELECT ?, 1, 'old', 'user', 'старое ' || n, n, 0, ?, NULL FROM seq",
+         SELECT ?, 1, 'old', 'user', 'старое ' || n, n + 100, 0, ?, NULL FROM seq",
     ))
     .bind(chat_id.0)
     .bind(now - 3600)
@@ -321,12 +321,6 @@ async fn router_history_uses_time_window_index_against_old_tail() {
         &pool,
         RecordMessage::new(chat_id, 1, "Вадик", "user", "первое свежее")
             .with_message_id(Some(10_i32)),
-    )
-    .await
-    .unwrap();
-    record_message(
-        &pool,
-        RecordMessage::new(chat_id, 1, "Вадик", "user", "текущее").with_message_id(Some(11_i32)),
     )
     .await
     .unwrap();
@@ -349,6 +343,12 @@ async fn router_history_uses_time_window_index_against_old_tail() {
         &pool,
         RecordMessage::new(chat_id, 1, "Вадик", "user", "<tool_call>{}</tool_call>")
             .with_message_id(Some(14_i32)),
+    )
+    .await
+    .unwrap();
+    record_message(
+        &pool,
+        RecordMessage::new(chat_id, 1, "Вадик", "user", "текущее").with_message_id(Some(11_i32)),
     )
     .await
     .unwrap();
@@ -1063,4 +1063,310 @@ async fn history_keeps_a_fact_from_fifty_messages_back() {
     );
     drop(requests);
     llm.task.abort();
+}
+
+/// Dialogue links round-trip through storage while other rows stay NULL.
+///
+/// # Panics
+///
+/// Panics when a fixture or assertion fails.
+#[tokio::test]
+async fn record_message_stores_dialogue_links_and_defaults_to_null() {
+    let (_dir, pool) = test_pool().await;
+    let chat = ChatId(-100_3);
+    record_message(
+        &pool,
+        RecordMessage::new(chat, 0, "максут", "assistant", "ответ")
+            .with_message_id(Some(20_i32))
+            .with_thread_id(Some(55))
+            .with_flags(FLAG_JUNK)
+            .with_dialogue_links(Some(10_i32), Some(11_i32)),
+    )
+    .await
+    .unwrap();
+    record_message(
+        &pool,
+        RecordMessage::new(chat, 12, "a", "user", "обычное").with_message_id(Some(21_i32)),
+    )
+    .await
+    .unwrap();
+    let linked: (Option<i64>, Option<i64>, Option<i64>, i64) = sqlx::query_as(
+        "SELECT reply_to_message_id, trigger_message_id, thread_id, flags FROM chat_messages WHERE chat_id = ? AND message_id = ?",
+    )
+    .bind(chat.0)
+    .bind(20_i64)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(linked, (Some(10), Some(11), Some(55), FLAG_JUNK));
+    let plain: (Option<i64>, Option<i64>, Option<i64>, i64) = sqlx::query_as(
+        "SELECT reply_to_message_id, trigger_message_id, thread_id, flags FROM chat_messages WHERE chat_id = ? AND message_id = ?",
+    )
+    .bind(chat.0)
+    .bind(21_i64)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(plain, (None, None, None, 0));
+}
+
+/// Inbound rows keep only verified native same-chat parents and never a
+/// trigger or a quote.
+///
+/// # Panics
+///
+/// Panics when a fixture or assertion fails.
+#[tokio::test]
+async fn user_record_stores_only_verified_native_same_chat_reply() {
+    let (_dir, pool) = test_pool().await;
+    let reply: Message = serde_json::from_value(serde_json::json!({
+        "message_id": 901_i32,
+        "date": 1_700_000_000_i64,
+        "chat": {"id": -100_1_i64, "type": "supergroup"},
+        "from": {"id": 10_i32, "is_bot": false, "first_name": "A"},
+        "text": "ответ",
+        "reply_to_message": {
+            "message_id": 900_i32,
+            "date": 1_700_000_000_i64,
+            "chat": {"id": -100_1_i64, "type": "supergroup"},
+            "from": {"id": 11_i32, "is_bot": false, "first_name": "B"},
+            "text": "родитель"
+        }
+    }))
+    .unwrap();
+    record_message(&pool, user_record(&reply, 10, "A", "ответ", 0))
+        .await
+        .unwrap();
+    let stored: (Option<i64>, Option<i64>, Option<i64>) = sqlx::query_as(
+        "SELECT reply_to_message_id, trigger_message_id, thread_id FROM chat_messages WHERE message_id = 901",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(stored, (Some(900), None, None));
+
+    let plain: Message = serde_json::from_value(serde_json::json!({
+        "message_id": 902_i32,
+        "date": 1_700_000_000_i64,
+        "chat": {"id": -100_1_i64, "type": "supergroup"},
+        "from": {"id": 10_i32, "is_bot": false, "first_name": "A"},
+        "text": "без ответа"
+    }))
+    .unwrap();
+    record_message(&pool, user_record(&plain, 10, "A", "без ответа", 0))
+        .await
+        .unwrap();
+    let stored: (Option<i64>, Option<i64>, Option<i64>) = sqlx::query_as(
+        "SELECT reply_to_message_id, trigger_message_id, thread_id FROM chat_messages WHERE message_id = 902",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(stored, (None, None, None));
+
+    let external: Message = serde_json::from_value(serde_json::json!({
+        "message_id": 903_i32,
+        "date": 1_700_000_000_i64,
+        "chat": {"id": -100_1_i64, "type": "supergroup"},
+        "from": {"id": 10_i32, "is_bot": false, "first_name": "A"},
+        "text": "цитата",
+        "external_reply": {
+            "origin": {
+                "type": "user",
+                "date": 1_700_000_000_i64,
+                "sender_user": {"id": 11_i32, "is_bot": false, "first_name": "B"}
+            },
+            "chat": {"id": -100_2_i64, "type": "supergroup"},
+            "message_id": 900_i32
+        },
+        "quote": {"text": "цитата", "position": 0_i32, "is_manual": true},
+        "forward_origin": {
+            "type": "user",
+            "date": 1_700_000_000_i64,
+            "sender_user": {"id": 11_i32, "is_bot": false, "first_name": "B"}
+        }
+    }))
+    .unwrap();
+    record_message(&pool, user_record(&external, 10, "A", "цитата", 0))
+        .await
+        .unwrap();
+    let stored: (Option<i64>, Option<i64>, Option<i64>) = sqlx::query_as(
+        "SELECT reply_to_message_id, trigger_message_id, thread_id FROM chat_messages WHERE message_id = 903",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(stored, (None, None, None));
+
+    let forum: Message = serde_json::from_value(serde_json::json!({
+        "message_id": 904_i32,
+        "date": 1_700_000_000_i64,
+        "chat": {"id": -100_9_i64, "type": "supergroup", "is_forum": true},
+        "from": {"id": 10_i32, "is_bot": false, "first_name": "A"},
+        "text": "в теме",
+        "is_topic_message": true,
+        "message_thread_id": 55_i32,
+        "reply_to_message": {
+            "message_id": 899_i32,
+            "date": 1_700_000_000_i64,
+            "chat": {"id": -100_9_i64, "type": "supergroup", "is_forum": true},
+            "from": {"id": 11_i32, "is_bot": false, "first_name": "B"},
+            "text": "родитель в теме",
+            "is_topic_message": true,
+            "message_thread_id": 55_i32
+        }
+    }))
+    .unwrap();
+    record_message(&pool, user_record(&forum, 10, "A", "в теме", 0))
+        .await
+        .unwrap();
+    let stored: (Option<i64>, Option<i64>, Option<i64>) = sqlx::query_as(
+        "SELECT reply_to_message_id, trigger_message_id, thread_id FROM chat_messages WHERE message_id = 904",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(stored, (Some(899), None, Some(55)));
+
+    let foreign_parent: Message = serde_json::from_value(serde_json::json!({
+        "message_id": 905_i32,
+        "date": 1_700_000_000_i64,
+        "chat": {"id": -100_1_i64, "type": "supergroup"},
+        "from": {"id": 10_i32, "is_bot": false, "first_name": "A"},
+        "text": "чужой чат",
+        "reply_to_message": {
+            "message_id": 898_i32,
+            "date": 1_700_000_000_i64,
+            "chat": {"id": -100_2_i64, "type": "supergroup"},
+            "from": {"id": 11_i32, "is_bot": false, "first_name": "B"},
+            "text": "чужой родитель"
+        }
+    }))
+    .unwrap();
+    record_message(&pool, user_record(&foreign_parent, 10, "A", "чужой чат", 0))
+        .await
+        .unwrap();
+    let stored: (Option<i64>, Option<i64>, Option<i64>) = sqlx::query_as(
+        "SELECT reply_to_message_id, trigger_message_id, thread_id FROM chat_messages WHERE message_id = 905",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(stored, (None, None, None));
+
+    let self_reply: Message = serde_json::from_value(serde_json::json!({
+        "message_id": 906_i32,
+        "date": 1_700_000_000_i64,
+        "chat": {"id": -100_1_i64, "type": "supergroup"},
+        "from": {"id": 10_i32, "is_bot": false, "first_name": "A"},
+        "text": "сам себе",
+        "reply_to_message": {
+            "message_id": 906_i32,
+            "date": 1_700_000_000_i64,
+            "chat": {"id": -100_1_i64, "type": "supergroup"},
+            "from": {"id": 10_i32, "is_bot": false, "first_name": "A"},
+            "text": "сам себе"
+        }
+    }))
+    .unwrap();
+    record_message(&pool, user_record(&self_reply, 10, "A", "сам себе", 0))
+        .await
+        .unwrap();
+    let stored: (Option<i64>, Option<i64>, Option<i64>) = sqlx::query_as(
+        "SELECT reply_to_message_id, trigger_message_id, thread_id FROM chat_messages WHERE message_id = 906",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(stored, (None, None, None));
+}
+
+/// Topic roots, General, non-forum chats and non-positive parents do not
+/// become inbound reply links.
+///
+/// # Panics
+///
+/// Panics when a fixture or assertion fails.
+#[test]
+fn user_record_rejects_topic_root_and_invalid_reply_parents() {
+    let topic_root: Message = serde_json::from_value(serde_json::json!({
+        "message_id": 907_i32,
+        "date": 1_700_000_000_i64,
+        "chat": {"id": -100_9_i64, "type": "supergroup", "is_forum": true},
+        "from": {"id": 10_i32, "is_bot": false, "first_name": "A"},
+        "text": "в теме",
+        "is_topic_message": true,
+        "message_thread_id": 55_i32,
+        "reply_to_message": {
+            "message_id": 55_i32,
+            "date": 1_700_000_000_i64,
+            "chat": {"id": -100_9_i64, "type": "supergroup", "is_forum": true},
+            "is_topic_message": true,
+            "message_thread_id": 55_i32,
+            "forum_topic_created": {"name": "Тема", "icon_color": 9367192_i64}
+        }
+    }))
+    .unwrap();
+    let root = user_record(&topic_root, 10, "A", "в теме", 0);
+    assert_eq!(root.thread_id, Some(55));
+    assert_eq!(root.reply_to_message_id, None);
+
+    let general: Message = serde_json::from_value(serde_json::json!({
+        "message_id": 908_i32,
+        "date": 1_700_000_000_i64,
+        "chat": {"id": -100_9_i64, "type": "supergroup", "is_forum": true},
+        "from": {"id": 10_i32, "is_bot": false, "first_name": "A"},
+        "text": "в общем разделе",
+        "reply_to_message": {
+            "message_id": 55_i32,
+            "date": 1_700_000_000_i64,
+            "chat": {"id": -100_9_i64, "type": "supergroup", "is_forum": true},
+            "from": {"id": 11_i32, "is_bot": false, "first_name": "B"},
+            "text": "родитель"
+        }
+    }))
+    .unwrap();
+    let general_record = user_record(&general, 10, "A", "в общем разделе", 0);
+    assert_eq!(general_record.thread_id, Some(0));
+    assert_eq!(general_record.reply_to_message_id, Some(55));
+
+    let nonforum: Message = serde_json::from_value(serde_json::json!({
+        "message_id": 909_i32,
+        "date": 1_700_000_000_i64,
+        "chat": {"id": -100_1_i64, "type": "supergroup"},
+        "from": {"id": 10_i32, "is_bot": false, "first_name": "A"},
+        "text": "без форума",
+        "message_thread_id": 55_i32,
+        "reply_to_message": {
+            "message_id": 55_i32,
+            "date": 1_700_000_000_i64,
+            "chat": {"id": -100_1_i64, "type": "supergroup"},
+            "from": {"id": 11_i32, "is_bot": false, "first_name": "B"},
+            "text": "родитель"
+        }
+    }))
+    .unwrap();
+    let nonforum_record = user_record(&nonforum, 10, "A", "без форума", 0);
+    assert_eq!(nonforum_record.thread_id, None);
+    assert_eq!(nonforum_record.reply_to_message_id, Some(55));
+
+    let zero_parent: Message = serde_json::from_value(serde_json::json!({
+        "message_id": 910_i32,
+        "date": 1_700_000_000_i64,
+        "chat": {"id": -100_1_i64, "type": "supergroup"},
+        "from": {"id": 10_i32, "is_bot": false, "first_name": "A"},
+        "text": "нулевой",
+        "reply_to_message": {
+            "message_id": 0_i32,
+            "date": 1_700_000_000_i64,
+            "chat": {"id": -100_1_i64, "type": "supergroup"},
+            "from": {"id": 11_i32, "is_bot": false, "first_name": "B"},
+            "text": "родитель"
+        }
+    }))
+    .unwrap();
+    assert_eq!(
+        user_record(&zero_parent, 10, "A", "нулевой", 0).reply_to_message_id,
+        None
+    );
 }

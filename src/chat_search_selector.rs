@@ -13,6 +13,7 @@ use crate::chat_search_selector_streams::{
 use crate::chat_selector_media::{self as media, MediaQuery};
 use crate::chat_selector_snapshot::{self as snapshot_store, MAX_ACTIVE_IDS, SelectorSnapshot};
 use crate::chat_selector_store as store;
+use crate::dialogue_evidence::{self, EvidenceFilter};
 use crate::*;
 use serde::Serialize;
 use std::collections::HashSet;
@@ -67,6 +68,10 @@ struct Metrics {
     input_chars: usize,
     /// Rendered block characters.
     render_chars: usize,
+    /// Static linked-evidence diagnostic.
+    evidence: Option<&'static str>,
+    /// Linked evidence lines included in the rendered block.
+    evidence_rows: usize,
     /// Embedding milliseconds.
     embedding_ms: u64,
     /// Dense query milliseconds.
@@ -92,6 +97,9 @@ struct SelectorOutput<'output> {
     rows: Vec<CanonicalOutputRow>,
     /// Selected context rows.
     context_rows: Vec<ContextOutputRow>,
+    /// Non-selectable linked dialogue evidence.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    linked_evidence: Option<String>,
     /// Media compatibility rows.
     media_results: Vec<media::MediaResult>,
     /// Static optional degradation marker.
@@ -142,6 +150,8 @@ pub(crate) async fn search(input: &SelectorInput<'_>) -> Result<String, &'static
         selected = metrics.selected,
         input_chars = metrics.input_chars,
         render_chars = metrics.render_chars,
+        evidence = metrics.evidence.unwrap_or("off"),
+        evidence_rows = metrics.evidence_rows,
         embedding_ms = metrics.embedding_ms,
         qdrant_ms = metrics.qdrant_ms,
         bm25_ms = metrics.bm25_ms,
@@ -163,6 +173,7 @@ pub(crate) async fn search(input: &SelectorInput<'_>) -> Result<String, &'static
 async fn load_selector_snapshot(
     input: &SelectorInput<'_>,
     deadline: time::Instant,
+    now: i64,
 ) -> Result<SelectorSnapshot, &'static str> {
     let left = remaining(deadline)?;
     match time::timeout(
@@ -172,7 +183,7 @@ async fn load_selector_snapshot(
             input.chat_id.0,
             input.current_message_id,
             input.replay_ids,
-            unix_now(),
+            now,
             config().memory.chat_search_window_bytes,
         ),
     )
@@ -193,9 +204,12 @@ async fn render_selection(
     input: &SelectorInput<'_>,
     candidates: &[policy::CandidateBlock],
     deadline: time::Instant,
+    now: i64,
+    snapshot: &SelectorSnapshot,
     metrics: &mut Metrics,
 ) -> Result<RenderedSelection, &'static str> {
     if candidates.is_empty() {
+        metrics.evidence = Some("no_selection");
         return selector_render::render_selected(&[], &[]);
     }
     metrics.neighbors = unique_neighbor_count(candidates);
@@ -227,7 +241,58 @@ async fn render_selection(
         return Err("selector_truncated");
     }
     let selected = policy::parse_selection(&reply.content, &labels)?;
-    selector_render::render_selected(candidates, &selected)
+    let mut rendered = selector_render::render_selected(candidates, &selected)?;
+    let seeds: Vec<i64> = rendered
+        .rows
+        .iter()
+        .filter_map(|row| row.message_id.parse::<i64>().ok())
+        .collect();
+    if seeds.is_empty() {
+        metrics.evidence = Some("no_selection");
+        return Ok(rendered);
+    }
+    let context_ids: Vec<i64> = rendered
+        .context_rows
+        .iter()
+        .filter_map(|row| row.message_id.parse::<i64>().ok())
+        .collect();
+    let filter = EvidenceFilter {
+        replay_ids: input.replay_ids,
+        allowed_rows: Some(&snapshot.rows),
+        author_id: None,
+        since: None,
+        until: None,
+        max_row_id: snapshot.state.snapshot_max_id,
+        exclude_ids: &[],
+        context_ids: &context_ids,
+    };
+    let linked = dialogue_evidence::load_linked(
+        input.pool,
+        input.chat_id,
+        input.current_message_id,
+        now,
+        deadline,
+        &seeds,
+        &filter,
+    )
+    .await;
+    metrics.evidence = Some(linked.status);
+    if linked.lines.is_empty() {
+        return Ok(rendered);
+    }
+    if rendered.try_add_evidence(&linked.lines) {
+        let included = rendered
+            .linked_evidence
+            .as_deref()
+            .map_or(0, |text| text.lines().count());
+        if included > 0 {
+            metrics.evidence = Some("applied");
+            metrics.evidence_rows = included;
+            return Ok(rendered);
+        }
+    }
+    metrics.evidence = Some("budget");
+    Ok(rendered)
 }
 
 /// Queries media compatibility and converts failures into a static marker.
@@ -290,7 +355,8 @@ async fn search_inner(
     let Some(client) = input.chat.selector_qdrant.as_ref() else {
         return Err("selector_not_configured");
     };
-    let snapshot = load_selector_snapshot(input, deadline).await?;
+    let now = unix_now();
+    let snapshot = load_selector_snapshot(input, deadline, now).await?;
     metrics.active_ids = snapshot.active_ids.len();
     metrics.snapshot_min_id = snapshot.state.snapshot_min_id;
     metrics.snapshot_max_id = snapshot.state.snapshot_max_id;
@@ -328,12 +394,12 @@ async fn search_inner(
             union_ids: &union,
             current_message_id: input.current_message_id,
             replay_ids: input.replay_ids,
-            now: unix_now(),
+            now,
             deadline,
         })
         .await?
     };
-    let rendered = render_selection(input, &candidates, deadline, metrics).await?;
+    let rendered = render_selection(input, &candidates, deadline, now, &snapshot, metrics).await?;
     metrics.selected = rendered.rows.len();
     metrics.render_chars = rendered.block_chars;
     let excluded: HashSet<i64> = union.iter().copied().collect();
@@ -344,6 +410,7 @@ async fn search_inner(
         query: input.query,
         rows: rendered.rows,
         context_rows: rendered.context_rows,
+        linked_evidence: rendered.linked_evidence,
         media_results,
         degraded,
     };

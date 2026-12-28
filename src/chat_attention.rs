@@ -1,31 +1,119 @@
+//! Bounded per-chat attention, follow-up, and initiative state.
+
 use crate::ChatConfig;
-use crate::prelude::{ChatId, Duration, HashMap, UserId, config, time};
+use crate::prelude::{ChatId, Duration, Message, MessageId, UserId, config, time};
+use crate::reply_target::{self, TopicKey};
 
-/// Minimum interval between two unsolicited group interventions.
-const INITIATIVE_WINDOW_SECS: u64 = 180;
-/// How long an addressed stop suppresses its speaker's initiative.
-const STOP_SUPPRESSION_SECS: u64 = 60;
-/// How long after a stop one directed request may resume the exchange.
-const STOP_RESUME_SECS: u64 = 180;
+/// Scoped attention storage implementation.
+mod state;
+/// Stop timers and initiative cooldown methods.
+mod stop;
 
-/// Last bot activity in one chat and the user who spoke to it.
-#[derive(Clone, Copy)]
-struct ActiveFollowup {
-    /// Time of the latest bot reply.
-    at: time::Instant,
-    /// Speaker whose turn owns the window.
-    speaker: Option<UserId>,
+pub(crate) use state::AttentionState;
+use state::BranchQuery;
+
+/// How a branch scope identifies its chat topic.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+enum TopicTag {
+    /// Non-forum chat scope.
+    NonForum,
+    /// Verified forum topic id.
+    Forum(i32),
+    /// Forum message whose topic cannot be verified.
+    Unverifiable,
 }
 
-/// Bounded per-chat followup, initiative, and addressed-stop state.
-#[derive(Default)]
-pub(crate) struct AttentionState {
-    /// Active follow-up windows keyed by chat.
-    followups: HashMap<ChatId, ActiveFollowup>,
-    /// Last unsolicited intervention keyed by chat.
-    initiatives: HashMap<ChatId, time::Instant>,
-    /// Addressed stops keyed by chat and speaker.
-    stops: HashMap<(ChatId, Option<UserId>), time::Instant>,
+/// Chat and verified forum topic that scope one attention branch.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub(crate) struct BranchScope {
+    /// Telegram chat id.
+    chat_id: ChatId,
+    /// Verified topic tag.
+    topic: TopicTag,
+}
+
+impl BranchScope {
+    /// Derives the scope of one Telegram message from its chat and topic.
+    pub(crate) fn from_message(message: &Message) -> Self {
+        Self::from_topic(message.chat.id, reply_target::topic_key(message))
+    }
+
+    /// Builds the scope of one chat and its verified topic key.
+    pub(crate) const fn from_topic(chat_id: ChatId, topic: TopicKey) -> Self {
+        match topic {
+            TopicKey::NonForum => Self::non_forum(chat_id),
+            TopicKey::Forum(id) => Self {
+                chat_id,
+                topic: TopicTag::Forum(id),
+            },
+            TopicKey::Unverifiable => Self {
+                chat_id,
+                topic: TopicTag::Unverifiable,
+            },
+        }
+    }
+
+    /// Builds the scope of a chat without forum topics.
+    pub(crate) const fn non_forum(chat_id: ChatId) -> Self {
+        Self {
+            chat_id,
+            topic: TopicTag::NonForum,
+        }
+    }
+
+    /// Whether this scope identifies a verifiable chat or forum topic.
+    const fn verifiable(self) -> bool {
+        !matches!(self.topic, TopicTag::Unverifiable)
+    }
+}
+
+/// Confirmed delivery of one bot reply for attention tracking.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct ReplyReceipt {
+    /// Chat and topic containing the exchange.
+    pub scope: BranchScope,
+    /// Actual Telegram id of the delivered bot message.
+    pub message_id: MessageId,
+    /// Telegram id of the message that triggered the turn.
+    pub trigger_id: MessageId,
+    /// Human participant whose turn produced the reply.
+    pub sender: Option<UserId>,
+    /// Whether the delivered turn was an unsolicited intervention.
+    pub initiative: bool,
+    /// Admission time of the turn; a later stop rejects this completion.
+    pub since: Option<time::Instant>,
+}
+
+/// How an inbound message relates to live branches in its chat and topic.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum BranchRelation {
+    /// No live branch exists in this scope.
+    Inactive,
+    /// The sender belongs to one live branch or joined its anchor explicitly.
+    Same,
+    /// A live branch belongs to another known participant.
+    Cross,
+    /// A live branch has only an unattributed participant.
+    Other,
+    /// The sender matches several live branches, or several anchors match.
+    Ambiguous,
+}
+
+impl BranchRelation {
+    /// Whether any branch is live in this scope.
+    pub(crate) const fn active(self) -> bool {
+        !matches!(self, Self::Inactive)
+    }
+
+    /// Whether the branch belongs to this sender.
+    pub(crate) const fn same(self) -> bool {
+        matches!(self, Self::Same)
+    }
+
+    /// Whether the branch cannot be claimed by this sender.
+    pub(crate) const fn cross(self) -> bool {
+        matches!(self, Self::Cross | Self::Ambiguous)
+    }
 }
 
 /// What the router may do with an unaddressed message right now.
@@ -39,146 +127,111 @@ pub(crate) struct AttentionStatus {
     pub initiative_cooling: bool,
 }
 
-/// Refreshes the follow-up window unless an addressed stop arrived after `since`.
-pub(crate) async fn note_reply_after(
+/// Configured branch expiration window.
+fn followup_window() -> Duration {
+    Duration::from_secs(config().chat.followup_window_secs)
+}
+
+/// Configured global attention-entry cap.
+fn active_limit() -> usize {
+    config().chat.max_active_chats
+}
+
+/// Records one confirmed delivered reply and returns whether it was accepted.
+pub(crate) async fn record_reply(chat: &ChatConfig, receipt: ReplyReceipt) -> bool {
+    record_reply_at(chat, receipt, time::Instant::now()).await
+}
+
+/// Records one confirmed delivered reply at an explicit clock instant.
+pub(crate) async fn record_reply_at(
     chat: &ChatConfig,
-    chat_id: ChatId,
-    user_id: Option<UserId>,
-    since: Option<time::Instant>,
+    receipt: ReplyReceipt,
+    now: time::Instant,
 ) -> bool {
-    let now = time::Instant::now();
-    let window = Duration::from_secs(config().chat.followup_window_secs);
-    let limit = config().chat.max_active_chats;
+    let window = followup_window();
+    let limit = active_limit();
     let mut state = chat.attention.lock().await;
-    if let (Some(stop_since), Some(user)) = (since, user_id)
-        && state
-            .stops
-            .get(&(chat_id, Some(user)))
-            .is_some_and(|at| *at >= stop_since)
-    {
-        return false;
-    }
-    if state.followups.len() >= limit && !state.followups.contains_key(&chat_id) {
-        state
-            .followups
-            .retain(|_, entry| now.saturating_duration_since(entry.at) < window);
-        if state.followups.len() >= limit
-            && let Some(oldest) = state
-                .followups
-                .iter()
-                .min_by_key(|(_, entry)| entry.at)
-                .map(|(key, _)| *key)
-        {
-            let _: Option<ActiveFollowup> = state.followups.remove(&oldest);
-        }
-    }
-    let _: Option<ActiveFollowup> = state.followups.insert(
-        chat_id,
-        ActiveFollowup {
-            at: now,
-            speaker: user_id,
-        },
-    );
-    true
+    state.record_reply(receipt, now, window, limit)
 }
 
-/// Forgets the follow-up window for `chat_id`.
-pub(crate) async fn clear_followup(chat: &ChatConfig, chat_id: ChatId) {
+/// Whether a same-speaker initiative reply recently left a clarification window open.
+pub(crate) async fn initiative_clarification_active(
+    chat: &ChatConfig,
+    scope: BranchScope,
+    sender: Option<UserId>,
+) -> bool {
     let mut state = chat.attention.lock().await;
-    let _: Option<ActiveFollowup> = state.followups.remove(&chat_id);
+    state.initiative_clarification_active(scope, sender, time::Instant::now())
 }
 
-/// Forgets `chat_id`'s follow-up window only when it belongs to `speaker`.
+/// Resolves how one inbound message relates to live branches in its chat and topic.
+pub(crate) async fn branch_relation(
+    chat: &ChatConfig,
+    scope: BranchScope,
+    sender: Option<UserId>,
+    message_id: MessageId,
+    explicit_bot_reply: Option<MessageId>,
+) -> BranchRelation {
+    let window = followup_window();
+    let limit = active_limit();
+    let mut state = chat.attention.lock().await;
+    state.branch_relation(
+        BranchQuery::new(
+            scope,
+            sender,
+            message_id,
+            time::Instant::now(),
+            window,
+            limit,
+        ),
+        explicit_bot_reply,
+    )
+}
+
+/// Whether `scope` has any live continuation branch.
+pub(crate) async fn followup_active(chat: &ChatConfig, scope: BranchScope) -> bool {
+    let window = followup_window();
+    let mut state = chat.attention.lock().await;
+    state.followup_active(scope, time::Instant::now(), window)
+}
+
+/// Forgets branches, pending joins, and clarification windows in `scope`.
+pub(crate) async fn clear_followup(chat: &ChatConfig, scope: BranchScope) {
+    let mut state = chat.attention.lock().await;
+    state.clear_followup(scope);
+}
+
+/// Forgets `speaker`'s membership, pending joins, and clarification window in `scope`.
 pub(crate) async fn clear_followup_for(
     chat: &ChatConfig,
-    chat_id: ChatId,
+    scope: BranchScope,
     speaker: Option<UserId>,
 ) {
     let mut state = chat.attention.lock().await;
-    if state
-        .followups
-        .get(&chat_id)
-        .is_some_and(|entry| entry.speaker == speaker)
-    {
-        let _: Option<ActiveFollowup> = state.followups.remove(&chat_id);
-    }
+    state.clear_followup_for(scope, speaker);
 }
 
-/// Whether a reply in `chat_id` would still count as a follow-up.
-pub(crate) async fn followup_active(chat: &ChatConfig, chat_id: ChatId) -> bool {
-    followup_speaker(chat, chat_id).await.is_some()
-}
-
-/// The speaker a live follow-up window belongs to, dropping the entry once it expires.
-pub(crate) async fn followup_speaker(chat: &ChatConfig, chat_id: ChatId) -> Option<Option<UserId>> {
-    let now = time::Instant::now();
-    let window = Duration::from_secs(config().chat.followup_window_secs);
-    let mut state = chat.attention.lock().await;
-    match state.followups.get(&chat_id).copied() {
-        Some(entry) if now.saturating_duration_since(entry.at) < window => Some(entry.speaker),
-        Some(_) => {
-            let _: Option<ActiveFollowup> = state.followups.remove(&chat_id);
-            None
-        }
-        None => None,
-    }
-}
-
-/// Records an addressed stop and clears only that speaker's exchange.
+/// Records an addressed stop and clears only that speaker's exchange in `scope`.
 pub(crate) async fn record_stop_at(
     chat: &ChatConfig,
-    chat_id: ChatId,
+    scope: BranchScope,
     sender: Option<UserId>,
     now: time::Instant,
 ) {
-    let limit = config().chat.max_active_chats;
-    let resume = Duration::from_secs(STOP_RESUME_SECS);
+    let limit = active_limit();
     let mut state = chat.attention.lock().await;
-    if let Some(user) = sender {
-        if state.stops.len() >= limit && !state.stops.contains_key(&(chat_id, Some(user))) {
-            state
-                .stops
-                .retain(|_, at| now.saturating_duration_since(*at) < resume);
-            if state.stops.len() >= limit
-                && let Some(oldest) = state
-                    .stops
-                    .iter()
-                    .min_by_key(|(_, at)| **at)
-                    .map(|(key, _)| *key)
-            {
-                let _: Option<time::Instant> = state.stops.remove(&oldest);
-            }
-        }
-        let _: Option<time::Instant> = state.stops.insert((chat_id, Some(user)), now);
-    }
-    if sender.is_none()
-        || state
-            .followups
-            .get(&chat_id)
-            .is_some_and(|entry| entry.speaker == sender)
-    {
-        let _: Option<ActiveFollowup> = state.followups.remove(&chat_id);
-    }
+    state.record_stop(scope, sender, now, limit);
 }
 
-/// Drops a stop entry old enough that a concurrent stop is preserved.
+/// Clears an old stop for new messages while keeping its stale-completion barrier.
 pub(crate) async fn clear_stop_before(
     chat: &ChatConfig,
     chat_id: ChatId,
     sender: Option<UserId>,
     before: time::Instant,
 ) {
-    let Some(user) = sender else {
-        return;
-    };
     let mut state = chat.attention.lock().await;
-    if state
-        .stops
-        .get(&(chat_id, Some(user)))
-        .is_some_and(|at| *at <= before)
-    {
-        let _: Option<time::Instant> = state.stops.remove(&(chat_id, Some(user)));
-    }
+    state.clear_stop_before(chat_id, sender, before);
 }
 
 /// Reads the stop and initiative timers without mutating them.
@@ -188,22 +241,8 @@ pub(crate) async fn attention_status(
     sender: Option<UserId>,
     now: time::Instant,
 ) -> AttentionStatus {
-    let stop_suppression = Duration::from_secs(STOP_SUPPRESSION_SECS);
-    let resume = Duration::from_secs(STOP_RESUME_SECS);
-    let initiative_window = Duration::from_secs(INITIATIVE_WINDOW_SECS);
     let state = chat.attention.lock().await;
-    let elapsed_stop = sender
-        .and_then(|user| state.stops.get(&(chat_id, Some(user))).copied())
-        .map(|at| now.saturating_duration_since(at));
-    AttentionStatus {
-        stop_suppressed: elapsed_stop.is_some_and(|elapsed| elapsed < stop_suppression),
-        stop_resume_available: elapsed_stop
-            .is_some_and(|elapsed| elapsed >= stop_suppression && elapsed < resume),
-        initiative_cooling: state
-            .initiatives
-            .get(&chat_id)
-            .is_some_and(|at| now.saturating_duration_since(*at) < initiative_window),
-    }
+    state.attention_status(chat_id, sender, now)
 }
 
 /// Atomically claims the group's unsolicited-intervention slot.
@@ -213,39 +252,7 @@ pub(crate) async fn claim_initiative_at(
     sender: Option<UserId>,
     now: time::Instant,
 ) -> bool {
-    let stop_suppression = Duration::from_secs(STOP_SUPPRESSION_SECS);
-    let initiative_window = Duration::from_secs(INITIATIVE_WINDOW_SECS);
-    let limit = config().chat.max_active_chats;
+    let limit = active_limit();
     let mut state = chat.attention.lock().await;
-    if let Some(user) = sender
-        && state
-            .stops
-            .get(&(chat_id, Some(user)))
-            .is_some_and(|at| now.saturating_duration_since(*at) < stop_suppression)
-    {
-        return false;
-    }
-    if state
-        .initiatives
-        .get(&chat_id)
-        .is_some_and(|at| now.saturating_duration_since(*at) < initiative_window)
-    {
-        return false;
-    }
-    if state.initiatives.len() >= limit && !state.initiatives.contains_key(&chat_id) {
-        state
-            .initiatives
-            .retain(|_, at| now.saturating_duration_since(*at) < initiative_window);
-        if state.initiatives.len() >= limit
-            && let Some(oldest) = state
-                .initiatives
-                .iter()
-                .min_by_key(|(_, at)| **at)
-                .map(|(key, _)| *key)
-        {
-            let _: Option<time::Instant> = state.initiatives.remove(&oldest);
-        }
-    }
-    let _: Option<time::Instant> = state.initiatives.insert(chat_id, now);
-    true
+    state.claim_initiative(chat_id, sender, now, limit)
 }

@@ -1,3 +1,6 @@
+use crate::dialogue_replay::{
+    RouterRow, TurnScope, current_turn_scope_until, render_router_history_scoped, replay_deadline,
+};
 use crate::*;
 use sqlx::sqlite::SqliteQueryResult;
 
@@ -16,7 +19,7 @@ pub(crate) const FLAG_FORGOTTEN: i64 = 16;
 pub(crate) const IGNORE_REASON: &str = "prompt_injection";
 
 /// One stored message as memory replay sees it.
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub(crate) struct ChatMessage {
     /// SQLite row id of the message.
     pub id: i64,
@@ -47,10 +50,12 @@ pub(crate) fn user_record<'input>(
     text: &'input str,
     flags: i64,
 ) -> RecordMessage<'input> {
+    let reply_to_message_id = reply_target::confirmed_reply_parent(message.chat.id, message);
     RecordMessage::new(message.chat.id, author_id, author_name, "user", text)
         .with_message_id(Some(message.id.0))
         .with_thread_id(reply_target::topic_key(message).stored())
         .with_flags(flags)
+        .with_dialogue_links(reply_to_message_id, None)
 }
 
 /// The sender's active ignore window; a failed lookup counts as not ignored.
@@ -203,6 +208,10 @@ pub(crate) struct RecordMessage<'input> {
     pub flags: i64,
     /// Forum topic id of the message, when it belongs to one.
     pub thread_id: Option<i32>,
+    /// Telegram id of the confirmed parent within the row's chat.
+    pub reply_to_message_id: Option<i32>,
+    /// Telegram id of the command that triggered an assistant row.
+    pub trigger_message_id: Option<i32>,
 }
 
 impl<'input> RecordMessage<'input> {
@@ -223,6 +232,8 @@ impl<'input> RecordMessage<'input> {
             message_id: None,
             flags: 0,
             thread_id: None,
+            reply_to_message_id: None,
+            trigger_message_id: None,
         }
     }
 
@@ -243,6 +254,17 @@ impl<'input> RecordMessage<'input> {
         self.thread_id = thread_id;
         self
     }
+
+    /// Sets the observed reply parent and interactive trigger ids.
+    pub(crate) const fn with_dialogue_links(
+        mut self,
+        reply_to_message_id: Option<i32>,
+        trigger_message_id: Option<i32>,
+    ) -> Self {
+        self.reply_to_message_id = reply_to_message_id;
+        self.trigger_message_id = trigger_message_id;
+        self
+    }
 }
 
 /// Inserts one chat message and logs a redacted summary of it.
@@ -255,7 +277,7 @@ pub(crate) async fn record_message(
     message: RecordMessage<'_>,
 ) -> Result<(), sqlx::Error> {
     let _result: SqliteQueryResult = sqlx::query(
-        "INSERT INTO chat_messages (chat_id, author_id, author_name, role, text, message_id, flags, created_at, compacted_at, thread_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, ?)",
+        "INSERT INTO chat_messages (chat_id, author_id, author_name, role, text, message_id, flags, created_at, compacted_at, thread_id, reply_to_message_id, trigger_message_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?)",
     )
     .bind(message.chat_id.0)
     .bind(message.author_id)
@@ -266,6 +288,8 @@ pub(crate) async fn record_message(
     .bind(message.flags)
     .bind(unix_now())
     .bind(message.thread_id)
+    .bind(message.reply_to_message_id)
+    .bind(message.trigger_message_id)
     .execute(pool)
     .await?;
     tracing::debug!(
@@ -294,39 +318,98 @@ pub(crate) fn replay_text(text: &str) -> &str {
     }
 }
 
-/// Loads the newest messages that fit the replay budget, oldest first.
-///
-/// # Errors
-///
-/// Returns the SQLite error when a query fails.
-pub(crate) async fn load_memory(
-    pool: &SqlitePool,
+/// Recent replay rows with the verified scope and link hint read with them.
+#[derive(Debug)]
+pub(crate) struct LoadedMemory {
+    /// Newest messages inside the replay budget, oldest first.
+    pub recent: Vec<ChatMessage>,
+    /// Verified current-turn scope, when the current row resolves uniquely.
+    pub scope: Option<TurnScope>,
+    /// Whether any selected row stores an observed dialogue link.
+    pub has_links: bool,
+}
+
+impl LoadedMemory {
+    /// Empty context for scheduled turns.
+    pub(crate) const fn empty() -> Self {
+        Self {
+            recent: Vec::new(),
+            scope: None,
+            has_links: false,
+        }
+    }
+}
+
+/// Raw row shape returned by the scoped memory query.
+type MemoryRow = (
+    i64,
+    i64,
+    String,
+    String,
+    String,
+    Option<String>,
+    Option<String>,
+    i64,
+);
+
+/// Builds the scoped replay query and its positional binds.
+fn build_memory_query(
     chat_id: ChatId,
     current_id: i32,
-) -> Result<Vec<ChatMessage>, sqlx::Error> {
-    type MemoryRow = (
-        i64,
-        i64,
-        String,
-        String,
-        String,
-        Option<String>,
-        Option<String>,
-    );
-    let rows: Vec<MemoryRow> = sqlx::query_as(
-        "SELECT m.id, CASE WHEN m.role = 'assistant' THEN 0 ELSE m.author_id END, m.author_name, m.role, m.text, c.kind, b.description \
+    scope: Option<&TurnScope>,
+    current_row_id: Option<i64>,
+) -> (String, Vec<i64>) {
+    let mut sql = String::from(
+        "SELECT m.id, CASE WHEN m.role = 'assistant' THEN 0 ELSE m.author_id END, m.author_name, m.role, m.text, c.kind, b.description, \
+         CASE WHEN m.reply_to_message_id IS NOT NULL OR m.trigger_message_id IS NOT NULL THEN 1 ELSE 0 END \
          FROM chat_messages m LEFT JOIN chat_media c ON c.chat_id = m.chat_id AND c.message_id = m.message_id \
          LEFT JOIN chat_media_blobs b ON b.sha256 = c.storage_key \
          WHERE m.chat_id = ? AND m.compacted_at IS NULL AND (m.flags & 16) = 0 \
            AND (m.flags = 0 OR (m.flags = 4 AND c.message_id IS NOT NULL)) \
-           AND m.text NOT LIKE '%<tool_call>%' AND (m.message_id IS NULL OR m.message_id != ?) ORDER BY m.id DESC LIMIT 200",
-    )
-    .bind(chat_id.0)
-    .bind(i64::from(current_id))
-    .fetch_all(pool)
-    .await?;
-    let (mut selected, mut chars, history) = (Vec::new(), 0_usize, rows.len());
-    for (id, author_id, author_name, role, text, mkind, desc) in rows {
+           AND m.text NOT LIKE '%<tool_call>%' AND (m.message_id IS NULL OR m.message_id != ?)",
+    );
+    let mut binds = vec![chat_id.0, i64::from(current_id)];
+    if let (Some(active_scope), Some(row_id)) = (scope, current_row_id) {
+        sql.push_str(" AND m.created_at <= ? AND m.id < ?");
+        binds.push(active_scope.cutoff);
+        binds.push(row_id);
+        match active_scope.topic {
+            reply_target::TopicKey::NonForum => sql.push_str(" AND m.thread_id IS NULL"),
+            reply_target::TopicKey::Forum(id) => {
+                sql.push_str(" AND m.thread_id = ?");
+                binds.push(i64::from(id));
+            }
+            reply_target::TopicKey::Unverifiable => {}
+        }
+    } else {
+        sql.push_str(" AND m.thread_id IS NULL");
+    }
+    sql.push_str(" ORDER BY m.id DESC LIMIT 200");
+    (sql, binds)
+}
+
+/// Fetches replay rows for a scoped query.
+///
+/// # Errors
+///
+/// Returns the SQLite error when the query fails.
+async fn fetch_memory_rows(
+    pool: &SqlitePool,
+    sql: String,
+    binds: &[i64],
+) -> Result<Vec<MemoryRow>, sqlx::Error> {
+    let mut query = sqlx::query_as::<_, MemoryRow>(sqlx::AssertSqlSafe(sql));
+    for value in binds {
+        query = query.bind(*value);
+    }
+    query.fetch_all(pool).await
+}
+
+/// Selects the newest rows that fit the replay budget.
+fn select_memory_rows(chat_id: ChatId, rows: Vec<MemoryRow>) -> (Vec<ChatMessage>, bool) {
+    let (mut selected, mut chars, history, mut any_links) =
+        (Vec::new(), 0_usize, rows.len(), false);
+    for (id, author_id, author_name, role, text, mkind, desc, row_has_links) in rows {
         let search_text = match mkind.as_deref() {
             Some(kind) => media_describe::compose_media_search_text(
                 kind,
@@ -343,6 +426,7 @@ pub(crate) async fn load_memory(
             break;
         }
         chars = chars.saturating_add(line_chars);
+        any_links |= row_has_links != 0;
         selected.push(ChatMessage {
             id,
             author_id,
@@ -362,7 +446,45 @@ pub(crate) async fn load_memory(
         chars,
         "memory loaded"
     );
-    Ok(selected)
+    (selected, any_links)
+}
+
+/// Loads replay memory together with its verified scope and link hint.
+///
+/// # Errors
+///
+/// Returns the SQLite error when a query fails.
+pub(crate) async fn load_memory_with_scope(
+    pool: &SqlitePool,
+    chat_id: ChatId,
+    current_id: i32,
+) -> Result<LoadedMemory, sqlx::Error> {
+    let deadline = replay_deadline();
+    let verified = match current_turn_scope_until(pool, chat_id, current_id, deadline).await {
+        Ok(scope)
+            if scope.row_id.is_some() && scope.topic != reply_target::TopicKey::Unverifiable =>
+        {
+            Some(scope)
+        }
+        Ok(scope) if scope.row_id.is_some() => {
+            tracing::debug!(reason = "unverifiable", "memory scope unavailable");
+            return Ok(LoadedMemory::empty());
+        }
+        Ok(_) => None,
+        Err(reason) => {
+            tracing::debug!(reason, "memory scope unavailable");
+            return Ok(LoadedMemory::empty());
+        }
+    };
+    let current_row_id = verified.and_then(|scope| scope.row_id);
+    let (sql, binds) = build_memory_query(chat_id, current_id, verified.as_ref(), current_row_id);
+    let rows = fetch_memory_rows(pool, sql, &binds).await?;
+    let (recent, has_links) = select_memory_rows(chat_id, rows);
+    Ok(LoadedMemory {
+        recent,
+        scope: verified,
+        has_links,
+    })
 }
 
 /// Recent messages the router may inspect.
@@ -374,12 +496,13 @@ const ROUTER_HISTORY_MAX_CHARS: usize = 1200;
 /// Freshness window for the router history packet.
 const ROUTER_HISTORY_WINDOW_SECS: i64 = 600;
 /// Reads at most six router lines from the last 600 seconds via the partial time-window index.
-pub(crate) const ROUTER_HISTORY_QUERY: &str = "SELECT author_name, role, text FROM chat_messages \
+pub(crate) const ROUTER_HISTORY_QUERY: &str = "SELECT id, author_id, author_name, role, text, thread_id, reply_to_message_id, trigger_message_id FROM chat_messages \
      WHERE chat_id = ? AND flags = 0 \
        AND compacted_at IS NULL AND trim(text) <> '' \
        AND (message_id IS NULL OR message_id != ?) \
        AND created_at >= unixepoch() - ? \
        AND text NOT LIKE '%<tool_call>%' \
+       AND thread_id IS NULL \
      ORDER BY id DESC LIMIT ?";
 
 /// Loads a bounded recent-chat packet for the router classifier.
@@ -392,26 +515,118 @@ pub(crate) async fn load_router_history(
     chat_id: ChatId,
     current_id: i32,
 ) -> Result<String, sqlx::Error> {
-    let rows: Vec<(String, String, String)> =
+    type HistoryRow = (
+        i64,
+        i64,
+        String,
+        String,
+        String,
+        Option<i64>,
+        Option<i64>,
+        Option<i64>,
+    );
+    let deadline = replay_deadline();
+    let (scope, current_row_id) =
+        match current_turn_scope_until(pool, chat_id, current_id, deadline).await {
+            Ok(scope)
+                if scope.row_id.is_some()
+                    && scope.topic != reply_target::TopicKey::Unverifiable =>
+            {
+                let Some(canonical_id) = scope.row_id else {
+                    return Ok(String::new());
+                };
+                (scope, Some(canonical_id))
+            }
+            Ok(scope) if scope.row_id.is_some() => {
+                tracing::debug!(reason = "unverifiable", "router replay scope unavailable");
+                return Ok(String::new());
+            }
+            Ok(scope) => (scope, None),
+            Err(reason) => {
+                tracing::debug!(reason, "router replay scope unavailable");
+                return Ok(String::new());
+            }
+        };
+    let rows: Vec<HistoryRow> = if let Some(row_id) = current_row_id {
+        let mut sql = String::from(
+            "SELECT id, author_id, author_name, role, text, thread_id, reply_to_message_id, trigger_message_id FROM chat_messages \
+             WHERE chat_id = ? AND flags = 0 \
+               AND compacted_at IS NULL AND trim(text) <> '' \
+               AND (message_id IS NULL OR message_id != ?) \
+               AND created_at >= unixepoch() - ? \
+               AND text NOT LIKE '%<tool_call>%' \
+               AND created_at <= ? \
+               AND id < ?",
+        );
+        let mut binds = vec![
+            chat_id.0,
+            i64::from(current_id),
+            ROUTER_HISTORY_WINDOW_SECS,
+            scope.cutoff,
+            row_id,
+        ];
+        match scope.topic {
+            reply_target::TopicKey::NonForum => sql.push_str(" AND thread_id IS NULL"),
+            reply_target::TopicKey::Forum(id) => {
+                sql.push_str(" AND thread_id = ?");
+                binds.push(i64::from(id));
+            }
+            reply_target::TopicKey::Unverifiable => {}
+        }
+        sql.push_str(" ORDER BY id DESC LIMIT ?");
+        binds.push(ROUTER_HISTORY_LIMIT);
+        let mut query = sqlx::query_as::<_, HistoryRow>(sqlx::AssertSqlSafe(sql));
+        for value in binds {
+            query = query.bind(value);
+        }
+        query.fetch_all(pool).await?
+    } else {
         sqlx::query_as(sqlx::AssertSqlSafe(ROUTER_HISTORY_QUERY))
             .bind(chat_id.0)
             .bind(i64::from(current_id))
             .bind(ROUTER_HISTORY_WINDOW_SECS)
             .bind(ROUTER_HISTORY_LIMIT)
             .fetch_all(pool)
-            .await?;
+            .await?
+    };
+    let router_rows: Vec<RouterRow> = rows
+        .into_iter()
+        .map(
+            |(id, author_id, author_name, role, text, thread_id, reply_to, trigger)| RouterRow {
+                id,
+                author_id,
+                author_name,
+                role,
+                text,
+                thread_id,
+                reply_to,
+                trigger,
+            },
+        )
+        .collect();
+    if let Some(linked) =
+        render_router_history_scoped(pool, chat_id, current_id, &scope, deadline, &router_rows)
+            .await
+    {
+        return Ok(linked);
+    }
+    Ok(format_router_history(&router_rows))
+}
+
+/// Formats router history rows in the legacy bounded line layout.
+fn format_router_history(rows: &[RouterRow]) -> String {
     let mut lines = Vec::new();
     let mut used = 0_usize;
-    for (author_name, message_role, text) in rows {
-        let flattened = text.replace(['\n', '\r'], " ");
+    for row in rows {
+        let flattened = row.text.replace(['\n', '\r'], " ");
         let body = flattened.trim();
         if body.is_empty() {
             continue;
         }
-        let (role_label, speaker) = if message_role == "assistant" {
+        let (role_label, speaker) = if row.role == "assistant" {
             ("assistant", "бот".to_owned())
         } else {
-            let flattened_author = author_name.replace(['\n', '\r'], " ");
+            let flattened_author = row.author_name.replace(['\n', '\r'], " ");
             ("user", flattened_author)
         };
         let line: String = format!("{role_label} {speaker}: {body}")
@@ -426,7 +641,7 @@ pub(crate) async fn load_router_history(
         lines.push(line);
     }
     lines.reverse();
-    Ok(lines.join("\n"))
+    lines.join("\n")
 }
 
 /// Whether this message belongs to a user burst that already got an answer in

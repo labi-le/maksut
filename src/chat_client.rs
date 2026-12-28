@@ -12,7 +12,7 @@ use serde_json::json;
 use tokio::sync::{Mutex, OwnedSemaphorePermit};
 
 use crate::attachment_image::{AttachmentFetcher, HttpAttachmentFetcher};
-use crate::chat_attention::{self, AttentionState};
+use crate::chat_attention::{self, AttentionState, BranchRelation, BranchScope, ReplyReceipt};
 use crate::chat_embeddings;
 use crate::chat_profile::ProfileCache;
 use crate::chat_selector_store;
@@ -59,7 +59,7 @@ pub(crate) struct ChatConfig {
     pub last_research: Arc<Mutex<HashMap<UserId, time::Instant>>>,
     /// Research dossiers keyed by turn.
     pub research_registry: Arc<ResearchRegistry>,
-    /// Follow-up, initiative, and addressed-stop state per chat.
+    /// Branch, initiative, and addressed-stop state.
     pub attention: Arc<Mutex<AttentionState>>,
     /// Recently seen URLs per chat, used by `read_url`.
     pub recent_urls: Arc<Mutex<HashMap<ChatId, RecentUrls>>>,
@@ -371,47 +371,57 @@ impl ChatConfig {
             .await
     }
 
-    /// Refreshes the follow-up window unless an addressed stop arrived after `since`.
-    pub(crate) async fn note_reply_after(
+    /// Records one confirmed delivered reply and returns whether it was accepted.
+    pub(crate) async fn record_reply(&self, receipt: ReplyReceipt) -> bool {
+        chat_attention::record_reply(self, receipt).await
+    }
+
+    /// Resolves a message against live branches and queues a join for confirmed delivery.
+    pub(crate) async fn branch_relation(
         &self,
-        chat_id: ChatId,
-        user_id: Option<UserId>,
-        since: Option<time::Instant>,
+        scope: BranchScope,
+        sender: Option<UserId>,
+        message_id: MessageId,
+        explicit_bot_reply: Option<MessageId>,
+    ) -> BranchRelation {
+        chat_attention::branch_relation(self, scope, sender, message_id, explicit_bot_reply).await
+    }
+
+    /// Whether a same-speaker initiative reply is still open to clarification.
+    pub(crate) async fn initiative_clarification_active(
+        &self,
+        scope: BranchScope,
+        sender: Option<UserId>,
     ) -> bool {
-        chat_attention::note_reply_after(self, chat_id, user_id, since).await
+        chat_attention::initiative_clarification_active(self, scope, sender).await
     }
 
-    /// Forgets the follow-up window for `chat_id`.
-    pub(crate) async fn clear_followup(&self, chat_id: ChatId) {
-        chat_attention::clear_followup(self, chat_id).await;
+    /// Forgets branches, pending joins, and clarification windows in `scope`.
+    pub(crate) async fn clear_followup(&self, scope: BranchScope) {
+        chat_attention::clear_followup(self, scope).await;
     }
 
-    /// Forgets `chat_id`'s follow-up window only when it belongs to `speaker`.
-    pub(crate) async fn clear_followup_for(&self, chat_id: ChatId, speaker: Option<UserId>) {
-        chat_attention::clear_followup_for(self, chat_id, speaker).await;
+    /// Forgets `speaker`'s membership, pending joins, and clarification window in `scope`.
+    pub(crate) async fn clear_followup_for(&self, scope: BranchScope, speaker: Option<UserId>) {
+        chat_attention::clear_followup_for(self, scope, speaker).await;
     }
 
-    /// Whether a reply in `chat_id` would still count as a follow-up.
-    pub(crate) async fn followup_active(&self, chat_id: ChatId) -> bool {
-        chat_attention::followup_active(self, chat_id).await
+    /// Whether `scope` has a live continuation branch.
+    pub(crate) async fn followup_active(&self, scope: BranchScope) -> bool {
+        chat_attention::followup_active(self, scope).await
     }
 
-    /// The speaker a live follow-up window belongs to, dropping the entry once it expires.
-    pub(crate) async fn followup_speaker(&self, chat_id: ChatId) -> Option<Option<UserId>> {
-        chat_attention::followup_speaker(self, chat_id).await
-    }
-
-    /// Records an addressed stop and clears only that speaker's exchange.
+    /// Records an addressed stop and clears only that speaker's exchange in `scope`.
     pub(crate) async fn record_stop_at(
         &self,
-        chat_id: ChatId,
+        scope: BranchScope,
         sender: Option<UserId>,
         now: time::Instant,
     ) {
-        chat_attention::record_stop_at(self, chat_id, sender, now).await;
+        chat_attention::record_stop_at(self, scope, sender, now).await;
     }
 
-    /// Drops a stop entry old enough that a concurrent stop is preserved.
+    /// Clears an old stop while retaining its stale-completion barrier.
     pub(crate) async fn clear_stop_before(
         &self,
         chat_id: ChatId,

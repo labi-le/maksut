@@ -1,3 +1,4 @@
+use crate::chat_attention::BranchScope;
 use crate::retryable;
 use crate::telegram_file_retry::{
     TelegramFileFault, http_status, teloxide_fault, timeout, transport,
@@ -313,7 +314,12 @@ pub(crate) async fn transcription(
         && !message.chat.is_private()
         && addressing::address_kind(message, typed, &cfg.bot_username)
             == addressing::AddressKind::None
-        && (!candidate.from_reply || !cfg.chat.as_ref()?.followup_active(message.chat.id).await)
+        && (!candidate.from_reply
+            || !cfg
+                .chat
+                .as_ref()?
+                .followup_active(BranchScope::from_message(message))
+                .await)
     {
         return None;
     }

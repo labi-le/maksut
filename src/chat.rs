@@ -1,5 +1,6 @@
 use crate::chat_recall::{RECALL_DATA_INSTRUCTION, RecallOutcome, recall_for_turn};
-use crate::memory::{load_router_history, replay_text};
+use crate::dialogue_view::escape_text;
+use crate::memory::{LoadedMemory, load_memory_with_scope, load_router_history, replay_text};
 use crate::router::{GateOutcome, history_needed};
 use crate::sticker_intent::{StickerIntent, classify_sticker_request};
 use crate::sticker_recipient::{Recipient, resolve as resolve_sticker_recipient};
@@ -151,10 +152,12 @@ pub(crate) async fn reply_with_chat(
     .await;
 }
 
-/// Reads the stub message id when the turn created a progress stub.
-async fn progress_stub(progress: Option<&chat_stub::TurnProgress>) -> Option<MessageId> {
+/// Reads the confirmed stub receipt when the turn created a progress stub.
+async fn progress_stub(
+    progress: Option<&chat_stub::TurnProgress>,
+) -> Option<rich_message::MessageReceipt> {
     match progress {
-        Some(writer) => writer.message_id().await,
+        Some(writer) => writer.receipt().await,
         None => None,
     }
 }
@@ -251,8 +254,8 @@ struct TurnFinish {
     admitted_at: time::Instant,
     /// Whether the turn was an unsolicited group intervention.
     initiative: bool,
-    /// Stub message to edit, when research created one.
-    stub: Option<MessageId>,
+    /// Confirmed stub receipt to edit, when research created one.
+    stub: Option<rich_message::MessageReceipt>,
 }
 
 /// Logs the finished turn and delivers either the reply or the error reply.
@@ -296,11 +299,12 @@ async fn finish_chat_turn(
                 .await;
             }
             if let Some(pending) = finish.stub {
+                let pending_id = MessageId(pending.message_id);
                 let text = turn_error_text(message.chat.is_private(), &reason);
-                if message_edit::edit_chat_chunk(bot, message.chat.id, pending, &text).await {
+                if message_edit::edit_chat_chunk(bot, message.chat.id, pending_id, &text).await {
                     return;
                 }
-                chat_stub::discard(bot, message.chat.id, Some(pending)).await;
+                chat_stub::discard(bot, message.chat.id, Some(pending_id)).await;
             }
             send_turn_error_reply(bot, message, turn.followup, &reason).await;
         }
@@ -317,13 +321,17 @@ async fn prepare_turn<'turn>(
     chat: &ChatConfig,
     pool: &SqlitePool,
     turn: &ChatTurn<'turn>,
-) -> Result<Option<(&'turn str, Vec<ChatMessage>)>, String> {
+) -> Result<Option<(&'turn str, LoadedMemory)>, String> {
     if turn.mode.is_scheduled() {
-        return Ok(Some((turn.prompt, Vec::new())));
+        return Ok(Some((turn.prompt, LoadedMemory::empty())));
     }
     if is_stop_turn(turn.prompt, turn.followup) {
-        chat.clear_followup_for(turn.chat_id, Some(turn.user_id))
-            .await;
+        let topic = reply_target::current_topic(pool, turn.chat_id, turn.message_id).await;
+        chat.clear_followup_for(
+            chat_attention::BranchScope::from_topic(turn.chat_id, topic),
+            Some(turn.user_id),
+        )
+        .await;
         return Ok(None);
     }
     let prompt = match (turn.prompt.trim().is_empty(), turn.followup) {
@@ -331,19 +339,19 @@ async fn prepare_turn<'turn>(
         (true, false) => MEDIA_DIRECT_PROMPT,
         (false, _) => turn.prompt,
     };
-    let recent = load_memory(pool, turn.chat_id, turn.message_id)
+    let memory = load_memory_with_scope(pool, turn.chat_id, turn.message_id)
         .await
         .map_err(|error| format!("context: {error}"))?;
-    chat_context(recent.len(), prompt);
+    chat_context(memory.recent.len(), prompt);
     if is_repeated_user_spam(
         turn.owner,
         i64::try_from(turn.user_id.0).unwrap_or(i64::MAX),
         prompt,
-        &recent,
+        &memory.recent,
     ) {
         return Ok(None);
     }
-    Ok(Some((prompt, recent)))
+    Ok(Some((prompt, memory)))
 }
 
 /// Chat completion messages assembled for one turn.
@@ -426,7 +434,7 @@ async fn chat_reply_with_options(
     let Some((prompt, memory)) = prepare_turn(chat, pool, turn).await? else {
         return Ok(ChatReply::default());
     };
-    let replay_ids: Vec<i64> = memory.iter().map(|message| message.id).collect();
+    let replay_ids: Vec<i64> = memory.recent.iter().map(|message| message.id).collect();
     let recall = recall_for_turn(chat, pool, turn, prompt, &replay_ids).await;
     let recall_text = if matches!(
         &recall.outcome,
@@ -509,7 +517,7 @@ async fn assemble_prompt(
     catalog: &StickerCatalog,
     turn: &ChatTurn<'_>,
     prompt: &str,
-    recent: Vec<ChatMessage>,
+    memory: LoadedMemory,
     extras: PromptExtras<'_>,
 ) -> (RenderedPrompt, Vec<Url>) {
     let PromptExtras {
@@ -542,7 +550,12 @@ async fn assemble_prompt(
         );
         messages.push(json!({"role": "system", "content": notice}));
     }
-    let memory_text = build_memory_text(self_memory.as_deref(), !recent.is_empty(), turn, prompt);
+    let memory_text = build_memory_text(
+        self_memory.as_deref(),
+        !memory.recent.is_empty(),
+        turn,
+        prompt,
+    );
     if !memory_text.is_empty() {
         messages.push(json!({"role": "system", "content": memory_text}));
     }
@@ -552,18 +565,36 @@ async fn assemble_prompt(
             turn.owner
                 .then_some(i64::try_from(turn.user_id.0).unwrap_or(i64::MAX))
         });
-    messages.extend(build_history_messages(&recent, owner_id));
-    if let Some(recall_message) = recall {
-        messages.push(json!({"role": "user", "content": recall_message}));
-    }
     let remembered_urls = if turn.mode.is_scheduled() {
         Vec::new()
     } else {
         chat.recent_urls(turn.chat_id).await
     };
     let (fresh_urls, read_url_targets) =
-        read_url::collect_turn_urls(prompt, turn.reply_context, &recent, &remembered_urls);
-    let user_text = build_user_text(turn, prompt, self_memory.as_deref(), &remembered_urls);
+        read_url::collect_turn_urls(prompt, turn.reply_context, &memory.recent, &remembered_urls);
+    let linked_history =
+        dialogue_replay::render_chat_history_loaded(pool, turn, memory, owner_id).await;
+    let (history_messages, linked_question) = match linked_history {
+        Ok(replay) => (
+            replay.messages,
+            Some((replay.speaker_label, replay.question_relation)),
+        ),
+        Err(recent) => (build_history_messages(&recent, owner_id), None),
+    };
+    messages.extend(history_messages);
+    if let Some(recall_message) = recall {
+        messages.push(json!({"role": "user", "content": recall_message}));
+    }
+    let linked_speaker = linked_question
+        .as_ref()
+        .map(|(label, relation)| (label.as_str(), relation.as_str()));
+    let user_text = build_user_text(
+        turn,
+        prompt,
+        self_memory.as_deref(),
+        &remembered_urls,
+        linked_speaker,
+    );
     let user_msg_idx = messages.len();
     messages.push(json!({"role": "user", "content": turn.image.map_or_else(|| json!(user_text), |image| json!([{"type": "text", "text": user_text}, {"type": "image_url", "image_url": {"url": format!("data:{};base64,{}", image.mime, base64_encode(&image.bytes))}}]))}));
     remember_turn_urls(chat, turn, &fresh_urls).await;
@@ -699,6 +730,12 @@ pub(crate) fn build_history_messages(recent: &[ChatMessage], owner_id: Option<i6
         .collect()
 }
 
+/// Formats the current question with linked history aliases and parent relation.
+pub(crate) fn format_linked_user_line(label: &str, relation: &str, prompt: &str) -> String {
+    let body = escape_text(prompt);
+    format!("{label}{relation}: {body}")
+}
+
 /// Current user turn text: time, remembered links, reply context, and who is
 /// speaking, so the model answers the latest message rather than history.
 fn build_user_text(
@@ -706,6 +743,7 @@ fn build_user_text(
     prompt: &str,
     self_memory: Option<&str>,
     remembered_urls: &[Url],
+    linked_speaker: Option<(&str, &str)>,
 ) -> String {
     let mut user_text = String::new();
     let now = format_weekday_time(unix_now());
@@ -731,12 +769,15 @@ fn build_user_text(
             _ = writeln!(user_text, "{SPEAKER_DIRECTIVE_HEADER}\n{directives}");
         }
     }
-    let speaker = format_line_with_owner(
-        turn.sender_name,
-        i64::try_from(turn.user_id.0).unwrap_or(i64::MAX),
-        turn.owner,
-        prompt,
-    );
+    let speaker = match linked_speaker {
+        Some((label, relation)) => format_linked_user_line(label, relation, prompt),
+        None => format_line_with_owner(
+            turn.sender_name,
+            i64::try_from(turn.user_id.0).unwrap_or(i64::MAX),
+            turn.owner,
+            prompt,
+        ),
+    };
     let hint = if turn.mode.is_scheduled() {
         ""
     } else {
@@ -1660,7 +1701,7 @@ async fn finalize_round(
     let no_extra = !state.allow_sticker
         && state.status_fallback.is_none()
         && state.research.attachments.is_empty()
-        && state.send_chat_media_calls == 0;
+        && !has_media_output(state);
     // An explicit PASS with nothing else to deliver is a pass reply even when a
     // sticker was allowed. Without this, a sticker-mode follow-up PASS falls
     // through as an empty non-pass reply, which skips `settle_followup`'s window
@@ -1673,12 +1714,13 @@ async fn finalize_round(
         && state.decision.is_none()
         && state.status_fallback.is_none()
         && state.research.attachments.is_empty()
-        && state.send_chat_media_calls == 0;
+        && !has_media_output(state);
     if can_pass && content.is_empty() && !stripped_all && (no_extra || pass_without_output) {
         if sticker_intent.is_only() && sticker_target_unresolved(state, sticker_intent) {
             state.sticker = None;
             return Ok(ChatReply {
                 text: STICKER_TARGET_MISSING_NOTE.to_owned(),
+                reply_target_rejection: state.reply_target_failed.into(),
                 ..Default::default()
             });
         }
@@ -1688,16 +1730,19 @@ async fn finalize_round(
             decision: state.decision.take(),
             pass: true,
             reply_target: state.reply_target.take(),
+            reply_target_rejection: state.reply_target_failed.into(),
             ..Default::default()
         });
     }
     let text = resolve_reply_text(ctx, state, messages, &content).await?;
-    let (sticker, sticker_text) =
+    let (sticker, mut sticker_text) =
         finalize_sticker(ctx, turn, prompt, raw_content, state, text, sticker_intent);
-    let has_out = state.decision.is_some()
-        || !state.research.attachments.is_empty()
-        || state.send_chat_media_calls > 0;
-    let empty = sticker_text.is_empty() && sticker.is_none() && !has_out;
+    let media_queued = has_media_output(state);
+    let pending_media = take_pending_media(state, &mut sticker_text);
+    let has_out =
+        state.decision.is_some() || !state.research.attachments.is_empty() || media_queued;
+    let empty =
+        sticker_text.is_empty() && sticker.is_none() && !has_out && pending_media.is_empty();
     if stripped_all && empty {
         state.cleanup_prepared().await;
         tracing::warn!(
@@ -1717,6 +1762,8 @@ async fn finalize_round(
         proposed_feature: state.proposed_feature,
         attachments: take(&mut state.research.attachments),
         reply_target: state.reply_target.take(),
+        reply_target_rejection: state.reply_target_failed.into(),
+        pending_media,
         ..Default::default()
     })
 }
@@ -1938,16 +1985,53 @@ async fn apply_sticker_recipient_gate(
 fn fail_sticker_recipient(mut reply: ChatReply, note: &str) -> ChatReply {
     reply.sticker = None;
     reply.reply_target = None;
+    reply.pending_media.clear();
     reply.pass = false;
     note.clone_into(&mut reply.text);
     reply
+}
+
+/// Deterministic notice when a media-only turn cannot use its selected target.
+const ARCHIVED_MEDIA_TARGET_FAILED_NOTE: &str =
+    "Не удалось отправить медиа из архива: выбранная цель недоступна, медиа не доставлено в чат.";
+
+/// Whether this turn carries archived media output, queued or immediately sent.
+const fn has_media_output(state: &ToolState) -> bool {
+    !state.pending_media.is_empty() || state.media_delivered
+}
+
+/// Prepends a deterministic note without discarding the model text.
+fn prepend_note(text: &mut String, note: &str) {
+    if text.trim().is_empty() {
+        text.push_str(note);
+        return;
+    }
+    let mut combined =
+        String::with_capacity(note.len().saturating_add(2).saturating_add(text.len()));
+    combined.push_str(note);
+    combined.push_str("\n\n");
+    combined.push_str(text);
+    *text = combined;
+}
+
+/// Takes queued media, blocking it when the last target selection failed.
+fn take_pending_media(
+    state: &mut ToolState,
+    text: &mut String,
+) -> Vec<media_send::PendingArchivedMedia> {
+    let pending = take(&mut state.pending_media);
+    if pending.is_empty() || !state.reply_target_failed || state.reply_target.is_some() {
+        return pending;
+    }
+    prepend_note(text, ARCHIVED_MEDIA_TARGET_FAILED_NOTE);
+    Vec::new()
 }
 
 /// Whether this turn already carries output other than sticker and text.
 const fn has_other_reply_outputs(state: &ToolState) -> bool {
     state.decision.is_some()
         || !state.research.attachments.is_empty()
-        || state.send_chat_media_calls > 0
+        || has_media_output(state)
         || state.proposed_feature
 }
 
@@ -1996,7 +2080,7 @@ fn sticker_only_reply(
         return None;
     }
     let (cleaned, _) = chat_sanitize::strip_raw_tool_call_tags(raw);
-    let text = if intent.is_only()
+    let mut text = if intent.is_only()
         || cleaned.is_empty()
         || is_pass_reply(&cleaned)
         || chat_sanitize::is_sticker_status_marker(&cleaned)
@@ -2005,6 +2089,7 @@ fn sticker_only_reply(
     } else {
         style_chat_reply(&cleaned)
     };
+    let pending_media = take_pending_media(state, &mut text);
     Some(ChatReply {
         text,
         sticker: state.sticker.take(),
@@ -2015,5 +2100,7 @@ fn sticker_only_reply(
         initiative: false,
         started_at: None,
         reply_target: state.reply_target.take(),
+        reply_target_rejection: state.reply_target_failed.into(),
+        pending_media,
     })
 }

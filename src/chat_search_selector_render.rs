@@ -49,6 +49,8 @@ pub(crate) struct RenderedSelection {
     pub rows: Vec<CanonicalOutputRow>,
     /// Unique context rows that fit.
     pub context_rows: Vec<ContextOutputRow>,
+    /// Linked dialogue evidence text, when verified links exist.
+    pub linked_evidence: Option<String>,
     /// Compact UTF-8 JSON block.
     pub block: String,
     /// Block character count.
@@ -62,6 +64,9 @@ struct RenderedBlock<'rows> {
     rows: &'rows [CanonicalOutputRow],
     /// Selected context rows.
     context_rows: &'rows [ContextOutputRow],
+    /// Non-selectable linked dialogue evidence.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    linked_evidence: Option<&'rows str>,
 }
 
 /// Serializes selected rows into the frozen block envelope.
@@ -73,8 +78,68 @@ fn serialize_block(
     rows: &[CanonicalOutputRow],
     context_rows: &[ContextOutputRow],
 ) -> Result<String, &'static str> {
-    serde_json::to_string(&RenderedBlock { rows, context_rows })
-        .map_err(|_error| "render_serialization")
+    serialize_block_with_evidence(rows, context_rows, None)
+}
+
+/// Serializes rows and optional linked evidence into the block envelope.
+///
+/// # Errors
+///
+/// Returns `"render_serialization"` when JSON serialization fails.
+fn serialize_block_with_evidence(
+    rows: &[CanonicalOutputRow],
+    context_rows: &[ContextOutputRow],
+    linked_evidence: Option<&str>,
+) -> Result<String, &'static str> {
+    serde_json::to_string(&RenderedBlock {
+        rows,
+        context_rows,
+        linked_evidence,
+    })
+    .map_err(|_error| "render_serialization")
+}
+
+impl RenderedSelection {
+    /// Adds linked evidence only when it fits alongside selected and context rows.
+    pub(crate) fn try_add_evidence(&mut self, evidence: &[String]) -> bool {
+        if self.rows.is_empty() || evidence.is_empty() {
+            return false;
+        }
+        let mut text = String::new();
+        let mut accepted_block: Option<String> = None;
+        for line in evidence {
+            if line.is_empty() {
+                continue;
+            }
+            let previous_len = text.len();
+            if !text.is_empty() {
+                text.push('\n');
+            }
+            text.push_str(line);
+            let Ok(trial_block) =
+                serialize_block_with_evidence(&self.rows, &self.context_rows, Some(&text))
+            else {
+                text.truncate(previous_len);
+                break;
+            };
+            if trial_block.chars().count() > RENDER_BLOCK_MAX {
+                text.truncate(previous_len);
+                break;
+            }
+            accepted_block = Some(trial_block);
+        }
+        let Some(block) = accepted_block else {
+            return false;
+        };
+        let block_chars = block.chars().count();
+        if block_chars > RENDER_BLOCK_MAX {
+            return false;
+        }
+        self.linked_evidence = Some(text);
+        self.block = block;
+        self.block_chars = block_chars;
+        true
+    }
 }
 
 /// Renders selected labels into frozen canonical and context rows.
@@ -146,15 +211,14 @@ pub(crate) fn render_selected(
             date: context.date.clone(),
             text: context.text.clone(),
         };
-        let mut trial = context_rows.clone();
-        trial.push(row);
-        let trial_block = serialize_block(&rows, &trial)?;
+        context_rows.push(row);
+        let trial_block = serialize_block(&rows, &context_rows)?;
         if trial_block.chars().count() > RENDER_BLOCK_MAX {
+            drop(context_rows.pop());
             break;
         }
-        context_rows = trial;
     }
-    let block = serialize_block(&rows, &context_rows)?;
+    let block = serialize_block_with_evidence(&rows, &context_rows, None)?;
     let block_chars = block.chars().count();
     if block_chars > RENDER_BLOCK_MAX {
         return Err("render_block_overflow");
@@ -162,6 +226,7 @@ pub(crate) fn render_selected(
     Ok(RenderedSelection {
         rows,
         context_rows,
+        linked_evidence: None,
         block,
         block_chars,
     })

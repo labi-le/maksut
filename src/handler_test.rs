@@ -97,6 +97,37 @@ async fn sticker_replies_match_standalone_yes_no_only_where_messages_are_accepte
     let requests = fixture.api.snapshot().await;
     assert_eq!(sticker(&requests), [format!("sticker-{PIZDA}")]);
     assert_eq!(requests[0].fields["reply_parameters"]["message_id"], 73_i64);
+    let stored: (
+        Option<i64>,
+        Option<i64>,
+        Option<i64>,
+        Option<i64>,
+        i64,
+        String,
+    ) = sqlx::query_as(
+        "SELECT message_id, reply_to_message_id, trigger_message_id, thread_id, flags, text \
+             FROM chat_messages WHERE chat_id = ? AND role = 'assistant' ORDER BY id DESC LIMIT 1",
+    )
+    .bind(1_i64)
+    .fetch_one(&fixture.cfg.database)
+    .await
+    .unwrap();
+    assert!(
+        stored.0.is_some(),
+        "delivered sticker keeps its Telegram id"
+    );
+    assert_eq!(
+        stored.1, None,
+        "a response without reply_to_message must not keep the requested parent"
+    );
+    assert_eq!(
+        stored.2,
+        Some(73_i64),
+        "interactive sticker keeps its trigger"
+    );
+    assert_eq!(stored.3, None, "private chat has no forum topic");
+    assert_eq!(stored.4, FLAG_JUNK);
+    assert_eq!(stored.5, "[стикер]");
     fixture.api.clear().await;
     Box::pin(fixture.send_text(1, 2, "Stranger", "нет")).await;
     assert!(
@@ -684,6 +715,105 @@ async fn features_authorization_and_queued_group_off_are_checked_before_cache_de
     assert_eq!(fixture.calls(), calls);
 }
 
+#[cfg(unix)]
+/// # Panics
+///
+/// Panics when a fixture or assertion fails.
+#[tokio::test]
+async fn partial_cached_media_failure_records_first_receipt_once_and_invalidates_cache() {
+    let fixture = FeatureFixture::new(&["mp4", "mp3"], "exit 0").await;
+    let url = Url::parse(LINK).unwrap();
+    let key = cache_key(fixture.api.bot.token(), &url);
+    store_cache(
+        &fixture.cfg.database,
+        1,
+        &key,
+        &[
+            CachedMedia {
+                kind: MediaKind::Video,
+                file_id: "cached-video".into(),
+                description: Some("Post 0 & <source>".into()),
+            },
+            CachedMedia {
+                kind: MediaKind::Audio,
+                file_id: "cached-audio".into(),
+                description: Some("Post 1 & <source>".into()),
+            },
+        ],
+    )
+    .await
+    .unwrap();
+    fixture.api.reject_next(FeatureReply::MissingIds).await;
+    fixture
+        .api
+        .reject_next(FeatureReply::reject(
+            "Bad Request: wrong file identifier/HTTP URL specified",
+        ))
+        .await;
+    Box::pin(fixture.send(1, 1, "Partial", LINK)).await;
+    assert_eq!(
+        fixture.calls(),
+        0,
+        "partial cached delivery must not restart the source"
+    );
+    let stored: Vec<(Option<i64>, String, Option<i64>, Option<i64>, Option<i64>, i64, i64)> =
+        sqlx::query_as(
+            "SELECT message_id, text, reply_to_message_id, trigger_message_id, thread_id, flags, author_id \
+             FROM chat_messages WHERE chat_id = 1 AND role = 'assistant' ORDER BY id",
+        )
+        .fetch_all(&fixture.cfg.database)
+        .await
+        .unwrap();
+    assert_eq!(
+        stored,
+        vec![(
+            Some(101_i64),
+            "[отправил видео по ссылке https://www.youtube.com/playlist]".to_owned(),
+            None,
+            Some(73_i64),
+            None,
+            0,
+            0,
+        )]
+    );
+    let cached: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM media_cache")
+        .fetch_one(&fixture.cfg.database)
+        .await
+        .unwrap();
+    assert_eq!(cached, 0, "invalid cached ID must be removed");
+    let requests = fixture.api.snapshot().await;
+    let media: Vec<_> = requests
+        .iter()
+        .filter(|request| request.is_media())
+        .collect();
+    assert_eq!(
+        media
+            .iter()
+            .map(|request| request.method.as_str())
+            .collect::<Vec<_>>(),
+        ["sendvideo", "sendaudio"]
+    );
+    assert!(media.iter().all(|request| request.uploads.is_empty()));
+    feature_retained(&requests);
+    let warnings: Vec<_> = requests
+        .iter()
+        .filter(|request| request.method == "sendmessage")
+        .collect();
+    assert_eq!(
+        warnings.len(),
+        1,
+        "partial cached failure must warn exactly once: {requests:?}"
+    );
+    assert!(
+        warnings[0].fields["text"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("Не все медиа доставлены"),
+        "{:?}",
+        warnings[0].fields["text"]
+    );
+}
+
 /// Builds a mock tool-call response.
 ///
 /// # Panics
@@ -812,7 +942,10 @@ async fn chat_delivery_records_prefix_and_keeps_followup_on_permanent_chunk_fail
     .unwrap();
     let stored = recorded.expect("delivered prefix must be recorded");
     assert!(!stored.is_empty() && stored.chars().count() < full_text.chars().count());
-    assert!(chat.followup_active(ChatId(1)).await);
+    assert!(
+        chat.followup_active(chat_attention::BranchScope::non_forum(ChatId(1)))
+            .await
+    );
     let sends = api
         .snapshot()
         .await
@@ -1504,16 +1637,33 @@ async fn forwarded_history_context(
     .unwrap();
     dispatch(&api.bot, cfg, ask_msg).await;
     let first_raw = llm.requests.lock().unwrap()[0].clone();
+    let body = body_of(&first_raw);
+    let history: Vec<&str> = body["messages"]
+        .as_array()
+        .map_or_else(Vec::new, |messages| {
+            messages
+                .iter()
+                .filter_map(|message| message["content"].as_str())
+                .collect()
+        });
     assert!(
-        first_raw.contains("Вадик (@CptIdea) [28]: [переслано] Трамп принимает все решения"),
+        history
+            .iter()
+            .any(|content| content.contains("Вадик (@CptIdea)")
+                && content.contains(": [переслано] Трамп принимает все решения с помощью Grok")),
         "forwarded post must record both first_name and @username plus [переслано]: {first_raw}"
     );
     assert!(
-        !first_raw.contains("Вадик (@CptIdea) [28]: [переслано] ?!"),
+        !history
+            .iter()
+            .any(|content| content.contains("[переслано] ?!")),
         "forwarded punctuation-only junk must retain FLAG_JUNK and be excluded from recent memory: {first_raw}"
     );
     assert!(
-        first_raw.contains("Владулик (@zettpower) [46]: oluhi zabili turn off vpn"),
+        history
+            .iter()
+            .any(|content| content.contains("Владулик (@zettpower)")
+                && content.contains(": oluhi zabili turn off vpn")),
         "chat history must include both first_name and @username: {first_raw}"
     );
     assert!(
@@ -1946,7 +2096,8 @@ async fn private_chat_turns(cfg: &Arc<Settings>, group: ChatId) {
         .is_none(),
         "group 'переведи плиз' must not attach an unreferenced recent group photo"
     );
-    cfg.chat.as_ref().unwrap().clear_followup(group).await;
+    let scope = chat_attention::BranchScope::non_forum(group);
+    cfg.chat.as_ref().unwrap().clear_followup(scope).await;
 }
 
 /// PASS does not create a follow-up window, and only the stopped speaker's
@@ -1956,6 +2107,15 @@ async fn private_chat_turns(cfg: &Arc<Settings>, group: ChatId) {
 ///
 /// Panics when a fixture call or assertion fails.
 async fn stop_phrase_turns(api: &FeatureApi, cfg: &Arc<Settings>, group: ChatId) {
+    let scope = chat_attention::BranchScope::non_forum(group);
+    let receipt = chat_attention::ReplyReceipt {
+        scope,
+        message_id: MessageId(900_001),
+        trigger_id: MessageId(900_000),
+        sender: Some(UserId(1)),
+        initiative: false,
+        since: None,
+    };
     let reply_pass_msg: Message = serde_json::from_value(serde_json::json!({
         "message_id": 304_i64,
         "date": 1_700_000_013_i64,
@@ -1985,15 +2145,10 @@ async fn stop_phrase_turns(api: &FeatureApi, cfg: &Arc<Settings>, group: ChatId)
     )
     .await;
     assert!(
-        !cfg.chat.as_ref().unwrap().followup_active(group).await,
+        !cfg.chat.as_ref().unwrap().followup_active(scope).await,
         "PASS must not create or refresh a followup window"
     );
-    let _: bool = cfg
-        .chat
-        .as_ref()
-        .unwrap()
-        .note_reply_after(group, Some(UserId(1)), None)
-        .await;
+    let _: bool = cfg.chat.as_ref().unwrap().record_reply(receipt).await;
     let non_owner_addressed_stop: Message = serde_json::from_value(serde_json::json!({
         "message_id": 209_i64,
         "date": 1_700_000_009_i64,
@@ -2004,15 +2159,10 @@ async fn stop_phrase_turns(api: &FeatureApi, cfg: &Arc<Settings>, group: ChatId)
     .unwrap();
     dispatch(&api.bot, cfg, non_owner_addressed_stop).await;
     assert!(
-        cfg.chat.as_ref().unwrap().followup_active(group).await,
+        cfg.chat.as_ref().unwrap().followup_active(scope).await,
         "another speaker's addressed stop must not erase the active speaker's exchange"
     );
-    let _: bool = cfg
-        .chat
-        .as_ref()
-        .unwrap()
-        .note_reply_after(group, Some(UserId(1)), None)
-        .await;
+    let _: bool = cfg.chat.as_ref().unwrap().record_reply(receipt).await;
     api.clear().await;
     let followup_stop: Message = serde_json::from_value(serde_json::json!({
         "message_id": 210_i64,
@@ -2028,7 +2178,7 @@ async fn stop_phrase_turns(api: &FeatureApi, cfg: &Arc<Settings>, group: ChatId)
         "stop phrase in active followup must silence the bot without sending a reply"
     );
     assert!(
-        !cfg.chat.as_ref().unwrap().followup_active(group).await,
+        !cfg.chat.as_ref().unwrap().followup_active(scope).await,
         "stop phrase in active followup must clear the followup window"
     );
 }
@@ -2052,6 +2202,73 @@ async fn group_chat_formats_display_names_forwards_and_followup_reply_media() {
     private_chat_turns(&cfg, group).await;
     stop_phrase_turns(&api, &cfg, group).await;
     llm.task.abort();
+}
+
+/// Manual keyword stickers keep the Telegram-confirmed parent, trigger and topic.
+///
+/// # Panics
+///
+/// Panics when a fixture call, request parse, or assertion fails.
+#[cfg(unix)]
+#[tokio::test]
+async fn manual_sticker_records_telegram_parent_trigger_and_topic() {
+    let fixture = FeatureFixture::new(&["jpg"], "exit 0").await;
+    let group = ChatId(-100_555);
+    set_group_enabled(&fixture.cfg.database, group, true)
+        .await
+        .unwrap();
+    fixture.api.echo_reply_parents().await;
+    let message: Message = serde_json::from_value(serde_json::json!({
+        "message_id": 73_i64,
+        "date": 1_700_000_000_i64,
+        "chat": {"id": group.0, "type": "supergroup"},
+        "is_topic_message": true,
+        "message_thread_id": 55_i64,
+        "from": {"id": 1_i64, "is_bot": false, "first_name": "Owner"},
+        "text": "да"
+    }))
+    .unwrap();
+    dispatch(&fixture.api.bot, &fixture.cfg, message).await;
+    let requests = fixture.api.snapshot().await;
+    let sticker = requests
+        .iter()
+        .find(|request| request.method == "sendsticker")
+        .expect("manual sticker must be sent");
+    assert_eq!(sticker.fields["reply_parameters"]["message_id"], 73_i64);
+    assert_eq!(sticker.fields["message_thread_id"], 55_i64);
+    let stored: (
+        Option<i64>,
+        Option<i64>,
+        Option<i64>,
+        Option<i64>,
+        i64,
+        String,
+    ) = sqlx::query_as(
+        "SELECT message_id, reply_to_message_id, trigger_message_id, thread_id, flags, text \
+             FROM chat_messages WHERE chat_id = ? AND role = 'assistant' ORDER BY id DESC LIMIT 1",
+    )
+    .bind(group.0)
+    .fetch_one(&fixture.cfg.database)
+    .await
+    .unwrap();
+    assert_eq!(
+        stored.0,
+        Some(100_i64),
+        "sticker keeps the Telegram response id"
+    );
+    assert_eq!(
+        stored.1,
+        Some(73_i64),
+        "sticker keeps the Telegram-confirmed parent"
+    );
+    assert_eq!(
+        stored.2,
+        Some(73_i64),
+        "interactive sticker keeps its trigger"
+    );
+    assert_eq!(stored.3, Some(55_i64), "sticker keeps its forum topic");
+    assert_eq!(stored.4, FLAG_JUNK, "sticker row stays junk");
+    assert_eq!(stored.5, "[стикер]");
 }
 
 /// A per-chat router mode is what lets an unaddressed group message reach the

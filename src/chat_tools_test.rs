@@ -921,7 +921,7 @@ async fn web_search_publishes_search_and_processing_phases_on_one_stub() {
     let output = run_tool_call(&call, &ctx, &mut state).await;
     assert!(output.contains("example.com/rust"), "{output}");
     assert_eq!(state.search_calls, 1);
-    let stub = progress.message_id().await.expect("stub message id");
+    let stub = progress.receipt().await.expect("stub receipt").message_id;
     let requests = api.snapshot().await;
     let sends = requests
         .iter()
@@ -944,7 +944,7 @@ async fn web_search_publishes_search_and_processing_phases_on_one_stub() {
         ]
     );
     for edit in edits {
-        assert_eq!(edit.fields["message_id"], json!(stub.0));
+        assert_eq!(edit.fields["message_id"], json!(stub));
     }
     search.task.abort();
 }
@@ -995,7 +995,7 @@ async fn validation_failures_do_not_create_a_progress_stub() {
     }
     assert_eq!(state.read_url_calls, 0);
     assert_eq!(state.github_calls, 0);
-    assert_eq!(progress.message_id().await, None);
+    assert_eq!(progress.receipt().await, None);
     assert!(api.snapshot().await.is_empty());
 }
 
@@ -1191,7 +1191,7 @@ async fn malformed_arguments_return_static_error_without_dispatch() {
     assert_eq!(rows[0].id, job.id());
     assert_eq!(rows[0].status, ResearchStatus::Running);
     job.finish(ResearchStatus::Completed, 0, 0).await;
-    assert!(progress.message_id().await.is_none());
+    assert!(progress.receipt().await.is_none());
     assert!(api.snapshot().await.is_empty());
 }
 

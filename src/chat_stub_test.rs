@@ -12,12 +12,12 @@ async fn the_stub_is_sent_and_deleted() {
     let api = FeatureApi::new().await;
     let progress =
         chat_stub::TurnProgress::new(api.bot.clone(), ChatId(-920_002), MessageId(12), None);
-    assert_eq!(progress.message_id().await, None);
+    assert_eq!(progress.receipt().await, None);
     assert!(api.snapshot().await.is_empty());
 
     progress.show("🔎 Ищу: «rust»").await;
 
-    let stub = progress.message_id().await.expect("stub message id");
+    let stub = progress.receipt().await.expect("stub receipt").message_id;
     let requests = api.snapshot().await;
     let sent = requests
         .iter()
@@ -27,16 +27,196 @@ async fn the_stub_is_sent_and_deleted() {
     assert_eq!(sent.fields["chat_id"], json!(-920_002_i64));
     assert_eq!(sent.fields["reply_parameters"]["message_id"], json!(12_i64));
     assert_eq!(requests.len(), 2, "{requests:?}");
-    assert_eq!(requests[1].fields["message_id"], json!(stub.0));
+    assert_eq!(requests[1].fields["message_id"], json!(stub));
 
     api.clear().await;
-    chat_stub::discard(&api.bot, ChatId(-920_002), Some(stub)).await;
+    chat_stub::discard(&api.bot, ChatId(-920_002), Some(MessageId(stub))).await;
     let after = api.snapshot().await;
     let deleted = after
         .iter()
         .find(|request| request.method == "deletemessage")
         .expect("deleteMessage request");
-    assert_eq!(deleted.fields["message_id"], json!(stub.0));
+    assert_eq!(deleted.fields["message_id"], json!(stub));
+}
+
+#[tokio::test]
+/// # Panics
+///
+/// Panics when the stub receipt invents a parent Telegram omitted.
+async fn stub_receipt_keeps_only_confirmed_parent() {
+    let api = FeatureApi::new().await;
+    let progress =
+        chat_stub::TurnProgress::new(api.bot.clone(), ChatId(-920_011), MessageId(14), None);
+
+    progress.show("🔎 Ищу: «rust»").await;
+
+    let receipt = progress.receipt().await.expect("stub receipt");
+    assert_eq!(receipt.reply_to, None);
+}
+
+#[tokio::test]
+/// # Panics
+///
+/// Panics when a confirmed reply parent is dropped from the stub receipt.
+async fn stub_receipt_keeps_confirmed_reply_parent() {
+    let api = FeatureApi::new().await;
+    api.echo_reply_parents().await;
+    let progress =
+        chat_stub::TurnProgress::new(api.bot.clone(), ChatId(-920_012), MessageId(15), None);
+
+    progress.show("🔎 Ищу: «rust»").await;
+
+    let receipt = progress.receipt().await.expect("stub receipt");
+    assert_eq!(receipt.reply_to, Some(15));
+}
+
+#[test]
+/// # Panics
+///
+/// Panics when a message fixture cannot be parsed or a parent assertion fails.
+fn receipt_rejects_topic_root_and_invalid_reply_parents() {
+    let parse = |value: Value| -> Message { serde_json::from_value(value).unwrap() };
+    let chat = -100_9_i64;
+    let topic_root = parse(json!({
+        "message_id": 907_i32,
+        "date": 1_700_000_000_i64,
+        "chat": {"id": chat, "type": "supergroup", "is_forum": true},
+        "from": {"id": 10_i32, "is_bot": false, "first_name": "A"},
+        "text": "в теме",
+        "is_topic_message": true,
+        "message_thread_id": 55_i32,
+        "reply_to_message": {
+            "message_id": 55_i32,
+            "date": 1_700_000_000_i64,
+            "chat": {"id": chat, "type": "supergroup", "is_forum": true},
+            "is_topic_message": true,
+            "message_thread_id": 55_i32,
+            "forum_topic_created": {"name": "Тема", "icon_color": 9367192_i64}
+        }
+    }));
+    assert_eq!(
+        rich_message::MessageReceipt::from_message(ChatId(chat), &topic_root).reply_to,
+        None
+    );
+
+    let topic_reply = parse(json!({
+        "message_id": 913_i32,
+        "date": 1_700_000_000_i64,
+        "chat": {"id": chat, "type": "supergroup", "is_forum": true},
+        "from": {"id": 10_i32, "is_bot": false, "first_name": "A"},
+        "text": "ответ в теме",
+        "is_topic_message": true,
+        "message_thread_id": 55_i32,
+        "reply_to_message": {
+            "message_id": 899_i32,
+            "date": 1_700_000_000_i64,
+            "chat": {"id": chat, "type": "supergroup", "is_forum": true},
+            "from": {"id": 11_i32, "is_bot": false, "first_name": "B"},
+            "text": "родитель в теме",
+            "is_topic_message": true,
+            "message_thread_id": 55_i32
+        }
+    }));
+    assert_eq!(
+        rich_message::MessageReceipt::from_message(ChatId(chat), &topic_reply).reply_to,
+        Some(899)
+    );
+
+    let general = parse(json!({
+        "message_id": 908_i32,
+        "date": 1_700_000_000_i64,
+        "chat": {"id": chat, "type": "supergroup", "is_forum": true},
+        "from": {"id": 10_i32, "is_bot": false, "first_name": "A"},
+        "text": "в общем разделе",
+        "reply_to_message": {
+            "message_id": 55_i32,
+            "date": 1_700_000_000_i64,
+            "chat": {"id": chat, "type": "supergroup", "is_forum": true},
+            "from": {"id": 11_i32, "is_bot": false, "first_name": "B"},
+            "text": "родитель"
+        }
+    }));
+    assert_eq!(
+        rich_message::MessageReceipt::from_message(ChatId(chat), &general).reply_to,
+        Some(55)
+    );
+
+    let nonforum = parse(json!({
+        "message_id": 909_i32,
+        "date": 1_700_000_000_i64,
+        "chat": {"id": chat, "type": "supergroup"},
+        "from": {"id": 10_i32, "is_bot": false, "first_name": "A"},
+        "text": "без форума",
+        "message_thread_id": 55_i32,
+        "reply_to_message": {
+            "message_id": 55_i32,
+            "date": 1_700_000_000_i64,
+            "chat": {"id": chat, "type": "supergroup"},
+            "from": {"id": 11_i32, "is_bot": false, "first_name": "B"},
+            "text": "родитель"
+        }
+    }));
+    assert_eq!(
+        rich_message::MessageReceipt::from_message(ChatId(chat), &nonforum).reply_to,
+        Some(55)
+    );
+
+    let self_reply = parse(json!({
+        "message_id": 910_i32,
+        "date": 1_700_000_000_i64,
+        "chat": {"id": chat, "type": "supergroup"},
+        "from": {"id": 10_i32, "is_bot": false, "first_name": "A"},
+        "text": "сам себе",
+        "reply_to_message": {
+            "message_id": 910_i32,
+            "date": 1_700_000_000_i64,
+            "chat": {"id": chat, "type": "supergroup"},
+            "from": {"id": 10_i32, "is_bot": false, "first_name": "A"},
+            "text": "сам себе"
+        }
+    }));
+    assert_eq!(
+        rich_message::MessageReceipt::from_message(ChatId(chat), &self_reply).reply_to,
+        None
+    );
+
+    let foreign_parent = parse(json!({
+        "message_id": 911_i32,
+        "date": 1_700_000_000_i64,
+        "chat": {"id": chat, "type": "supergroup"},
+        "from": {"id": 10_i32, "is_bot": false, "first_name": "A"},
+        "text": "чужой родитель",
+        "reply_to_message": {
+            "message_id": 55_i32,
+            "date": 1_700_000_000_i64,
+            "chat": {"id": -100_8_i64, "type": "supergroup"},
+            "from": {"id": 11_i32, "is_bot": false, "first_name": "B"},
+            "text": "родитель"
+        }
+    }));
+    assert_eq!(
+        rich_message::MessageReceipt::from_message(ChatId(chat), &foreign_parent).reply_to,
+        None
+    );
+
+    let zero_parent = parse(json!({
+        "message_id": 912_i32,
+        "date": 1_700_000_000_i64,
+        "chat": {"id": chat, "type": "supergroup"},
+        "from": {"id": 10_i32, "is_bot": false, "first_name": "A"},
+        "text": "нулевой",
+        "reply_to_message": {
+            "message_id": 0_i32,
+            "date": 1_700_000_000_i64,
+            "chat": {"id": chat, "type": "supergroup"},
+            "from": {"id": 11_i32, "is_bot": false, "first_name": "B"},
+            "text": "родитель"
+        }
+    }));
+    assert_eq!(
+        rich_message::MessageReceipt::from_message(ChatId(chat), &zero_parent).reply_to,
+        None
+    );
 }
 
 #[tokio::test]
@@ -80,7 +260,7 @@ async fn finish_without_a_stub_touches_nothing() {
     progress.transition("Обрабатываю результаты").await;
     progress.finish("Формирую ответ").await;
 
-    assert_eq!(progress.message_id().await, None);
+    assert_eq!(progress.receipt().await, None);
     assert!(api.snapshot().await.is_empty());
 }
 
@@ -119,9 +299,9 @@ async fn forced_phases_replace_the_stub_without_waiting() {
             "Формирую ответ",
         ]
     );
-    let stub = progress.message_id().await.expect("one stub");
+    let stub = progress.receipt().await.expect("one stub").message_id;
     for edit in &edits {
-        assert_eq!(edit.fields["message_id"], json!(stub.0));
+        assert_eq!(edit.fields["message_id"], json!(stub));
     }
 }
 
@@ -152,7 +332,13 @@ async fn thinking_progress_edits_only_when_due() {
     assert_eq!(edits[0].fields["chat_id"], json!(-920_004_i64));
     assert_eq!(
         edits[0].fields["message_id"],
-        json!(progress.message_id().await.expect("created stub").0)
+        json!(
+            progress
+                .receipt()
+                .await
+                .expect("created stub receipt")
+                .message_id
+        )
     );
     assert_eq!(edits[0].fields["text"], json!("🔎 Ищу: «a»"));
 

@@ -1,6 +1,6 @@
 use crate::feature_support::*;
 use crate::memory_guard::injection_attempt;
-use crate::test_support::test_pool;
+use crate::test_support::{load_memory, test_pool};
 use crate::*;
 
 #[cfg(unix)]

@@ -574,7 +574,7 @@ async fn send_chat_media_uses_cached_file_id_and_falls_back_to_garage() {
     let garage = client(&s3.endpoint, 1024 * 1024);
 
     let first =
-        media_send::deliver_stored_media(&api.bot, &pool, ChatId(5), &stored, Some(&garage))
+        media_send::deliver_stored_media(&api.bot, &pool, ChatId(5), &stored, Some(&garage), None)
             .await
             .unwrap();
     assert_eq!(first.1, media_send::SendMediaOutcome::CachedFileId);
@@ -593,7 +593,7 @@ async fn send_chat_media_uses_cached_file_id_and_falls_back_to_garage() {
             "Bad Request: wrong file identifier/HTTP URL specified",
         ));
     let second =
-        media_send::deliver_stored_media(&api.bot, &pool, ChatId(5), &stored, Some(&garage))
+        media_send::deliver_stored_media(&api.bot, &pool, ChatId(5), &stored, Some(&garage), None)
             .await
             .unwrap();
     assert_eq!(second.1, media_send::SendMediaOutcome::GarageFallback);
@@ -606,6 +606,32 @@ async fn send_chat_media_uses_cached_file_id_and_falls_back_to_garage() {
     assert_eq!(snapshots.len(), 2);
     let media = snapshots[1].media();
     assert_eq!(snapshots[1].upload(&media[0]), Some(b"s3bytes".as_slice()));
+    api.clear().await;
+    api.reject_next(feature_support::FeatureReply::Reject {
+        code: 500,
+        description: "Internal Server Error 500".into(),
+        retry_after: None,
+    })
+    .await;
+    let ambiguous =
+        media_send::deliver_stored_media(&api.bot, &pool, ChatId(5), &stored, Some(&garage), None)
+            .await
+            .expect_err("ambiguous cached failure must not fall back");
+    assert!(ambiguous.ambiguous, "{ambiguous:?}");
+    assert_eq!(
+        s3.requests.lock().unwrap().len(),
+        1,
+        "an ambiguous cached failure must not download and resend from Garage"
+    );
+    assert_eq!(
+        api.snapshot()
+            .await
+            .iter()
+            .filter(|request| request.method == "sendphoto")
+            .count(),
+        1,
+        "an ambiguous cached failure must not duplicate the media request"
+    );
 }
 
 /// # Panics
@@ -669,6 +695,11 @@ async fn send_chat_media_returns_archive_description() {
         scheduled_run: false,
     };
     let mut state = ToolState::new(false, false);
+    state.lookup_acked = true;
+    api.reject_next(feature_support::FeatureReply::reject(
+        "unexpected archived media send",
+    ))
+    .await;
     let call = serde_json::json!({
         "function": {
             "name": "send_chat_media",
@@ -677,6 +708,404 @@ async fn send_chat_media_returns_archive_description() {
     });
     let output = run_tool_call(&call, &ctx, &mut state).await;
     assert!(output.contains("описание кота"), "{output}");
+    assert!(output.contains("подготовлено"), "{output}");
+    assert!(output.contains("медиа ещё не доставлено в чат"), "{output}");
+    assert!(output.contains("message_id=42"), "{output}");
+    assert!(output.contains(&key), "{output}");
+    assert!(!output.contains("отправлено"), "{output}");
+    assert_eq!(state.pending_media.len(), 1);
+    assert!(!state.media_delivered);
+    assert!(
+        api.snapshot().await.is_empty(),
+        "interactive archived media must wait for final delivery"
+    );
+    let recorded: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM chat_messages WHERE chat_id = 5 AND role = 'assistant'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(recorded, 0, "queued media must not create a delivery row");
+}
+
+/// # Panics
+///
+/// Panics when the fixture API or database is unavailable.
+#[cfg(unix)]
+#[tokio::test]
+async fn send_chat_media_refuses_forgotten_source_without_queueing_or_sending() {
+    let (_dir, pool) = test_support::test_pool().await;
+    let api = feature_support::FeatureApi::new().await;
+    let key = "aa".repeat(32);
+    media_store::insert_blob(
+        &pool,
+        &media_store::BlobRecord {
+            sha256: &key,
+            kind: "photo",
+            bytes: 7,
+            created_at: 20,
+            mime: "image/jpeg",
+        },
+    )
+    .await
+    .unwrap();
+    media_store::insert_binding(
+        &pool,
+        &media_store::MediaBinding {
+            chat_id: 5,
+            message_id: 42,
+            kind: "photo",
+            file_unique_id: "u-42",
+            file_id: "cached-file-42",
+            storage_key: &key,
+        },
+        20,
+    )
+    .await
+    .unwrap();
+    record_message(
+        &pool,
+        RecordMessage::new(ChatId(5), 7, "тестер", "user", "секрет")
+            .with_message_id(Some(42))
+            .with_flags(FLAG_FORGOTTEN),
+    )
+    .await
+    .unwrap();
+    let chat = test_support::offline_chat();
+    let stickers = StickerReplies::for_tests();
+    let catalog = StickerCatalog::for_tests(&[]);
+    let ctx = ToolContext {
+        chat: &chat,
+        pool: &pool,
+        stickers: &stickers,
+        catalog: &catalog,
+        proposal: None,
+        owner: false,
+        chat_id: ChatId(5),
+        user_id: UserId(7),
+        sender_name: "тестер",
+        username: None,
+        message_id: 0,
+        reply_user_id: None,
+        bot: Some(&api.bot),
+        progress: None,
+        read_url_targets: &[],
+        replay_ids: &[],
+        scheduled_run: false,
+    };
+    let call = serde_json::json!({
+        "function": {
+            "name": "send_chat_media",
+            "arguments": "{\"message_id\":42}"
+        }
+    });
+    let mut state = ToolState::new(false, false);
+    state.lookup_acked = true;
+    api.reject_next(feature_support::FeatureReply::reject(
+        "unexpected archived media send",
+    ))
+    .await;
+    let interactive = run_tool_call(&call, &ctx, &mut state).await;
+    assert!(interactive.contains("забыт"), "{interactive}");
+    assert!(!interactive.contains("подготовлено"), "{interactive}");
+    assert!(!interactive.contains("отправлено"), "{interactive}");
+    assert!(state.pending_media.is_empty());
+    assert!(!state.media_delivered);
+    assert!(api.snapshot().await.is_empty());
+    let scheduled = ToolContext {
+        scheduled_run: true,
+        ..ctx
+    };
+    let mut scheduled_state = ToolState::new(false, false);
+    let scheduled_output = run_tool_call(&call, &scheduled, &mut scheduled_state).await;
+    assert!(scheduled_output.contains("забыт"), "{scheduled_output}");
+    assert!(
+        !scheduled_output.contains("отправлено"),
+        "{scheduled_output}"
+    );
+    assert!(!scheduled_state.media_delivered);
+    assert!(scheduled_state.pending_media.is_empty());
+    assert!(api.snapshot().await.is_empty());
+    let rows: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM chat_messages WHERE chat_id = 5 AND role = 'assistant'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(rows, 0, "refused media must not create a delivery row");
+}
+
+/// # Panics
+///
+/// Panics when the fixture API or database are unavailable.
+#[cfg(unix)]
+#[tokio::test]
+async fn media_send_tool_records_trigger_topic_and_scheduled_scope() {
+    let (_dir, pool) = test_support::test_pool().await;
+    let api = feature_support::FeatureApi::new().await;
+    let chat_id = ChatId(-100_555);
+    let key = "ef".repeat(32);
+    media_store::insert_blob(
+        &pool,
+        &media_store::BlobRecord {
+            sha256: &key,
+            kind: "photo",
+            bytes: 7,
+            created_at: 20,
+            mime: "image/jpeg",
+        },
+    )
+    .await
+    .unwrap();
+    media_store::insert_binding(
+        &pool,
+        &media_store::MediaBinding {
+            chat_id: chat_id.0,
+            message_id: 42,
+            kind: "photo",
+            file_unique_id: "u-42",
+            file_id: "cached-file-42",
+            storage_key: &key,
+        },
+        20,
+    )
+    .await
+    .unwrap();
+    record_message(
+        &pool,
+        RecordMessage::new(chat_id, 7, "тестер", "user", "покажи")
+            .with_message_id(Some(73))
+            .with_thread_id(Some(55)),
+    )
+    .await
+    .unwrap();
+    let chat = test_support::offline_chat();
+    let stickers = StickerReplies::for_tests();
+    let catalog = StickerCatalog::for_tests(&[]);
+    let ctx = ToolContext {
+        chat: &chat,
+        pool: &pool,
+        stickers: &stickers,
+        catalog: &catalog,
+        proposal: None,
+        owner: false,
+        chat_id,
+        user_id: UserId(7),
+        sender_name: "тестер",
+        username: None,
+        message_id: 73,
+        reply_user_id: None,
+        bot: Some(&api.bot),
+        progress: None,
+        read_url_targets: &[],
+        replay_ids: &[],
+        scheduled_run: false,
+    };
+    let call = serde_json::json!({
+        "function": {
+            "name": "send_chat_media",
+            "arguments": "{\"message_id\":42}"
+        }
+    });
+    let mut state = ToolState::new(false, false);
+    state.lookup_acked = true;
+    api.reject_next(feature_support::FeatureReply::reject(
+        "unexpected archived media send",
+    ))
+    .await;
+    let interactive_output = run_tool_call(&call, &ctx, &mut state).await;
+    assert!(
+        interactive_output.contains("подготовлено"),
+        "{interactive_output}"
+    );
+    assert!(
+        interactive_output.contains("медиа ещё не доставлено в чат"),
+        "{interactive_output}"
+    );
+    assert!(
+        interactive_output.contains("message_id=42"),
+        "{interactive_output}"
+    );
+    assert!(interactive_output.contains(&key), "{interactive_output}");
+    assert!(
+        !interactive_output.contains("отправлено"),
+        "{interactive_output}"
+    );
+    assert_eq!(state.pending_media.len(), 1);
+    assert!(!state.media_delivered);
+    assert!(
+        api.snapshot().await.is_empty(),
+        "interactive archived media must not be sent during the tool round"
+    );
+    api.state.lock().await.replies.clear();
+    let queued_rows: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM chat_messages WHERE chat_id = ? AND role = 'assistant'",
+    )
+    .bind(chat_id.0)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        queued_rows, 0,
+        "queued media must not create a delivery row"
+    );
+    let root = tempfile::tempdir().unwrap();
+    let mut settings = test_support::fake_settings(root.path(), "#!/bin/sh\n").await;
+    settings.database = pool.clone();
+    settings.chat = Some(test_support::offline_chat());
+    let cfg = Arc::new(settings);
+    let current: Message = serde_json::from_value(serde_json::json!({
+        "message_id": 73_i64,
+        "date": 1_700_000_000_i64,
+        "chat": {
+            "id": chat_id.0,
+            "type": "supergroup",
+            "title": "Chat",
+            "is_forum": true
+        },
+        "from": {"id": 7_i64, "is_bot": false, "first_name": "тестер"},
+        "text": "покажи",
+        "is_topic_message": true,
+        "message_thread_id": 55_i64
+    }))
+    .unwrap();
+    deliver_chat_reply(
+        &api.bot,
+        &current,
+        &cfg,
+        cfg.chat.as_ref().unwrap(),
+        false,
+        ChatReply {
+            text: String::new(),
+            pending_media: std::mem::take(&mut state.pending_media),
+            ..Default::default()
+        },
+        None,
+    )
+    .await;
+    let interactive_requests = api.snapshot().await;
+    let photo = interactive_requests
+        .iter()
+        .find(|request| request.method == "sendphoto")
+        .expect("queued archived photo must be sent with the reply");
+    assert_eq!(photo.fields["message_thread_id"], serde_json::json!(55));
+    assert_eq!(
+        photo.fields.pointer("/reply_parameters/message_id"),
+        Some(&serde_json::json!(73_i64))
+    );
+    assert_eq!(
+        photo
+            .fields
+            .pointer("/reply_parameters/allow_sending_without_reply"),
+        Some(&serde_json::json!(true))
+    );
+    let interactive: (Option<i64>, Option<i64>, Option<i64>, Option<i64>, i64) = sqlx::query_as(
+        "SELECT message_id, reply_to_message_id, trigger_message_id, thread_id, flags \
+             FROM chat_messages WHERE chat_id = ? AND role = 'assistant' ORDER BY id DESC LIMIT 1",
+    )
+    .bind(chat_id.0)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(interactive.0, Some(101_i64));
+    assert_eq!(interactive.1, None);
+    assert_eq!(interactive.2, Some(73_i64));
+    assert_eq!(interactive.3, Some(55_i64));
+    assert_eq!(interactive.4, 0);
+    assert!(
+        media_store::lookup_binding(&pool, chat_id.0, Some(42), None)
+            .await
+            .unwrap()
+            .is_some(),
+        "successful delivery must keep the archive binding"
+    );
+    api.clear().await;
+    let scheduled = ToolContext {
+        scheduled_run: true,
+        ..ctx
+    };
+    let mut scheduled_state = ToolState::new(false, false);
+    let scheduled_output = run_tool_call(&call, &scheduled, &mut scheduled_state).await;
+    assert!(
+        scheduled_output.contains("отправлено"),
+        "{scheduled_output}"
+    );
+    assert!(
+        scheduled_output.contains("message_id=42"),
+        "{scheduled_output}"
+    );
+    assert!(scheduled_output.contains(&key), "{scheduled_output}");
+    assert!(
+        !scheduled_output.contains("подготовлено"),
+        "{scheduled_output}"
+    );
+    assert!(
+        !scheduled_output.contains("не доставлено"),
+        "{scheduled_output}"
+    );
+    assert!(scheduled_state.media_delivered);
+    assert!(scheduled_state.pending_media.is_empty());
+    let scheduled_requests = api.snapshot().await;
+    let scheduled_photo = scheduled_requests
+        .iter()
+        .find(|request| request.method == "sendphoto")
+        .expect("scheduled archived photo must be sent");
+    assert!(
+        scheduled_photo.fields.get("message_thread_id").is_none(),
+        "scheduled archive media must not inherit the recorded trigger topic"
+    );
+    assert!(
+        scheduled_photo.fields.get("reply_parameters").is_none(),
+        "scheduled archive media must not carry an interactive reply anchor"
+    );
+    let scheduled_row: (Option<i64>, Option<i64>, Option<i64>, Option<i64>, i64) = sqlx::query_as(
+        "SELECT message_id, reply_to_message_id, trigger_message_id, thread_id, flags \
+             FROM chat_messages WHERE chat_id = ? AND role = 'assistant' AND message_id = 102",
+    )
+    .bind(chat_id.0)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(scheduled_row.0, Some(102_i64));
+    assert_eq!(scheduled_row.1, None);
+    assert_eq!(scheduled_row.2, None);
+    assert_eq!(scheduled_row.3, None);
+    assert_eq!(scheduled_row.4, 0);
+    api.clear().await;
+    api.reject_next(feature_support::FeatureReply::reject(
+        "Bad Request: chat not found",
+    ))
+    .await;
+    let mut failed_state = ToolState::new(false, false);
+    let failed_output = run_tool_call(&call, &scheduled, &mut failed_state).await;
+    assert!(
+        failed_output.contains("не удалось отправить медиа"),
+        "{failed_output}"
+    );
+    assert!(!failed_output.contains("отправлено"), "{failed_output}");
+    assert!(!failed_output.contains("подготовлено"), "{failed_output}");
+    assert!(!failed_state.media_delivered);
+    assert!(failed_state.pending_media.is_empty());
+    let failed_requests = api.snapshot().await;
+    assert_eq!(
+        failed_requests
+            .iter()
+            .filter(|request| request.method == "sendphoto")
+            .count(),
+        1,
+        "failed scheduled send must not be retried: {failed_requests:?}"
+    );
+    let failed_rows: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM chat_messages WHERE chat_id = ? AND role = 'assistant'",
+    )
+    .bind(chat_id.0)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        failed_rows, 2,
+        "failed scheduled send must not create a delivery row"
+    );
 }
 
 /// # Panics

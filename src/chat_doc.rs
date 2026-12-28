@@ -1,6 +1,7 @@
 extern crate alloc;
 
 use crate::addressing::{AddressKind, address_kind};
+use crate::chat_attention::BranchScope;
 use crate::chat_doc_block::{
     DOC_MAX_BYTES, DocFormat, NoticeReason, attachment_notice, notice_reason, render,
 };
@@ -343,7 +344,10 @@ async fn doc_addressed(message: &Message, cfg: &crate::Settings, typed: &str) ->
         return true;
     }
     match cfg.chat.as_ref() {
-        Some(chat) => chat.followup_active(message.chat.id).await,
+        Some(chat) => {
+            chat.followup_active(BranchScope::from_message(message))
+                .await
+        }
         None => false,
     }
 }

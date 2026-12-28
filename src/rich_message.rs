@@ -270,6 +270,26 @@ pub(crate) struct PlainDelivery {
     pub delivered_text: String,
 }
 
+/// Telegram-confirmed message identity and reply parent from one send.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct MessageReceipt {
+    /// Telegram message id of the delivered message.
+    pub message_id: i32,
+    /// Parent confirmed by Telegram's returned `reply_to_message`, if any.
+    pub reply_to: Option<i32>,
+}
+
+impl MessageReceipt {
+    /// Reads the confirmed identity from Telegram's returned message.
+    pub(crate) fn from_message(chat_id: ChatId, message: &Message) -> Self {
+        let reply_to = reply_target::confirmed_reply_parent(chat_id, message);
+        Self {
+            message_id: message.id.0,
+            reply_to,
+        }
+    }
+}
+
 /// Outcome of one multi-chunk text delivery.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct TextDelivery {
@@ -332,8 +352,8 @@ fn reply_target_missing(error: &teloxide::RequestError) -> bool {
 /// Outcome of one rich-message delivery attempt.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum RichOutcome {
-    /// Delivered as a rich message with this message id.
-    Sent(i32),
+    /// Delivered as a rich message with Telegram-confirmed identity.
+    Sent(MessageReceipt),
     /// Telegram definitively rejected the selected reply target as missing.
     TargetMissing,
     /// Definitively rejected; the caller may fall back.
@@ -384,7 +404,10 @@ async fn send_rich_outcome(
     let raw_html = render_telegram_html(text).unwrap_or_else(|| escape_html(text));
     let html = preserve_rich_linebreaks(&raw_html);
     match rich_once(delivery_deadline(), bot, chat_id, options, &html, &markup).await {
-        Ok(message) => (RichOutcome::Sent(message.id.0), false),
+        Ok(message) => (
+            RichOutcome::Sent(MessageReceipt::from_message(chat_id, &message)),
+            false,
+        ),
         Err(failure) if failure.ambiguous => {
             log_send_failure(
                 "sendRichMessage outcome unknown, not falling back to sendMessage",
@@ -438,13 +461,8 @@ impl ReplyDestination {
     }
 }
 
-/// Sends the reply text rich-first, then falls back to `telegra.ph` publishing
-/// and line-aware chunking within `chat.reply_max_chars`.
-///
-/// Returns the first message id plus the `telegra.ph` teaser when publishing
-/// happened, the completion flag, and the delivered prefix when incomplete, so
-/// the caller records exactly what the chat saw.
-pub(crate) async fn deliver_reply_text_with_options(
+/// Delivers the reply text rich-first and returns the delivery plus first receipt.
+pub(crate) async fn deliver_reply_text_with_receipt(
     bot: &Bot,
     chat_id: ChatId,
     options: ReplyOptions,
@@ -452,8 +470,8 @@ pub(crate) async fn deliver_reply_text_with_options(
     skip_text: bool,
     markup: Option<InlineKeyboardMarkup>,
     reply: &ChatReply,
-) -> TextDelivery {
-    deliver_reply_text_inner(
+) -> (TextDelivery, Option<MessageReceipt>) {
+    let delivered = deliver_reply_text_inner(
         bot,
         chat_id,
         ReplyDestination::Chat(options),
@@ -462,7 +480,8 @@ pub(crate) async fn deliver_reply_text_with_options(
         markup,
         reply,
     )
-    .await
+    .await;
+    (delivered.delivery, delivered.receipt)
 }
 
 /// Delivers one unattended scheduled reply without `reply_to` or `telegra.ph`.
@@ -474,7 +493,21 @@ pub(crate) async fn deliver_plain_reply(
     markup: Option<InlineKeyboardMarkup>,
     reply: &ChatReply,
 ) -> PlainDelivery {
-    let delivery = deliver_reply_text_inner(
+    deliver_plain_reply_with_receipt(bot, chat_id, prompt, skip_text, markup, reply)
+        .await
+        .0
+}
+
+/// Same as [`deliver_plain_reply`], also returning confirmed receipt metadata.
+pub(crate) async fn deliver_plain_reply_with_receipt(
+    bot: &Bot,
+    chat_id: ChatId,
+    prompt: &str,
+    skip_text: bool,
+    markup: Option<InlineKeyboardMarkup>,
+    reply: &ChatReply,
+) -> (PlainDelivery, Option<MessageReceipt>) {
+    let delivered = deliver_reply_text_inner(
         bot,
         chat_id,
         ReplyDestination::Plain,
@@ -484,11 +517,31 @@ pub(crate) async fn deliver_plain_reply(
         reply,
     )
     .await;
-    PlainDelivery {
+    let TextDeliveryView { delivery, receipt } = delivered;
+    let plain = PlainDelivery {
         message_id: delivery.first.map(|(id, _)| id),
         permanent_failure: delivery.permanent,
         complete: delivery.complete,
         delivered_text: delivery.delivered_text,
+    };
+    (plain, receipt)
+}
+
+/// Delivery outcome plus the confirmed first-message receipt.
+struct TextDeliveryView {
+    /// Public-delivery fields consumed by existing callers.
+    delivery: TextDelivery,
+    /// Confirmed receipt of the first delivered message, when any.
+    receipt: Option<MessageReceipt>,
+}
+
+impl TextDeliveryView {
+    /// Wraps an outcome that delivered no message.
+    const fn without_receipt(delivery: TextDelivery) -> Self {
+        Self {
+            delivery,
+            receipt: None,
+        }
     }
 }
 
@@ -501,40 +554,43 @@ async fn try_rich_delivery(
     skip_text: bool,
     markup: Option<InlineKeyboardMarkup>,
     reply: &ChatReply,
-) -> Option<TextDelivery> {
+) -> Option<TextDeliveryView> {
     if skip_text || !prefer_rich(prompt, &reply.text) {
         return None;
     }
     let (outcome, permanent) = send_rich_outcome(bot, chat_id, options, &reply.text, markup).await;
     match outcome {
-        RichOutcome::Sent(id) => Some(TextDelivery {
-            first: Some((id, None)),
-            permanent: false,
-            complete: true,
-            delivered_text: String::new(),
-            target_missing: false,
+        RichOutcome::Sent(receipt) => Some(TextDeliveryView {
+            delivery: TextDelivery {
+                first: Some((receipt.message_id, None)),
+                permanent: false,
+                complete: true,
+                delivered_text: String::new(),
+                target_missing: false,
+            },
+            receipt: Some(receipt),
         }),
-        RichOutcome::TargetMissing => Some(TextDelivery {
+        RichOutcome::TargetMissing => Some(TextDeliveryView::without_receipt(TextDelivery {
             first: None,
             permanent: false,
             complete: false,
             delivered_text: String::new(),
             target_missing: true,
-        }),
-        RichOutcome::Ambiguous => Some(TextDelivery {
+        })),
+        RichOutcome::Ambiguous => Some(TextDeliveryView::without_receipt(TextDelivery {
             first: None,
             permanent: false,
             complete: false,
             delivered_text: String::new(),
             target_missing: false,
-        }),
-        RichOutcome::Failed if permanent => Some(TextDelivery {
+        })),
+        RichOutcome::Failed if permanent => Some(TextDeliveryView::without_receipt(TextDelivery {
             first: None,
             permanent: true,
             complete: false,
             delivered_text: String::new(),
             target_missing: false,
-        }),
+        })),
         RichOutcome::Failed => None,
     }
 }
@@ -548,7 +604,7 @@ async fn deliver_reply_text_inner(
     skip_text: bool,
     markup: Option<InlineKeyboardMarkup>,
     reply: &ChatReply,
-) -> TextDelivery {
+) -> TextDeliveryView {
     let options = destination.options();
     if let Some(delivered) = try_rich_delivery(
         bot,
@@ -575,7 +631,7 @@ async fn deliver_reply_text_inner(
     if chunks.is_empty() && markup.is_some() {
         chunks.push("жми кнопку".to_owned());
     }
-    let mut first_id = None;
+    let mut first_receipt: Option<MessageReceipt> = None;
     let mut delivered_chunks = 0_usize;
     let mut complete = true;
     for (index, chunk) in chunks.iter().enumerate() {
@@ -583,42 +639,51 @@ async fn deliver_reply_text_inner(
         let outcome =
             send_chunk_outcome(bot, chat_id, options, chunk, index == 0, chunk_markup).await;
         if outcome.target_missing {
-            return TextDelivery {
-                first: first_id.map(|id| (id, out)),
-                permanent: false,
-                complete: false,
-                delivered_text: delivered_prefix(&chunks, delivered_chunks),
-                target_missing: true,
+            return TextDeliveryView {
+                delivery: TextDelivery {
+                    first: first_receipt.map(|first| (first.message_id, out)),
+                    permanent: false,
+                    complete: false,
+                    delivered_text: delivered_prefix(&chunks, delivered_chunks),
+                    target_missing: true,
+                },
+                receipt: first_receipt,
             };
         }
         if outcome.permanent {
-            return TextDelivery {
-                first: first_id.map(|id| (id, out)),
-                permanent: true,
-                complete: false,
-                delivered_text: delivered_prefix(&chunks, delivered_chunks),
-                target_missing: false,
+            return TextDeliveryView {
+                delivery: TextDelivery {
+                    first: first_receipt.map(|first| (first.message_id, out)),
+                    permanent: true,
+                    complete: false,
+                    delivered_text: delivered_prefix(&chunks, delivered_chunks),
+                    target_missing: false,
+                },
+                receipt: first_receipt,
             };
         }
-        let Some(id) = outcome.id else {
+        let Some(receipt) = outcome.receipt else {
             complete = false;
             break;
         };
-        if first_id.is_none() {
-            first_id = Some(id);
+        if first_receipt.is_none() {
+            first_receipt = Some(receipt);
         }
         delivered_chunks = delivered_chunks.saturating_add(1);
     }
-    TextDelivery {
-        first: first_id.map(|id| (id, out)),
-        permanent: false,
-        complete,
-        delivered_text: if complete {
-            String::new()
-        } else {
-            delivered_prefix(&chunks, delivered_chunks)
+    TextDeliveryView {
+        delivery: TextDelivery {
+            first: first_receipt.map(|first| (first.message_id, out)),
+            permanent: false,
+            complete,
+            delivered_text: if complete {
+                String::new()
+            } else {
+                delivered_prefix(&chunks, delivered_chunks)
+            },
+            target_missing: false,
         },
-        target_missing: false,
+        receipt: first_receipt,
     }
 }
 
@@ -689,8 +754,8 @@ async fn chunk_once(
 
 /// Result of one chunk send attempt.
 struct ChunkOutcome {
-    /// Delivered message id, when Telegram accepted it.
-    id: Option<i32>,
+    /// Delivered message receipt, when Telegram accepted it.
+    receipt: Option<MessageReceipt>,
     /// Telegram permanently rejected the chat.
     permanent: bool,
     /// Strict reply target was definitively rejected as missing.
@@ -722,7 +787,7 @@ async fn send_chunk_outcome(
         match chunk_once(deadline, &request).await {
             Ok(message) => {
                 return ChunkOutcome {
-                    id: Some(message.id.0),
+                    receipt: Some(MessageReceipt::from_message(chat_id, &message)),
                     permanent: false,
                     target_missing: false,
                 };
@@ -731,7 +796,7 @@ async fn send_chunk_outcome(
             Err(failure) if strict_target && reply_target_missing(&failure.error) => {
                 log_send_failure("sendMessage HTML reply target missing", &failure.error);
                 return ChunkOutcome {
-                    id: None,
+                    receipt: None,
                     permanent: false,
                     target_missing: true,
                 };
@@ -739,7 +804,7 @@ async fn send_chunk_outcome(
             Err(failure) => {
                 log_send_failure("sendMessage HTML failed", &failure.error);
                 return ChunkOutcome {
-                    id: None,
+                    receipt: None,
                     permanent: permanent_chat_error(&failure.error),
                     target_missing: false,
                 };
@@ -757,14 +822,14 @@ async fn send_chunk_outcome(
     };
     match chunk_once(deadline, &request).await {
         Ok(message) => ChunkOutcome {
-            id: Some(message.id.0),
+            receipt: Some(MessageReceipt::from_message(chat_id, &message)),
             permanent: false,
             target_missing: false,
         },
         Err(failure) if strict_target && reply_target_missing(&failure.error) => {
             log_send_failure("sendMessage plain reply target missing", &failure.error);
             ChunkOutcome {
-                id: None,
+                receipt: None,
                 permanent: false,
                 target_missing: true,
             }
@@ -772,7 +837,7 @@ async fn send_chunk_outcome(
         Err(failure) => {
             log_send_failure("sendMessage plain failed", &failure.error);
             ChunkOutcome {
-                id: None,
+                receipt: None,
                 permanent: permanent_chat_error(&failure.error),
                 target_missing: false,
             }
@@ -791,6 +856,21 @@ pub(crate) async fn send_chat_chunk(
     first: bool,
     markup: Option<InlineKeyboardMarkup>,
 ) -> Option<i32> {
+    send_chat_chunk_with_receipt(bot, chat_id, reply_to, thread_id, chunk, first, markup)
+        .await
+        .map(|receipt| receipt.message_id)
+}
+
+/// Sends one chunk and returns Telegram-confirmed receipt metadata.
+pub(crate) async fn send_chat_chunk_with_receipt(
+    bot: &Bot,
+    chat_id: ChatId,
+    reply_to: MessageId,
+    thread_id: Option<i32>,
+    chunk: &str,
+    first: bool,
+    markup: Option<InlineKeyboardMarkup>,
+) -> Option<MessageReceipt> {
     send_chunk_outcome(
         bot,
         chat_id,
@@ -805,7 +885,7 @@ pub(crate) async fn send_chat_chunk(
         markup,
     )
     .await
-    .id
+    .receipt
 }
 
 #[retryable(plan = Delivery, at_most_once)]

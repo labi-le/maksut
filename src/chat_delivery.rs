@@ -86,6 +86,69 @@ pub(crate) fn log_sticker_failure(message: &Message, failure: StickerFailure) {
     );
 }
 
+/// Stored dialogue links for one interactive assistant row.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct AssistantLinks {
+    /// Confirmed Telegram parent of the delivered message.
+    reply_to: Option<i32>,
+    /// Triggering inbound command message.
+    trigger: Option<i32>,
+    /// Forum topic scope of the row.
+    thread: Option<i32>,
+}
+
+impl AssistantLinks {
+    /// Builds row links from the triggering turn and confirmed receipt.
+    fn for_turn(message: &Message, receipt: Option<&rich_message::MessageReceipt>) -> Self {
+        Self {
+            reply_to: receipt.and_then(|confirmed| confirmed.reply_to),
+            trigger: Some(message.id.0),
+            thread: reply_target::topic_key(message).stored(),
+        }
+    }
+}
+
+/// Counts archived media delivery attempts for one reply.
+#[derive(Clone, Copy, Debug, Default)]
+struct MediaDeliveryReport {
+    /// Items confirmed by Telegram.
+    delivered: usize,
+    /// Items not confirmed as delivered.
+    failed: usize,
+    /// Whether any failed item may have reached Telegram.
+    ambiguous: bool,
+    /// First confirmed media message id, when any.
+    first_message_id: Option<i32>,
+}
+
+/// Actual delivery result for attention and reply logging.
+#[derive(Clone, Copy, Debug)]
+struct DeliveryOutcome {
+    /// Confirmed id of the first text, edited stub, or successful sticker.
+    message_id: Option<i32>,
+    /// Whether confirmed text, sticker, or archived media reached the chat.
+    delivered: bool,
+    /// Whether reply text reached the chat.
+    text_delivered: bool,
+    /// Whether the requested sticker reached the chat.
+    sticker_delivered: bool,
+}
+
+/// Receipt state attached to one asynchronous attachment delivery.
+#[derive(Clone, Copy)]
+struct AttachmentFollowup {
+    /// Dialogue branch receiving the confirmed message.
+    scope: chat_attention::BranchScope,
+    /// Inbound message that started the turn.
+    trigger_id: MessageId,
+    /// Sender of the inbound message.
+    sender: Option<UserId>,
+    /// Whether the turn was an unsolicited intervention.
+    initiative: bool,
+    /// Admission time of the turn.
+    since: Option<time::Instant>,
+}
+
 /// Records one assistant message, ignoring storage failures.
 async fn record_assistant_reply(
     pool: &SqlitePool,
@@ -94,6 +157,7 @@ async fn record_assistant_reply(
     text: &str,
     message_id: i32,
     flags: i64,
+    links: AssistantLinks,
 ) {
     let _record: Result<(), sqlx::Error> = record_message(
         pool,
@@ -105,7 +169,9 @@ async fn record_assistant_reply(
             text,
         )
         .with_message_id(Some(message_id))
-        .with_flags(flags),
+        .with_flags(flags)
+        .with_thread_id(links.thread)
+        .with_dialogue_links(links.reply_to, links.trigger),
     )
     .await;
 }
@@ -132,7 +198,7 @@ impl ReplyAnchor {
 }
 
 /// Reply options for one resolved anchor.
-pub(crate) fn reply_options(
+pub(crate) const fn reply_options(
     anchor: ReplyAnchor,
     reply_to: MessageId,
     allow_missing: bool,
@@ -146,26 +212,27 @@ pub(crate) fn reply_options(
     }
 }
 
-/// Prepends the deterministic unavailable-target notice without touching the
-/// model text when it is empty.
-fn prepend_target_note(text: &mut String) {
+/// Prepends a deterministic note without discarding the model text.
+fn prepend_text_note(text: &mut String, note: &str) {
     if text.trim().is_empty() {
-        text.push_str(TARGET_UNAVAILABLE_NOTE);
+        text.push_str(note);
         return;
     }
-    let mut combined = String::with_capacity(
-        TARGET_UNAVAILABLE_NOTE
-            .len()
-            .saturating_add(2)
-            .saturating_add(text.len()),
-    );
-    combined.push_str(TARGET_UNAVAILABLE_NOTE);
+    let mut combined =
+        String::with_capacity(note.len().saturating_add(2).saturating_add(text.len()));
+    combined.push_str(note);
     combined.push_str("\n\n");
     combined.push_str(text);
     *text = combined;
 }
 
-/// Delivers a prepared chat reply: sticker, text, attachments, then followup.
+/// Prepends the deterministic unavailable-target notice.
+fn prepend_target_note(text: &mut String) {
+    prepend_text_note(text, TARGET_UNAVAILABLE_NOTE);
+}
+
+/// Delivers a prepared chat reply: archived media, sticker, text, attachments,
+/// then followup.
 ///
 /// A `stub` (the thought-cloud placeholder) is replaced by the first text chunk
 /// instead of a second message; a turn that produces nothing visible closes it.
@@ -176,34 +243,123 @@ pub(crate) async fn deliver_chat_reply(
     chat: &ChatConfig,
     followup: bool,
     mut reply: ChatReply,
-    stub: Option<MessageId>,
+    mut stub: Option<rich_message::MessageReceipt>,
 ) {
     if deliver_pass(bot, message, cfg, followup, &reply, stub).await {
         return;
     }
     let thread_id = reply_target::message_thread_id(message);
     let topic_key = reply_target::topic_key(message);
-    let anchor = resolve_reply_anchor(cfg, message, topic_key, &mut reply).await;
+    let selected_row = reply.reply_target;
+    let selection_rejected = reply.reply_target_rejection.is_rejected() && selected_row.is_none();
+    let mut anchor = resolve_reply_anchor(cfg, message, topic_key, &mut reply).await;
+    let mut action_anchor = dialogue_action::ActionAnchor::for_turn(message, anchor, selected_row)
+        .with_selection_rejected(selection_rejected);
     // Editing the stub cannot change its reply anchor, so a chosen target gets
     // a fresh message in the selected position while the stub is removed.
     if matches!(anchor, ReplyAnchor::Target(_)) && stub.is_some() {
-        chat_stub::discard(bot, message.chat.id, stub).await;
+        chat_stub::discard(
+            bot,
+            message.chat.id,
+            stub.map(|receipt| MessageId(receipt.message_id)),
+        )
+        .await;
+        stub = None;
     }
-    let sticker_delivered =
-        deliver_sticker_with_incident(bot, message, cfg, &reply, anchor, thread_id).await;
-    let mut delivered = sticker_delivered;
-    let delivered_text_present =
+    let pending_media = mem::take(&mut reply.pending_media);
+    let media = deliver_queued_media(bot, message, cfg, pending_media, action_anchor).await;
+    prepend_media_failure_note(&mut reply, media);
+    anchor = revalidate_delivery_anchor(cfg, &mut action_anchor, &mut reply).await;
+    let sticker_anchor = if selection_rejected {
+        ReplyAnchor::Fallback
+    } else {
+        anchor
+    };
+    let sticker_message_id =
+        deliver_sticker_with_incident(bot, message, cfg, &reply, sticker_anchor, thread_id).await;
+    anchor = revalidate_delivery_anchor(cfg, &mut action_anchor, &mut reply).await;
+    let text_message_id =
         deliver_text_for_anchor(bot, message, cfg, &mut reply, anchor, stub, thread_id).await;
-    if delivered_text_present {
-        delivered = true;
-    }
+    let text_delivered = text_message_id.is_some();
+    let sticker_delivered = sticker_message_id.is_some();
+    let media_delivered = media.delivered > 0;
+    let attachments_present = !reply.attachments.is_empty();
     let attachments = mem::take(&mut reply.attachments);
-    if !attachments.is_empty() {
-        delivered = true;
-        spawn_attachments(bot, message, chat, attachments);
+    let prompt = message.text().or_else(|| message.caption()).unwrap_or("");
+    let attachment_followup = (attachments_present
+        && !text_delivered
+        && !sticker_delivered
+        && !media_delivered
+        && !reply.pass
+        && !is_pass_reply(&reply.text)
+        && !is_stop_turn(prompt, followup))
+    .then(|| AttachmentFollowup {
+        scope: chat_attention::BranchScope::from_message(message),
+        trigger_id: message.id,
+        sender: message.from.as_ref().map(|user| user.id),
+        initiative: reply.initiative,
+        since: reply.started_at,
+    });
+    if attachments_present {
+        spawn_attachments(
+            bot,
+            message,
+            chat,
+            action_anchor,
+            cfg.database.clone(),
+            attachments,
+            attachment_followup,
+        );
     }
-    settle_followup(message, chat, followup, delivered, &reply).await;
-    chat_reply_delivered(&reply, delivered, delivered_text_present, sticker_delivered);
+    let outcome = DeliveryOutcome {
+        message_id: text_message_id
+            .or(sticker_message_id)
+            .or(media.first_message_id),
+        delivered: text_delivered || sticker_delivered || media_delivered,
+        text_delivered,
+        sticker_delivered,
+    };
+    tracing::debug!(
+        message_id = ?outcome.message_id,
+        delivered = outcome.delivered,
+        "chat reply settled"
+    );
+    settle_followup(message, chat, followup, outcome, &reply).await;
+    chat_reply_delivered(
+        &reply,
+        outcome.delivered,
+        outcome.text_delivered,
+        outcome.sticker_delivered,
+    );
+}
+
+/// Rechecks a selected target right before its next side effect.
+async fn revalidate_delivery_anchor(
+    cfg: &Settings,
+    action_anchor: &mut dialogue_action::ActionAnchor,
+    reply: &mut ChatReply,
+) -> ReplyAnchor {
+    match action_anchor.anchor {
+        ReplyAnchor::Current | ReplyAnchor::Fallback => action_anchor.anchor,
+        ReplyAnchor::Target(expected) => match action_anchor.destination(&cfg.database).await {
+            Ok(destination) if destination.reply_to == expected => ReplyAnchor::Target(expected),
+            Ok(_) => {
+                tracing::info!("chat reply target changed before delivery");
+                action_anchor.anchor = ReplyAnchor::Fallback;
+                prepend_target_note(&mut reply.text);
+                ReplyAnchor::Fallback
+            }
+            Err(error) => {
+                tracing::info!(
+                    reason = error.message(),
+                    "chat reply target invalidated before delivery"
+                );
+                action_anchor.anchor = ReplyAnchor::Fallback;
+                prepend_target_note(&mut reply.text);
+                ReplyAnchor::Fallback
+            }
+        },
+    }
 }
 
 /// Resolves the selected target row to a Telegram message id for this turn.
@@ -245,12 +401,12 @@ async fn deliver_text_for_anchor(
     cfg: &Settings,
     reply: &mut ChatReply,
     anchor: ReplyAnchor,
-    stub: Option<MessageId>,
+    stub: Option<rich_message::MessageReceipt>,
     thread_id: Option<i32>,
-) -> bool {
+) -> Option<i32> {
     match anchor {
         ReplyAnchor::Target(target) => {
-            let delivery = deliver_text_to(
+            let outcome = deliver_text_to(
                 bot,
                 message,
                 cfg,
@@ -258,7 +414,7 @@ async fn deliver_text_for_anchor(
                 reply_options(anchor, target, false, thread_id),
             )
             .await;
-            if delivery.target_missing && delivery.first.is_none() {
+            if outcome.delivery.target_missing && outcome.delivery.first.is_none() {
                 tracing::info!("chat reply target missing at send; replying to current message");
                 prepend_target_note(&mut reply.text);
                 deliver_text_to(
@@ -269,10 +425,11 @@ async fn deliver_text_for_anchor(
                     reply_options(anchor, message.id, true, thread_id),
                 )
                 .await
+                .delivery
                 .first
-                .is_some()
+                .map(|(message_id, _)| message_id)
             } else {
-                delivery.first.is_some()
+                outcome.delivery.first.map(|(message_id, _)| message_id)
             }
         }
         ReplyAnchor::Current | ReplyAnchor::Fallback => {
@@ -290,29 +447,120 @@ async fn deliver_pass(
     cfg: &Settings,
     followup: bool,
     reply: &ChatReply,
-    stub: Option<MessageId>,
+    stub: Option<rich_message::MessageReceipt>,
 ) -> bool {
     let pass = (reply.pass || is_pass_reply(&reply.text))
         && reply.sticker.is_none()
-        && reply.decision.is_none();
+        && reply.decision.is_none()
+        && reply.pending_media.is_empty();
     if !pass {
         return false;
     }
+    let stub_id = stub.map(|receipt| MessageId(receipt.message_id));
     let keeps_address = !message.chat.is_private()
         && (followup || addressing::reply_to_bot(message, &cfg.bot_username));
     if keeps_address {
         attachment_send::cleanup(&reply.attachments).await;
-        chat_stub::discard(bot, message.chat.id, stub).await;
+        chat_stub::discard(bot, message.chat.id, stub_id).await;
         tracing::debug!("PASS reply delivered silently");
         return true;
     }
     if followup {
         attachment_send::cleanup(&reply.attachments).await;
-        chat_stub::discard(bot, message.chat.id, stub).await;
+        chat_stub::discard(bot, message.chat.id, stub_id).await;
         tracing::debug!("followup PASS, nothing delivered");
         return true;
     }
     false
+}
+
+/// Note used when no archived media item reached the chat.
+const ARCHIVED_MEDIA_NOT_DELIVERED_NOTE: &str = "Медиа из архива не доставлено в чат.";
+
+/// Note used when only part of the queued media reached the chat.
+const ARCHIVED_MEDIA_PARTIAL_NOTE: &str = "Не удалось доставить часть медиа из архива в чат.";
+
+/// Note used when Telegram did not confirm an archived media delivery.
+const ARCHIVED_MEDIA_AMBIGUOUS_NOTE: &str =
+    "Не удалось подтвердить доставку медиа из архива: сообщение могло не дойти.";
+
+/// Delivers queued archived media in call order under the turn anchor.
+async fn deliver_queued_media(
+    bot: &Bot,
+    message: &Message,
+    cfg: &Settings,
+    pending: Vec<media_send::PendingArchivedMedia>,
+    anchor: dialogue_action::ActionAnchor,
+) -> MediaDeliveryReport {
+    let mut report = MediaDeliveryReport::default();
+    if pending.is_empty() {
+        return report;
+    }
+    if anchor.selection_rejected || matches!(anchor.anchor, ReplyAnchor::Fallback) {
+        report.failed = pending.len();
+        tracing::info!(
+            count = pending.len(),
+            "archived media blocked: selected target unavailable"
+        );
+        return report;
+    }
+    let garage = garage::GarageClient::from_config();
+    for item in &pending {
+        match media_send::deliver_pending(
+            bot,
+            &cfg.database,
+            message.chat.id,
+            item,
+            garage.as_ref(),
+            &anchor,
+        )
+        .await
+        {
+            Ok((sent, _)) => {
+                let receipt = rich_message::MessageReceipt::from_message(message.chat.id, &sent);
+                if report.first_message_id.is_none() {
+                    report.first_message_id = Some(receipt.message_id);
+                }
+                let user_id = message.from.as_ref().map_or(UserId(0), |user| user.id);
+                record_assistant_reply(
+                    &cfg.database,
+                    message.chat.id,
+                    user_id,
+                    &media_send::delivery_log_text(&item.stored),
+                    receipt.message_id,
+                    0,
+                    AssistantLinks::for_turn(message, Some(&receipt)),
+                )
+                .await;
+                report.delivered = report.delivered.saturating_add(1);
+            }
+            Err(error) => {
+                report.failed = report.failed.saturating_add(1);
+                report.ambiguous |= error.ambiguous;
+                tracing::warn!(
+                    reason = error.message,
+                    ambiguous = error.ambiguous,
+                    "archived media delivery failed"
+                );
+            }
+        }
+    }
+    report
+}
+
+/// Prepends a deterministic non-delivery notice when media failed.
+fn prepend_media_failure_note(reply: &mut ChatReply, media: MediaDeliveryReport) {
+    if media.failed == 0 {
+        return;
+    }
+    let note = if media.ambiguous {
+        ARCHIVED_MEDIA_AMBIGUOUS_NOTE
+    } else if media.delivered > 0 {
+        ARCHIVED_MEDIA_PARTIAL_NOTE
+    } else {
+        ARCHIVED_MEDIA_NOT_DELIVERED_NOTE
+    };
+    prepend_text_note(&mut reply.text, note);
 }
 
 /// Delivers the reply text, using the stub as the first chunk when possible.
@@ -322,17 +570,17 @@ async fn deliver_text_with_stub(
     cfg: &Settings,
     reply: &ChatReply,
     anchor: ReplyAnchor,
-    stub: Option<MessageId>,
+    stub: Option<rich_message::MessageReceipt>,
     thread_id: Option<i32>,
-) -> bool {
-    if let Some(id) = stub
-        && can_edit_text(reply)
-        && deliver_edited_text(bot, message, cfg, reply, id, thread_id).await
-    {
-        return true;
-    }
-    if stub.is_some() {
-        chat_stub::discard(bot, message.chat.id, stub).await;
+) -> Option<i32> {
+    if let Some(receipt) = stub {
+        if can_edit_text(reply)
+            && let Some(message_id) =
+                deliver_edited_text(bot, message, cfg, reply, receipt, thread_id).await
+        {
+            return Some(message_id);
+        }
+        chat_stub::discard(bot, message.chat.id, Some(MessageId(receipt.message_id))).await;
     }
     deliver_text_to(
         bot,
@@ -342,8 +590,9 @@ async fn deliver_text_with_stub(
         reply_options(anchor, message.id, true, thread_id),
     )
     .await
+    .delivery
     .first
-    .is_some()
+    .map(|(message_id, _)| message_id)
 }
 
 /// Whether the reply can replace the stub: text only, no buttons, and not a
@@ -359,18 +608,18 @@ async fn deliver_edited_text(
     message: &Message,
     cfg: &Settings,
     reply: &ChatReply,
-    stub: MessageId,
+    stub: rich_message::MessageReceipt,
     thread_id: Option<i32>,
-) -> bool {
+) -> Option<i32> {
     let chunks = split_message(&reply.text);
-    let Some(first) = chunks.first() else {
-        return false;
-    };
-    if !message_edit::edit_chat_chunk(bot, message.chat.id, stub, first).await {
-        return false;
+    let first = chunks.first()?;
+    let stub_id = MessageId(stub.message_id);
+    if !message_edit::edit_chat_chunk(bot, message.chat.id, stub_id, first).await {
+        return None;
     }
+    let mut delivered_chunks = 1_usize;
     for chunk in chunks.iter().skip(1) {
-        let _sent: Option<i32> = rich_message::send_chat_chunk(
+        let sent: Option<i32> = rich_message::send_chat_chunk(
             bot,
             message.chat.id,
             message.id,
@@ -380,18 +629,30 @@ async fn deliver_edited_text(
             None,
         )
         .await;
+        if sent.is_none() {
+            break;
+        }
+        delivered_chunks = delivered_chunks.saturating_add(1);
     }
+    let delivered_prefix = (delivered_chunks < chunks.len()).then(|| {
+        let mut prefix = String::new();
+        for chunk in chunks.iter().take(delivered_chunks) {
+            prefix.push_str(chunk);
+        }
+        prefix
+    });
     let user_id = message.from.as_ref().map_or(UserId(0), |user| user.id);
     record_assistant_reply(
         &cfg.database,
         message.chat.id,
         user_id,
-        &reply.text,
-        stub.0,
+        delivered_prefix.as_deref().unwrap_or(&reply.text),
+        stub.message_id,
         0,
+        AssistantLinks::for_turn(message, Some(&stub)),
     )
     .await;
-    true
+    Some(stub.message_id)
 }
 
 /// Sends the sticker at the resolved anchor and records a requested sticker
@@ -403,9 +664,9 @@ async fn deliver_sticker_with_incident(
     reply: &ChatReply,
     anchor: ReplyAnchor,
     thread_id: Option<i32>,
-) -> bool {
+) -> Option<i32> {
     let Some(file_id) = &reply.sticker else {
-        return false;
+        return None;
     };
     let sticker_anchor = match anchor {
         ReplyAnchor::Target(target) => StickerAnchor {
@@ -425,12 +686,13 @@ async fn deliver_sticker_with_incident(
             };
             log_sticker_failure(message, failure);
             record_sticker_incident(cfg, message, failure).await;
-            return false;
+            return None;
         }
     };
     let deadline = rich_message::delivery_deadline();
     match sticker_once(deadline, bot, message.chat.id, sticker_anchor, file_id).await {
         Ok(sent) => {
+            let receipt = rich_message::MessageReceipt::from_message(message.chat.id, &sent);
             let user_id = message.from.as_ref().map_or(UserId(0), |user| user.id);
             record_assistant_reply(
                 &cfg.database,
@@ -439,15 +701,16 @@ async fn deliver_sticker_with_incident(
                 "[стикер]",
                 sent.id.0,
                 FLAG_JUNK,
+                AssistantLinks::for_turn(message, Some(&receipt)),
             )
             .await;
-            true
+            Some(sent.id.0)
         }
         Err(attempt_failure) => {
             let failure = sticker_failure(&attempt_failure);
             log_sticker_failure(message, failure);
             record_sticker_incident(cfg, message, failure).await;
-            false
+            None
         }
     }
 }
@@ -472,6 +735,12 @@ async fn record_sticker_incident(cfg: &Settings, message: &Message, failure: Sti
     .await;
 }
 
+/// Text delivery result consumed by callers.
+struct TextDeliveryOutcome {
+    /// Public delivery result consumed by callers.
+    delivery: rich_message::TextDelivery,
+}
+
 /// Sends the reply text with the given anchor options and records what was
 /// published.
 async fn deliver_text_to(
@@ -480,14 +749,14 @@ async fn deliver_text_to(
     cfg: &Settings,
     reply: &ChatReply,
     options: rich_message::ReplyOptions,
-) -> rich_message::TextDelivery {
+) -> TextDeliveryOutcome {
     let markup = reply
         .decision
         .as_ref()
         .and_then(self_improve::decision_markup);
     let prompt = message.text().or_else(|| message.caption()).unwrap_or("");
     let skip_text = is_pass_reply(&reply.text);
-    let delivered = rich_message::deliver_reply_text_with_options(
+    let (delivered, receipt) = rich_message::deliver_reply_text_with_receipt(
         bot,
         message.chat.id,
         options,
@@ -498,7 +767,9 @@ async fn deliver_text_to(
     )
     .await;
     let Some((message_id, output)) = delivered.first.as_ref() else {
-        return delivered;
+        return TextDeliveryOutcome {
+            delivery: delivered,
+        };
     };
     let record = match output.as_deref() {
         Some(published) => published,
@@ -514,9 +785,12 @@ async fn deliver_text_to(
         record,
         *message_id,
         0,
+        AssistantLinks::for_turn(message, receipt.as_ref()),
     )
     .await;
-    delivered
+    TextDeliveryOutcome {
+        delivery: delivered,
+    }
 }
 
 /// Sends attachment files from a detached task so the chat lock is released.
@@ -524,10 +798,14 @@ fn spawn_attachments(
     bot: &Bot,
     message: &Message,
     chat: &ChatConfig,
+    anchor: dialogue_action::ActionAnchor,
+    pool: SqlitePool,
     attachments: Vec<research_attachments::ResearchAttachment>,
+    followup: Option<AttachmentFollowup>,
 ) {
     let task_bot = bot.clone();
-    let fetcher = Arc::clone(&chat.attachment_fetcher);
+    let task_chat = chat.clone();
+    let fetcher = Arc::clone(&task_chat.attachment_fetcher);
     let chat_id = message.chat.id;
     let reply_to = message.id;
     let thread_id = reply_target::message_thread_id(message);
@@ -540,8 +818,27 @@ fn spawn_attachments(
         async move {
             let started = time::Instant::now();
             let count = attachments.len();
-            let report =
-                attachment_send::send(&task_bot, chat_id, &attachments, fetcher.as_ref()).await;
+            let report = attachment_send::send_interactive(
+                &task_bot,
+                &anchor,
+                &pool,
+                &attachments,
+                fetcher.as_ref(),
+            )
+            .await;
+            attachment_send::cleanup(&attachments).await;
+            if let (Some(receipt_state), Some(first_id)) = (followup, report.first_message_id) {
+                let _: bool = task_chat
+                    .record_reply(chat_attention::ReplyReceipt {
+                        scope: receipt_state.scope,
+                        message_id: MessageId(first_id),
+                        trigger_id: receipt_state.trigger_id,
+                        sender: receipt_state.sender,
+                        initiative: receipt_state.initiative,
+                        since: receipt_state.since,
+                    })
+                    .await;
+            }
             tracing::info!(
                 count,
                 sent = report.sent,
@@ -566,18 +863,28 @@ async fn settle_followup(
     message: &Message,
     chat: &ChatConfig,
     followup: bool,
-    delivered: bool,
+    outcome: DeliveryOutcome,
     reply: &ChatReply,
 ) {
     let prompt = message.text().or_else(|| message.caption()).unwrap_or("");
     let sender = message.from.as_ref().map(|user| user.id);
-    if is_stop_followup(prompt) && (followup || prompt.split_whitespace().count() <= 7) {
-        chat.clear_followup_for(message.chat.id, sender).await;
+    if is_stop_turn(prompt, followup) {
+        chat.clear_followup_for(chat_attention::BranchScope::from_message(message), sender)
+            .await;
         return;
     }
-    if delivered && !reply.initiative && !reply.pass {
+    if !reply.pass
+        && let Some(id) = outcome.message_id
+    {
         let _: bool = chat
-            .note_reply_after(message.chat.id, sender, reply.started_at)
+            .record_reply(chat_attention::ReplyReceipt {
+                scope: chat_attention::BranchScope::from_message(message),
+                message_id: MessageId(id),
+                trigger_id: message.id,
+                sender,
+                initiative: reply.initiative,
+                since: reply.started_at,
+            })
             .await;
     }
 }

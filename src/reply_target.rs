@@ -94,6 +94,24 @@ pub(crate) fn topic_key(message: &Message) -> TopicKey {
     }
 }
 
+/// Telegram id of an actual same-chat reply parent, excluding topic roots.
+pub(crate) fn confirmed_reply_parent(chat_id: ChatId, message: &Message) -> Option<i32> {
+    let reply = message.reply_to_message()?;
+    let parent_id = reply.id.0;
+    if message.chat.id != chat_id
+        || reply.chat.id != chat_id
+        || message.id.0 <= 0_i32
+        || parent_id <= 0_i32
+        || parent_id == message.id.0
+    {
+        return None;
+    }
+    match topic_key(message) {
+        TopicKey::Forum(topic) if topic > 0 && topic == parent_id => None,
+        TopicKey::NonForum | TopicKey::Forum(_) | TopicKey::Unverifiable => Some(parent_id),
+    }
+}
+
 /// Records every row id explicitly shown by one `chat_search` response.
 ///
 /// Normal search emits `results`/`recent`; the expanded selector emits

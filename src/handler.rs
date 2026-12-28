@@ -51,7 +51,9 @@ async fn reply_with_sticker(bot: &Bot, message: &Message, cfg: &Settings, text: 
             return false;
         }
         if let Some(chat) = cfg.chat.as_ref()
-            && chat.followup_active(message.chat.id).await
+            && chat
+                .followup_active(chat_attention::BranchScope::from_message(message))
+                .await
         {
             return false;
         }
@@ -77,9 +79,12 @@ async fn reply_with_sticker(bot: &Bot, message: &Message, cfg: &Settings, text: 
     };
     match sticker_once(deadline, bot, message.chat.id, anchor, file_id).await {
         Ok(sent) => {
+            let receipt = rich_message::MessageReceipt::from_message(message.chat.id, &sent);
             let record = RecordMessage::new(message.chat.id, 0, "максут", "assistant", "[стикер]")
-                .with_message_id(Some(sent.id.0))
-                .with_flags(FLAG_JUNK);
+                .with_message_id(Some(receipt.message_id))
+                .with_flags(FLAG_JUNK)
+                .with_thread_id(reply_target::topic_key(message).stored())
+                .with_dialogue_links(receipt.reply_to, Some(message.id.0));
             if let Err(error) = record_message(&cfg.database, record).await {
                 tracing::debug!(%error, "sticker record failed");
             }
@@ -513,8 +518,13 @@ async fn try_cached_delivery(job: &LinkJob<'_>) -> bool {
     };
     let delivery_deadline = deadline_after(config().telegram.request_timeout_secs);
     let mut report = deliver_items(
-        job.bot,
-        job.message.chat.id,
+        DeliveryTarget {
+            bot: job.bot,
+            chat_id: job.message.chat.id,
+            thread_id: reply_target::message_thread_id(job.message),
+            reply_to: None,
+            allow_missing: false,
+        },
         items,
         job.cfg.max_media_bytes,
         false,
@@ -558,7 +568,15 @@ async fn cached_delivery_items<'cache>(
 /// Records a cached delivery, reporting whether the message was handled.
 async fn finish_cached_delivery(job: &LinkJob<'_>, report: &mut DeliveryReport) -> bool {
     let Some(error) = report.error.take() else {
-        record_media_delivery(&job.cfg.database, job.message.chat.id, job.url, report).await;
+        record_media_delivery(
+            &job.cfg.database,
+            job.message.chat.id,
+            job.url,
+            report,
+            Some(job.message.id.0),
+            reply_target::topic_key(job.message).stored(),
+        )
+        .await;
         delete_source(job.bot, job.message).await;
         return true;
     };
@@ -567,6 +585,17 @@ async fn finish_cached_delivery(job: &LinkJob<'_>, report: &mut DeliveryReport) 
             invalidate_cache(&job.cfg.database, job.message.chat.id.0, job.key).await
     {
         tracing::warn!(%failure, "media cache invalidation failed");
+    }
+    if report.delivered != 0 {
+        record_media_delivery(
+            &job.cfg.database,
+            job.message.chat.id,
+            job.url,
+            report,
+            Some(job.message.id.0),
+            reply_target::topic_key(job.message).stored(),
+        )
+        .await;
     }
     if !error.invalid_cached_file || report.delivered != 0 {
         record_failure(&job.cfg.database, job.url, error.diagnostic).await;
@@ -677,8 +706,13 @@ async fn finish_delivery(job: &DeliveryJob<'_>, result: DownloadResult) -> Respo
         return reject_empty_selection(job, result).await;
     }
     let report = deliver_fresh(
-        job.bot,
-        job.message.chat.id,
+        DeliveryTarget {
+            bot: job.bot,
+            chat_id: job.message.chat.id,
+            thread_id: reply_target::message_thread_id(job.message),
+            reply_to: None,
+            allow_missing: false,
+        },
         &result,
         job.sender,
         job.url,
@@ -687,7 +721,15 @@ async fn finish_delivery(job: &DeliveryJob<'_>, result: DownloadResult) -> Respo
     )
     .await;
     if report.delivered > 0 {
-        record_media_delivery(&job.cfg.database, job.message.chat.id, job.url, &report).await;
+        record_media_delivery(
+            &job.cfg.database,
+            job.message.chat.id,
+            job.url,
+            &report,
+            Some(job.message.id.0),
+            reply_target::topic_key(job.message).stored(),
+        )
+        .await;
     }
     let found = result.selection.files.len();
     let skipped = result.selection.skipped;

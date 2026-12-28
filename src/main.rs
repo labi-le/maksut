@@ -159,12 +159,13 @@ pub(crate) use chat_status::{resolve_status_reply, status_answer};
 /// Reply styling and addressing rules.
 mod chat_style;
 #[cfg(test)]
+pub(crate) use chat_style::is_stop_followup;
+#[cfg(test)]
 pub(crate) use chat_style::{chat_prompt, format_reply_context, style_reply};
 pub(crate) use chat_style::{
     display_author_name, explicit_feature_request, explicit_sticker_request, is_pass_reply,
-    is_repeated_user_spam, is_sticker_placeholder, is_stop_followup, is_stop_turn,
-    non_owner_system_notice, reply_is_empty, sticker_request_query, style_chat_reply,
-    style_research_reply,
+    is_repeated_user_spam, is_sticker_placeholder, is_stop_turn, non_owner_system_notice,
+    reply_is_empty, sticker_request_query, style_chat_reply, style_research_reply,
 };
 /// Telegram HTML rendering and text splitting.
 mod chat_text;
@@ -301,8 +302,8 @@ mod memory;
 pub(crate) use memory::{
     ChatMessage, FLAG_FORGOTTEN, FLAG_IGNORED, FLAG_INJECTION, FLAG_JUNK, FLAG_SECRET,
     RecordMessage, burst_already_answered, format_line_with_owner, ignore_active, ignore_user,
-    load_memory, memory_maintenance, record_message, reply_ignored, sender_ignored, unix_now,
-    user_record, validate_memory_note,
+    memory_maintenance, record_message, reply_ignored, sender_ignored, unix_now, user_record,
+    validate_memory_note,
 };
 #[cfg(test)]
 pub(crate) use memory::{IGNORE_REASON, format_line, prune_expired_ignores};
@@ -417,6 +418,16 @@ pub(crate) use cookies::{
 };
 /// SQLite access helpers.
 mod database;
+/// Revalidated destinations for deferred chat actions.
+mod dialogue_action;
+/// Read-only relation evidence for search and recall.
+mod dialogue_evidence;
+/// Verified per-turn dialogue links.
+mod dialogue_graph;
+/// Verified graph context for interactive prompts and routing.
+mod dialogue_replay;
+/// Bounded dialogue rendering for replay and routing.
+mod dialogue_view;
 pub(crate) use database::{
     chat_router_row, delete_chat_router_row, group_enabled, open_database, remember_chat,
     set_chat_router_row, set_group_enabled,
@@ -559,10 +570,11 @@ mod fetch_error;
 /// Image downscaling for vision.
 mod image_downscale;
 pub(crate) use delivery::{
-    DeliveryItem, DeliveryReport, deliver_fresh, deliver_items, record_media_delivery,
+    DeliveryItem, DeliveryReport, DeliveryTarget, deliver_fresh, deliver_items,
+    record_media_delivery,
 };
 #[cfg(test)]
-pub(crate) use delivery::{SendPolicy, send_media, send_single_media};
+pub(crate) use delivery::{SendPolicy, send_media_to, send_single_media_to};
 /// Source message deletion.
 mod source_message;
 pub(crate) use source_message::delete_source;
@@ -793,6 +805,8 @@ mod chat_authors_test;
 #[cfg(test)]
 mod chat_bm25_test;
 #[cfg(test)]
+mod chat_delivery_test;
+#[cfg(test)]
 mod chat_doc_test;
 #[cfg(test)]
 mod chat_embeddings_test;
@@ -867,6 +881,16 @@ mod database_test;
 mod delivery_test;
 #[cfg(test)]
 mod diagnostics_test;
+#[cfg(test)]
+mod dialogue_action_test;
+#[cfg(test)]
+mod dialogue_evidence_test;
+#[cfg(test)]
+mod dialogue_graph_test;
+#[cfg(test)]
+mod dialogue_replay_test;
+#[cfg(test)]
+mod dialogue_view_test;
 #[cfg(test)]
 mod download_test;
 #[cfg(test)]

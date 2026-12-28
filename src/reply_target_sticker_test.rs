@@ -65,7 +65,7 @@ async fn sticker_target_is_strict_and_keeps_topic_while_discarding_stub() {
             reply_target: Some(row),
             ..Default::default()
         },
-        Some(MessageId(77)),
+        Some(rich_message::MessageReceipt::unconfirmed(MessageId(77))),
     )
     .await;
     let requests = api.snapshot().await;
@@ -128,7 +128,7 @@ async fn unavailable_target_never_sends_sticker_and_edits_stub_to_notice() {
             reply_target: Some(row),
             ..Default::default()
         },
-        Some(MessageId(77)),
+        Some(rich_message::MessageReceipt::unconfirmed(MessageId(77))),
     )
     .await;
     let requests = api.snapshot().await;

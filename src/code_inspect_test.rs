@@ -142,7 +142,7 @@ async fn inspect_with_progress_publishes_one_stub_for_the_resolved_path() {
     let result =
         inspect_with_progress(dir.path(), "needle", Some("src/a.rs"), Some(&progress)).await;
     assert!(result.contains("src/a.rs:1"), "{result}");
-    let stub = progress.message_id().await.expect("stub message id");
+    let stub = progress.receipt().await.expect("stub receipt").message_id;
     let requests = api.snapshot().await;
     let sends = requests
         .iter()
@@ -157,7 +157,7 @@ async fn inspect_with_progress_publishes_one_stub_for_the_resolved_path() {
         first_edit.fields["text"],
         serde_json::json!("📂 Читаю src/a.rs")
     );
-    assert_eq!(first_edit.fields["message_id"], serde_json::json!(stub.0));
+    assert_eq!(first_edit.fields["message_id"], serde_json::json!(stub));
 }
 
 /// # Panics
@@ -173,7 +173,7 @@ async fn inspect_validation_failure_does_not_create_a_stub() {
     assert_eq!(empty, "Укажи query или path.");
     let missing = inspect_with_progress(dir.path(), "x", Some("missing.rs"), Some(&progress)).await;
     assert_eq!(missing, "Файл не найден или недоступен.");
-    assert_eq!(progress.message_id().await, None);
+    assert_eq!(progress.receipt().await, None);
     assert!(api.snapshot().await.is_empty());
 }
 

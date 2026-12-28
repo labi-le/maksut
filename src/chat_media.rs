@@ -3,6 +3,7 @@ use crate::addressing::{
     AddressKind, BotMention, ReplyTarget, address_kind_with_target, classify_bot_mention,
     is_bare_bot_name,
 };
+use crate::chat_attention::BranchScope;
 use crate::chat_style::{
     format_reply_context, resolve_addressed_chat, resolve_addressed_chat_with_target,
 };
@@ -522,7 +523,8 @@ pub(crate) async fn resolve_chat_input(
             let active = if !trimmed.is_empty()
                 && (!media.has_current_media || message_has_own_photo(message))
             {
-                chat.followup_active(message.chat.id).await
+                chat.followup_active(BranchScope::from_message(message))
+                    .await
             } else {
                 false
             };

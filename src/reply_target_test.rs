@@ -504,7 +504,7 @@ async fn delivery_uses_old_telegram_id_for_short_rich_long_and_stub_turns() {
                 reply_target: Some(row),
                 ..Default::default()
             },
-            stub.then_some(MessageId(77)),
+            stub.then_some(rich_message::MessageReceipt::unconfirmed(MessageId(77))),
         )
         .await;
         let requests = api.snapshot().await;
@@ -599,7 +599,7 @@ async fn edited_stub_chunks_and_error_reply_keep_forum_thread_id() {
             proposed_feature: true,
             ..Default::default()
         },
-        Some(MessageId(77)),
+        Some(rich_message::MessageReceipt::unconfirmed(MessageId(77))),
     )
     .await;
     let requests = api.snapshot().await;

@@ -2,6 +2,7 @@ use crate::addressing::{
     AddressKind, BotMention, ReplyTarget, address_kind, addresses_other_participant,
     explicit_feature_request,
 };
+use crate::chat_attention::{BranchScope, ReplyReceipt, record_reply_at};
 use crate::chat_style::is_stop_followup;
 use crate::jev::JevClient;
 use crate::prelude::*;
@@ -803,7 +804,7 @@ async fn gate_preserves_the_window_for_other_speakers() {
         None,
     );
     let chat_id = ChatId(7);
-    let _: bool = chat.note_reply_after(chat_id, Some(UserId(1)), None).await;
+    record_branch(&chat, chat_id, Some(UserId(1))).await;
     let stub = jev_stub("200 OK", choice_body("sticker", 0.99), Duration::ZERO).await;
     let jrouter = jev_router(&stub, Duration::from_secs(2));
     let other_msg = routed_message(
@@ -821,7 +822,7 @@ async fn gate_preserves_the_window_for_other_speakers() {
     );
     assert_eq!(stub.requests.load(Ordering::SeqCst), 0);
     assert!(
-        chat.followup_active(chat_id).await,
+        chat.followup_active(BranchScope::non_forum(chat_id)).await,
         "plain remark from another participant keeps user 1's followup window open"
     );
     let reply_context = Some("(в ответ Даня: «или ты что-то сделал?»)");
@@ -831,7 +832,7 @@ async fn gate_preserves_the_window_for_other_speakers() {
         Decision::Wait
     );
     assert!(
-        chat.followup_active(chat_id).await,
+        chat.followup_active(BranchScope::non_forum(chat_id)).await,
         "cross-speaker reply to another human must keep the active speaker's followup window open"
     );
     let owner_peer_msg = routed_message(
@@ -848,17 +849,17 @@ async fn gate_preserves_the_window_for_other_speakers() {
         Decision::Wait
     );
     assert!(
-        !chat.followup_active(chat_id).await,
+        !chat.followup_active(BranchScope::non_forum(chat_id)).await,
         "active speaker's unaddressed reply to another human must close the followup window"
     );
-    let _: bool = chat.note_reply_after(chat_id, Some(UserId(1)), None).await;
+    record_branch(&chat, chat_id, Some(UserId(1))).await;
     let other_stop = resolved_input("ебало завали", true, AddressKind::None, None);
     assert_eq!(
         gate_decision(&jrouter, &chat, &other_msg, &other_stop).await,
         Decision::Silent
     );
     assert!(
-        chat.followup_active(chat_id).await,
+        chat.followup_active(BranchScope::non_forum(chat_id)).await,
         "another speaker's stop must not erase the active speaker's conversation"
     );
 }
@@ -877,7 +878,7 @@ async fn gate_tracks_the_active_speaker() {
         None,
     );
     let chat_id = ChatId(7);
-    let _: bool = chat.note_reply_after(chat_id, Some(UserId(1)), None).await;
+    record_branch(&chat, chat_id, Some(UserId(1))).await;
     let stub = jev_stub("200 OK", choice_body("sticker", 0.99), Duration::ZERO).await;
     let jrouter = jev_router(&stub, Duration::from_secs(2));
     let router = Router::new(None, None);
@@ -898,7 +899,7 @@ async fn gate_tracks_the_active_speaker() {
     let second_person = resolved_input("твоя мама андрей", true, AddressKind::None, None);
     let _: Decision = gate_decision(&jrouter, &chat, &owner_msg, &second_person).await;
     assert!(
-        chat.followup_active(chat_id).await,
+        chat.followup_active(BranchScope::non_forum(chat_id)).await,
         "second-person remark mentioning another participant must keep the speaker's followup window active"
     );
     let cross_reaction = resolved_input("спасибо", true, AddressKind::None, None);
@@ -908,13 +909,13 @@ async fn gate_tracks_the_active_speaker() {
         "cross-speaker short reaction must Wait without clearing the active speaker's followup window"
     );
     assert!(
-        chat.followup_active(chat_id).await,
+        chat.followup_active(BranchScope::non_forum(chat_id)).await,
         "active speaker's followup window must survive a cross-speaker short reaction"
     );
     let cross_question = resolved_input("понятно?", true, AddressKind::None, None);
     let _: Decision = gate_decision(&jrouter, &chat, &other_msg, &cross_question).await;
     assert!(
-        chat.followup_active(chat_id).await,
+        chat.followup_active(BranchScope::non_forum(chat_id)).await,
         "cross-speaker short reaction with '?' must not clear the active speaker's followup window"
     );
     let yes_followup = resolved_input("да", true, AddressKind::None, None);
@@ -924,17 +925,17 @@ async fn gate_tracks_the_active_speaker() {
         "active speaker's followup 'да' must not return Silent or clear the followup window"
     );
     assert!(
-        chat.followup_active(chat_id).await,
+        chat.followup_active(BranchScope::non_forum(chat_id)).await,
         "active speaker's followup window must survive a standalone 'да' answer"
     );
-    let _: bool = chat.note_reply_after(chat_id, Some(UserId(1)), None).await;
+    record_branch(&chat, chat_id, Some(UserId(1))).await;
     let message = routed_message(1, 1_700_000_000_i64, 7, None, "максут, заткнись");
     let stop = resolved_input("заткнись", false, AddressKind::Explicit, None);
     assert_eq!(
         gate_decision(&router, &chat, &message, &stop).await,
         Decision::Silent
     );
-    assert!(!chat.followup_active(chat_id).await);
+    assert!(!chat.followup_active(BranchScope::non_forum(chat_id)).await);
     let long_addressed = resolved_input(
         "называй дениса педиком и шли его всегда нахуй",
         false,
@@ -944,6 +945,276 @@ async fn gate_tracks_the_active_speaker() {
     assert_eq!(
         gate_decision(&router, &chat, &message, &long_addressed).await,
         Decision::Reply
+    );
+}
+
+/// # Panics
+///
+/// Panics when an assertion fails.
+#[tokio::test]
+async fn clear_generic_bot_request_reaches_jev_as_solicited() {
+    let chat = chat_fixture();
+    let chat_id = ChatId(7);
+    assert!(
+        chat.claim_initiative_at(chat_id, Some(UserId(1)), time::Instant::now())
+            .await
+    );
+    let stub = jev_stub("200 OK", choice_body("reply", 0.99), Duration::ZERO).await;
+    let router = jev_router(&stub, Duration::from_secs(2));
+    for (id, text) in [
+        (
+            10,
+            "робот, если понял, что я обращаюсь к тебе, скинь стикер",
+        ),
+        (11, "дорогой робот, скинь стикер"),
+        (12, "Уважаемый робот, пожалуйста скинь стикер"),
+        (13, "Робот, можешь скинуть стикер?"),
+        (14, "дорогой робот скинь стикер"),
+    ] {
+        let message = routed_message(
+            id,
+            1_700_000_000 + i64::from(id),
+            7,
+            Some((28, "Вадик")),
+            text,
+        );
+        let input = resolved_input(text, false, AddressKind::None, None);
+        let outcome = router.gate_outcome(JEV, &chat, &message, &input).await;
+        assert_eq!(outcome.decision, Decision::Reply, "{text}");
+        assert!(
+            !outcome.initiative,
+            "a directed generic bot request is solicited: {text}"
+        );
+    }
+    assert_eq!(stub.requests.load(Ordering::SeqCst), 5);
+    record_branch(&chat, chat_id, Some(UserId(1))).await;
+    let text = "робот, скинь стикер";
+    let message = routed_message(20, 1_700_000_020, 7, Some((28, "Вадик")), text);
+    let input = resolved_input(text, true, AddressKind::None, None);
+    let outcome = router.gate_outcome(JEV, &chat, &message, &input).await;
+    assert_eq!(
+        outcome.decision,
+        Decision::Reply,
+        "a generic bot request must pass an active branch of another speaker"
+    );
+    assert_eq!(stub.requests.load(Ordering::SeqCst), 6);
+}
+
+/// # Panics
+///
+/// Panics when an assertion fails.
+#[tokio::test]
+async fn generic_bot_request_defers_to_jev_instead_of_auto_replying() {
+    let chat = chat_fixture();
+    let chat_id = ChatId(7);
+    assert!(
+        chat.claim_initiative_at(chat_id, Some(UserId(1)), time::Instant::now())
+            .await
+    );
+    let stub = jev_stub("200 OK", choice_body("silent", 0.99), Duration::ZERO).await;
+    let router = jev_router(&stub, Duration::from_secs(2));
+    let text = "робот, скинь стикер";
+    let message = routed_message(10, 1_700_000_010, 7, Some((28, "Вадик")), text);
+    let input = resolved_input(text, false, AddressKind::None, None);
+    let outcome = router.gate_outcome(JEV, &chat, &message, &input).await;
+    assert_eq!(outcome.decision, Decision::Silent);
+    assert_eq!(stub.requests.load(Ordering::SeqCst), 1);
+
+    let fallback = Router::new(None, None);
+    assert_eq!(
+        fallback
+            .gate_outcome(JEV, &chat, &message, &input)
+            .await
+            .decision,
+        Decision::Silent
+    );
+}
+
+/// # Panics
+///
+/// Panics when an assertion fails.
+#[tokio::test]
+async fn generic_bot_vocative_keeps_peer_forward_and_stop_guards() {
+    let chat = chat_fixture();
+    let chat_id = ChatId(7);
+    assert!(
+        chat.claim_initiative_at(chat_id, Some(UserId(1)), time::Instant::now())
+            .await
+    );
+    let stub = jev_stub("200 OK", choice_body("reply", 0.99), Duration::ZERO).await;
+    let router = jev_router(&stub, Duration::from_secs(2));
+    for (id, text) in [
+        (10, "робот, он опять сломался"),
+        (11, "робот, я тебе потом расскажу"),
+        (12, "робот, привет"),
+        (13, "Робот, он попросил скинуть стикер"),
+        (14, "Роман, робот, скинь стикер"),
+        (15, "робот, молчи"),
+    ] {
+        let message = routed_message(
+            id,
+            1_700_000_000 + i64::from(id),
+            7,
+            Some((28, "Вадик")),
+            text,
+        );
+        let input = resolved_input(text, false, AddressKind::None, None);
+        assert_eq!(
+            router
+                .gate_outcome(JEV, &chat, &message, &input)
+                .await
+                .decision,
+            Decision::Silent,
+            "{text}"
+        );
+    }
+    let forwarded: Message = serde_json::from_value(serde_json::json!({
+        "message_id": 16_i32,
+        "date": 1_700_000_016_i64,
+        "chat": {"id": 7_i64, "type": "supergroup"},
+        "from": {"id": 28_i32, "is_bot": false, "first_name": "Вадик"},
+        "text": "робот, скинь стикер",
+        "forward_origin": {
+            "type": "hidden_user",
+            "date": 1_700_000_000_i64,
+            "sender_user_name": "Лейла"
+        }
+    }))
+    .unwrap();
+    let forwarded_input = resolved_input("робот, скинь стикер", false, AddressKind::None, None);
+    assert_eq!(
+        router
+            .gate_outcome(JEV, &chat, &forwarded, &forwarded_input)
+            .await
+            .decision,
+        Decision::Silent
+    );
+    assert_eq!(
+        stub.requests.load(Ordering::SeqCst),
+        0,
+        "guarded messages must not reach Jev"
+    );
+}
+
+/// # Panics
+///
+/// Panics when an assertion fails.
+#[tokio::test]
+async fn explicit_direct_names_survive_cross_branch_check() {
+    let chat = chat_fixture();
+    let chat_id = ChatId(7);
+    record_branch(&chat, chat_id, Some(UserId(1))).await;
+    let stub = jev_stub("200 OK", choice_body("silent", 0.99), Duration::ZERO).await;
+    let router = jev_router(&stub, Duration::from_secs(2));
+    for (id, text, address) in [
+        (10, "Максут, ну ладно", AddressKind::Named),
+        (11, "Максут, скинь стикер", AddressKind::Named),
+        (12, "@MyBot ну ладно", AddressKind::Explicit),
+    ] {
+        let message = routed_message(
+            id,
+            1_700_000_000 + i64::from(id),
+            7,
+            Some((28, "Вадик")),
+            text,
+        );
+        let input = resolved_input(text, true, address, None);
+        assert_eq!(
+            router
+                .gate_outcome(JEV, &chat, &message, &input)
+                .await
+                .decision,
+            Decision::Reply,
+            "direct address must not be lost to a cross branch: {text}"
+        );
+    }
+    assert_eq!(stub.requests.load(Ordering::SeqCst), 2);
+}
+
+/// # Panics
+///
+/// Panics when an assertion fails.
+#[tokio::test]
+async fn nine_second_clarification_after_initiative_reaches_jev() {
+    let chat = chat_fixture();
+    let chat_id = ChatId(7);
+    let scope = BranchScope::non_forum(chat_id);
+    let now = time::Instant::now();
+    let initiative_at = now.checked_sub(Duration::from_secs(9)).unwrap();
+    assert!(
+        chat.claim_initiative_at(chat_id, Some(UserId(1)), initiative_at)
+            .await
+    );
+    assert!(
+        record_reply_at(
+            &chat,
+            ReplyReceipt {
+                scope,
+                message_id: MessageId(100),
+                trigger_id: MessageId(10),
+                sender: Some(UserId(28)),
+                initiative: true,
+                since: None,
+            },
+            initiative_at,
+        )
+        .await
+    );
+    let stub = jev_stub("200 OK", choice_body("reply", 0.99), Duration::ZERO).await;
+    let router = jev_router(&stub, Duration::from_secs(2));
+    let text = "это был я?";
+    let message = routed_message(11, 1_700_000_011, 7, Some((28, "Вадик")), text);
+    let input = resolved_input(text, false, AddressKind::None, None);
+    assert_eq!(
+        router
+            .gate_outcome(JEV, &chat, &message, &input)
+            .await
+            .decision,
+        Decision::Reply
+    );
+    assert_eq!(stub.requests.load(Ordering::SeqCst), 1);
+
+    let cross = chat_fixture();
+    let cross_scope = BranchScope::non_forum(chat_id);
+    let cross_at = time::Instant::now()
+        .checked_sub(Duration::from_secs(9))
+        .unwrap();
+    assert!(
+        cross
+            .claim_initiative_at(chat_id, Some(UserId(1)), cross_at)
+            .await
+    );
+    assert!(
+        record_reply_at(
+            &cross,
+            ReplyReceipt {
+                scope: cross_scope,
+                message_id: MessageId(100),
+                trigger_id: MessageId(10),
+                sender: Some(UserId(28)),
+                initiative: true,
+                since: None,
+            },
+            cross_at,
+        )
+        .await
+    );
+    record_branch(&cross, chat_id, Some(UserId(1))).await;
+    let cross_stub = jev_stub("200 OK", choice_body("reply", 0.99), Duration::ZERO).await;
+    let cross_router = jev_router(&cross_stub, Duration::from_secs(2));
+    let message = routed_message(12, 1_700_000_012, 7, Some((28, "Вадик")), text);
+    let input = resolved_input(text, true, AddressKind::None, None);
+    assert_eq!(
+        cross_router
+            .gate_outcome(JEV, &cross, &message, &input)
+            .await
+            .decision,
+        Decision::Reply
+    );
+    assert_eq!(cross_stub.requests.load(Ordering::SeqCst), 1);
+    assert!(
+        cross.followup_active(cross_scope).await,
+        "clarification must not clear another speaker's branch"
     );
 }
 
@@ -991,6 +1262,22 @@ pub(crate) async fn gate_decision(
         .gate_outcome(JEV, chat, message, input)
         .await
         .decision
+}
+
+/// Records one delivered bot branch in the non-forum scope for a gate test.
+pub(crate) async fn record_branch(chat: &ChatConfig, chat_id: ChatId, sender: Option<UserId>) {
+    let offset = sender.map_or(0, |user| i32::try_from(user.0).unwrap_or(0).min(100_000));
+    let base = 900_000_i32.saturating_add(offset.saturating_mul(2));
+    let _: bool = chat
+        .record_reply(ReplyReceipt {
+            scope: BranchScope::non_forum(chat_id),
+            message_id: MessageId(base),
+            trigger_id: MessageId(base.saturating_add(1)),
+            sender,
+            initiative: false,
+            since: None,
+        })
+        .await;
 }
 
 /// Builds an isolated chat configuration for gate tests.

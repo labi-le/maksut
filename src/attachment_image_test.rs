@@ -541,7 +541,7 @@ async fn prepare_publishes_the_format_check_phase() {
         "{}",
         prepared.filename
     );
-    let stub = progress.message_id().await.expect("stub message id");
+    let stub = progress.receipt().await.expect("stub receipt").message_id;
     let requests = api.snapshot().await;
     let sends = requests
         .iter()
@@ -553,7 +553,7 @@ async fn prepare_publishes_the_format_check_phase() {
         .find(|request| request.method == "editmessagetext")
         .expect("format check edit");
     assert_eq!(edit.fields["text"], json!("🔎 Проверяю формат"));
-    assert_eq!(edit.fields["message_id"], json!(stub.0));
+    assert_eq!(edit.fields["message_id"], json!(stub));
 }
 
 /// # Panics

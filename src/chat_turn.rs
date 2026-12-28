@@ -1,4 +1,5 @@
 use crate::chat_media::ChatImage;
+use crate::media_send::PendingArchivedMedia;
 use crate::{Bot, ChatId, Effort, FileId, RouterMode, UserId, research_attachments, self_improve};
 use tokio::time::Instant;
 
@@ -113,4 +114,35 @@ pub(crate) struct ChatReply {
     /// SQLite row id selected from `chat_search` to anchor the final reply, if
     /// any. Revalidated right before delivery.
     pub reply_target: Option<i64>,
+    /// Outcome of the last reply-target selection attempt.
+    pub reply_target_rejection: ReplyTargetRejection,
+    /// Archived media waiting for the final reply anchor, in call order.
+    pub pending_media: Vec<PendingArchivedMedia>,
+}
+
+/// Whether the last reply-target selection attempt was rejected.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum ReplyTargetRejection {
+    /// No rejected selection.
+    #[default]
+    NotRejected,
+    /// The last selection attempt failed validation.
+    Rejected,
+}
+
+impl ReplyTargetRejection {
+    /// Whether the last selection attempt failed validation.
+    pub(crate) const fn is_rejected(self) -> bool {
+        matches!(self, Self::Rejected)
+    }
+}
+
+impl From<bool> for ReplyTargetRejection {
+    fn from(rejected: bool) -> Self {
+        if rejected {
+            Self::Rejected
+        } else {
+            Self::NotRejected
+        }
+    }
 }
