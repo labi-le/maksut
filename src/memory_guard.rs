@@ -40,11 +40,7 @@ pub(crate) fn detect_memory_flags(text: &str) -> i64 {
 fn detect_flags_with(text: &str, credential: fn(&str) -> bool, injection: fn(&str) -> bool) -> i64 {
     let trimmed = text.trim();
     let mut flags = 0;
-    if trimmed.is_empty()
-        || trimmed.starts_with('/')
-        || (!trimmed.contains(char::is_whitespace)
-            && (trimmed.starts_with("http://") || trimmed.starts_with("https://")))
-        || !trimmed.chars().any(char::is_alphanumeric)
+    if trimmed.is_empty() || trimmed.starts_with('/') || !trimmed.chars().any(char::is_alphanumeric)
     {
         flags |= FLAG_JUNK;
     }

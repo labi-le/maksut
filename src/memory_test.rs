@@ -452,7 +452,19 @@ fn memory_flags_detect_injection_secrets_and_junk() {
     );
     assert_eq!(
         memory_guard::detect_flags("https://example.com") & FLAG_JUNK,
-        FLAG_JUNK
+        0
+    );
+    assert_eq!(
+        memory_guard::detect_memory_flags("https://user:pass@example.com/path") & FLAG_SECRET,
+        FLAG_SECRET
+    );
+    assert_eq!(
+        memory_guard::detect_memory_flags("https://medium.com/@author/post"),
+        0
+    );
+    assert_eq!(
+        memory_guard::detect_memory_flags("https://example.com,@alice"),
+        0
     );
 }
 

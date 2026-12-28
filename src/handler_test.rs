@@ -1552,12 +1552,10 @@ async fn reply_to_raw_url_parent_prioritizes_it_over_stale_topic() {
         .await
         .unwrap();
     let parent_url = "https://example.com:8443/synthetic-parent?from=reply";
-    assert_eq!(memory_guard::detect_memory_flags(parent_url), FLAG_JUNK);
+    assert_eq!(memory_guard::detect_memory_flags(parent_url), 0);
     record_message(
         &settings.database,
-        RecordMessage::new(group, 29, "Вадик", "user", parent_url)
-            .with_message_id(Some(91_i32))
-            .with_flags(FLAG_JUNK),
+        RecordMessage::new(group, 29, "Вадик", "user", parent_url).with_message_id(Some(91_i32)),
     )
     .await
     .unwrap();

@@ -181,11 +181,22 @@ fn folded_lower(text: &str) -> String {
     folded_chars(text).collect()
 }
 
+/// One detected recipient slot paired with whether an unmatched token fails closed.
+#[derive(Clone, Copy)]
+struct Candidate {
+    /// Index into the token slice.
+    index: usize,
+    /// Expected grammatical case.
+    slot: Slot,
+    /// True for handles, capitalized names, `для`, or explicit message-author slots.
+    strict: bool,
+}
+
 /// Collects at most four high-confidence recipient slots.
-fn candidate_slots(tokens: &[Token]) -> Option<Vec<(usize, Slot)>> {
-    let mut candidates: Vec<(usize, Slot)> = Vec::with_capacity(MAX_CANDIDATES);
-    let mut previous_slot: Option<(Slot, usize)> = None;
-    let mut prior_slot: Option<(Slot, usize)> = None;
+fn candidate_slots(tokens: &[Token]) -> Option<Vec<Candidate>> {
+    let mut candidates: Vec<Candidate> = Vec::with_capacity(MAX_CANDIDATES);
+    let mut previous_slot: Option<(Slot, usize, bool)> = None;
+    let mut prior_slot: Option<(Slot, usize, bool)> = None;
     for (index, token) in tokens.iter().enumerate() {
         let clause = token.clause;
         let previous = index
@@ -197,11 +208,12 @@ fn candidate_slots(tokens: &[Token]) -> Option<Vec<(usize, Slot)>> {
             .and_then(|position| tokens.get(position))
             .filter(|candidate| candidate.clause == clause);
         let previous_same = previous_slot
-            .filter(|(_, slot_clause)| *slot_clause == clause)
-            .map(|(kind, _)| kind);
+            .filter(|(_, slot_clause, _)| *slot_clause == clause)
+            .map(|(kind, _, _)| kind);
         let prior_same = prior_slot
-            .filter(|(_, slot_clause)| *slot_clause == clause)
-            .map(|(kind, _)| kind);
+            .filter(|(_, slot_clause, _)| *slot_clause == clause)
+            .map(|(kind, _, strict)| (kind, strict));
+        let prior_kind = prior_same.map(|(kind, _)| kind);
         // «сообщение от 21 ноября» gives a date, not a second recipient.
         let after_message_prep = !token.word.bytes().all(|byte| byte.is_ascii_digit())
             && previous.is_some_and(|candidate| candidate.word == "от")
@@ -219,8 +231,9 @@ fn candidate_slots(tokens: &[Token]) -> Option<Vec<(usize, Slot)>> {
                     word.clause == clause
                         && matches!(word.word.as_str(), "найди" | "поищи" | "отыщи")
                 }));
+        let explicit_prep = previous.is_some_and(|candidate| candidate.word == "для");
         let slot = if token.handle.is_some() {
-            handle_slot(previous, next, previous_same, prior_same, message_author).or_else(|| {
+            handle_slot(previous, next, previous_same, prior_kind, message_author).or_else(|| {
                 if previous.is_some_and(|word| has_word(PREPS, &word.word)) {
                     return None;
                 }
@@ -240,19 +253,30 @@ fn candidate_slots(tokens: &[Token]) -> Option<Vec<(usize, Slot)>> {
                 token,
                 previous,
                 previous_same,
-                prior_same,
+                prior_kind,
                 message_author,
                 direct,
             )
         };
+        let inherited_strict = previous.is_some_and(|candidate| is_connector(&candidate.word))
+            && prior_same.is_some_and(|(_, strict)| strict);
+        let strict = token.handle.is_some()
+            || token.capitalized
+            || explicit_prep
+            || message_author
+            || inherited_strict;
         if let Some(kind) = slot {
             if candidates.len() == MAX_CANDIDATES {
                 return None;
             }
-            candidates.push((index, kind));
+            candidates.push(Candidate {
+                index,
+                slot: kind,
+                strict,
+            });
         }
         prior_slot = previous_slot;
-        previous_slot = slot.map(|kind| (kind, clause));
+        previous_slot = slot.map(|kind| (kind, clause, strict));
     }
     Some(candidates)
 }
@@ -418,29 +442,26 @@ fn matches_name_form(token_word: &str, name_word: &str, slot: Slot) -> bool {
         .any(|ending| matches_stripped(token_word, name_word, strip, ending))
 }
 
-/// Whether an author covers every explicit recipient slot.
-fn author_covers(author: &RecallAuthor, candidates: &[(usize, Slot)], tokens: &[Token]) -> bool {
-    candidates.iter().all(|(index, slot)| {
-        let Some(token) = tokens.get(*index) else {
-            return false;
-        };
-        token.handle.as_deref().map_or_else(
-            || {
-                author
-                    .name
-                    .split(|character: char| !character.is_alphanumeric())
-                    .filter(|word| word.chars().count() >= 2)
-                    .any(|word| matches_name_form(&token.word, word, *slot))
-            },
-            |handle| {
-                author.handle.as_deref().is_some_and(|candidate| {
-                    candidate
-                        .trim_start_matches('@')
-                        .eq_ignore_ascii_case(handle)
-                })
-            },
-        )
-    })
+/// Whether an author matches one candidate slot.
+fn author_matches(author: &RecallAuthor, candidate: Candidate, tokens: &[Token]) -> bool {
+    let Some(token) = tokens.get(candidate.index) else {
+        return false;
+    };
+    token.handle.as_deref().map_or_else(
+        || {
+            author
+                .name
+                .split(|character: char| !character.is_alphanumeric())
+                .filter(|word| word.chars().count() >= 2)
+                .any(|word| matches_name_form(&token.word, word, candidate.slot))
+        },
+        |handle| {
+            author
+                .handle
+                .as_deref()
+                .is_some_and(|value| value.trim_start_matches('@').eq_ignore_ascii_case(handle))
+        },
+    )
 }
 
 /// Resolves the named recipient of one explicit sticker request.
@@ -451,22 +472,41 @@ pub(crate) async fn resolve(
     prompt: &str,
 ) -> Recipient {
     let tokens = tokenize(prompt);
-    let Some(candidates) = candidate_slots(&tokens) else {
+    let Some(mut candidates) = candidate_slots(&tokens) else {
         return Recipient::Unclear;
     };
     if candidates.is_empty() {
         return Recipient::Unspecified;
     }
+    let fallback = if candidates.iter().any(|item| item.strict) {
+        Recipient::Unclear
+    } else {
+        Recipient::Unspecified
+    };
     let Ok(lookup) = load_recall_authors(pool, chat_id, current_message_id).await else {
         tracing::warn!("sticker recipient lookup failed");
-        return Recipient::Unclear;
+        return fallback;
     };
     if !lookup.complete {
-        return Recipient::Unclear;
+        return fallback;
+    }
+    // Keep strict slots; drop lowercase dative words that match no chat author.
+    let authors = &lookup.authors;
+    candidates.retain(|&item| {
+        item.strict
+            || authors
+                .iter()
+                .any(|author| author_matches(author, item, &tokens))
+    });
+    if candidates.is_empty() {
+        return Recipient::Unspecified;
     }
     let mut selected: Option<i64> = None;
-    for author in &lookup.authors {
-        if !author_covers(author, &candidates, &tokens) {
+    for author in authors {
+        if !candidates
+            .iter()
+            .all(|&item| author_matches(author, item, &tokens))
+        {
             continue;
         }
         if selected.is_some_and(|existing| existing != author.id) {
@@ -474,8 +514,5 @@ pub(crate) async fn resolve(
         }
         selected = Some(author.id);
     }
-    let Some(author_id) = selected else {
-        return Recipient::Unclear;
-    };
-    Recipient::Author(author_id)
+    selected.map_or(Recipient::Unclear, Recipient::Author)
 }

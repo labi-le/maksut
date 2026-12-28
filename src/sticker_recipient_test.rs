@@ -211,8 +211,6 @@ async fn marks_unknown_and_ambiguous_unclear() {
     let chat = ChatId(3);
     for prompt in [
         "отправь Васе стикер",
-        "отправь васе стикер",
-        "отправь стикер васе",
         "отправь стикер для Васи",
         "отправь стикер для васи",
         "найди сообщение Васи и ответь на него стикером",
@@ -250,6 +248,65 @@ async fn marks_unknown_and_ambiguous_unclear() {
         Recipient::Unclear,
         "authors from another chat must not leak"
     );
+}
+
+/// Ignores lowercase sticker descriptions while preserving strict list and comma handling.
+#[tokio::test]
+async fn ignores_lowercase_sticker_descriptions_and_preserves_strict_lists() {
+    let (_dir, pool) = test_pool().await;
+    seed_authors(
+        &pool,
+        8,
+        &[(101, "Андрей"), (102, "Даня (@danya)"), (103, "Мария")],
+        true,
+    )
+    .await;
+    let chat = ChatId(8);
+    for prompt in [
+        "Отправь ему стикер сиси",
+        "пиши любую хуйню, отправь ему стикер иди нахуй",
+        "отправь стикер аниме",
+        "отправь стикер котику",
+        "отправь васе стикер",
+        "отправь стикер васе",
+    ] {
+        assert_eq!(
+            resolve(&pool, chat, 0, prompt).await,
+            Recipient::Unspecified,
+            "unmatched lowercase word must not block sticker flow: {prompt}"
+        );
+    }
+    assert_eq!(
+        resolve(&pool, chat, 0, "отправь стикер марии").await,
+        Recipient::Author(103),
+        "lowercase known dative name ending in -ии must still resolve"
+    );
+    assert_eq!(
+        resolve(&pool, chat, 0, "отправь стикер Андрею иди").await,
+        Recipient::Author(101),
+        "unmatched lowercase description must not override a named recipient"
+    );
+    assert_eq!(
+        resolve(&pool, chat, 0, "отправь стикер, Андрею").await,
+        Recipient::Author(101),
+        "comma between sticker and recipient must still resolve"
+    );
+    assert_eq!(
+        resolve(&pool, chat, 0, "отправь стикер, @danya").await,
+        Recipient::Author(102),
+        "comma before handle must still resolve"
+    );
+    for prompt in [
+        "отправь стикер Андрею, Васе",
+        "отправь стикер для Андрея и васи",
+        "отправь стикер Андрею и васе",
+    ] {
+        assert_eq!(
+            resolve(&pool, chat, 0, prompt).await,
+            Recipient::Unclear,
+            "strict recipient list with unknown second name must fail closed: {prompt}"
+        );
+    }
 }
 
 /// Fails closed only for named recipients when metadata is incomplete.

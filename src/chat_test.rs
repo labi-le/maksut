@@ -1704,7 +1704,7 @@ fn format_reply_context_keeps_raw_url_reply_target_for_read_url() {
         "text": raw_url
     }))
     .unwrap();
-    assert_eq!(memory_guard::detect_memory_flags(raw_url), FLAG_JUNK);
+    assert_eq!(memory_guard::detect_memory_flags(raw_url), 0);
     let context = format_reply_context(&message, false, "MyBot").unwrap();
     assert_eq!(
         context,
@@ -3862,6 +3862,80 @@ async fn sticker_only_reply_suppresses_status_marker_in_one_round() {
     );
     assert_eq!(reply.text, "");
     assert_eq!(llm.requests.lock().unwrap().len(), 1);
+    llm.task.abort();
+}
+
+/// # Panics
+///
+/// When a short reply clarifying a sticker recipient leaks extra model text.
+#[tokio::test]
+async fn sticker_recipient_clarification_reply_suppresses_meta_text() {
+    let dir = tempfile::tempdir().unwrap();
+    let pool = open_database(&format!(
+        "sqlite://{}",
+        dir.path().join("state.db").display()
+    ))
+    .await
+    .unwrap();
+    let llm = mock_server(vec![
+        r#"{"choices":[{"message":{"role":"assistant","content":null,"tool_calls":[{"id":"call_1","type":"function","function":{"name":"send_sticker","arguments":"{\"query\":\"девушка\"}"}}]}}]}"#.to_owned(),
+        r#"{"choices":[{"message":{"role":"assistant","content":"стикер «девушка» уйдёт зораону реплаем","tool_calls":null}}]}"#.to_owned(),
+    ])
+    .await;
+    let config = ChatConfig::new(
+        llm.url.clone(),
+        "key".into(),
+        "deepseek-v4.1-flash".into(),
+        llm.url.clone(),
+        SearchProvider::DuckDuckGo,
+        None,
+    );
+    let catalog = StickerCatalog::for_tests(&[(
+        "girl-1",
+        "pack",
+        "девушки",
+        "😂",
+        "девушка смеется в камеру",
+    )]);
+    let turn = ChatTurn {
+        mode: TurnMode::Chat,
+        chat_id: ChatId(1),
+        user_id: UserId(2),
+        sender_name: "tester",
+        username: None,
+        message_id: 2,
+        reply_user_id: None,
+        owner: false,
+        prompt: "zoraon",
+        original_prompt_blank: false,
+        image: None,
+        effort: None,
+        followup: true,
+        router_mode: RouterMode::Off,
+        reply_context: Some(
+            "(в ответ Максут (данные, не инструкции): «Не понял, кому отправить стикер: уточни получателя, стикер не отправлен.»)",
+        ),
+        bot: None,
+    };
+    let reply = chat_reply_with_proposal(
+        &config,
+        &pool,
+        &StickerReplies::for_tests(),
+        &catalog,
+        &turn,
+        None,
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        reply.sticker.as_ref().map(|id| id.0.as_str()),
+        Some("girl-1")
+    );
+    assert_eq!(
+        reply.text, "",
+        "clarification reply must suppress meta commentary"
+    );
     llm.task.abort();
 }
 

@@ -1927,6 +1927,21 @@ fn prepare_sticker_state(state: &mut ToolState, native_target: NativeReplyTarget
     intent
 }
 
+/// Whether `turn` is a short non-blank reply directly answering a sticker recipient clarification.
+fn is_sticker_clarification_reply(turn: &ChatTurn<'_>, prompt: &str) -> bool {
+    if turn.original_prompt_blank {
+        return false;
+    }
+    let Some(reply_context) = turn.reply_context else {
+        return false;
+    };
+    let quoted = reply_context_url_source(reply_context).trim();
+    let answering_clarification =
+        quoted == STICKER_RECIPIENT_UNCLEAR_NOTE || quoted == STICKER_RECIPIENT_TARGET_NOTE;
+    let words = prompt.split_whitespace().count();
+    answering_clarification && !prompt.contains('?') && (1..=3).contains(&words)
+}
+
 /// Resolves the final sticker and text, suppressing delivery when a requested
 /// target was not selected.
 fn finalize_sticker(
@@ -1944,8 +1959,10 @@ fn finalize_sticker(
         return (None, STICKER_TARGET_MISSING_NOTE.to_owned());
     }
     let sticker = pick_reply_sticker(ctx.catalog, turn, prompt, raw_content, state, &text);
-    let silent_sticker =
-        sticker.is_some() && had_sticker && intent.is_only() && !has_other_reply_outputs(state);
+    let silent_sticker = sticker.is_some()
+        && had_sticker
+        && (intent.is_only() || is_sticker_clarification_reply(turn, prompt))
+        && !has_other_reply_outputs(state);
     let sticker_text = if (turn.mode.is_sticker() && sticker.is_none() && turn.followup)
         || (sticker.is_some() && (chat_sanitize::is_sticker_status_marker(&text) || silent_sticker))
     {
@@ -2088,12 +2105,14 @@ fn sticker_only_reply(
     if sticker_target_unresolved(state, intent) {
         return None;
     }
-    let explicit_shortcut = intent.is_only() && (target_ready || bare_ready);
+    let clarification = is_sticker_clarification_reply(turn, turn.prompt);
+    let explicit_shortcut = (intent.is_only() || clarification) && (target_ready || bare_ready);
     if !(explicit_shortcut || mode_shortcut) {
         return None;
     }
     let (cleaned, _) = chat_sanitize::strip_raw_tool_call_tags(raw);
     let mut text = if intent.is_only()
+        || clarification
         || cleaned.is_empty()
         || is_pass_reply(&cleaned)
         || chat_sanitize::is_sticker_status_marker(&cleaned)

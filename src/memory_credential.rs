@@ -32,7 +32,7 @@ pub(crate) fn credential_like(text: &str) -> bool {
 
 /// Whether a chat message should receive `FLAG_SECRET`.
 pub(crate) fn memory_credential_like(text: &str) -> bool {
-    if has_secret_marker_or_assignment(text, false) {
+    if has_secret_marker_or_assignment(text, false) || has_url_userinfo(text) {
         return true;
     }
     has_memory_credential_run(text)
@@ -54,6 +54,25 @@ fn has_secret_marker_or_assignment(text: &str, include_sk_prefix: bool) -> bool 
         .filter(|name| include_sk_prefix || *name != "sk-")
         .any(|name| lowered.contains(name));
     marked || assigns_value("api_key") || assigns_value("api key")
+}
+
+/// Reports whether `text` contains a URL authority with embedded userinfo (`scheme://user@host`).
+fn has_url_userinfo(text: &str) -> bool {
+    let mut rest = text;
+    while let Some((_, after_scheme)) = rest.split_once("://") {
+        let authority = after_scheme
+            .split(|ch: char| url_ends_at(ch) || matches!(ch, '/' | '?' | '#'))
+            .next()
+            .unwrap_or("");
+        if let Some((userinfo, host)) = authority.split_once('@')
+            && !userinfo.is_empty()
+            && !host.is_empty()
+        {
+            return true;
+        }
+        rest = after_scheme;
+    }
+    false
 }
 
 /// Reports whether `text` contains a key-shaped run, including an `sk-`
