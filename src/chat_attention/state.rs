@@ -22,6 +22,8 @@ struct Branch {
     triggers: Vec<MessageId>,
     /// Last confirmed activity time.
     at: time::Instant,
+    /// Sender whose last confirmed reply asked a clarification question.
+    clarification_sender: Option<UserId>,
 }
 
 impl Branch {
@@ -32,6 +34,7 @@ impl Branch {
             bot_messages: Vec::new(),
             triggers: Vec::new(),
             at,
+            clarification_sender: None,
         }
     }
 
@@ -54,6 +57,14 @@ impl Branch {
     /// Removes `participant` from this branch.
     fn leave(&mut self, participant: Option<UserId>) {
         self.participants.retain(|member| *member != participant);
+        if self.clarification_sender == participant {
+            self.clarification_sender = None;
+        }
+    }
+
+    /// Whether this branch's last question awaited `sender`.
+    fn awaits_clarification(&self, sender: Option<UserId>) -> bool {
+        self.clarification_sender.is_some() && self.clarification_sender == sender
     }
 
     /// Remembers `id` in a bounded message-reference list.
@@ -426,6 +437,11 @@ impl AttentionState {
             branch.remember_bot_message(receipt.message_id);
             branch.remember_trigger(receipt.trigger_id);
             branch.at = now;
+            branch.clarification_sender = if receipt.asked_question {
+                receipt.sender
+            } else {
+                None
+            };
         }
     }
 
@@ -595,7 +611,16 @@ impl AttentionState {
                 },
                 query.limit,
             );
-            return BranchRelation::Same;
+            let clarifying = self
+                .scopes
+                .get(&scope)
+                .and_then(|state| state.branches.get(&branch_anchor))
+                .is_some_and(|branch| branch.awaits_clarification(query.sender));
+            return if clarifying {
+                BranchRelation::SameClarification
+            } else {
+                BranchRelation::Same
+            };
         }
         let initiative_matches = self.scopes.get(&scope).map_or(0_usize, |state| {
             state
@@ -651,6 +676,14 @@ impl AttentionState {
                     },
                     query.limit,
                 );
+                let clarifying = self
+                    .scopes
+                    .get(&scope)
+                    .and_then(|state| state.branches.get(&branch_anchor))
+                    .is_some_and(|branch| branch.awaits_clarification(query.sender));
+                if clarifying {
+                    return BranchRelation::SameClarification;
+                }
             }
             return BranchRelation::Same;
         }

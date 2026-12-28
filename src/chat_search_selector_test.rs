@@ -716,3 +716,129 @@ async fn forget_last_message_publishes_empty_snapshot_and_search_is_ready() {
     embed.task.abort();
     qdrant_server.task.abort();
 }
+
+#[tokio::test]
+async fn selector_default_search_returns_replayed_tail_phrase_for_native_reply_target() {
+    let (_dir, pool) = test_pool().await;
+    insert_message(&pool, 1, None, 0, "котики любят рыбу", 10).await;
+    insert_message(&pool, 2, None, 0, "собаки любят котики", 20).await;
+    let embed = mock_server(vec![
+        embeddings_body(&[axis(0), axis(1), axis(2), axis(3)]),
+        embeddings_body(&[axis(0)]),
+        json!({
+            "choices": [{
+                "message": {"content": "{\"selected_ids\":[]}"},
+                "finish_reason": "stop"
+            }]
+        })
+        .to_string(),
+    ])
+    .await;
+    let qdrant_server = mock_server_with_statuses(
+        [
+            vec![(404, "{}".to_owned())],
+            vec![(200, "{}".to_owned())],
+            vec![(200, verify_collection())],
+            vec![(200, "{}".to_owned()); 8],
+            vec![
+                (200, "{}".to_owned()),
+                (
+                    200,
+                    json!({"result": {"points": [
+                        {"id": 1, "score": 0.9, "payload": {"message_id": 1, "chat_id": 1}},
+                        {"id": 2, "score": 0.8, "payload": {"message_id": 2, "chat_id": 1}}
+                    ]}})
+                    .to_string(),
+                ),
+                (200, json!({"result": {"points": []}}).to_string()),
+            ],
+        ]
+        .concat(),
+    )
+    .await;
+    let collection = store::selector_collection_name();
+    let qdrant = QdrantClient::new(
+        qdrant_server.url.clone(),
+        collection,
+        Duration::from_secs(2),
+        1024 * 1024,
+    );
+    let mut chat = ChatConfig::new(
+        embed.url.clone(),
+        "key".into(),
+        "test".into(),
+        embed.url.clone(),
+        SearchProvider::DuckDuckGo,
+        None,
+    );
+    chat.chat_search_selector = true;
+    chat.selector_qdrant = Some(qdrant.clone());
+    let _: chat_selector_index::JobOutcome =
+        chat_selector_index::index_chat_job(&chat, &pool, &qdrant, 1, "tok", 1000)
+            .await
+            .unwrap();
+    let phrase = "в моём первом заказе напиток тархун";
+    insert_message(
+        &pool,
+        3,
+        Some(2375),
+        0,
+        "Максут, в моём первом заказе напиток тархун. Ответь только названием напитка.",
+        100,
+    )
+    .await;
+    insert_message(&pool, 4, Some(2383), 0, "ответь на моё сообщение", 101).await;
+    let stickers = StickerReplies::for_tests();
+    let catalog = StickerCatalog::for_tests(&[]);
+    let replay = [1_i64, 3];
+    let ctx = ToolContext {
+        scheduled_run: false,
+        chat: &chat,
+        pool: &pool,
+        stickers: &stickers,
+        catalog: &catalog,
+        proposal: None,
+        owner: false,
+        chat_id: ChatId(1),
+        user_id: UserId(42),
+        sender_name: "тестер",
+        username: None,
+        message_id: 2383,
+        reply_user_id: None,
+        bot: None,
+        progress: None,
+        read_url_targets: &[],
+        replay_ids: &replay,
+    };
+    let mut state = ToolState::new(false, false);
+    state.lookup_acked = true;
+    let search = json!({
+        "function": {
+            "name": "chat_search",
+            "arguments": "{\"query\":\"в моём первом заказе напиток тархун\"}"
+        }
+    });
+    let output = run_tool_call(&search, &ctx, &mut state).await;
+    let parsed: Value = serde_json::from_str(&output).unwrap();
+    assert_eq!(parsed["rows"], json!([]));
+    assert_eq!(parsed["recent"][0]["message_id"], 3);
+    assert!(
+        parsed["recent"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains(phrase)
+    );
+    assert!(state.shown_search_ids.contains(&3));
+    let select = json!({
+        "function": {
+            "name": "select_reply_target",
+            "arguments": "{\"message_id\":3}"
+        }
+    });
+    let selected = run_tool_call(&select, &ctx, &mut state).await;
+    assert!(selected.contains("цель ответа выбрана"), "{selected}");
+    assert_eq!(state.reply_target, Some(3));
+    assert!(!state.reply_target_failed);
+    embed.task.abort();
+    qdrant_server.task.abort();
+}

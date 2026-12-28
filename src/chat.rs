@@ -1,4 +1,5 @@
 use crate::chat_recall::{RECALL_DATA_INSTRUCTION, RecallOutcome, recall_for_turn};
+use crate::chat_style::{REPLY_TARGET_RULE, reply_context_url_source};
 use crate::dialogue_view::escape_text;
 use crate::memory::{LoadedMemory, load_memory_with_scope, load_router_history, replay_text};
 use crate::router::{GateOutcome, history_needed};
@@ -570,8 +571,12 @@ async fn assemble_prompt(
     } else {
         chat.recent_urls(turn.chat_id).await
     };
-    let (fresh_urls, read_url_targets) =
-        read_url::collect_turn_urls(prompt, turn.reply_context, &memory.recent, &remembered_urls);
+    let (fresh_urls, read_url_targets) = read_url::collect_turn_urls(
+        prompt,
+        turn.reply_context.map(reply_context_url_source),
+        &memory.recent,
+        &remembered_urls,
+    );
     let linked_history =
         dialogue_replay::render_chat_history_loaded(pool, turn, memory, owner_id).await;
     let (history_messages, linked_question) = match linked_history {
@@ -675,6 +680,9 @@ async fn build_system_prompt(
     }
     if turn.followup {
         _ = write!(system_prompt, "\n\n{FOLLOWUP_PROMPT}");
+    }
+    if turn.reply_context.is_some() {
+        _ = write!(system_prompt, "\n\n{REPLY_TARGET_RULE}");
     }
     system_prompt
 }

@@ -786,3 +786,142 @@ async fn chat_stub_edit_partial_multipart_records_prefix_and_stops_on_failure() 
         "{requests:?}"
     );
 }
+
+#[cfg(unix)]
+/// # Panics
+///
+/// Panics when a fixture or assertion fails.
+#[tokio::test]
+async fn chat_delivery_question_evidence_tracks_confirmed_text() {
+    let (_root, cfg, api) = fixture().await;
+    let chat = -1_001;
+    let current = incoming_message(chat, 900, "проверь что-то", None);
+    deliver_chat_reply(
+        &api.bot,
+        &current,
+        &cfg,
+        cfg.chat.as_ref().unwrap(),
+        false,
+        ChatReply {
+            text: "а что именно проверять?".into(),
+            ..Default::default()
+        },
+        None,
+    )
+    .await;
+    let config = cfg.chat.as_ref().unwrap();
+    let scope = chat_attention::BranchScope::from_message(&current);
+    assert_eq!(
+        config
+            .branch_relation(scope, Some(UserId(1)), MessageId(901), None)
+            .await,
+        chat_attention::BranchRelation::SameClarification
+    );
+    let next = incoming_message(chat, 902, "эту", None);
+    deliver_chat_reply(
+        &api.bot,
+        &next,
+        &cfg,
+        config,
+        false,
+        ChatReply {
+            text: "ответ".into(),
+            ..Default::default()
+        },
+        None,
+    )
+    .await;
+    assert_eq!(
+        config
+            .branch_relation(scope, Some(UserId(1)), MessageId(903), None)
+            .await,
+        chat_attention::BranchRelation::Same
+    );
+    let initiative_chat = -1_002;
+    let initiative_msg = incoming_message(initiative_chat, 900, "вопрос", None);
+    deliver_chat_reply(
+        &api.bot,
+        &initiative_msg,
+        &cfg,
+        config,
+        false,
+        ChatReply {
+            text: "а что именно проверять?".into(),
+            initiative: true,
+            started_at: Some(time::Instant::now()),
+            ..Default::default()
+        },
+        None,
+    )
+    .await;
+    let initiative_scope = chat_attention::BranchScope::from_message(&initiative_msg);
+    assert_eq!(
+        config
+            .branch_relation(initiative_scope, Some(UserId(1)), MessageId(901), None)
+            .await,
+        chat_attention::BranchRelation::Inactive
+    );
+}
+
+#[cfg(unix)]
+/// # Panics
+///
+/// Panics when a fixture or assertion fails.
+#[tokio::test]
+async fn chat_delivery_question_evidence_requires_the_delivered_text() {
+    let (_root, cfg, api) = fixture().await;
+    let chat = -1_001;
+    api.fail_send_message_after(1).await;
+    let current = incoming_message(chat, 900, "проверь", None);
+    let text = format!("{}что именно проверить?", "а".repeat(17_000));
+    deliver_chat_reply(
+        &api.bot,
+        &current,
+        &cfg,
+        cfg.chat.as_ref().unwrap(),
+        false,
+        ChatReply {
+            text,
+            proposed_feature: true,
+            ..Default::default()
+        },
+        None,
+    )
+    .await;
+    let config = cfg.chat.as_ref().unwrap();
+    let scope = chat_attention::BranchScope::from_message(&current);
+    assert_eq!(
+        config
+            .branch_relation(scope, Some(UserId(1)), MessageId(901), None)
+            .await,
+        chat_attention::BranchRelation::Same
+    );
+}
+
+#[cfg(unix)]
+/// # Panics
+///
+/// Panics when a fixture or assertion fails.
+#[tokio::test]
+async fn chat_delivery_failed_question_does_not_open_a_branch() {
+    let (_root, cfg, api) = fixture().await;
+    let chat = -1_001;
+    api.fail_send_message_after(0).await;
+    let current = incoming_message(chat, 900, "проверь", None);
+    deliver_chat_reply(
+        &api.bot,
+        &current,
+        &cfg,
+        cfg.chat.as_ref().unwrap(),
+        false,
+        ChatReply {
+            text: "а что именно проверить?".into(),
+            ..Default::default()
+        },
+        None,
+    )
+    .await;
+    let config = cfg.chat.as_ref().unwrap();
+    let scope = chat_attention::BranchScope::from_message(&current);
+    assert!(!config.followup_active(scope).await);
+}

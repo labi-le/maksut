@@ -82,6 +82,8 @@ pub(crate) struct ReplyReceipt {
     pub initiative: bool,
     /// Admission time of the turn; a later stop rejects this completion.
     pub since: Option<time::Instant>,
+    /// Whether the confirmed delivered reply asked the sender a question.
+    pub asked_question: bool,
 }
 
 /// How an inbound message relates to live branches in its chat and topic.
@@ -91,6 +93,8 @@ pub(crate) enum BranchRelation {
     Inactive,
     /// The sender belongs to one live branch or joined its anchor explicitly.
     Same,
+    /// The sender's branch last asked this sender a clarification question.
+    SameClarification,
     /// A live branch belongs to another known participant.
     Cross,
     /// A live branch has only an unattributed participant.
@@ -107,7 +111,12 @@ impl BranchRelation {
 
     /// Whether the branch belongs to this sender.
     pub(crate) const fn same(self) -> bool {
-        matches!(self, Self::Same)
+        matches!(self, Self::Same | Self::SameClarification)
+    }
+
+    /// Whether this sender's branch last asked them a clarification question.
+    pub(crate) const fn clarification(self) -> bool {
+        matches!(self, Self::SameClarification)
     }
 
     /// Whether the branch cannot be claimed by this sender.

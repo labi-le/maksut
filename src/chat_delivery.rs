@@ -128,10 +128,22 @@ struct DeliveryOutcome {
     message_id: Option<i32>,
     /// Whether confirmed text, sticker, or archived media reached the chat.
     delivered: bool,
-    /// Whether reply text reached the chat.
-    text_delivered: bool,
-    /// Whether the requested sticker reached the chat.
-    sticker_delivered: bool,
+    /// Whether confirmed delivered text asked a question.
+    asked_question: bool,
+}
+
+/// Confirmed first text delivery and the question evidence of its actual text.
+#[derive(Clone, Copy, Debug)]
+struct DeliveredText {
+    /// Telegram id of the delivered message.
+    message_id: i32,
+    /// Whether the delivered text ended with a question mark.
+    asked_question: bool,
+}
+
+/// Whether actually delivered reply text asks a question.
+fn asks_question(text: &str) -> bool {
+    text.trim_end().ends_with('?')
 }
 
 /// Receipt state attached to one asynchronous attachment delivery.
@@ -278,8 +290,9 @@ pub(crate) async fn deliver_chat_reply(
     let sticker_message_id =
         deliver_sticker_with_incident(bot, message, cfg, &reply, sticker_anchor, thread_id).await;
     anchor = revalidate_delivery_anchor(cfg, &mut action_anchor, &mut reply).await;
-    let text_message_id =
+    let text_delivery =
         deliver_text_for_anchor(bot, message, cfg, &mut reply, anchor, stub, thread_id).await;
+    let text_message_id = text_delivery.map(|text| text.message_id);
     let text_delivered = text_message_id.is_some();
     let sticker_delivered = sticker_message_id.is_some();
     let media_delivered = media.delivered > 0;
@@ -316,8 +329,7 @@ pub(crate) async fn deliver_chat_reply(
             .or(sticker_message_id)
             .or(media.first_message_id),
         delivered: text_delivered || sticker_delivered || media_delivered,
-        text_delivered,
-        sticker_delivered,
+        asked_question: text_delivery.is_some_and(|text| text.asked_question),
     };
     tracing::debug!(
         message_id = ?outcome.message_id,
@@ -325,12 +337,7 @@ pub(crate) async fn deliver_chat_reply(
         "chat reply settled"
     );
     settle_followup(message, chat, followup, outcome, &reply).await;
-    chat_reply_delivered(
-        &reply,
-        outcome.delivered,
-        outcome.text_delivered,
-        outcome.sticker_delivered,
-    );
+    chat_reply_delivered(&reply, outcome.delivered, text_delivered, sticker_delivered);
 }
 
 /// Rechecks a selected target right before its next side effect.
@@ -403,7 +410,7 @@ async fn deliver_text_for_anchor(
     anchor: ReplyAnchor,
     stub: Option<rich_message::MessageReceipt>,
     thread_id: Option<i32>,
-) -> Option<i32> {
+) -> Option<DeliveredText> {
     match anchor {
         ReplyAnchor::Target(target) => {
             let outcome = deliver_text_to(
@@ -425,11 +432,9 @@ async fn deliver_text_for_anchor(
                     reply_options(anchor, message.id, true, thread_id),
                 )
                 .await
-                .delivery
-                .first
-                .map(|(message_id, _)| message_id)
+                .delivered()
             } else {
-                outcome.delivery.first.map(|(message_id, _)| message_id)
+                outcome.delivered()
             }
         }
         ReplyAnchor::Current | ReplyAnchor::Fallback => {
@@ -572,13 +577,13 @@ async fn deliver_text_with_stub(
     anchor: ReplyAnchor,
     stub: Option<rich_message::MessageReceipt>,
     thread_id: Option<i32>,
-) -> Option<i32> {
+) -> Option<DeliveredText> {
     if let Some(receipt) = stub {
         if can_edit_text(reply)
-            && let Some(message_id) =
+            && let Some(delivered) =
                 deliver_edited_text(bot, message, cfg, reply, receipt, thread_id).await
         {
-            return Some(message_id);
+            return Some(delivered);
         }
         chat_stub::discard(bot, message.chat.id, Some(MessageId(receipt.message_id))).await;
     }
@@ -590,9 +595,7 @@ async fn deliver_text_with_stub(
         reply_options(anchor, message.id, true, thread_id),
     )
     .await
-    .delivery
-    .first
-    .map(|(message_id, _)| message_id)
+    .delivered()
 }
 
 /// Whether the reply can replace the stub: text only, no buttons, and not a
@@ -610,7 +613,7 @@ async fn deliver_edited_text(
     reply: &ChatReply,
     stub: rich_message::MessageReceipt,
     thread_id: Option<i32>,
-) -> Option<i32> {
+) -> Option<DeliveredText> {
     let chunks = split_message(&reply.text);
     let first = chunks.first()?;
     let stub_id = MessageId(stub.message_id);
@@ -642,17 +645,22 @@ async fn deliver_edited_text(
         prefix
     });
     let user_id = message.from.as_ref().map_or(UserId(0), |user| user.id);
+    let delivered_text = delivered_prefix.as_deref().unwrap_or(&reply.text);
+    let asked_question = asks_question(delivered_text);
     record_assistant_reply(
         &cfg.database,
         message.chat.id,
         user_id,
-        delivered_prefix.as_deref().unwrap_or(&reply.text),
+        delivered_text,
         stub.message_id,
         0,
         AssistantLinks::for_turn(message, Some(&stub)),
     )
     .await;
-    Some(stub.message_id)
+    Some(DeliveredText {
+        message_id: stub.message_id,
+        asked_question,
+    })
 }
 
 /// Sends the sticker at the resolved anchor and records a requested sticker
@@ -739,6 +747,20 @@ async fn record_sticker_incident(cfg: &Settings, message: &Message, failure: Sti
 struct TextDeliveryOutcome {
     /// Public delivery result consumed by callers.
     delivery: rich_message::TextDelivery,
+    /// Whether confirmed delivered text asked a question.
+    asked_question: bool,
+}
+
+impl TextDeliveryOutcome {
+    /// Extracts the first confirmed message and whether its text asked a question.
+    fn delivered(self) -> Option<DeliveredText> {
+        let asked_question = self.asked_question;
+        let message_id = self.delivery.first?.0;
+        Some(DeliveredText {
+            message_id,
+            asked_question,
+        })
+    }
 }
 
 /// Sends the reply text with the given anchor options and records what was
@@ -769,6 +791,7 @@ async fn deliver_text_to(
     let Some((message_id, output)) = delivered.first.as_ref() else {
         return TextDeliveryOutcome {
             delivery: delivered,
+            asked_question: false,
         };
     };
     let record = match output.as_deref() {
@@ -777,6 +800,7 @@ async fn deliver_text_to(
         None if !delivered.complete => delivered.delivered_text.as_str(),
         None => &reply.text,
     };
+    let asked_question = asks_question(record);
     let user_id = message.from.as_ref().map_or(UserId(0), |user| user.id);
     record_assistant_reply(
         &cfg.database,
@@ -790,6 +814,7 @@ async fn deliver_text_to(
     .await;
     TextDeliveryOutcome {
         delivery: delivered,
+        asked_question,
     }
 }
 
@@ -836,6 +861,7 @@ fn spawn_attachments(
                         sender: receipt_state.sender,
                         initiative: receipt_state.initiative,
                         since: receipt_state.since,
+                        asked_question: false,
                     })
                     .await;
             }
@@ -884,6 +910,7 @@ async fn settle_followup(
                 sender,
                 initiative: reply.initiative,
                 since: reply.started_at,
+                asked_question: !reply.initiative && outcome.asked_question,
             })
             .await;
     }

@@ -836,6 +836,7 @@ async fn initiative_receipt_allows_only_clear_same_speaker_clarification() {
                 sender: Some(UserId(1)),
                 initiative: true,
                 since: None,
+                asked_question: false,
             },
             initiative_at,
         )
@@ -902,6 +903,7 @@ async fn initiative_receipt_allows_only_clear_same_speaker_clarification() {
                 sender: Some(UserId(1)),
                 initiative: true,
                 since: None,
+                asked_question: false,
             },
             initiative_at,
         )
@@ -924,6 +926,193 @@ async fn initiative_receipt_allows_only_clear_same_speaker_clarification() {
 ///
 /// Panics when an assertion fails.
 #[tokio::test]
+async fn branch_clarification_tracks_last_confirmed_sender_and_resets() {
+    let chat = chat_fixture();
+    let scope = BranchScope::non_forum(ChatId(7));
+    let now = time::Instant::now();
+    let question_at = now.checked_sub(Duration::from_secs(32)).unwrap();
+    assert!(
+        record_reply_at(
+            &chat,
+            ReplyReceipt {
+                scope,
+                message_id: MessageId(500),
+                trigger_id: MessageId(10),
+                sender: Some(UserId(1)),
+                initiative: false,
+                since: None,
+                asked_question: false,
+            },
+            question_at,
+        )
+        .await
+    );
+    assert_eq!(
+        chat.branch_relation(scope, Some(UserId(28)), MessageId(22), Some(MessageId(500)))
+            .await,
+        BranchRelation::Same
+    );
+    assert!(
+        record_reply_at(
+            &chat,
+            ReplyReceipt {
+                scope,
+                message_id: MessageId(501),
+                trigger_id: MessageId(22),
+                sender: Some(UserId(28)),
+                initiative: false,
+                since: None,
+                asked_question: false,
+            },
+            question_at,
+        )
+        .await
+    );
+    assert!(
+        record_reply_at(
+            &chat,
+            ReplyReceipt {
+                scope,
+                message_id: MessageId(502),
+                trigger_id: MessageId(30),
+                sender: Some(UserId(1)),
+                initiative: false,
+                since: None,
+                asked_question: true,
+            },
+            question_at,
+        )
+        .await
+    );
+    assert_eq!(
+        chat.branch_relation(scope, Some(UserId(1)), MessageId(20), None)
+            .await,
+        BranchRelation::SameClarification
+    );
+    assert_eq!(
+        chat.branch_relation(scope, Some(UserId(28)), MessageId(21), None)
+            .await,
+        BranchRelation::Same
+    );
+    assert_eq!(
+        chat.branch_relation(scope, Some(UserId(29)), MessageId(23), None)
+            .await,
+        BranchRelation::Cross
+    );
+    assert_eq!(
+        chat.branch_relation(scope, Some(UserId(1)), MessageId(24), Some(MessageId(502)))
+            .await,
+        BranchRelation::SameClarification
+    );
+    assert!(
+        record_reply_at(
+            &chat,
+            ReplyReceipt {
+                scope,
+                message_id: MessageId(503),
+                trigger_id: MessageId(31),
+                sender: Some(UserId(28)),
+                initiative: false,
+                since: None,
+                asked_question: false,
+            },
+            now,
+        )
+        .await
+    );
+    assert_eq!(
+        chat.branch_relation(scope, Some(UserId(1)), MessageId(25), None)
+            .await,
+        BranchRelation::Same
+    );
+    assert_eq!(
+        chat.branch_relation(scope, Some(UserId(28)), MessageId(26), None)
+            .await,
+        BranchRelation::Same
+    );
+    assert!(
+        record_reply_at(
+            &chat,
+            ReplyReceipt {
+                scope,
+                message_id: MessageId(504),
+                trigger_id: MessageId(32),
+                sender: Some(UserId(28)),
+                initiative: false,
+                since: None,
+                asked_question: true,
+            },
+            now,
+        )
+        .await
+    );
+    assert_eq!(
+        chat.branch_relation(scope, Some(UserId(1)), MessageId(27), None)
+            .await,
+        BranchRelation::Same
+    );
+    assert_eq!(
+        chat.branch_relation(scope, Some(UserId(28)), MessageId(28), None)
+            .await,
+        BranchRelation::SameClarification
+    );
+    chat.clear_followup_for(scope, Some(UserId(28))).await;
+    assert_eq!(
+        chat.branch_relation(scope, Some(UserId(1)), MessageId(29), None)
+            .await,
+        BranchRelation::Same
+    );
+    assert_eq!(
+        chat.branch_relation(scope, Some(UserId(28)), MessageId(30), None)
+            .await,
+        BranchRelation::Cross
+    );
+}
+
+/// # Panics
+///
+/// Panics when an assertion fails.
+#[tokio::test]
+async fn unverifiable_scope_never_exposes_branch_clarification() {
+    let chat = chat_fixture();
+    let now = time::Instant::now();
+    let message: Message = serde_json::from_value(serde_json::json!({
+        "message_id": 40_i32,
+        "date": 1_700_000_040_i64,
+        "chat": {"id": 7_i64, "type": "supergroup", "is_forum": true},
+        "from": {"id": 1_i32, "is_bot": false, "first_name": "Денис"},
+        "text": "тема без номера",
+        "is_topic_message": true
+    }))
+    .unwrap();
+    let scope = BranchScope::from_message(&message);
+    assert!(
+        !record_reply_at(
+            &chat,
+            ReplyReceipt {
+                scope,
+                message_id: MessageId(401),
+                trigger_id: MessageId(40),
+                sender: Some(UserId(1)),
+                initiative: false,
+                since: None,
+                asked_question: true,
+            },
+            now,
+        )
+        .await
+    );
+    assert_eq!(
+        chat.branch_relation(scope, Some(UserId(1)), MessageId(41), None)
+            .await,
+        BranchRelation::Inactive
+    );
+}
+
+/// # Panics
+///
+/// Panics when an assertion fails.
+#[tokio::test]
 async fn explicit_reply_to_bot_joins_anchored_branch_even_without_followup_flag() {
     let chat = chat_fixture();
     let scope = BranchScope::non_forum(ChatId(7));
@@ -938,6 +1127,7 @@ async fn explicit_reply_to_bot_joins_anchored_branch_even_without_followup_flag(
                 sender: Some(UserId(1)),
                 initiative: false,
                 since: None,
+                asked_question: false,
             },
             now,
         )
@@ -990,6 +1180,7 @@ async fn explicit_reply_to_bot_joins_anchored_branch_even_without_followup_flag(
                 sender: Some(UserId(28)),
                 initiative: false,
                 since: None,
+                asked_question: false,
             },
             now,
         )
@@ -1043,6 +1234,7 @@ async fn unverifiable_topic_never_claims_branches_or_clarification() {
                 sender: Some(UserId(1)),
                 initiative: false,
                 since: None,
+                asked_question: false,
             },
             now,
         )
@@ -1058,6 +1250,7 @@ async fn unverifiable_topic_never_claims_branches_or_clarification() {
                 sender: Some(UserId(1)),
                 initiative: true,
                 since: None,
+                asked_question: false,
             },
             now,
         )
@@ -1084,6 +1277,7 @@ async fn unverifiable_topic_never_claims_branches_or_clarification() {
                 sender: Some(UserId(1)),
                 initiative: false,
                 since: None,
+                asked_question: false,
             },
             now,
         )
@@ -1117,6 +1311,7 @@ async fn pending_join_requires_the_exact_trigger() {
                 sender: Some(UserId(1)),
                 initiative: false,
                 since: None,
+                asked_question: false,
             },
             now,
         )
@@ -1137,6 +1332,7 @@ async fn pending_join_requires_the_exact_trigger() {
                 sender: Some(UserId(28)),
                 initiative: false,
                 since: None,
+                asked_question: false,
             },
             now,
         )
@@ -1152,6 +1348,7 @@ async fn pending_join_requires_the_exact_trigger() {
                 sender: Some(UserId(28)),
                 initiative: false,
                 since: None,
+                asked_question: false,
             },
             now,
         )
@@ -1183,6 +1380,7 @@ async fn parallel_participants_keep_independent_pending_joins() {
                 sender: Some(UserId(1)),
                 initiative: false,
                 since: None,
+                asked_question: false,
             },
             now,
         )
@@ -1214,6 +1412,7 @@ async fn parallel_participants_keep_independent_pending_joins() {
                 sender: Some(UserId(28)),
                 initiative: false,
                 since: None,
+                asked_question: false,
             },
             now,
         ),
@@ -1226,6 +1425,7 @@ async fn parallel_participants_keep_independent_pending_joins() {
                 sender: Some(UserId(29)),
                 initiative: false,
                 since: None,
+                asked_question: false,
             },
             now,
         )
@@ -1263,6 +1463,7 @@ async fn explicit_reply_pending_join_does_not_renew_before_confirmation() {
                 sender: Some(UserId(1)),
                 initiative: false,
                 since: None,
+                asked_question: false,
             },
             old,
         )
@@ -1298,6 +1499,7 @@ async fn explicit_reply_to_initiative_or_untracked_bot_message_starts_on_confirm
                 sender: Some(UserId(1)),
                 initiative: true,
                 since: None,
+                asked_question: false,
             },
             now,
         )
@@ -1319,6 +1521,7 @@ async fn explicit_reply_to_initiative_or_untracked_bot_message_starts_on_confirm
                 sender: Some(UserId(28)),
                 initiative: false,
                 since: None,
+                asked_question: false,
             },
             now,
         )
@@ -1340,6 +1543,7 @@ async fn explicit_reply_to_initiative_or_untracked_bot_message_starts_on_confirm
                 sender: Some(UserId(29)),
                 initiative: false,
                 since: None,
+                asked_question: false,
             },
             now,
         )
@@ -1376,6 +1580,7 @@ async fn explicit_reply_to_untracked_bot_message_starts_branch_on_confirmation()
                 sender: Some(UserId(28)),
                 initiative: false,
                 since: None,
+                asked_question: false,
             },
             now,
         )
@@ -1410,6 +1615,7 @@ async fn explicit_reentry_does_not_let_an_earlier_completion_reopen_a_stop() {
                 sender: Some(UserId(1)),
                 initiative: false,
                 since: None,
+                asked_question: false,
             },
             early,
         )
@@ -1443,6 +1649,7 @@ async fn explicit_reentry_does_not_let_an_earlier_completion_reopen_a_stop() {
                 sender: Some(UserId(1)),
                 initiative: false,
                 since: Some(early),
+                asked_question: false,
             },
             now,
         )
@@ -1459,6 +1666,7 @@ async fn explicit_reentry_does_not_let_an_earlier_completion_reopen_a_stop() {
                 sender: Some(UserId(1)),
                 initiative: false,
                 since: Some(now),
+                asked_question: false,
             },
             now,
         )
@@ -1485,6 +1693,7 @@ async fn stop_isolates_only_the_stopped_speaker_and_drops_their_pending_join() {
                 sender: Some(UserId(1)),
                 initiative: false,
                 since: None,
+                asked_question: false,
             },
             now,
         )
@@ -1505,6 +1714,7 @@ async fn stop_isolates_only_the_stopped_speaker_and_drops_their_pending_join() {
                 sender: Some(UserId(28)),
                 initiative: false,
                 since: None,
+                asked_question: false,
             },
             now,
         )
@@ -1534,6 +1744,7 @@ async fn stop_isolates_only_the_stopped_speaker_and_drops_their_pending_join() {
                 sender: Some(UserId(1)),
                 initiative: false,
                 since: Some(stale),
+                asked_question: false,
             },
             now,
         )
@@ -1549,6 +1760,7 @@ async fn stop_isolates_only_the_stopped_speaker_and_drops_their_pending_join() {
                 sender: Some(UserId(28)),
                 initiative: false,
                 since: Some(now),
+                asked_question: false,
             },
             now,
         )
@@ -1586,6 +1798,7 @@ async fn branches_are_scoped_expire_and_stop_is_personal() {
                 sender: Some(UserId(1)),
                 initiative: false,
                 since: None,
+                asked_question: false,
             },
             now,
         )
@@ -1601,6 +1814,7 @@ async fn branches_are_scoped_expire_and_stop_is_personal() {
                 sender: Some(UserId(28)),
                 initiative: false,
                 since: None,
+                asked_question: false,
             },
             now,
         )
@@ -1657,6 +1871,7 @@ async fn branches_are_scoped_expire_and_stop_is_personal() {
                 sender: Some(UserId(1)),
                 initiative: false,
                 since: None,
+                asked_question: false,
             },
             old,
         )
@@ -1685,6 +1900,7 @@ async fn late_completion_after_stop_does_not_reopen_branch() {
                 sender: Some(UserId(1)),
                 initiative: false,
                 since: None,
+                asked_question: false,
             },
             started,
         )
@@ -1701,6 +1917,7 @@ async fn late_completion_after_stop_does_not_reopen_branch() {
                 sender: Some(UserId(1)),
                 initiative: false,
                 since: Some(started),
+                asked_question: false,
             },
             now,
         )

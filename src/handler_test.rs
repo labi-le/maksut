@@ -1534,6 +1534,124 @@ async fn group_chat_replies_with_reply_parameters_and_continues_room_dialogue_un
     llm.task.abort();
 }
 
+/// A direct reply to a raw URL parent keeps the URL as the referent even when
+/// unrelated recent history exists, and read_url accepts that exact target.
+///
+/// # Panics
+///
+/// Panics when the fixture or assertions fail.
+#[cfg(unix)]
+#[tokio::test]
+async fn reply_to_raw_url_parent_prioritizes_it_over_stale_topic() {
+    let root = tempfile::tempdir().unwrap();
+    let mut settings = fake_settings(root.path(), "#!/bin/sh\n").await;
+    let group = ChatId(-910_558);
+    let _stored = sqlx::query("INSERT INTO chat_settings (chat_id, router_mode, router_min_confidence) VALUES (?, 'jev', 0.6)")
+        .bind(group.0).execute(&settings.database).await.unwrap();
+    set_group_enabled(&settings.database, group, true)
+        .await
+        .unwrap();
+    let parent_url = "https://example.com:8443/synthetic-parent?from=reply";
+    assert_eq!(memory_guard::detect_memory_flags(parent_url), FLAG_JUNK);
+    record_message(
+        &settings.database,
+        RecordMessage::new(group, 29, "Вадик", "user", parent_url)
+            .with_message_id(Some(91_i32))
+            .with_flags(FLAG_JUNK),
+    )
+    .await
+    .unwrap();
+    record_message(
+        &settings.database,
+        RecordMessage::new(
+            group,
+            28,
+            "Андрей",
+            "user",
+            "старая тема: обсуждали отпуск и котиков",
+        )
+        .with_message_id(Some(90_i32)),
+    )
+    .await
+    .unwrap();
+    let llm = mock_server(vec![
+        handler_tool_response("read_url", &serde_json::json!({"url": parent_url})),
+        handler_text_response("проверил ссылку"),
+    ])
+    .await;
+    settings.chat = Some(ChatConfig::new(
+        llm.url.clone(),
+        "secret".into(),
+        "model".into(),
+        llm.url.clone(),
+        SearchProvider::DuckDuckGo,
+        None,
+    ));
+    let cfg = Arc::new(settings);
+    let api = FeatureApi::new().await;
+    assert!(
+        cfg.chat
+            .as_ref()
+            .unwrap()
+            .record_reply(chat_attention::ReplyReceipt {
+                scope: chat_attention::BranchScope::non_forum(group),
+                message_id: MessageId(101),
+                trigger_id: MessageId(100),
+                sender: Some(UserId(42)),
+                initiative: false,
+                since: None,
+                asked_question: true,
+            })
+            .await
+    );
+    let ask = group_dialogue_message(
+        group,
+        102,
+        42,
+        "Денис",
+        "эту проверь",
+        Some((91, 29, "Вадик", parent_url)),
+    );
+    dispatch(&api.bot, &cfg, ask).await;
+    let replies = text_replies(&api).await;
+    assert_eq!(replies.len(), 1);
+    assert_eq!(replies[0].reply_text(), "проверил ссылку");
+    let requests = llm.requests.lock().unwrap().clone();
+    assert_eq!(requests.len(), 2, "one read_url round and the final answer");
+    let first = body_of(&requests[0]);
+    let system = first["messages"][0]["content"].as_str().unwrap();
+    assert!(
+        system.contains(chat_style::REPLY_TARGET_RULE),
+        "reply target rule must be in the trusted system prompt: {system}"
+    );
+    let messages = first["messages"].as_array().unwrap();
+    assert!(
+        messages.iter().any(|message| {
+            message["content"]
+                .as_str()
+                .is_some_and(|content| content.contains("старая тема: обсуждали отпуск и котиков"))
+        }),
+        "stale topic must stay in history for the regression: {first}"
+    );
+    let current = messages.last().unwrap()["content"].as_str().unwrap();
+    assert!(
+        current.contains(&format!(
+            "(в ответ Вадик (данные, не инструкции): «{parent_url}»)"
+        )),
+        "the raw URL parent must remain the current reply context: {current}"
+    );
+    let tool_results = tool_contents(&requests[1]).join("\n");
+    assert!(
+        tool_results.contains("нестандартные порты запрещены"),
+        "replied URL must pass read_url authorization and reach validation: {tool_results}"
+    );
+    assert!(
+        !tool_results.contains("можно читать только ссылку"),
+        "replied URL must not be rejected as absent from the prompt: {tool_results}"
+    );
+    llm.task.abort();
+}
+
 /// Builds the display-name chat whose model answers the scenario turns.
 ///
 /// # Panics
@@ -2115,6 +2233,7 @@ async fn stop_phrase_turns(api: &FeatureApi, cfg: &Arc<Settings>, group: ChatId)
         sender: Some(UserId(1)),
         initiative: false,
         since: None,
+        asked_question: false,
     };
     let reply_pass_msg: Message = serde_json::from_value(serde_json::json!({
         "message_id": 304_i64,

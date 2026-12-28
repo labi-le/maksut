@@ -1,7 +1,9 @@
 use crate::addressing::{AddressKind, BotMention, ReplyTarget};
 use crate::chat_attention::{AttentionStatus, BranchRelation, BranchScope};
 use crate::chat_style::is_stop_followup;
+use crate::memory_guard::detect_memory_flags;
 use crate::prelude::{Message, UserId, time};
+use crate::reply_target::{self, TopicKey};
 use crate::router::{
     ChatKind, Decision, Forwarded, GateOutcome, Router, RouterInput, addresses_other, clamp_state,
     expects_answer, has_question_or_request, is_short_reaction, lower_has_action_verb,
@@ -58,6 +60,20 @@ const POLITE_PREFIXES: &[&str] = &[
     "добра",
     "любезен",
     "любезна",
+];
+/// Pronouns that can point at the replied-to peer message.
+const DEMONSTRATIVE_WORDS: &[&str] = &[
+    "это",
+    "этот",
+    "эта",
+    "эти",
+    "этого",
+    "этой",
+    "этому",
+    "этим",
+    "этих",
+    "этими",
+    "эту",
 ];
 
 /// How a message relates to another participant's side of the exchange.
@@ -119,6 +135,8 @@ struct GateFacts<'msg> {
     attention: AttentionSignals,
     /// Relation to live branches in the message scope.
     followup: BranchRelation,
+    /// Whether a peer reply continues the bot's last question to this sender.
+    solicited_clarification: bool,
     /// Relation to another participant.
     peer: PeerRelation,
     /// Prompt-derived evidence signals.
@@ -170,11 +188,18 @@ impl<'msg> GateFacts<'msg> {
             && history_has_bot_turn(&input.router_history);
         let stop = is_stop_followup(&input.prompt)
             && (input.followup || input.prompt.split_whitespace().count() <= 7);
-        let peer = if unaddressed {
+        let (peer, peer_vocative) = if unaddressed {
             peer_relation(input, third_person_candidate, generic_request)
         } else {
-            PeerRelation::None
+            (PeerRelation::None, false)
         };
+        let solicited_clarification = followup.clarification()
+            && unaddressed
+            && !forwarded.is_forwarded()
+            && !input.bot_mention.is_any()
+            && !peer_vocative
+            && is_directed_demonstrative_request(&input.prompt)
+            && usable_peer_parent(message, input);
         Self {
             settings,
             message,
@@ -188,6 +213,7 @@ impl<'msg> GateFacts<'msg> {
                 clarification,
             },
             followup,
+            solicited_clarification,
             peer,
             prompt: PromptSignals {
                 third_person_candidate,
@@ -212,6 +238,7 @@ impl<'msg> GateFacts<'msg> {
     fn solicited_followup(&self) -> bool {
         self.prompt.generic_request
             || self.attention.clarification
+            || self.solicited_clarification
             || (self.followup.same()
                 && (is_directed_request(&self.input.prompt)
                     || is_substantive_question(&self.input.prompt)
@@ -248,9 +275,9 @@ fn peer_relation(
     input: &ResolvedChatInput,
     third_person_candidate: bool,
     generic_request: bool,
-) -> PeerRelation {
+) -> (PeerRelation, bool) {
     if input.address != AddressKind::None || input.wake_name {
-        return PeerRelation::None;
+        return (PeerRelation::None, false);
     }
     let other_vocative = if generic_request {
         generic_vocative_rest(&input.prompt).is_some_and(addresses_other)
@@ -258,13 +285,15 @@ fn peer_relation(
         addresses_other(&input.prompt)
     };
     let evidence = input.reply_target.is_other() || input.reply_context.is_some() || other_vocative;
-    if other_vocative || (!input.bot_mention.is_any() && !third_person_candidate && evidence) {
-        PeerRelation::Directed
-    } else if evidence {
-        PeerRelation::Evidence
-    } else {
-        PeerRelation::None
-    }
+    let relation =
+        if other_vocative || (!input.bot_mention.is_any() && !third_person_candidate && evidence) {
+            PeerRelation::Directed
+        } else if evidence {
+            PeerRelation::Evidence
+        } else {
+            PeerRelation::None
+        };
+    (relation, other_vocative)
 }
 
 /// Applies addressed-stop handling, caching the attention status it reads.
@@ -301,7 +330,7 @@ async fn stop_gate(
 
 /// Applies peer-directed protection before classifier work.
 async fn peer_gate(chat: &ChatConfig, facts: &GateFacts<'_>) -> Option<GateOutcome> {
-    if !facts.peer.directed() {
+    if !facts.peer.directed() || facts.solicited_clarification {
         return None;
     }
     let decision = if facts.followup.active() {
@@ -386,6 +415,9 @@ pub(crate) async fn gate_outcome(
         Ok(cooling) => cooling,
         Err(outcome) => return outcome,
     };
+    if facts.solicited_clarification {
+        return facts.outcome(false, Decision::Reply, false);
+    }
     if facts.followup.cross()
         && facts.unaddressed()
         && !input.bot_mention.is_any()
@@ -664,6 +696,57 @@ fn is_imperative_request(word: &str) -> bool {
         .strip_suffix("те")
         .is_some_and(|base| base.ends_with('й') || base.ends_with('ь') || base.ends_with('и'));
     (direct || plural) && lower_has_action_verb(word)
+}
+
+/// Whether a message asks the bot to act on a pointed-to object.
+fn is_directed_demonstrative_request(text: &str) -> bool {
+    let lower = text.to_lowercase();
+    let mut demonstrative = false;
+    let mut imperative = false;
+    for word in lower
+        .split(|ch: char| !ch.is_alphanumeric())
+        .filter(|word| !word.is_empty())
+    {
+        demonstrative |= DEMONSTRATIVE_WORDS.contains(&word);
+        imperative |= is_imperative_request(word);
+    }
+    demonstrative && imperative
+}
+
+/// Whether the native reply points at a usable human peer message in this scope.
+fn usable_peer_parent(message: &Message, input: &ResolvedChatInput) -> bool {
+    if input
+        .reply_context
+        .as_deref()
+        .is_none_or(|context| context.trim().is_empty())
+        || !input.reply_target.is_other()
+    {
+        return false;
+    }
+    let Some(parent) = message.reply_to_message() else {
+        return false;
+    };
+    if reply_target::confirmed_reply_parent(message.chat.id, message).is_none()
+        || parent.forward_origin().is_some()
+    {
+        return false;
+    }
+    let current_topic = reply_target::topic_key(message);
+    if current_topic == TopicKey::Unverifiable || reply_target::topic_key(parent) != current_topic {
+        return false;
+    }
+    let Some(sender) = message.from.as_ref() else {
+        return false;
+    };
+    let Some(author) = parent.from.as_ref() else {
+        return false;
+    };
+    if author.is_bot || author.id.0 == 0_u64 || author.id == sender.id {
+        return false;
+    }
+    let raw = parent.text().or_else(|| parent.caption()).unwrap_or("");
+    let flags = detect_memory_flags(raw);
+    flags & (crate::FLAG_SECRET | crate::FLAG_INJECTION) == 0
 }
 
 /// Whether a message opens with a generic bot vocative and asks it directly.

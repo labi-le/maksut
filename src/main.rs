@@ -325,6 +325,8 @@ mod chat_recall_render;
 mod chat_search;
 /// Chat search query parsing.
 mod chat_search_query;
+/// Bounded recent exact-phrase rows for selector search.
+mod chat_search_recent;
 /// Expanded selector chat search.
 mod chat_search_selector;
 /// Single-shot selector completion client.
@@ -820,6 +822,8 @@ mod chat_recall_orchestration_test;
 mod chat_recall_plan_test;
 #[cfg(test)]
 mod chat_recall_test;
+#[cfg(test)]
+mod chat_search_recent_test;
 #[cfg(test)]
 mod chat_search_selector_client_test;
 #[cfg(test)]

@@ -68,6 +68,11 @@
 
 ### Fixed
 
+- After the bot asks what to check, you can reply to another participant’s link with “эту проверь” without repeating the bot’s name.
+
+- When asked to reply to a recent message by its exact wording, the bot can find the original before the search index catches up.
+- Archive search can now look past a long stretch of messages already in the conversation to find nearby replies.
+
 - When you ask the bot to send a sticker to a named participant, it checks the author of the selected message. If it can't verify the recipient, it asks for clarification instead of sending the sticker to someone else.
 
 - Ask for a sticker in reply to another participant's message by replying to it directly or asking the bot to find it. The sticker goes to the original, without a separate confirmation. If the bot can't verify the original, it tells you instead of redirecting the sticker to your command ([#263](https://github.com/labi-le/maksut/issues/263)).

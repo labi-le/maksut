@@ -8,7 +8,7 @@ use crate::chat_search_selector_policy::{
 use crate::*;
 use std::collections::HashSet;
 
-/// Maximum raw rows examined in one neighbor direction per candidate.
+/// Maximum raw non-replay rows examined in one neighbor direction per candidate.
 const NEIGHBOR_SCAN_LIMIT: usize = 64;
 /// Raw neighbor rows fetched per adaptive page.
 const NEIGHBOR_PAGE_ROWS: usize = 8;
@@ -78,11 +78,15 @@ pub(crate) async fn load_candidates(
         .iter()
         .map(|row| (row.id, row))
         .collect();
+    let replay_set: HashSet<i64> = query.replay_ids.iter().copied().collect();
     let mut candidate_rows = Vec::with_capacity(query.union_ids.len());
     for id in query.union_ids {
         let Some(row) = snapshot.get(id) else {
             return Err("candidate_not_eligible");
         };
+        if replay_set.contains(&row.id) {
+            return Err("candidate_not_eligible");
+        }
         candidate_rows.push(PolicyRow {
             message_id: row.id,
             author: row.author_name.clone(),
@@ -97,7 +101,7 @@ pub(crate) async fn load_candidates(
         pool: query.pool,
         chat_id: query.chat_id,
         current_message_id: query.current_message_id,
-        replay_set: query.replay_ids.iter().copied().collect(),
+        replay_set,
         now: query.now,
         deadline: query.deadline,
         examined_rows: 0,
@@ -131,9 +135,9 @@ impl NeighborLoader<'_> {
         let mut previous = Vec::with_capacity(MAX_PRECEDING);
         let mut pivot = candidate.message_id;
         let mut scanned = 0_usize;
+        // The strict id cursor can pass each replayed row at most once per direction.
         while scanned < NEIGHBOR_SCAN_LIMIT && previous.len() < MAX_PRECEDING {
-            let remaining = NEIGHBOR_SCAN_LIMIT.saturating_sub(scanned);
-            let page_limit = self.page_limit(remaining);
+            let page_limit = self.page_limit(NEIGHBOR_SCAN_LIMIT.saturating_sub(scanned))?;
             let rows = self
                 .fetch_rows(
                     pivot,
@@ -148,14 +152,16 @@ impl NeighborLoader<'_> {
             if rows.is_empty() {
                 break;
             }
-            scanned = scanned.saturating_add(rows.len());
             for raw in &rows {
-                if !self.eligible(raw, candidate.created_at, true) {
+                if self.replay_set.contains(&raw.0) {
                     continue;
                 }
-                previous.push(policy::context_block(&Self::policy_row(raw)));
-                if previous.len() >= MAX_PRECEDING {
-                    break;
+                scanned = scanned.saturating_add(1);
+                if self.eligible(raw, candidate.created_at, true) {
+                    previous.push(policy::context_block(&Self::policy_row(raw)));
+                    if previous.len() >= MAX_PRECEDING {
+                        break;
+                    }
                 }
             }
             if rows.len() < page_limit {
@@ -185,9 +191,9 @@ impl NeighborLoader<'_> {
         let mut following = Vec::with_capacity(MAX_FOLLOWING);
         let mut pivot = candidate.message_id;
         let mut scanned = 0_usize;
+        // The strict id cursor can pass each replayed row at most once per direction.
         while scanned < NEIGHBOR_SCAN_LIMIT && following.len() < MAX_FOLLOWING {
-            let remaining = NEIGHBOR_SCAN_LIMIT.saturating_sub(scanned);
-            let page_limit = self.page_limit(remaining);
+            let page_limit = self.page_limit(NEIGHBOR_SCAN_LIMIT.saturating_sub(scanned))?;
             let rows = self
                 .fetch_rows(
                     pivot,
@@ -202,14 +208,16 @@ impl NeighborLoader<'_> {
             if rows.is_empty() {
                 break;
             }
-            scanned = scanned.saturating_add(rows.len());
             for raw in &rows {
-                if !self.eligible(raw, candidate.created_at, false) {
+                if self.replay_set.contains(&raw.0) {
                     continue;
                 }
-                following.push(policy::context_block(&Self::policy_row(raw)));
-                if following.len() >= MAX_FOLLOWING {
-                    break;
+                scanned = scanned.saturating_add(1);
+                if self.eligible(raw, candidate.created_at, false) {
+                    following.push(policy::context_block(&Self::policy_row(raw)));
+                    if following.len() >= MAX_FOLLOWING {
+                        break;
+                    }
                 }
             }
             if rows.len() < page_limit {
@@ -227,16 +235,24 @@ impl NeighborLoader<'_> {
     }
 
     /// Computes an adaptive page size from remaining row and byte budgets.
-    fn page_limit(&self, remaining_direction: usize) -> usize {
+    ///
+    /// # Errors
+    ///
+    /// Fails before a page could exceed either aggregate budget.
+    fn page_limit(&self, remaining_direction: usize) -> Result<usize, &'static str> {
         let remaining_bytes = MAX_NEIGHBOR_SCAN_BYTES.saturating_sub(self.examined_bytes);
         let byte_page = remaining_bytes
             .checked_div(MAX_CONTEXT_FETCH_BYTES)
             .unwrap_or(0);
         let remaining_rows = MAX_NEIGHBOR_SCAN_ROWS.saturating_sub(self.examined_rows);
-        byte_page
-            .clamp(1, NEIGHBOR_PAGE_ROWS)
-            .min(remaining_direction.max(1))
-            .min(remaining_rows.max(1))
+        let limit = byte_page
+            .min(NEIGHBOR_PAGE_ROWS)
+            .min(remaining_direction)
+            .min(remaining_rows);
+        if limit == 0 {
+            return Err("selector_neighbor_overflow");
+        }
+        Ok(limit)
     }
 
     /// Fetches one bounded raw neighbor page under the local deadline.
@@ -279,13 +295,13 @@ impl NeighborLoader<'_> {
         Ok(rows)
     }
 
-    /// Checks frozen eligibility, timestamp, cutoff, current, and replay rules.
+    /// Checks eligibility after the directional scan has skipped replay rows.
     fn eligible(&self, raw: &RawNeighborRow, source_created: i64, previous: bool) -> bool {
-        let (id, _, _, created_at, telegram_message_id, flags, role, nonempty, _) = raw;
+        let (_, _, _, created_at, telegram_message_id, flags, role, nonempty, _) = raw;
         if *flags != 0 || *nonempty == 0 || (role != "user" && role != "assistant") {
             return false;
         }
-        if *created_at > self.now || self.replay_set.contains(id) {
+        if *created_at > self.now {
             return false;
         }
         if self.current_message_id != 0_i32

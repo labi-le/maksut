@@ -1,5 +1,6 @@
 //! Expanded selector chat search: snapshot, dense/BM25 streams, C01 selection, media.
 
+use crate::chat_search_recent::{self as recent_search, RecentOutputRow};
 use crate::chat_search_selector_client as selector_client;
 use crate::chat_search_selector_client::SelectorAttempt;
 use crate::chat_search_selector_neighbors::{self as neighbors, NeighborQuery};
@@ -100,6 +101,9 @@ struct SelectorOutput<'output> {
     /// Non-selectable linked dialogue evidence.
     #[serde(skip_serializing_if = "Option::is_none")]
     linked_evidence: Option<String>,
+    /// Recent exact-phrase rows selectable as a reply target.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    recent: Vec<RecentOutputRow>,
     /// Media compatibility rows.
     media_results: Vec<media::MediaResult>,
     /// Static optional degradation marker.
@@ -342,6 +346,55 @@ async fn verify_with_deadline(
     }
 }
 
+/// Loads recent exact-phrase rows missing from the selector snapshot.
+///
+/// # Errors
+///
+/// Returns a static timeout or database failure reason.
+async fn load_recent_exact(
+    input: &SelectorInput<'_>,
+    snapshot: &SelectorSnapshot,
+    rendered: &RenderedSelection,
+    media_results: &[media::MediaResult],
+    deadline: time::Instant,
+    now: i64,
+) -> Result<Vec<RecentOutputRow>, &'static str> {
+    let mut exclude_ids = HashSet::new();
+    let mut exclude_texts = HashSet::new();
+    for row in &rendered.rows {
+        if let Ok(id) = row.message_id.parse::<i64>() {
+            let _: bool = exclude_ids.insert(id);
+        }
+        let _: bool = exclude_texts.insert(recent_search::dedupe_key(row.author_id, &row.text));
+    }
+    for row in &rendered.context_rows {
+        if let Ok(id) = row.message_id.parse::<i64>() {
+            let _: bool = exclude_ids.insert(id);
+        }
+        let _: bool = exclude_texts.insert(recent_search::dedupe_key(row.author_id, &row.text));
+    }
+    for row in media_results {
+        let _: bool = exclude_ids.insert(row.message_id);
+        let _: bool = exclude_texts.insert(recent_search::dedupe_key(row.author_id, &row.text));
+    }
+    let left = remaining(deadline)?;
+    let query = recent_search::RecentQuery {
+        pool: input.pool,
+        chat_id: input.chat_id,
+        current_message_id: input.current_message_id,
+        query: input.query,
+        now,
+        snapshot_max_id: snapshot.state.snapshot_max_id,
+        replay_ids: input.replay_ids,
+        exclude_ids: &exclude_ids,
+        exclude_texts,
+    };
+    match time::timeout(left, recent_search::load(query)).await {
+        Ok(result) => result,
+        Err(_error) => Err("selector_timeout"),
+    }
+}
+
 /// Runs the selector search after configuration checks.
 ///
 /// # Errors
@@ -399,11 +452,23 @@ async fn search_inner(
         })
         .await?
     };
-    let rendered = render_selection(input, &candidates, deadline, now, &snapshot, metrics).await?;
+    let mut rendered =
+        render_selection(input, &candidates, deadline, now, &snapshot, metrics).await?;
     metrics.selected = rendered.rows.len();
     metrics.render_chars = rendered.block_chars;
     let excluded: HashSet<i64> = union.iter().copied().collect();
     let (media_results, degraded) = media_compat(input, &vector, &excluded, deadline).await;
+    let linked_before = rendered.linked_evidence.is_some();
+    let mut recent =
+        load_recent_exact(input, &snapshot, &rendered, &media_results, deadline, now).await?;
+    recent_search::fit_evidence_budget(&mut rendered, &mut recent);
+    if linked_before && rendered.linked_evidence.is_none() {
+        metrics.evidence = Some("budget");
+        metrics.evidence_rows = 0;
+    }
+    if !recent.is_empty() {
+        metrics.render_chars = recent_search::evidence_chars(&rendered, &recent);
+    }
     verify_with_deadline(input, &snapshot, deadline).await?;
     let output = SelectorOutput {
         note: SELECTOR_NOTE,
@@ -411,6 +476,7 @@ async fn search_inner(
         rows: rendered.rows,
         context_rows: rendered.context_rows,
         linked_evidence: rendered.linked_evidence,
+        recent,
         media_results,
         degraded,
     };
