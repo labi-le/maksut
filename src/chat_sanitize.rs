@@ -1,16 +1,59 @@
 //! Assistant text sanitizing: tool-call syntax that some providers emit as
-//! ordinary message text, and the inline sticker call the model may print
-//! instead of calling the tool.
+//! ordinary message text, leaked leading dialogue labels, and the inline
+//! sticker call the model may print instead of calling the tool.
 
-/// Removes the XML `<tool_call>` block and returns the sticker hint it carried.
-/// Runs for every delivered reply, so the no-tag path returns the input
-/// without a second allocation.
+/// Removes raw tool-call markup and a leaked leading dialogue label.
+/// Returns the sticker hint carried by an inline `<tool_call>` block.
 pub(crate) fn strip_raw_tool_call_tags(text: &str) -> (String, Option<String>) {
-    let (cleaned, hint) = strip_xml_tool_tags(text);
-    if !cleaned.contains('<') {
-        return (cleaned, hint);
+    let (plain, hint) = strip_xml_tool_tags(text);
+    let mut cleaned = if plain.contains('<') {
+        strip_provider_tool_markup(&plain)
+    } else {
+        plain
+    };
+    let prefix_len = cleaned
+        .len()
+        .saturating_sub(strip_dialogue_prefix(&cleaned).len());
+    if prefix_len != 0 {
+        drop(cleaned.drain(..prefix_len));
     }
-    (strip_provider_tool_markup(&cleaned), hint)
+    (cleaned, hint)
+}
+
+/// Strips one leading `DialogueView` label and its optional relation group.
+///
+/// Only exact renderer grammar at the start is removed; links, reference
+/// definitions, quotes, code fences, mid-text labels and other brackets stay.
+pub(crate) fn strip_dialogue_prefix(text: &str) -> &str {
+    let Some(after_alias) = strip_relation_field(text.trim_start(), "[m")
+        .and_then(|tail| tail.strip_prefix(']'))
+        .filter(|tail| tail.is_empty() || tail.starts_with(char::is_whitespace))
+    else {
+        return text;
+    };
+    let body = after_alias.trim_start();
+    strip_relation_prefix(body).unwrap_or(body).trim_start()
+}
+
+/// Returns the text after `(reply_to=mN trigger=mN)` or either single field,
+/// provided the closing parenthesis ends at whitespace or end of text.
+fn strip_relation_prefix(text: &str) -> Option<&str> {
+    let inner = text.strip_prefix('(')?;
+    let after_fields = if let Some(after_reply) = strip_relation_field(inner, "reply_to=m") {
+        strip_relation_field(after_reply, " trigger=m").unwrap_or(after_reply)
+    } else {
+        strip_relation_field(inner, "trigger=m")?
+    };
+    after_fields
+        .strip_prefix(')')
+        .filter(|tail| tail.is_empty() || tail.starts_with(char::is_whitespace))
+}
+
+/// Matches a literal marker followed by a nonempty ASCII message number.
+fn strip_relation_field<'text>(text: &'text str, prefix: &str) -> Option<&'text str> {
+    let rest = text.strip_prefix(prefix)?;
+    let tail = rest.trim_start_matches(|ch: char| ch.is_ascii_digit());
+    (tail.len() < rest.len()).then_some(tail)
 }
 
 /// Reports whether text is only a bracketed sticker status placeholder.

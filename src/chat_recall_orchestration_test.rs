@@ -239,14 +239,26 @@ async fn recall_is_separate_user_data_immediately_before_current_question() {
         5,
     )
     .await;
+    let turn = base_turn("текущий вопрос");
+    for row in [
+        RecordMessage::new(turn.chat_id, 2, "tester", "user", "начало ветки")
+            .with_message_id(Some(75)),
+        RecordMessage::new(turn.chat_id, 2, "бот", "assistant", "[m95] старый ответ")
+            .with_message_id(Some(76))
+            .with_dialogue_links(Some(75), Some(75)),
+        RecordMessage::new(turn.chat_id, 2, "tester", "user", turn.prompt)
+            .with_message_id(Some(turn.message_id))
+            .with_dialogue_links(Some(76), None),
+    ] {
+        record_message(&pool, row).await.unwrap();
+    }
     let llm = mock_server(vec![
         embeddings_body(&[axis(0)]),
-        reply_response("готовый ответ"),
+        reply_response("[m92] (reply_to=m91 trigger=m91) готовый ответ"),
     ])
     .await;
     let qdrant = mock_server(vec![qdrant_points(&[hit_point(1, 0.9, row_id)])]).await;
     let chat = recalled_chat(&llm.url, qdrant_client(&qdrant));
-    let turn = base_turn("текущий вопрос");
     let reply = chat_reply_with_proposal(
         &chat,
         &pool,
@@ -265,6 +277,17 @@ async fn recall_is_separate_user_data_immediately_before_current_question() {
     let messages = body["messages"].as_array().unwrap();
     let recall_index = recall_indices(&body)[0];
     let current_index = messages.len().saturating_sub(1);
+    let previous = &messages[recall_index - 1];
+    assert_eq!(previous["role"], "assistant");
+    assert_eq!(previous["content"], "старый ответ");
+    let metadata = &messages[recall_index - 2];
+    assert_eq!(metadata["role"], "user");
+    assert!(
+        metadata["content"]
+            .as_str()
+            .unwrap()
+            .contains("reply_to=m1")
+    );
     assert_eq!(
         recall_index.saturating_add(1),
         current_index,

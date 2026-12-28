@@ -3,7 +3,10 @@
 use crate::chat_text::shorten;
 use crate::dialogue_graph::Node;
 use crate::*;
-use serde_json::json;
+
+/// Linked history replay rendering.
+mod history;
+
 /// Maximum messages in one router history packet.
 const ROUTER_HISTORY_LIMIT: usize = 6;
 /// Maximum characters in one router history line.
@@ -12,12 +15,12 @@ pub(crate) const ROUTER_HISTORY_LINE_CHARS: usize = 400;
 const ROUTER_HISTORY_MAX_CHARS: usize = 1200;
 /// Maximum characters kept from one speaker name.
 const SPEAKER_NAME_MAX_CHARS: usize = 80;
-/// Maximum characters kept from one history body.
-const HISTORY_BODY_MAX_CHARS: usize = 1000;
 /// Hard cap on retained aliases in one view.
 const MAX_TRACKED_ALIASES: usize = 4096;
 /// Reserved owner token defanged in dynamic text.
 const OWNER_TOKEN: &str = "owner";
+/// Maximum characters kept from one history body.
+const HISTORY_BODY_MAX_CHARS: usize = 1000;
 /// Reserved current-speaker token defanged in dynamic text.
 const CURRENT_TOKEN: &str = "current";
 /// Reserved relation openings defanged in dynamic text.
@@ -91,21 +94,7 @@ impl DialogueView {
 
     /// Renders chronological history messages with stable aliases and links.
     pub(crate) fn render_history(&mut self, nodes: &[&Node], budget: HistoryBudget) -> Vec<Value> {
-        self.visible.clear();
-        let max_messages = budget.max_messages.min(MAX_TRACKED_ALIASES);
-        if nodes.is_empty() || max_messages == 0 || budget.max_chars == 0 {
-            return Vec::new();
-        }
-        let start = nodes.len().saturating_sub(max_messages);
-        let candidates = nodes.get(start..).unwrap_or(&[]);
-        let (keep, lines) =
-            self.render_selected(candidates, HISTORY_BODY_MAX_CHARS, budget.max_chars, false);
-        let selected = candidates.get(keep..).unwrap_or(&[]);
-        selected
-            .iter()
-            .zip(lines)
-            .map(|(node, content)| json!({"role": role_name(node), "content": content}))
-            .collect()
+        history::render_history(self, nodes, budget)
     }
 
     /// Renders the newest bounded router lines for the classifier.
@@ -116,22 +105,20 @@ impl DialogueView {
         }
         let start = nodes.len().saturating_sub(ROUTER_HISTORY_LIMIT);
         let candidates = nodes.get(start..).unwrap_or(&[]);
-        let (_keep, lines) = self.render_selected(
+        let (_keep, lines) = self.render_router_selected(
             candidates,
             ROUTER_HISTORY_LINE_CHARS,
             ROUTER_HISTORY_MAX_CHARS,
-            true,
         );
         lines.join("\n")
     }
 
-    /// Reserves aliases, renders lines once, then trims to the newest suffix.
-    fn render_selected(
+    /// Keeps the newest complete classifier lines and removes links to discarded rows.
+    fn render_router_selected(
         &mut self,
         candidates: &[&Node],
         body_limit: usize,
         max_chars: usize,
-        router: bool,
     ) -> (usize, Vec<String>) {
         self.messages.fit(candidates.len());
         self.participants.fit(candidates.len());
@@ -141,14 +128,13 @@ impl DialogueView {
                 let _participant: usize = self.participants.ensure(node.author_id);
             }
         }
+        let outside = |target: i64| !candidates.iter().any(|row| row.id == target);
         let mut bodies = Vec::with_capacity(candidates.len());
         let mut lines = Vec::with_capacity(candidates.len());
         for node in candidates.iter().copied() {
-            let body = bounded_escaped(&node.text, body_limit);
-            let mut line = self.format_line(node, &body, &|_: i64| false, router);
-            if router {
-                clamp_chars_in_place(&mut line, ROUTER_HISTORY_LINE_CHARS);
-            }
+            let body = bounded_escaped(node_text_for_replay(node), body_limit);
+            let mut line = self.format_router_line(node, &body, &outside);
+            clamp_chars_in_place(&mut line, ROUTER_HISTORY_LINE_CHARS);
             bodies.push(body);
             lines.push(line);
         }
@@ -156,9 +142,9 @@ impl DialogueView {
         let mut used = 0_usize;
         while keep > 0 {
             let index = keep.saturating_sub(1);
-            let cost = lines.get(index).map_or(0, |line| {
-                line.chars().count().saturating_add(usize::from(router))
-            });
+            let cost = lines
+                .get(index)
+                .map_or(0, |line| line.chars().count().saturating_add(1));
             let next = used.saturating_add(cost);
             if keep < lines.len() && next > max_chars {
                 break;
@@ -167,7 +153,7 @@ impl DialogueView {
             keep = index;
         }
         let dropped = candidates.get(..keep).unwrap_or(&[]);
-        let hidden = |target: i64| dropped.iter().any(|row| row.id == target);
+        let hidden = |target: i64| outside(target) || dropped.iter().any(|row| row.id == target);
         for ((line, node), body) in lines
             .iter_mut()
             .skip(keep)
@@ -175,41 +161,23 @@ impl DialogueView {
             .zip(bodies.iter().skip(keep))
         {
             if node.reply_to.is_some_and(&hidden) || node.trigger.is_some_and(&hidden) {
-                let mut rebuilt = self.format_line(node, body, &hidden, router);
-                if router {
-                    clamp_chars_in_place(&mut rebuilt, ROUTER_HISTORY_LINE_CHARS);
-                }
+                let mut rebuilt = self.format_router_line(node, body, &hidden);
+                clamp_chars_in_place(&mut rebuilt, ROUTER_HISTORY_LINE_CHARS);
                 *line = rebuilt;
             }
         }
-        let mut selected = lines.split_off(keep);
+        let selected = lines.split_off(keep);
         self.visible
             .extend(candidates.iter().copied().skip(keep).map(|node| node.id));
-        if !router
-            && let Some(last) = selected.last_mut()
-            && last.chars().count() > max_chars
-        {
-            clip_word_in_place(last, max_chars);
-        }
         (keep, selected)
     }
 
-    /// Formats one history or router line using already-escaped body text.
-    fn format_line(
-        &self,
-        node: &Node,
-        body: &str,
-        hidden: &impl Fn(i64) -> bool,
-        router: bool,
-    ) -> String {
+    /// The classifier consumes one labeled transcript, unlike native chat replay.
+    fn format_router_line(&self, node: &Node, body: &str, hidden: &impl Fn(i64) -> bool) -> String {
         let alias = self.messages.get(node.id).unwrap_or(0);
         let relations = self.render_relations(node, hidden);
         let mut line = if is_assistant(node) {
-            if router {
-                format!("assistant бот [m{alias}]{relations}:")
-            } else {
-                format!("[m{alias}]{relations}")
-            }
+            format!("assistant бот [m{alias}]{relations}:")
         } else {
             let participant = self.participants.get(node.author_id).unwrap_or(0);
             let name = prepare_name(self.display_name(node.author_id, &node.author_name));
@@ -218,13 +186,12 @@ impl DialogueView {
             } else {
                 ""
             };
-            let current_mark = if router && self.is_current(node.author_id) {
+            let current_mark = if self.is_current(node.author_id) {
                 " [current]"
             } else {
                 ""
             };
-            let prefix = if router { "user " } else { "" };
-            format!("{prefix}{name} [p{participant}]{owner}{current_mark} [m{alias}]{relations}:")
+            format!("user {name} [p{participant}]{owner}{current_mark} [m{alias}]{relations}:")
         };
         if !body.is_empty() {
             line.push(' ');
@@ -252,6 +219,7 @@ impl DialogueView {
             }
         }
     }
+
     /// Returns the visible message alias for a row kept in the latest render.
     pub(crate) fn message_reference(&self, id: i64) -> Option<String> {
         if !self.visible.contains(&id) {
@@ -259,6 +227,12 @@ impl DialogueView {
         }
         self.messages.get(id).map(|alias| format!("m{alias}"))
     }
+
+    /// Number of history rows kept in the latest render, excluding metadata.
+    pub(crate) const fn visible_count(&self) -> usize {
+        self.visible.len()
+    }
+
     /// Formats a speaker label with a stable participant alias and owner tag.
     pub(crate) fn speaker_label(&mut self, author_id: i64, author_name: &str) -> String {
         let alias = self.participants.ensure(author_id);
@@ -270,6 +244,7 @@ impl DialogueView {
         };
         format!("{name} [p{alias}]{owner}")
     }
+
     /// Resolves the verified current name or the stored historical name.
     fn display_name<'name>(&'name self, author_id: i64, stored_name: &'name str) -> &'name str {
         self.current
@@ -279,10 +254,12 @@ impl DialogueView {
             })
             .map_or(stored_name, |speaker| speaker.name.as_str())
     }
+
     /// Whether the author id is the verified non-zero owner.
     fn is_owner(&self, author_id: i64) -> bool {
         author_id != 0 && self.owner_id == Some(author_id)
     }
+
     /// Whether the author id matches the verified current speaker.
     fn is_current(&self, author_id: i64) -> bool {
         author_id != 0
@@ -336,10 +313,12 @@ pub(crate) fn has_confirmed_edges(nodes: &[&Node]) -> bool {
         .iter()
         .any(|node| node.reply_to.is_some() || node.trigger.is_some())
 }
+
 /// Whether the node is an assistant row according to its native role.
 fn is_assistant(node: &Node) -> bool {
     node.role == "assistant"
 }
+
 /// Native history role for one graph node.
 fn role_name(node: &Node) -> &'static str {
     if is_assistant(node) {
@@ -348,6 +327,16 @@ fn role_name(node: &Node) -> &'static str {
         "user"
     }
 }
+
+/// Native text after removing a legacy replay prefix from assistant rows.
+fn node_text_for_replay(node: &Node) -> &str {
+    if is_assistant(node) {
+        chat_sanitize::strip_dialogue_prefix(&node.text)
+    } else {
+        &node.text
+    }
+}
+
 /// Clamps a rendered line at a hard character cap and trims trailing whitespace.
 fn clamp_chars_in_place(value: &mut String, max_chars: usize) {
     if value.chars().count() <= max_chars {
@@ -361,6 +350,7 @@ fn clamp_chars_in_place(value: &mut String, max_chars: usize) {
     let trimmed_len = value.trim_end().len();
     value.truncate(trimmed_len);
 }
+
 /// Clips a rendered line at a word boundary within a character cap.
 fn clip_word_in_place(value: &mut String, max_chars: usize) {
     if value.chars().count() <= max_chars {
@@ -369,6 +359,7 @@ fn clip_word_in_place(value: &mut String, max_chars: usize) {
     let clipped_len = shorten(value.as_str(), max_chars).len();
     value.truncate(clipped_len);
 }
+
 /// Escapes a speaker name and removes delimiter spoofing.
 fn prepare_name(raw: &str) -> String {
     let name = bounded_escaped(raw, SPEAKER_NAME_MAX_CHARS);
@@ -382,6 +373,7 @@ fn prepare_name(raw: &str) -> String {
     }
     "неизвестен".to_owned()
 }
+
 /// Escapes and bounds dynamic text to a character budget.
 fn bounded_escaped(raw: &str, max_chars: usize) -> String {
     if max_chars == 0 {
@@ -399,8 +391,14 @@ fn bounded_escaped(raw: &str, max_chars: usize) -> String {
     }
     value
 }
+
 /// Flattens control characters and defangs reserved dialogue markers.
 pub(crate) fn escape_text(raw: &str) -> String {
+    escape_dynamic(raw, false)
+}
+
+/// Escape reserved markers without flattening code in native assistant messages.
+fn escape_dynamic(raw: &str, keep_lines: bool) -> String {
     let mut out = String::with_capacity(raw.len());
     let mut rest = raw;
     while let Some(character) = rest.chars().next() {
@@ -425,7 +423,9 @@ pub(crate) fn escape_text(raw: &str) -> String {
                 continue;
             }
             out.push('[');
-        } else if character.is_control() || matches!(character, '\u{2028}' | '\u{2029}') {
+        } else if matches!(character, '\u{2028}' | '\u{2029}')
+            || (character.is_control() && !(keep_lines && matches!(character, '\n' | '\t')))
+        {
             out.push(' ');
         } else {
             out.push(character);
@@ -433,6 +433,7 @@ pub(crate) fn escape_text(raw: &str) -> String {
     }
     defang_relations(out)
 }
+
 /// Whether bracket contents look like `[m<digits>]` or `[p<digits>]`.
 fn is_alias_token(token: &str) -> bool {
     let bytes = token.as_bytes();
@@ -441,6 +442,7 @@ fn is_alias_token(token: &str) -> bool {
             .get(1..)
             .is_some_and(|rest| !rest.is_empty() && rest.iter().all(u8::is_ascii_digit))
 }
+
 /// Defangs relation openings inside dynamic text.
 fn defang_relations(text: String) -> String {
     let marker = |needle: &[u8]| {

@@ -67,7 +67,7 @@ impl RouterRow {
 /// Linked chat history plus current-question identity.
 #[derive(Debug)]
 pub(crate) struct ChatReplay {
-    /// History completion messages.
+    /// History completion messages, including assistant metadata rows.
     pub messages: Vec<Value>,
     /// Current speaker header matching history participant aliases.
     pub speaker_label: String,
@@ -427,7 +427,7 @@ fn render_replay_nodes(
         return Err(nodes.into_iter().map(node_to_memory).collect());
     }
     let kept = nodes
-        .get(nodes.len().saturating_sub(messages.len())..)
+        .get(nodes.len().saturating_sub(view.visible_count())..)
         .unwrap_or(&[]);
     let kept_ids: HashSet<i64> = kept.iter().map(|node| node.id).collect();
     let visible = kept.iter().any(|node| visible_edge(node, &kept_ids));

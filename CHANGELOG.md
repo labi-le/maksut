@@ -68,6 +68,8 @@
 
 ### Fixed
 
+- Chat replies no longer start with internal dialogue labels such as `[m95]` or `[m92] (reply_to=m91 trigger=m91)`.
+
 - After the bot asks what to check, you can reply to another participant’s link with “эту проверь” without repeating the bot’s name.
 
 - When asked to reply to a recent message by its exact wording, the bot can find the original before the search index catches up.

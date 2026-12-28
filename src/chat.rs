@@ -724,16 +724,17 @@ fn build_memory_text(
 pub(crate) fn build_history_messages(recent: &[ChatMessage], owner_id: Option<i64>) -> Vec<Value> {
     recent
         .iter()
-        .map(|message| {
-            let assistant = message.role == "assistant";
+        .filter_map(|message| {
             let text = replay_text(&message.text);
-            let content = if assistant {
-                text.to_owned()
-            } else {
-                let is_owner = owner_id == Some(message.author_id);
-                format_line_with_owner(&message.author_name, message.author_id, is_owner, text)
-            };
-            json!({"role": if assistant { "assistant" } else { "user" }, "content": content})
+            if message.role == "assistant" {
+                let body = chat_sanitize::strip_dialogue_prefix(text);
+                return (!body.trim().is_empty())
+                    .then(|| json!({"role": "assistant", "content": body}));
+            }
+            let is_owner = owner_id == Some(message.author_id);
+            let content =
+                format_line_with_owner(&message.author_name, message.author_id, is_owner, text);
+            Some(json!({"role": "user", "content": content}))
         })
         .collect()
 }
@@ -1695,7 +1696,11 @@ async fn finalize_round(
                 chat_id: turn.chat_id.0,
                 message_id: turn.message_id,
                 kind: "sanitizer_stripped_all",
-                detail: "provider_tool_markup",
+                detail: if chat_sanitize::strip_dialogue_prefix(raw_content).is_empty() {
+                    "dialogue_label"
+                } else {
+                    "provider_tool_markup"
+                },
                 value: i64::try_from(raw_content.chars().count()).unwrap_or(i64::MAX),
             },
         )

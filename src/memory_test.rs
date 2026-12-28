@@ -5,6 +5,33 @@ use crate::test_support::*;
 use crate::*;
 use sqlx::sqlite::SqliteQueryResult;
 
+/// Fallback replay must not teach the model to repeat old graph labels.
+#[tokio::test]
+async fn legacy_replay_cleans_only_bot_dialogue_prefixes() {
+    let (_dir, pool) = test_pool().await;
+    let text = "[m92] (reply_to=m91 trigger=m91) ответ\nвторая строка";
+    for (id, role) in [(1_i32, "user"), (2, "assistant")] {
+        record_message(
+            &pool,
+            RecordMessage::new(ChatId(1), 10, "автор", role, text).with_message_id(Some(id)),
+        )
+        .await
+        .unwrap();
+    }
+    record_message(
+        &pool,
+        RecordMessage::new(ChatId(1), 10, "бот", "assistant", "[m95]").with_message_id(Some(3)),
+    )
+    .await
+    .unwrap();
+    let recent = load_memory(&pool, ChatId(1), 4).await.unwrap();
+    let messages = chat::build_history_messages(&recent, None);
+    assert_eq!(messages.len(), 2, "a label alone is not an assistant reply");
+    assert!(messages[0]["content"].as_str().unwrap().contains("[m92]"));
+    assert_eq!(messages[1]["content"], "ответ\nвторая строка");
+    assert_eq!(recent[1].text, text);
+}
+
 /// Memory load skips the current message and flagged ones.
 ///
 /// # Panics

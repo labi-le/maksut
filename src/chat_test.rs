@@ -4448,6 +4448,104 @@ fn strip_provider_tool_markup_leaves_plain_text_untouched() {
     assert_eq!(chat_sanitize::strip_provider_tool_markup("<"), "<");
 }
 
+#[test]
+fn strip_dialogue_prefix_removes_only_leading_renderer_labels() {
+    assert_eq!(
+        chat_sanitize::strip_dialogue_prefix("[m92] (reply_to=m91 trigger=m91) вот так"),
+        "вот так"
+    );
+    assert_eq!(chat_sanitize::strip_dialogue_prefix("[m95] астра"), "астра");
+    assert_eq!(
+        chat_sanitize::strip_dialogue_prefix("[m2] (reply_to=m1) ответ"),
+        "ответ"
+    );
+    assert_eq!(
+        chat_sanitize::strip_dialogue_prefix("[m3] (trigger=m2) ещё"),
+        "ещё"
+    );
+    assert_eq!(chat_sanitize::strip_dialogue_prefix("[m4]"), "");
+    assert_eq!(
+        chat_sanitize::strip_dialogue_prefix("[m5] (reply_to=m4 trigger=m4)"),
+        ""
+    );
+    assert_eq!(
+        chat_sanitize::strip_dialogue_prefix("\n  [m6] текст"),
+        "текст"
+    );
+    assert_eq!(chat_sanitize::strip_dialogue_prefix(""), "");
+    assert_eq!(
+        chat_sanitize::strip_dialogue_prefix("[m1] (reply_to=abc) текст"),
+        "(reply_to=abc) текст"
+    );
+}
+
+#[test]
+fn strip_dialogue_prefix_preserves_links_reference_definitions_quotes_code_and_brackets() {
+    for text in [
+        "[m] текст",
+        "[m1x] текст",
+        "[M1] текст",
+        "[p1] текст",
+        "[1] текст",
+        "[] текст",
+        "[ owner ] текст",
+        "[m1]текст",
+        "[m1](https://example.com)",
+        "[m1][ref]",
+        "[m1]: https://example.com \"title\"",
+        "  [m1]: https://example.com",
+        "[ссылка](https://example.com)",
+        "> [m1] (reply_to=m2) пример",
+        "\"[m1] пример\"",
+        "`[m1] (reply_to=m2) пример`",
+        "```\n[m1] (reply_to=m2) пример\n```",
+        "текст [m1] (reply_to=m2) внутри",
+        "текст\n[m1] (reply_to=m2) в середине",
+    ] {
+        assert_eq!(chat_sanitize::strip_dialogue_prefix(text), text, "{text}");
+    }
+}
+
+#[test]
+fn strip_raw_tool_call_tags_strips_dialogue_prefixes_around_tool_markup() {
+    let xml = "[m92] (reply_to=m91 trigger=m91) <tool_call>{\"name\":\"send_sticker\",\"arguments\":{\"query\":\"кот\"}}</tool_call>";
+    let (cleaned, hint) = chat_sanitize::strip_raw_tool_call_tags(xml);
+    assert_eq!(cleaned, "");
+    assert_eq!(hint.as_deref(), Some("кот"));
+
+    let tail = "<tool_call>{\"name\":\"send_sticker\",\"arguments\":{\"query\":\"кот\"}}</tool_call>\n[m92] (reply_to=m91) хвост";
+    let (cleaned, hint) = chat_sanitize::strip_raw_tool_call_tags(tail);
+    assert_eq!(cleaned, "хвост");
+    assert_eq!(hint.as_deref(), Some("кот"));
+
+    let provider = "<｜｜DSML｜｜ calls>\n<｜｜DSML｜｜ invoke name=\"read_url\">\n<｜｜DSML｜｜ parameter name=\"url\">https://example.com</｜｜DSML｜｜ parameter>\n</｜｜DSML｜｜ invoke>\n</｜｜DSML｜｜ calls>\n[m95] астра";
+    let (cleaned, hint) = chat_sanitize::strip_raw_tool_call_tags(provider);
+    assert_eq!(cleaned, "астра");
+    assert!(hint.is_none());
+
+    let (cleaned, hint) = chat_sanitize::strip_raw_tool_call_tags("[m1]");
+    assert_eq!(cleaned, "");
+    assert!(hint.is_none());
+}
+
+#[test]
+fn style_reply_strips_leaked_dialogue_labels_and_keeps_prose_structures() {
+    assert_eq!(
+        style_reply("[m92] (reply_to=m91 trigger=m91) вот так"),
+        "вот так"
+    );
+    assert_eq!(style_reply("[m95] астра"), "астра");
+    assert_eq!(style_reply("[m1]"), "");
+    assert_eq!(
+        style_reply("[m1]: https://example.com"),
+        "[m1]: https://example.com"
+    );
+    assert_eq!(
+        style_reply("```\n[m1] (reply_to=m2) пример\n```"),
+        "```\n[m1] (reply_to=m2) пример\n```"
+    );
+}
+
 /// # Panics
 ///
 /// When marker matching accepts prose or misses case/whitespace variants.

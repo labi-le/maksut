@@ -452,7 +452,11 @@ async fn chat_replay_renders_confirmed_edges_and_keeps_media_values() {
     let (_dir, pool) = test_pool().await;
     let chat = ChatId(1);
     let first = insert(&pool, &Row::user(1, 7, "Старое", 10, "привет")).await;
-    let answer = insert(&pool, &Row::assistant(1, 11, "ответ").reply(10).trigger(10)).await;
+    let answer = insert(
+        &pool,
+        &Row::assistant(1, 11, "тело-91").reply(10).trigger(10),
+    )
+    .await;
     let _: i64 = insert(
         &pool,
         &Row::user(1, 8, "Другой", 12, "мусор с медиа").flags(FLAG_JUNK),
@@ -473,18 +477,8 @@ async fn chat_replay_renders_confirmed_edges_and_keeps_media_values() {
         .expect("confirmed edges must render linked history");
     assert_eq!(
         replay.messages.len(),
-        4,
-        "all recent rows must remain in linked history"
-    );
-    assert_eq!(
-        content_at(&replay.messages, 0),
-        "Вася [p1] [owner] [m1]: привет",
-        "current speaker alias and owner tag must replace stored name"
-    );
-    assert_eq!(
-        content_at(&replay.messages, 1),
-        "[m2] (reply_to=m1 trigger=m1) ответ",
-        "assistant row keeps native role and shared target labels"
+        5,
+        "metadata plus four history rows must be rendered"
     );
     assert_eq!(
         replay
@@ -492,18 +486,49 @@ async fn chat_replay_renders_confirmed_edges_and_keeps_media_values() {
             .get(1)
             .and_then(|message| message.get("role"))
             .and_then(Value::as_str),
+        Some("user"),
+        "metadata uses the user role"
+    );
+    let metadata = content_at(&replay.messages, 1);
+    assert!(
+        metadata.contains("[m2]")
+            && metadata.contains("[p1]")
+            && metadata.contains("reply_to=m1")
+            && metadata.contains("trigger=m1"),
+        "metadata binds the assistant alias to its resolved targets: {metadata}"
+    );
+    assert!(
+        !metadata.contains("Вася") && !metadata.contains("привет") && !metadata.contains("тело-91"),
+        "metadata must not carry names or bodies: {metadata}"
+    );
+    assert_eq!(
+        content_at(&replay.messages, 0),
+        "Вася [p1] [owner] [m1]: привет",
+        "current speaker alias and owner tag must replace stored name"
+    );
+    assert_eq!(
+        content_at(&replay.messages, 2),
+        "тело-91",
+        "assistant replay keeps only clean native content"
+    );
+    assert_eq!(
+        replay
+            .messages
+            .get(2)
+            .and_then(|message| message.get("role"))
+            .and_then(Value::as_str),
         Some("assistant"),
         "assistant role is native"
     );
     assert_eq!(
-        content_at(&replay.messages, 2),
+        content_at(&replay.messages, 3),
         "Другой [p2] [m3]: мусор с медиа [sticker: стикер с котом]",
         "flagged media row stays raw without becoming a graph node"
     );
     assert_eq!(
-        content_at(&replay.messages, 3),
+        content_at(&replay.messages, 4),
         "Другой [p2] [m4] (reply_to=m2): ещё",
-        "user row keeps native role and resolved parent alias"
+        "user rows keep native identity format and resolved links"
     );
     assert_eq!(
         replay.speaker_label, "Вася [p1] [owner]",
@@ -541,7 +566,12 @@ async fn chat_replay_keeps_older_history_and_parent_beyond_seed_cap() {
     assert_eq!(
         replay.messages.len(),
         35,
-        "seed cap must not drop older history"
+        "older history must survive the seed cap"
+    );
+    assert_eq!(
+        content_at(&replay.messages, 34),
+        "A [p1] [m35] (reply_to=m1): msg-35",
+        "visible parent edge uses its resolved alias"
     );
     let contents: Vec<&str> = (0..replay.messages.len())
         .map(|index| content_at(&replay.messages, index))
@@ -585,6 +615,84 @@ async fn chat_replay_keeps_older_history_and_parent_beyond_seed_cap() {
     assert_eq!(
         replay.question_relation, " (reply_to=m1)",
         "older parent still links to current question"
+    );
+}
+
+/// Current question can point to an assistant row without historical links.
+///
+/// # Panics
+///
+/// Panics when an assertion fails.
+#[tokio::test]
+async fn chat_replay_question_points_to_unlinked_assistant_parent() {
+    let (_dir, pool) = test_pool().await;
+    let chat = ChatId(1);
+    let _question = insert(&pool, &Row::user(1, 7, "Ася", 10, "вопрос")).await;
+    let _answer = insert(
+        &pool,
+        &Row::assistant(1, 11, "[m5] уникальный\n```rust\nlet x = 1;\n```"),
+    )
+    .await;
+    let _current = insert(&pool, &Row::user(1, 7, "Ася", 12, "уточнение").reply(11)).await;
+    let recent = load_memory(&pool, chat, 12).await.unwrap();
+    assert_eq!(recent.len(), 2, "both prior rows enter recent replay");
+    let turn = chat_turn(chat, UserId(7), "Ася", 12);
+    let replay = render_chat_history(&pool, &turn, &recent, None)
+        .await
+        .expect("an unlinked assistant parent must still enable replay");
+    assert_eq!(
+        replay.messages.len(),
+        3,
+        "question, compact metadata, and assistant render"
+    );
+    assert_eq!(content_at(&replay.messages, 0), "Ася [p1] [m1]: вопрос");
+    assert_eq!(
+        replay
+            .messages
+            .get(1)
+            .and_then(|message| message.get("role"))
+            .and_then(Value::as_str),
+        Some("user"),
+        "metadata uses the user role"
+    );
+    let metadata = content_at(&replay.messages, 1);
+    assert!(
+        metadata.contains("[m2]") && !metadata.contains("reply_to"),
+        "unlinked assistant metadata binds only its alias: {metadata}"
+    );
+    assert_eq!(
+        content_at(&replay.messages, 2),
+        "уникальный\n```rust\nlet x = 1;\n```",
+        "assistant history strips the legacy prefix and keeps code lines"
+    );
+    assert_eq!(
+        replay
+            .messages
+            .get(2)
+            .and_then(|message| message.get("role"))
+            .and_then(Value::as_str),
+        Some("assistant"),
+        "assistant body keeps its native role"
+    );
+    assert_eq!(
+        replay.question_relation, " (reply_to=m2)",
+        "current question references the visible assistant row alias"
+    );
+    assert_eq!(replay.speaker_label, "Ася [p1]");
+    let all = replay
+        .messages
+        .iter()
+        .map(|message| message.get("content").and_then(Value::as_str).unwrap())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert_eq!(
+        all.matches("уникальный").count(),
+        1,
+        "body is not duplicated"
+    );
+    assert!(
+        !metadata.contains("уникальный"),
+        "metadata must not carry the assistant body: {metadata}"
     );
 }
 

@@ -160,6 +160,8 @@ Free chat is split by concern across focused modules and subsystem test files:
 
 The graph follows verified links within one topic, at most two hops and 32 additional messages. Duplicate Telegram IDs cannot identify a unique parent. A hidden or forgotten row breaks the path. Short labels belong only to the current model context. Neither a label nor a graph neighbor authorizes a tool, URL or reply target.
 
+Keep dialogue links separate from the assistant's words. In linked chat history, put the reply metadata in a data message immediately before the corresponding assistant message. Count both against the replay character budget. Jev still reads labeled lines. Strip leaked dialogue prefixes from old assistant replies on replay and from new model replies before delivery. Leave the stored history intact.
+
 Follow-up branches keep bounded participant and message references per chat and topic. Only confirmed responses renew a branch. An unsolicited reply instead gives that speaker 30 seconds to ask a short clarification without spending another initiative slot. A stop remains personal. A delayed response admitted before that stop cannot reopen the exchange.
 
 Explicit selector search can also return `recent` for user messages already in the prompt or newer than the published index. It checks the newest 200 raw chat rows, matches the query as a substring ignoring case and the е/ё distinction, and returns up to five matches within `memory.search_recent_messages`. Only eligible originals before the trigger in the same topic can appear. Their `message_id` values are selectable SQLite row IDs, not Telegram IDs. A missing or unverifiable trigger gives no recent matches.
