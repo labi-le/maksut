@@ -50,10 +50,12 @@ fn is_skipped_path(base: &Path, candidate: &Path) -> bool {
 
 /// Strips URL fragments, line suffixes, and the config alias from a user path.
 pub(crate) fn normalize_inspect_path(relative: &str) -> &str {
-    let trimmed = relative
-        .trim()
-        .trim_start_matches('/')
-        .trim_start_matches("./");
+    let source = relative.trim();
+    let root = source.trim_matches('/');
+    if root.is_empty() || root == "." {
+        return ".";
+    }
+    let trimmed = source.trim_start_matches('/').trim_start_matches("./");
     let without_hash = trimmed
         .split_once('#')
         .map_or(trimmed, |(path, _)| path.trim());
@@ -139,8 +141,11 @@ pub(crate) fn resolve_inspect_path(
     relative: &str,
 ) -> Result<InspectTarget, PathRejection> {
     let trimmed = relative.trim().trim_matches('/');
-    if trimmed.is_empty() || trimmed == "." {
+    if trimmed == "." {
         return Ok(InspectTarget::Dir(base.to_path_buf()));
+    }
+    if trimmed.is_empty() {
+        return Err(PathRejection::NotFound);
     }
     let Ok(candidate) = fs::canonicalize(base.join(trimmed)) else {
         return Err(PathRejection::NotFound);

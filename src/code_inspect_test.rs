@@ -267,6 +267,17 @@ fn inspect_reports_normalized_paths_and_specific_rejections() {
     assert!(dockerfile.contains("#L1: FROM scratch"), "{dockerfile}");
     let listed = inspect(dir.path(), "", Some("./src/web_assets/#L1"));
     assert!(listed.contains("- src/web_assets/app.js"), "{listed}");
+    for root in ["/", "."] {
+        let repository = inspect(dir.path(), "", Some(root));
+        assert!(repository.contains("src/web_assets/app.js"), "{repository}");
+    }
+    for empty in ["#L1", "./#L1", ":1"] {
+        assert_eq!(
+            inspect(dir.path(), "needle_js", Some(empty)),
+            "Файл не найден или недоступен.",
+            "normalized-empty path must be rejected: {empty}"
+        );
+    }
 
     let outside_rel = format!(
         "../{}/outside.rs",
