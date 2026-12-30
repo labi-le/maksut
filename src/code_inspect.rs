@@ -1,90 +1,10 @@
 use crate::code_inspect_finished;
+use crate::code_inspect_path::{SKIP_DIRS, allowed, safe_path};
 use crate::prelude::*;
 use std::collections::HashSet;
 
 /// Public GitHub blob base used in inspection links.
 pub(crate) const GITHUB_BLOB_BASE: &str = "https://github.com/labi-le/maksut/blob/main";
-/// Directory names never descended into.
-const SKIP_DIRS: &[&str] = &[
-    ".git",
-    "target",
-    "self-improve",
-    "self_improve",
-    "cookies",
-    ".secrets",
-    "node_modules",
-];
-/// Extensions eligible for inspection.
-const ALLOWED_EXTENSIONS: &[&str] = &["rs", "toml", "md", "py", "yaml", "yml", "json", "sh"];
-
-/// Reports whether `path` has an inspectable extension.
-fn allowed(path: &Path) -> bool {
-    path.extension()
-        .and_then(|extension| extension.to_str())
-        .is_some_and(|extension| {
-            ALLOWED_EXTENSIONS
-                .iter()
-                .any(|allowed| extension.eq_ignore_ascii_case(allowed))
-        })
-}
-
-/// Reports whether `candidate` lies in a hidden or skipped directory.
-fn is_skipped_path(base: &Path, candidate: &Path) -> bool {
-    candidate.strip_prefix(base).map_or(true, |rel| {
-        rel.components().any(|component| {
-            component
-                .as_os_str()
-                .to_str()
-                .is_some_and(|name| name.starts_with('.') || SKIP_DIRS.contains(&name))
-        })
-    })
-}
-
-/// Strips URL fragments, line suffixes, and the config alias from a user path.
-pub(crate) fn normalize_inspect_path(relative: &str) -> &str {
-    let trimmed = relative.trim().trim_start_matches('/');
-    let without_hash = trimmed
-        .split_once('#')
-        .map_or(trimmed, |(path, _)| path.trim());
-    let stripped = match without_hash.rsplit_once(':') {
-        Some((path, suffix))
-            if !suffix.is_empty()
-                && suffix
-                    .chars()
-                    .all(|ch| ch.is_ascii_digit() || matches!(ch, 'L' | 'l' | '-' | '.')) =>
-        {
-            path.trim()
-        }
-        _ => without_hash,
-    };
-    if stripped == "config.toml" {
-        "src/config_sections.rs"
-    } else {
-        stripped
-    }
-}
-
-/// Resolves `relative` into an inspectable file inside `base`.
-pub(crate) fn safe_path(base: &Path, relative: &str) -> Option<PathBuf> {
-    let candidate = fs::canonicalize(base.join(relative)).ok()?;
-    if !candidate.starts_with(base) || !candidate.is_file() || !allowed(&candidate) {
-        return None;
-    }
-    (!is_skipped_path(base, &candidate)).then_some(candidate)
-}
-
-/// Resolves `relative` into a non-skipped directory inside `base`.
-pub(crate) fn safe_dir(base: &Path, relative: &str) -> Option<PathBuf> {
-    let trimmed = relative.trim().trim_matches('/');
-    if trimmed.is_empty() || trimmed == "." {
-        return Some(base.to_path_buf());
-    }
-    let candidate = fs::canonicalize(base.join(trimmed)).ok()?;
-    if !candidate.starts_with(base) || !candidate.is_dir() {
-        return None;
-    }
-    (!is_skipped_path(base, &candidate)).then_some(candidate)
-}
 /// Files one inspect `list`/`search` call may scan.
 pub(crate) const COLLECT_LIMIT: usize = 400;
 /// Files the repository-link snapshot may hold. Link expansion needs every

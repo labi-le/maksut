@@ -43,6 +43,7 @@
 
 ### Changed
 
+- `inspect_code` now reads `js`, `css`, `html`, `nix` and `Dockerfile` files from the snapshot, normalizes file and directory paths the same way, and returns the concrete rejection reason (missing, outside snapshot, hidden or skipped directory, unsupported file type) while logging the bounded rejected path ([#304](https://github.com/labi-le/maksut/issues/304))
 - The disposable Python sandbox wall deadline is now 20 s (was 10 s) and the client `python_sandbox.request_timeout_secs` default is 25 s (was 15 s), giving `matplotlib`/`scipy` cold starts under `runsc` reliable headroom.
 - In group conversations, the bot can distinguish who asked a question from the person whose message it answered. A short follow-up from the same speaker can reach the router even while the bot is holding back unsolicited comments ([ADR 039](docs/adr/039-dialogue-context.md)).
 - Archived media and attachments now follow the verified reply target in interactive chat. If that target disappears, the bot does not redirect the files to the requester.

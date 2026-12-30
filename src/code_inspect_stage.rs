@@ -2,12 +2,16 @@
 
 use crate::chat_stub::TurnProgress;
 use crate::code_inspect::{
-    COLLECT_LIMIT, InspectOutcome, collect_files, dir_answer, file_answer, normalize_inspect_path,
-    read_text, relative_path, safe_dir, safe_path, tree_answer,
+    COLLECT_LIMIT, InspectOutcome, collect_files, dir_answer, file_answer, read_text,
+    relative_path, tree_answer,
 };
+use crate::code_inspect_path::{InspectTarget, normalize_inspect_path, resolve_inspect_path};
 use crate::prelude::*;
 use crate::tool_progress;
 use tokio::task::spawn_blocking;
+
+/// Character cap for the rejected path echoed in the WARN log.
+const REJECTED_PATH_CHARS: usize = 200;
 
 /// Validated target of one inspection before reading or scanning.
 enum Target {
@@ -75,28 +79,38 @@ fn resolve_target(snapshot_base: &Path, query: &str, path: Option<&str>) -> Reso
     };
     if let Some(raw_path) = path {
         let normalized_path = normalize_inspect_path(raw_path);
-        if let Some(file_path) = safe_path(&base, normalized_path) {
-            let relative = relative_path(&base, &file_path);
-            return Resolved::Target(Target::File {
-                base,
-                file: file_path,
-                relative,
-            });
+        match resolve_inspect_path(&base, normalized_path) {
+            Ok(InspectTarget::File(file_path)) => {
+                let relative = relative_path(&base, &file_path);
+                return Resolved::Target(Target::File {
+                    base,
+                    file: file_path,
+                    relative,
+                });
+            }
+            Ok(InspectTarget::Dir(dir_path)) => {
+                let relative = if dir_path == base {
+                    "репозиторий".to_owned()
+                } else {
+                    relative_path(&base, &dir_path)
+                };
+                return Resolved::Target(Target::Dir {
+                    base,
+                    root: dir_path,
+                    relative,
+                });
+            }
+            Err(rejection) => {
+                let logged = tool_progress::sanitize_fragment(raw_path, REJECTED_PATH_CHARS);
+                tracing::warn!(
+                    reason = "path",
+                    detail = rejection.code(),
+                    path = %logged,
+                    "code inspection rejected"
+                );
+                return Resolved::Error(rejection.message());
+            }
         }
-        let Some(dir_path) = safe_dir(&base, normalized_path) else {
-            tracing::debug!(reason = "path", "code inspection rejected");
-            return Resolved::Error("Файл не найден или недоступен.".to_owned());
-        };
-        let relative = if dir_path == base {
-            "репозиторий".to_owned()
-        } else {
-            relative_path(&base, &dir_path)
-        };
-        return Resolved::Target(Target::Dir {
-            base,
-            root: dir_path,
-            relative,
-        });
     }
     if query.is_empty() {
         tracing::debug!(reason = "no_query", "code inspection rejected");

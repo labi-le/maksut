@@ -237,6 +237,64 @@ fn inspect_rejects_traversal_and_unknown_files() {
 
 /// # Panics
 ///
+/// Panics when the fixture files cannot be written or an assertion fails.
+#[test]
+fn inspect_reports_normalized_paths_and_specific_rejections() {
+    let dir = tempfile::tempdir().unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    fs::write(outside.path().join("outside.rs"), "outside_needle\n").unwrap();
+    fs::create_dir_all(dir.path().join("src/web_assets")).unwrap();
+    fs::write(dir.path().join("src/web_assets/app.js"), "needle_js\n").unwrap();
+    fs::write(dir.path().join("src/web_assets/style.css"), "body {}\n").unwrap();
+    fs::write(
+        dir.path().join("src/web_assets/index.html"),
+        "<p>needle_js</p>\n",
+    )
+    .unwrap();
+    fs::write(dir.path().join("shell.nix"), "{ }\n").unwrap();
+    fs::write(dir.path().join("Dockerfile"), "FROM scratch\n").unwrap();
+    fs::write(dir.path().join("notes.txt"), "needle_txt\n").unwrap();
+    fs::create_dir_all(dir.path().join(".hidden")).unwrap();
+    fs::write(dir.path().join(".hidden/secret.rs"), "needle_hidden\n").unwrap();
+
+    let js = inspect(dir.path(), "needle_js", Some("./src/web_assets/app.js#L1"));
+    assert!(js.contains("needle_js"), "{js}");
+    let html = inspect(dir.path(), "needle_js", Some("/src/web_assets/index.html"));
+    assert!(html.contains("needle_js"), "{html}");
+    let nix = inspect(dir.path(), "", Some("shell.nix"));
+    assert!(nix.contains("shell.nix"), "{nix}");
+    let dockerfile = inspect(dir.path(), "", Some("Dockerfile"));
+    assert!(dockerfile.contains("#L1: FROM scratch"), "{dockerfile}");
+    let listed = inspect(dir.path(), "", Some("./src/web_assets/#L1"));
+    assert!(listed.contains("- src/web_assets/app.js"), "{listed}");
+
+    let outside_rel = format!(
+        "../{}/outside.rs",
+        outside.path().file_name().unwrap().to_string_lossy()
+    );
+    assert_eq!(
+        inspect(dir.path(), "outside_needle", Some(&outside_rel)),
+        "Путь выходит за пределы снимка кода."
+    );
+    assert_eq!(
+        inspect(dir.path(), "", Some(".hidden")),
+        "Путь в скрытом или пропущенном каталоге недоступен для проверки."
+    );
+    let unsupported = inspect(dir.path(), "needle_txt", Some("notes.txt"));
+    assert!(
+        unsupported.starts_with("Неподдерживаемый тип файла; доступны расширения:")
+            && unsupported.contains("js")
+            && unsupported.contains("Dockerfile"),
+        "{unsupported}"
+    );
+    assert_eq!(
+        inspect(dir.path(), "needle", Some("missing.rs")),
+        "Файл не найден или недоступен."
+    );
+}
+
+/// # Panics
+///
 /// Panics when the memory fixtures do not match the expected filtering.
 #[test]
 fn filter_self_memory_hides_unscoped_owner_directives_from_non_owners() {
