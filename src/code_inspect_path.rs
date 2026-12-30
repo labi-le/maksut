@@ -51,8 +51,7 @@ fn is_skipped_path(base: &Path, candidate: &Path) -> bool {
 /// Strips URL fragments, line suffixes, and the config alias from a user path.
 pub(crate) fn normalize_inspect_path(relative: &str) -> &str {
     let source = relative.trim();
-    let root = source.trim_matches('/');
-    if root.is_empty() || root == "." {
+    if source.split('/').all(|part| part.is_empty() || part == ".") {
         return ".";
     }
     let trimmed = source.trim_start_matches('/').trim_start_matches("./");
