@@ -279,14 +279,15 @@ fn inspect_reports_normalized_paths_and_specific_rejections() {
         );
     }
 
-    let outside_rel = format!(
-        "../{}/outside.rs",
-        outside.path().file_name().unwrap().to_string_lossy()
-    );
+    let outside_name = outside.path().file_name().unwrap().to_string_lossy();
+    let outside_rel = format!("../{outside_name}/outside.rs");
+    let outside_missing = format!("../{outside_name}/missing.rs");
+    let unavailable = "Файл не найден или недоступен.";
     assert_eq!(
         inspect(dir.path(), "outside_needle", Some(&outside_rel)),
-        "Путь выходит за пределы снимка кода."
+        unavailable
     );
+    assert_eq!(inspect(dir.path(), "", Some(&outside_missing)), unavailable);
     assert_eq!(
         inspect(dir.path(), "", Some(".hidden")),
         "Путь в скрытом или пропущенном каталоге недоступен для проверки."

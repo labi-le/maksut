@@ -80,10 +80,8 @@ pub(crate) fn normalize_inspect_path(relative: &str) -> &str {
 /// Rejection reason for an inspection path.
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum PathRejection {
-    /// The entry does not exist under the snapshot.
+    /// The entry does not exist or resolves outside the snapshot.
     NotFound,
-    /// The canonical path left the snapshot root.
-    OutsideSnapshot,
     /// A component is hidden or belongs to `SKIP_DIRS`.
     Skipped,
     /// The file type is not on the allowlist.
@@ -97,7 +95,6 @@ impl PathRejection {
     pub(crate) const fn code(self) -> &'static str {
         match self {
             Self::NotFound => "not_found",
-            Self::OutsideSnapshot => "outside_snapshot",
             Self::Skipped => "skipped",
             Self::UnsupportedExtension => "unsupported_extension",
             Self::NotFileOrDir => "not_file_or_dir",
@@ -108,7 +105,6 @@ impl PathRejection {
     pub(crate) fn message(self) -> String {
         match self {
             Self::NotFound => "Файл не найден или недоступен.".to_owned(),
-            Self::OutsideSnapshot => "Путь выходит за пределы снимка кода.".to_owned(),
             Self::Skipped => {
                 "Путь в скрытом или пропущенном каталоге недоступен для проверки.".to_owned()
             }
@@ -151,7 +147,7 @@ pub(crate) fn resolve_inspect_path(
         return Err(PathRejection::NotFound);
     };
     if !candidate.starts_with(base) {
-        return Err(PathRejection::OutsideSnapshot);
+        return Err(PathRejection::NotFound);
     }
     if is_skipped_path(base, &candidate) {
         return Err(PathRejection::Skipped);
