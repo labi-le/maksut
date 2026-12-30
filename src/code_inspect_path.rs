@@ -36,15 +36,37 @@ pub(crate) fn allowed(path: &Path) -> bool {
             })
 }
 
+/// Reports whether a single path component is hidden or skipped.
+fn is_skipped_name(name: &str) -> bool {
+    name.starts_with('.') || SKIP_DIRS.contains(&name)
+}
+
+/// Reports whether the requested lexical path contains a hidden or skipped component.
+fn is_skipped_relative(relative: &str) -> bool {
+    relative
+        .split('/')
+        .any(|part| !matches!(part, "" | "." | "..") && is_skipped_name(part))
+}
+
+/// Reports whether `..` components climb above the snapshot root.
+fn escapes_snapshot(relative: &str) -> bool {
+    let mut depth = 0_usize;
+    for part in relative.split('/') {
+        match part {
+            "" | "." => {}
+            ".." if depth == 0 => return true,
+            ".." => depth = depth.saturating_sub(1),
+            _ => depth = depth.saturating_add(1),
+        }
+    }
+    false
+}
+
 /// Reports whether `candidate` lies in a hidden or skipped directory.
 fn is_skipped_path(base: &Path, candidate: &Path) -> bool {
     candidate.strip_prefix(base).map_or(true, |rel| {
-        rel.components().any(|component| {
-            component
-                .as_os_str()
-                .to_str()
-                .is_some_and(|name| name.starts_with('.') || SKIP_DIRS.contains(&name))
-        })
+        rel.components()
+            .any(|component| component.as_os_str().to_str().is_some_and(is_skipped_name))
     })
 }
 
@@ -139,8 +161,11 @@ pub(crate) fn resolve_inspect_path(
     if trimmed == "." {
         return Ok(InspectTarget::Dir(base.to_path_buf()));
     }
-    if trimmed.is_empty() {
+    if trimmed.is_empty() || escapes_snapshot(trimmed) {
         return Err(PathRejection::NotFound);
+    }
+    if is_skipped_relative(trimmed) {
+        return Err(PathRejection::Skipped);
     }
     let Ok(candidate) = fs::canonicalize(base.join(trimmed)) else {
         return Err(PathRejection::NotFound);

@@ -288,10 +288,14 @@ fn inspect_reports_normalized_paths_and_specific_rejections() {
         unavailable
     );
     assert_eq!(inspect(dir.path(), "", Some(&outside_missing)), unavailable);
+    let skipped = "Путь в скрытом или пропущенном каталоге недоступен для проверки.";
+    assert_eq!(inspect(dir.path(), "", Some(".hidden")), skipped);
     assert_eq!(
-        inspect(dir.path(), "", Some(".hidden")),
-        "Путь в скрытом или пропущенном каталоге недоступен для проверки."
+        inspect(dir.path(), "needle_hidden", Some(".hidden/secret.rs")),
+        skipped
     );
+    assert_eq!(inspect(dir.path(), "", Some(".hidden/missing.rs")), skipped);
+    assert_eq!(inspect(dir.path(), "", Some("target/missing.rs")), skipped);
     let unsupported = inspect(dir.path(), "needle_txt", Some("notes.txt"));
     assert!(
         unsupported.starts_with("Неподдерживаемый тип файла; доступны расширения:")
