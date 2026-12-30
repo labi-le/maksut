@@ -453,6 +453,34 @@ impl AttentionState {
         }
         self.remove_speaker_exchange(scope, speaker);
     }
+
+    /// Records a standalone `@peer` ping for `(scope, sender)`.
+    pub(super) fn record_peer_ping(
+        &mut self,
+        scope: BranchScope,
+        sender: Option<UserId>,
+        now: time::Instant,
+        limit: usize,
+    ) {
+        if let Some(user) = sender {
+            self.timers.record_peer_ping(scope, user, now, limit);
+        }
+    }
+
+    /// Consumes and returns whether `(scope, sender)` has an active `@peer` ping.
+    pub(super) fn take_peer_ping(
+        &mut self,
+        scope: BranchScope,
+        sender: Option<UserId>,
+        now: time::Instant,
+    ) -> bool {
+        self.timers.take_peer_ping(scope, sender, now)
+    }
+
+    /// Clears any pending `@peer` ping for `(scope, sender)`.
+    pub(super) fn clear_peer_ping(&mut self, scope: BranchScope, sender: Option<UserId>) {
+        self.timers.clear_peer_ping(scope, sender);
+    }
 }
 
 /// Remembers `id` in a bounded, deduplicated anchor list.

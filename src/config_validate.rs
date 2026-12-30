@@ -230,6 +230,12 @@ impl ChatSettings {
             0x8000,
         )?;
         count(
+            "chat.reasoning_max_tokens",
+            u64::from(self.reasoning_max_tokens),
+            1,
+            0x8000,
+        )?;
+        count(
             "chat.typing_keepalive_secs",
             self.typing_keepalive_secs,
             1,

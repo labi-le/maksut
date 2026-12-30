@@ -449,6 +449,31 @@ impl ChatConfig {
     ) -> bool {
         chat_attention::claim_initiative_at(self, chat_id, sender, now).await
     }
+
+    /// Records a standalone `@peer` ping for `(scope, sender)`.
+    pub(crate) async fn record_peer_ping_at(
+        &self,
+        scope: BranchScope,
+        sender: Option<UserId>,
+        now: time::Instant,
+    ) {
+        chat_attention::record_peer_ping_at(self, scope, sender, now).await;
+    }
+
+    /// Consumes and returns whether `(scope, sender)` has an active `@peer` ping.
+    pub(crate) async fn take_peer_ping_at(
+        &self,
+        scope: BranchScope,
+        sender: Option<UserId>,
+        now: time::Instant,
+    ) -> bool {
+        chat_attention::take_peer_ping_at(self, scope, sender, now).await
+    }
+
+    /// Clears any pending `@peer` ping for `(scope, sender)`.
+    pub(crate) async fn clear_peer_ping(&self, scope: BranchScope, sender: Option<UserId>) {
+        chat_attention::clear_peer_ping(self, scope, sender).await;
+    }
 }
 
 /// Builds the JSON request body for one completion call.

@@ -319,6 +319,8 @@ mod chat_embeddings;
 mod chat_horizon;
 /// Proactive chat-history recall retrieval.
 mod chat_recall;
+/// Conversational chatter filter for proactive recall.
+mod chat_recall_filter;
 /// Proactive chat-history recall query planning.
 mod chat_recall_plan;
 /// Proactive chat-history recall row rendering.

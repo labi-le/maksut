@@ -83,8 +83,8 @@ fn resolve_target(snapshot_base: &Path, query: &str, path: Option<&str>) -> Reso
                 relative,
             });
         }
-        let Some(dir_path) = safe_dir(&base, raw_path) else {
-            tracing::warn!(reason = "path", "code inspection rejected");
+        let Some(dir_path) = safe_dir(&base, normalized_path) else {
+            tracing::debug!(reason = "path", "code inspection rejected");
             return Resolved::Error("Файл не найден или недоступен.".to_owned());
         };
         let relative = if dir_path == base {

@@ -252,3 +252,32 @@ pub(crate) async fn claim_initiative_at(
     let mut state = chat.attention.lock().await;
     state.claim_initiative(chat_id, sender, now, limit)
 }
+
+/// Records a standalone `@peer` ping for `(scope, sender)`.
+pub(crate) async fn record_peer_ping_at(
+    chat: &ChatConfig,
+    scope: BranchScope,
+    sender: Option<UserId>,
+    now: time::Instant,
+) {
+    let limit = active_limit();
+    let mut state = chat.attention.lock().await;
+    state.record_peer_ping(scope, sender, now, limit);
+}
+
+/// Consumes and returns whether `(scope, sender)` has an active `@peer` ping.
+pub(crate) async fn take_peer_ping_at(
+    chat: &ChatConfig,
+    scope: BranchScope,
+    sender: Option<UserId>,
+    now: time::Instant,
+) -> bool {
+    let mut state = chat.attention.lock().await;
+    state.take_peer_ping(scope, sender, now)
+}
+
+/// Clears any pending `@peer` ping for `(scope, sender)`.
+pub(crate) async fn clear_peer_ping(chat: &ChatConfig, scope: BranchScope, sender: Option<UserId>) {
+    let mut state = chat.attention.lock().await;
+    state.clear_peer_ping(scope, sender);
+}

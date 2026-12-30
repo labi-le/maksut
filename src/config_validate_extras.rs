@@ -207,6 +207,12 @@ impl ScheduledSettings {
             1,
             10 * 1024,
         )?;
+        count(
+            "scheduled.max_tokens",
+            u64::from(self.max_tokens),
+            1,
+            0x8000,
+        )?;
         for (key, value) in [
             ("scheduled.task_spend_cap_usd", self.task_spend_cap_usd),
             ("scheduled.chat_spend_cap_usd", self.chat_spend_cap_usd),

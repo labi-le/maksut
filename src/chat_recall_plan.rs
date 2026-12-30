@@ -1,5 +1,6 @@
 //! Deterministic query planning and bounded author metadata for proactive recall.
 
+use crate::chat_recall_filter::{is_bot_self_name, is_low_signal_query};
 use crate::chat_search_query::display_day_bounds;
 use crate::*;
 use std::collections::HashSet;
@@ -208,6 +209,11 @@ pub(crate) fn plan_recall(prompt: &str, lookup: &RecallAuthorLookup) -> Option<R
         if let Some(handle) = handle_of(token) {
             handles.push(handle.to_owned());
             *is_removed = true;
+            continue;
+        }
+        let words = normalized_words(token);
+        if !words.is_empty() && words.iter().all(|word| is_bot_self_name(word)) {
+            *is_removed = true;
         }
     }
     let (since, until) = extract_dates(&tokens, &mut removed);
@@ -219,7 +225,13 @@ pub(crate) fn plan_recall(prompt: &str, lookup: &RecallAuthorLookup) -> Option<R
         resolve_handles(&handles, &lookup.authors)
     };
     let query = truncate_text(&build_query(&tokens, &removed), MAX_QUERY_CHARS);
-    if query.trim().is_empty() {
+    if query.trim().is_empty()
+        || is_low_signal_query(
+            &query,
+            author_id.is_some() || !handles.is_empty(),
+            since.is_some() || until.is_some(),
+        )
+    {
         return None;
     }
     Some(RecallPlan {

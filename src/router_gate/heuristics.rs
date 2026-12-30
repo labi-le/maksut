@@ -96,11 +96,36 @@ impl PeerRelation {
     }
 }
 
+/// Whether `text` consists solely of one or more `@username` handles.
+pub(super) fn is_bare_peer_ping(text: &str) -> bool {
+    let mut any = false;
+    for raw in text.split_whitespace() {
+        let trimmed = raw
+            .trim_matches(|ch: char| matches!(ch, ',' | ':' | '!' | '?' | '.' | ';' | ')' | '('));
+        if trimmed.is_empty() {
+            continue;
+        }
+        let Some(handle) = trimmed.strip_prefix('@') else {
+            return false;
+        };
+        if handle.len() < 2
+            || !handle
+                .chars()
+                .all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
+        {
+            return false;
+        }
+        any = true;
+    }
+    any
+}
+
 /// Classifies another-participant evidence for one resolved message.
 pub(super) fn peer_relation(
     input: &ResolvedChatInput,
     third_person_candidate: bool,
     generic_request: bool,
+    split_peer_ping: bool,
 ) -> (PeerRelation, bool) {
     if input.address != AddressKind::None || input.wake_name {
         return (PeerRelation::None, false);
@@ -109,6 +134,7 @@ pub(super) fn peer_relation(
         generic_vocative_rest(&input.prompt).is_some_and(addresses_other)
     } else {
         addresses_other(&input.prompt)
+            || (split_peer_ping && !input.bot_mention.is_any() && !generic_request)
     };
     let evidence = input.reply_target.is_other() || input.reply_context.is_some() || other_vocative;
     let relation =

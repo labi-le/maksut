@@ -9,9 +9,9 @@ use crate::{ChatConfig, ChatRouterSettings, ResolvedChatInput, RouterMode};
 
 mod heuristics;
 use heuristics::{
-    PeerRelation, directed_generic_bot_request, is_choice_answer, is_clear_clarification,
-    is_directed_demonstrative_request, is_directed_request, is_substantive_question, peer_relation,
-    usable_peer_parent,
+    PeerRelation, directed_generic_bot_request, is_bare_peer_ping, is_choice_answer,
+    is_clear_clarification, is_directed_demonstrative_request, is_directed_request,
+    is_substantive_question, peer_relation, usable_peer_parent,
 };
 pub(crate) use heuristics::{
     ambient_question, history_expects_answer, history_has_bot_turn, history_needed, jev_state,
@@ -110,8 +110,30 @@ impl<'msg> GateFacts<'msg> {
             && history_has_bot_turn(&input.router_history);
         let stop = is_stop_followup(&input.prompt)
             && (input.followup || input.prompt.split_whitespace().count() <= 7);
+        let bare_peer_ping = !message.chat.is_private()
+            && unaddressed
+            && !forwarded.is_forwarded()
+            && explicit_bot_reply.is_none()
+            && !input.bot_mention.is_any()
+            && is_bare_peer_ping(&input.prompt);
+        let split_peer_ping = if bare_peer_ping {
+            chat.record_peer_ping_at(scope, sender, now).await;
+            false
+        } else if !message.chat.is_private() && unaddressed {
+            chat.take_peer_ping_at(scope, sender, now).await
+        } else {
+            if !message.chat.is_private() {
+                chat.clear_peer_ping(scope, sender).await;
+            }
+            false
+        };
         let (peer, peer_vocative) = if unaddressed {
-            peer_relation(input, third_person_candidate, generic_request)
+            peer_relation(
+                input,
+                third_person_candidate,
+                generic_request,
+                split_peer_ping,
+            )
         } else {
             (PeerRelation::None, false)
         };

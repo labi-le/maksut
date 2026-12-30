@@ -1004,8 +1004,8 @@ async fn run_chat_rounds(
     let mut budget = RoundBudget::from_scope(scope.max_rounds, python_enabled);
     let mut round = 0;
     while round < budget.limit() {
-        let max_tokens = round_max_tokens(&state);
         let force_synthesis = budget.force_synthesis(round);
+        let max_tokens = round_max_tokens(chat, turn, &state, turn_effort, force_synthesis);
         let mut request = round_request(
             ctx,
             &messages,
@@ -1157,14 +1157,37 @@ fn recover_markup_synthesis(raw_content: &str, force_synthesis: bool) -> bool {
     true
 }
 
-/// Token cap for the round, widened when research or a status fallback is in
-/// play so those paths are not truncated mid-answer.
-fn round_max_tokens(state: &ToolState) -> u32 {
+/// Token cap for the round, widened when research, status fallback, active
+/// non-low reasoning, or a scheduled task run is in play.
+fn round_max_tokens(
+    chat: &ChatConfig,
+    turn: &ChatTurn<'_>,
+    state: &ToolState,
+    turn_effort: Option<Effort>,
+    force_synthesis: bool,
+) -> u32 {
     let settings = &config().chat;
-    match (state.research.used, state.status_fallback.is_some()) {
+    let status_only = state.status_fallback.is_some() && !state.research.used;
+    let base = match (state.research.used, state.status_fallback.is_some()) {
         (true, _) => settings.research_max_tokens,
         (false, true) => settings.status_max_tokens,
         (false, false) => settings.max_tokens,
+    };
+    if status_only {
+        return base;
+    }
+    if turn.mode.is_scheduled() {
+        return base.max(config().scheduled.max_tokens);
+    }
+    let reasoning_active = chat.judge.mode.is_configured()
+        && turn.image.is_none()
+        && !force_synthesis
+        && !state.reasoning_exhausted
+        && turn_effort != Some(Effort::Low);
+    if reasoning_active {
+        base.max(settings.reasoning_max_tokens)
+    } else {
+        base
     }
 }
 

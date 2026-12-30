@@ -8,6 +8,8 @@ use core::hash::Hash;
 const INITIATIVE_WINDOW_SECS: u64 = 180;
 /// How long an addressed stop suppresses its speaker.
 const STOP_SUPPRESSION_SECS: u64 = 60;
+/// How long a standalone `@peer` ping directs the sender's next short message.
+const PEER_PING_WINDOW_SECS: u64 = 15;
 
 /// Personal stop state with a retained stale-completion barrier.
 #[derive(Clone, Copy, Debug)]
@@ -18,13 +20,15 @@ struct Suppression {
     cleared: bool,
 }
 
-/// Bounded personal stop records and chat-wide initiative cooldowns.
+/// Bounded personal stop records, peer-ping windows, and initiative cooldowns.
 #[derive(Default)]
 pub(super) struct TimerState {
     /// Chat-wide initiative cooldown timestamps.
     initiatives: HashMap<ChatId, time::Instant>,
     /// Personal stop records keyed by chat and speaker.
     stops: HashMap<(ChatId, Option<UserId>), Suppression>,
+    /// Standalone `@peer` ping timestamps keyed by verified scope and speaker.
+    peer_pings: HashMap<(super::BranchScope, UserId), time::Instant>,
 }
 
 /// Removes the oldest entry when `map` is at capacity.
@@ -178,5 +182,52 @@ impl TimerState {
             evict_oldest(&mut self.initiatives, limit, |at| *at);
         }
         let _previous: Option<time::Instant> = self.initiatives.insert(chat_id, now);
+    }
+
+    /// Records a standalone `@peer` ping for `(scope, user)`, bounded by `limit`.
+    pub(super) fn record_peer_ping(
+        &mut self,
+        scope: super::BranchScope,
+        user: UserId,
+        now: time::Instant,
+        limit: usize,
+    ) {
+        if !scope.verifiable() {
+            return;
+        }
+        let window = Duration::from_secs(PEER_PING_WINDOW_SECS);
+        let key = (scope, user);
+        if !self.peer_pings.contains_key(&key) && self.peer_pings.len() >= limit {
+            self.peer_pings
+                .retain(|_, at| now.saturating_duration_since(*at) < window);
+            evict_oldest(&mut self.peer_pings, limit, |at| *at);
+        }
+        let _previous: Option<time::Instant> = self.peer_pings.insert(key, now);
+    }
+
+    /// Consumes and returns whether `(scope, sender)` has an active `@peer` ping.
+    pub(super) fn take_peer_ping(
+        &mut self,
+        scope: super::BranchScope,
+        sender: Option<UserId>,
+        now: time::Instant,
+    ) -> bool {
+        if !scope.verifiable() {
+            return false;
+        }
+        let Some(user) = sender else {
+            return false;
+        };
+        let window = Duration::from_secs(PEER_PING_WINDOW_SECS);
+        self.peer_pings
+            .remove(&(scope, user))
+            .is_some_and(|at| now.saturating_duration_since(at) < window)
+    }
+
+    /// Clears any pending `@peer` ping for `(scope, sender)`.
+    pub(super) fn clear_peer_ping(&mut self, scope: super::BranchScope, sender: Option<UserId>) {
+        if let Some(user) = sender {
+            let _removed: Option<time::Instant> = self.peer_pings.remove(&(scope, user));
+        }
     }
 }

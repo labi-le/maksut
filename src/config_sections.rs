@@ -81,6 +81,8 @@ pub(crate) struct ChatSettings {
     pub status_max_tokens: u32,
     /// Token budget for a research reply.
     pub research_max_tokens: u32,
+    /// Token budget floor when model reasoning is active or a scheduled run executes.
+    pub reasoning_max_tokens: u32,
     /// Token budget for naming an improvement feature.
     pub feature_title_max_tokens: u32,
     /// Interval between `typing` refresh calls.
@@ -648,6 +650,8 @@ pub(crate) struct ScheduledSettings {
     pub min_interval_minutes: u32,
     /// Maximum prompt length in characters.
     pub max_prompt_chars: usize,
+    /// Token budget floor for scheduled runs.
+    pub max_tokens: u32,
     /// Default per-task daily spend cap in USD; zero blocks task spending.
     pub task_spend_cap_usd: f64,
     /// Daily spend cap across all tasks of one chat in USD; zero blocks chat spending.
@@ -840,6 +844,7 @@ defaults!(ChatSettings {
     max_tokens: 4000,
     status_max_tokens: 1500,
     research_max_tokens: 4000,
+    reasoning_max_tokens: 8000,
     feature_title_max_tokens: 500,
     typing_keepalive_secs: 4,
     cooldown_ms: 3000,
@@ -886,6 +891,7 @@ defaults!(ScheduledSettings {
     max_tasks_per_chat: 5,
     min_interval_minutes: 30,
     max_prompt_chars: 10 * 1024,
+    max_tokens: 8000,
     task_spend_cap_usd: 0.20,
     chat_spend_cap_usd: 0.50,
     max_tool_rounds: 64,
