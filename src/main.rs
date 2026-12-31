@@ -394,6 +394,8 @@ mod chat_audit_render;
 mod chat_incidents;
 /// Repository inspection tool.
 mod code_inspect;
+/// Inspect path normalization, allowlist, and snapshot confinement checks.
+mod code_inspect_path;
 /// Staged `inspect_code` pipeline and progress phases.
 mod code_inspect_stage;
 /// Chat-audit queue writer.
