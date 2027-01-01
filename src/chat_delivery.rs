@@ -978,10 +978,11 @@ pub(crate) async fn send_turn_error_reply(
     reason: &str,
 ) {
     if !message.chat.is_private() && followup {
+        tracing::info!(reason = %reason, followup, "chat error reply skipped");
         return;
     }
     let msg = turn_error_text(message.chat.is_private(), reason);
-    let _sent: Option<i32> = rich_message::send_chat_chunk(
+    let sent: Option<i32> = rich_message::send_chat_chunk(
         bot,
         message.chat.id,
         message.id,
@@ -991,4 +992,9 @@ pub(crate) async fn send_turn_error_reply(
         None,
     )
     .await;
+    tracing::info!(
+        reason = %reason,
+        delivered = sent.is_some(),
+        "chat error reply sent"
+    );
 }

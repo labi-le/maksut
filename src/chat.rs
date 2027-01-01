@@ -396,7 +396,8 @@ pub(crate) async fn chat_reply_with_proposal(
     proposal: Option<&FeatureProposal>,
     progress: Option<&chat_stub::TurnProgress>,
 ) -> Result<ChatReply, String> {
-    chat_reply_with_options(
+    let started = time::Instant::now();
+    let result = chat_reply_with_options(
         chat,
         pool,
         stickers,
@@ -408,7 +409,20 @@ pub(crate) async fn chat_reply_with_proposal(
             native_target: None,
         },
     )
-    .await
+    .await;
+    match &result {
+        Ok(_) => tracing::info!(
+            elapsed_ms = elapsed_ms(started),
+            outcome = "ok",
+            "chat turn finished"
+        ),
+        Err(reason) => tracing::error!(
+            reason = %reason,
+            elapsed_ms = elapsed_ms(started),
+            "Chat reply failed"
+        ),
+    }
+    result
 }
 
 /// Runs one chat turn with its optional proposal, progress stub, and native
@@ -1678,17 +1692,46 @@ async fn retry_without_reasoning(
     );
     state.reasoning_exhausted = true;
     *request = request.without_reasoning();
-    if let Ok(Completion {
-        message: retry,
-        usage: retry_usage,
-    }) = chat.complete_with(request, !force_synthesis, false).await
-    {
-        usage
-            .usage_site
-            .record(usage.pool, &chat.model, usage.kind, retry_usage)
-            .await;
-        if !reply_is_empty(&retry) {
-            *reply = retry;
+    match chat.complete_with(request, !force_synthesis, false).await {
+        Ok(Completion {
+            message: retry,
+            usage: retry_usage,
+        }) => {
+            usage
+                .usage_site
+                .record(usage.pool, &chat.model, usage.kind, retry_usage)
+                .await;
+            let recovered = !reply_is_empty(&retry);
+            let retry_finish_reason = log_fields::finish_kind(
+                retry
+                    .get("finish_reason")
+                    .and_then(Value::as_str)
+                    .unwrap_or(""),
+            );
+            let retry_raw_len = retry
+                .get("content")
+                .and_then(Value::as_str)
+                .map_or(0, |text| text.chars().count());
+            let retry_tool_calls = retry
+                .get("tool_calls")
+                .and_then(Value::as_array)
+                .is_some_and(|calls| !calls.is_empty());
+            tracing::info!(
+                retry_finish_reason,
+                retry_raw_len,
+                retry_tool_calls,
+                recovered,
+                "empty reply, retry finished"
+            );
+            if recovered {
+                *reply = retry;
+            }
+        }
+        Err(error) => {
+            tracing::warn!(
+                reason = %error.reason(),
+                "empty reply, retry failed"
+            );
         }
     }
 }

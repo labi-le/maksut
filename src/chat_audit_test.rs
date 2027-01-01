@@ -291,7 +291,7 @@ fn issue_body_appends_logs_after_the_marker() {
     let marker = body
         .find("self-audit-fingerprint: 0123456789abcdef")
         .expect("marker");
-    let logs = body.find("## Логи (WARN/ERROR)").expect("logs");
+    let logs = body.find("## Логи").expect("logs");
     assert!(marker < logs, "{body}");
     assert!(body.contains("WARN chat: boom"), "{body}");
 }
@@ -1082,7 +1082,7 @@ async fn log_block_redacts_nested_span_fields() {
     }
     assert!(!logs.contains('\n') || logs.lines().count() <= 2, "{logs}");
     for line in logs.lines() {
-        assert!(line.chars().count() <= 300, "{}", line.chars().count());
+        assert!(line.chars().count() <= 400, "{}", line.chars().count());
     }
     let prompt =
         chat_audit_llm::prompt_input("<chat_digest type=\"data\">\n</chat_digest>\n", Some(&logs));
@@ -1121,10 +1121,10 @@ async fn log_block_redacts_secrets_ids_urls_and_controls() {
     let logs = chat_audit_logs::block_paths(now - 60, &paths)
         .await
         .unwrap();
-    assert!(logs.lines().count() <= 40, "{}", logs.lines().count());
-    assert!(logs.chars().count() <= 6_000, "{}", logs.chars().count());
+    assert!(logs.lines().count() <= 60, "{}", logs.lines().count());
+    assert!(logs.chars().count() <= 10_000, "{}", logs.chars().count());
     for line in logs.lines() {
-        assert!(line.chars().count() <= 300, "{}", line.chars().count());
+        assert!(line.chars().count() <= 400, "{}", line.chars().count());
     }
     assert!(!logs.contains("secret/path"), "{logs}");
     assert!(!logs.contains("?token"), "{logs}");
@@ -1136,6 +1136,90 @@ async fn log_block_redacts_secrets_ids_urls_and_controls() {
     assert!(!logs.contains('\u{202e}'), "{logs}");
     assert!(logs.contains("jev request failed"), "{logs}");
     assert!(logs.contains("question=\"effort\""), "{logs}");
+}
+
+/// Warnings keep their surrounding turn lines but never disappear behind INFO.
+///
+/// # Panics
+///
+/// Panics when the fixture or the assertion fails.
+#[cfg(unix)]
+#[tokio::test]
+async fn log_block_keeps_turn_context_and_prioritizes_warnings() {
+    let dir = tempfile::tempdir().unwrap();
+    let now = unix_now();
+    let stamp = time_fmt::format_log_stamp(now);
+    let path = dir.path().join("maksut.log");
+    let mut text = String::new();
+    writeln!(
+        text,
+        "{stamp} ERROR maksut::download: src/download.rs:224: download failed stage=\"yt-dlp\" detail=\"Timeout\""
+    )
+    .unwrap();
+    for index in 0_i32..80_i32 {
+        writeln!(
+            text,
+            "{stamp} INFO maksut::log_fields: src/log_fields.rs:287: llm response finish_reason=\"stop\" index={index}"
+        )
+        .unwrap();
+    }
+    for line in [
+        "INFO maksut::log_fields: src/log_fields.rs:287: llm response elapsed_ms=10 finish_reason=\"length\"",
+        "WARN maksut::chat: src/chat.rs:1677: empty reply, retrying without reasoning finish_reason=\"length\" raw_len=0 tool_calls=false",
+        "INFO maksut::chat: src/chat.rs:1707: empty reply, retry finished retry_finish_reason=\"stop\" retry_raw_len=12 retry_tool_calls=false recovered=true",
+        "INFO maksut::log_fields: src/log_fields.rs:265: chat reply delivered delivered=true text=true",
+        "INFO maksut::chat: src/chat.rs:274: chat turn finished elapsed_ms=120 outcome=\"ok\"",
+    ] {
+        writeln!(text, "{stamp} {line}").unwrap();
+    }
+    fs::write(&path, text).unwrap();
+    let paths = vec![path.to_string_lossy().into_owned()];
+    let logs = chat_audit_logs::block_paths(now - 60, &paths)
+        .await
+        .unwrap();
+    assert!(logs.lines().count() <= 60, "{}", logs.lines().count());
+    assert!(logs.contains("download failed stage=\"yt-dlp\""), "{logs}");
+    assert!(
+        logs.contains("empty reply, retrying without reasoning"),
+        "{logs}"
+    );
+    assert!(logs.contains("recovered=true"), "{logs}");
+    assert!(logs.contains("chat reply delivered"), "{logs}");
+    assert!(logs.contains("chat turn finished"), "{logs}");
+    assert!(!logs.contains("index=40"), "{logs}");
+    assert!(
+        logs.find("download failed").expect("download line")
+            < logs.find("empty reply").expect("retry line"),
+        "{logs}"
+    );
+}
+
+/// INFO-only windows do not create a log block or bypass the audit gate.
+///
+/// # Panics
+///
+/// Panics when the fixture or the assertion fails.
+#[cfg(unix)]
+#[tokio::test]
+async fn log_block_ignores_info_only_window() {
+    let dir = tempfile::tempdir().unwrap();
+    let settings = fake_settings(dir.path(), "#!/bin/sh\nexit 1\n").await;
+    let now = unix_now();
+    let stamp = time_fmt::format_log_stamp(now);
+    let path = dir.path().join("maksut.log");
+    let text = format!(
+        "{stamp} INFO maksut::log_fields: src/log_fields.rs:287: llm response finish_reason=\"stop\"\n\
+         {stamp} INFO maksut::chat: src/chat.rs:274: chat turn finished elapsed_ms=120 outcome=\"ok\"\n"
+    );
+    fs::write(&path, text).unwrap();
+    let paths = vec![path.to_string_lossy().into_owned()];
+    let logs = chat_audit_logs::block_paths(now - 60, &paths).await;
+    assert!(logs.is_none(), "{logs:?}");
+    let digest = chat_audit_digest::build_digest(&settings, 0).await.unwrap();
+    assert_eq!(
+        chat_audit::gate_skip(&digest, logs.as_deref(), 1),
+        Some("аудит: нет данных за окно")
+    );
 }
 
 /// The log data wrapper cannot be closed from inside a log line.

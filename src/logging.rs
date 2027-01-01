@@ -22,7 +22,7 @@ use tracing_subscriber::fmt::time::FormatTime;
 pub(crate) const DEFAULT_LOG_LIMIT: usize = 50;
 /// Hard cap on the number of lines a single `read_logs` call may return.
 pub(crate) const MAX_LOG_LIMIT: usize = 200;
-/// Durable WARN/ERROR log that the chat audit attaches to issues.
+/// Durable audit log that the chat audit attaches to issues.
 pub(crate) const AUDIT_LOG_PATH: &str = "/data/logs/maksut.log";
 /// Rotation cap for the durable log.
 const AUDIT_LOG_MAX_BYTES: u64 = 4 * 1024 * 1024;
@@ -33,7 +33,10 @@ const AUDIT_LOG_LINE_MAX_BYTES: usize = 64 * 1024;
 
 /// Reports whether an event belongs in the durable audit log.
 pub(crate) const fn audits(level: tracing::Level) -> bool {
-    matches!(level, tracing::Level::WARN | tracing::Level::ERROR)
+    matches!(
+        level,
+        tracing::Level::INFO | tracing::Level::WARN | tracing::Level::ERROR
+    )
 }
 
 /// Per-turn context budget shared by the header and the selected lines.
@@ -176,7 +179,7 @@ impl LogRing {
 
 /// Global ring installed by `init`.
 static RING: Mutex<Option<LogRing>> = Mutex::new(None);
-/// Sender for the durable WARN/ERROR log.
+/// Sender for the durable audit log.
 static AUDIT_LOG: LazyLock<SyncSender<String>> = LazyLock::new(start_audit_log);
 
 /// Locks the global ring, recovering from a poisoned mutex.
@@ -318,7 +321,7 @@ fn start_audit_log() -> SyncSender<String> {
     sender
 }
 
-/// Appends WARN/ERROR lines and rotates at the size cap.
+/// Appends audit lines and rotates at the size cap.
 fn audit_log_writer(receiver: &Receiver<String>) {
     let path = Path::new(AUDIT_LOG_PATH);
     let Some(dir) = path.parent() else {

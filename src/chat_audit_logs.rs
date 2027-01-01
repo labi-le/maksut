@@ -6,34 +6,39 @@ use crate::chat_text::is_bidi_or_control;
 use crate::log_redact::{sanitize_line, secret_values};
 use crate::logging::AUDIT_LOG_PATH;
 use crate::time_fmt::format_log_stamp;
+use std::collections::HashSet;
 use tokio::fs::read_to_string;
 
 /// Lines kept for one issue.
-const MAX_LINES: usize = 40;
+const MAX_LINES: usize = 60;
 /// Characters kept for one issue.
-const MAX_CHARS: usize = 6_000;
+const MAX_CHARS: usize = 10_000;
 /// Characters kept from one line.
-const LINE_CHARS: usize = 300;
+const LINE_CHARS: usize = 400;
+/// Newest in-window lines inspected for signals and their turn context.
+const MAX_SCAN_LINES: usize = 4_000;
+/// Neighboring lines kept on each side of a WARN/ERROR line.
+const CONTEXT_RADIUS: usize = 8;
 
-/// Returns redacted WARN/ERROR lines since `since`, or `None`.
+/// Returns redacted WARN/ERROR lines since `since` with their turn context, or `None` when the window has no warning or error.
 pub(crate) async fn block(since: i64) -> Option<String> {
     let paths = [AUDIT_LOG_PATH.to_owned(), format!("{AUDIT_LOG_PATH}.1")];
     block_paths(since, &paths).await
 }
 
-/// Returns redacted WARN/ERROR lines from explicit log paths.
+/// Returns redacted WARN/ERROR lines from explicit log paths with their turn context.
 pub(crate) async fn block_paths(since: i64, paths: &[String]) -> Option<String> {
     let since_stamp: String = format_log_stamp(since).chars().take(19).collect();
     let since_bytes = since_stamp.as_bytes();
     let secrets = secret_values();
-    let mut kept: Vec<String> = Vec::with_capacity(MAX_LINES);
+    let mut texts: Vec<String> = Vec::with_capacity(paths.len());
     for path in paths {
-        if kept.len() >= MAX_LINES {
-            break;
+        if let Ok(text) = read_to_string(path).await {
+            texts.push(text);
         }
-        let Ok(text) = read_to_string(path).await else {
-            continue;
-        };
+    }
+    let mut scanned: Vec<(bool, &str)> = Vec::new();
+    'texts: for text in &texts {
         for line in text.lines().rev() {
             let Some(stamp) = line.as_bytes().get(..19) else {
                 continue;
@@ -41,36 +46,76 @@ pub(crate) async fn block_paths(since: i64, paths: &[String]) -> Option<String> 
             if stamp < since_bytes {
                 continue;
             }
-            let sanitized = sanitize_line(line, &secrets);
-            let public = public_fields(&strip_controls(&sanitized));
-            let shortened = shorten_urls(&public);
-            let Some(capped) = redact(&shortened, LINE_CHARS) else {
-                continue;
-            };
-            if capped.is_empty() {
-                continue;
-            }
-            kept.push(capped);
-            if kept.len() >= MAX_LINES {
-                break;
+            scanned.push((is_signal_line(line), line));
+            if scanned.len() >= MAX_SCAN_LINES {
+                break 'texts;
             }
         }
     }
-    if kept.is_empty() {
+    let signals: Vec<usize> = scanned
+        .iter()
+        .enumerate()
+        .filter_map(|(index, (signal, _))| signal.then_some(index))
+        .collect();
+    if signals.is_empty() {
         return None;
     }
-    let mut selected: Vec<&str> = Vec::new();
+    let mut chosen: HashSet<usize> = HashSet::new();
+    for &index in &signals {
+        if chosen.len() >= MAX_LINES {
+            break;
+        }
+        let _: bool = chosen.insert(index);
+    }
+    for &index in &signals {
+        if chosen.len() >= MAX_LINES {
+            break;
+        }
+        let start = index.saturating_sub(CONTEXT_RADIUS);
+        let end = index
+            .saturating_add(CONTEXT_RADIUS)
+            .min(scanned.len().saturating_sub(1));
+        for neighbor in start..=end {
+            if chosen.len() >= MAX_LINES {
+                break;
+            }
+            let _: bool = chosen.insert(neighbor);
+        }
+    }
+    let mut selected: Vec<String> = Vec::new();
     let mut used = 0_usize;
-    for line in &kept {
-        let cost = line.chars().count().saturating_add(1);
+    for (index, (_, raw)) in scanned.iter().enumerate() {
+        if !chosen.contains(&index) {
+            continue;
+        }
+        let sanitized = sanitize_line(raw, &secrets);
+        let public = public_fields(&strip_controls(&sanitized));
+        let shortened = shorten_urls(&public);
+        let Some(capped) = redact(&shortened, LINE_CHARS) else {
+            continue;
+        };
+        if capped.is_empty() {
+            continue;
+        }
+        let cost = capped.chars().count().saturating_add(1);
         if !selected.is_empty() && used.saturating_add(cost) > MAX_CHARS {
             break;
         }
         used = used.saturating_add(cost);
-        selected.push(line);
+        selected.push(capped);
+    }
+    if selected.is_empty() {
+        return None;
     }
     selected.reverse();
     Some(selected.join("\n"))
+}
+
+/// Whether a formatted line carries WARN or ERROR after the timestamp and zone.
+fn is_signal_line(line: &str) -> bool {
+    line.split_whitespace()
+        .nth(3)
+        .is_some_and(|level| matches!(level, "WARN" | "ERROR"))
 }
 
 /// Replaces control and bidi characters so one log line cannot rewrite the block.

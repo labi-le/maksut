@@ -353,6 +353,8 @@ pub(crate) async fn finish_success(
     } else {
         "вложение".to_owned()
     };
+    let text_reached = !skip_text && delivery.message_id.is_some();
+    log_delivery(run_id, text_reached, sticker_delivered, attachments.sent);
     let _finished: Result<(), TaskError> = finish_run(
         &cfg.database,
         run_id,
@@ -363,6 +365,17 @@ pub(crate) async fn finish_success(
         finished_at,
     )
     .await;
+}
+
+/// Logs which parts of a scheduled reply reached the chat.
+fn log_delivery(run_id: i64, text: bool, sticker: bool, attachments: usize) {
+    tracing::info!(
+        run_id,
+        delivered_text = text,
+        delivered_sticker = sticker,
+        delivered_attachments = attachments,
+        "scheduled turn reply delivered"
+    );
 }
 
 /// Builds the explicit service wrapper around the stored instruction.

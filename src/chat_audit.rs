@@ -229,9 +229,9 @@ pub(crate) async fn run(cfg: &Settings, force: bool) -> String {
 
 /// Builds the digest and applies the empty-window and actionable-signal gates.
 ///
-/// The sanitized WARN/ERROR block is loaded before the final gate so a
-/// log-only failure can start the model call; the same block is reused as
-/// issue evidence.
+/// The sanitized log block is loaded before the final gate so a log-only
+/// failure can start the model call; the same block is reused as issue
+/// evidence.
 ///
 /// # Errors
 ///

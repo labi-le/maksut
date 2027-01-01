@@ -29,10 +29,10 @@ fn texts(ring: &LogRing, query: &LogQuery<'_>) -> Vec<String> {
 /// # Panics
 ///
 /// Panics when an assertion in the test body fails.
-fn durable_log_takes_errors_and_warnings_only() {
+fn durable_log_takes_turn_context_without_debug() {
     assert!(audits(tracing::Level::ERROR));
     assert!(audits(tracing::Level::WARN));
-    assert!(!audits(tracing::Level::INFO));
+    assert!(audits(tracing::Level::INFO));
     assert!(!audits(tracing::Level::DEBUG));
     assert!(!audits(tracing::Level::TRACE));
 }
