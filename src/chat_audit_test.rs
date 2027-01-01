@@ -1283,6 +1283,44 @@ async fn log_block_favors_signals_when_char_budget_binds() {
     assert!(logs.lines().count() <= 60, "{}", logs.lines().count());
 }
 
+/// Spaced warnings all stay in the block before context fills the rest.
+///
+/// # Panics
+///
+/// Panics when the fixture or the assertion fails.
+#[cfg(unix)]
+#[tokio::test]
+async fn log_block_keeps_spaced_signals_before_context() {
+    let dir = tempfile::tempdir().unwrap();
+    let now = unix_now();
+    let stamp = time_fmt::format_log_stamp(now);
+    let path = dir.path().join("maksut-turns.log");
+    let signals: [i32; 6] = [8, 26, 44, 62, 80, 98];
+    let text: String = (0_i32..=106_i32)
+        .rev()
+        .map(|index| {
+            signals
+                .iter()
+                .position(|signal| *signal == index)
+                .map_or_else(
+                    || format!("{stamp} INFO maksut::test: context index={index}\n"),
+                    |position| format!("{stamp} WARN maksut::test: spaced warning {position}\n"),
+                )
+        })
+        .collect();
+    fs::write(&path, text).unwrap();
+    let paths = vec![path.to_string_lossy().into_owned()];
+    let logs = chat_audit_logs::block_logs(now - 60, &[], &paths)
+        .await
+        .unwrap();
+    for position in 0_usize..6 {
+        let marker = format!("spaced warning {position}");
+        assert!(logs.contains(&marker), "missing {marker}: {logs}");
+    }
+    assert!(logs.chars().count() <= 10_000, "{}", logs.chars().count());
+    assert!(logs.lines().count() <= 60, "{}", logs.lines().count());
+}
+
 /// A dense WARN/ERROR window still carries neighboring turn context.
 ///
 /// # Panics

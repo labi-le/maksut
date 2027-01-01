@@ -165,13 +165,22 @@ fn select_block(scanned: &[(bool, &str)], secrets: &[String]) -> Option<String> 
     if signals.is_empty() {
         return None;
     }
-    // Add each warning's turn context before the next warning so a dense signal window does not starve context.
+    // Keep every signal when they fit, then spend the remaining lines on context.
+    // A dense signal window reserves space so context is not starved.
+    let context_window = CONTEXT_RADIUS.saturating_mul(2).saturating_add(1);
+    let signal_limit = if signals.len() >= MAX_LINES {
+        MAX_LINES.saturating_sub(context_window)
+    } else {
+        signals.len()
+    };
     let mut chosen: HashSet<usize> = HashSet::new();
+    for &index in signals.iter().take(signal_limit) {
+        let _: bool = chosen.insert(index);
+    }
     for &index in &signals {
         if chosen.len() >= MAX_LINES {
             break;
         }
-        let _: bool = chosen.insert(index);
         let start = index.saturating_sub(CONTEXT_RADIUS);
         let end = index
             .saturating_add(CONTEXT_RADIUS)
