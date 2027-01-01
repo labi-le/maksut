@@ -259,7 +259,7 @@ struct TurnFinish {
     stub: Option<rich_message::MessageReceipt>,
 }
 
-/// Logs the finished turn and delivers either the reply or the error reply.
+/// Delivers either the successful reply or the error reply for a finished turn.
 async fn finish_chat_turn(
     bot: &Bot,
     message: &Message,
@@ -271,21 +271,11 @@ async fn finish_chat_turn(
 ) {
     match result {
         Ok(mut reply) => {
-            tracing::info!(
-                elapsed_ms = elapsed_ms(finish.started),
-                outcome = "ok",
-                "chat turn finished"
-            );
             reply.initiative = finish.initiative;
             reply.started_at = Some(finish.admitted_at);
             deliver_chat_reply(bot, message, cfg, chat, turn.followup, reply, finish.stub).await;
         }
         Err(reason) => {
-            tracing::error!(
-                reason = %reason,
-                elapsed_ms = elapsed_ms(finish.started),
-                "Chat reply failed"
-            );
             if reason == "empty" {
                 chat_incidents::record(
                     &cfg.database,
@@ -396,8 +386,7 @@ pub(crate) async fn chat_reply_with_proposal(
     proposal: Option<&FeatureProposal>,
     progress: Option<&chat_stub::TurnProgress>,
 ) -> Result<ChatReply, String> {
-    let started = time::Instant::now();
-    let result = chat_reply_with_options(
+    chat_reply_with_options(
         chat,
         pool,
         stickers,
@@ -409,7 +398,27 @@ pub(crate) async fn chat_reply_with_proposal(
             native_target: None,
         },
     )
-    .await;
+    .await
+}
+
+/// Runs one chat turn with its optional proposal, progress stub, and native
+/// Telegram reply target.
+///
+/// # Errors
+///
+/// Returns a user-safe reason when the context cannot be loaded, the model
+/// request fails, a research reply cannot be styled, or the tool rounds end
+/// without a reply.
+async fn chat_reply_with_options(
+    chat: &ChatConfig,
+    pool: &SqlitePool,
+    stickers: &StickerReplies,
+    catalog: &StickerCatalog,
+    turn: &ChatTurn<'_>,
+    options: ChatTurnOptions<'_>,
+) -> Result<ChatReply, String> {
+    let started = time::Instant::now();
+    let result = chat_reply_inner(chat, pool, stickers, catalog, turn, options).await;
     match &result {
         Ok(_) => tracing::info!(
             elapsed_ms = elapsed_ms(started),
@@ -425,15 +434,14 @@ pub(crate) async fn chat_reply_with_proposal(
     result
 }
 
-/// Runs one chat turn with its optional proposal, progress stub, and native
-/// Telegram reply target.
+/// Runs the shared chat turn body before completion logging.
 ///
 /// # Errors
 ///
 /// Returns a user-safe reason when the context cannot be loaded, the model
 /// request fails, a research reply cannot be styled, or the tool rounds end
 /// without a reply.
-async fn chat_reply_with_options(
+async fn chat_reply_inner(
     chat: &ChatConfig,
     pool: &SqlitePool,
     stickers: &StickerReplies,

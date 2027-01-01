@@ -1904,7 +1904,7 @@ async fn empty_reasoning_reply_retries_without_reasoning() {
     assert!(logs.contains("empty reply, retry finished"), "{logs}");
     assert!(logs.contains("retry_finish_reason=\"stop\""), "{logs}");
     assert!(logs.contains("recovered=true"), "{logs}");
-    assert!(logs.contains("chat turn finished"), "{logs}");
+    assert_eq!(logs.matches("chat turn finished").count(), 1, "{logs}");
 }
 
 async fn reasoning_exhaustion_mock() -> MockServer {
@@ -6097,7 +6097,7 @@ async fn empty_reply_both_attempts_empty_returns_empty_error() {
     assert!(logs.contains("retry_finish_reason=\"stop\""), "{logs}");
     assert!(logs.contains("empty reply, retry finished"), "{logs}");
     assert!(logs.contains("recovered=false"), "{logs}");
-    assert!(logs.contains("Chat reply failed"), "{logs}");
+    assert_eq!(logs.matches("Chat reply failed").count(), 1, "{logs}");
 }
 
 /// # Panics
