@@ -1030,10 +1030,9 @@ async fn run_chat_rounds(
             force_synthesis,
         );
         llm_round(round, max_tokens, request.reasoning, state.research.used);
-        let Completion {
-            message: mut reply,
-            usage,
-        } = complete_or_record(ctx, chat, turn, &request, force_synthesis, &mut state).await?;
+        let completion =
+            complete_or_record(ctx, chat, turn, &request, force_synthesis, &mut state).await?;
+        let (mut reply, usage) = (completion.message, completion.usage);
         usage_site
             .record(ctx.pool, &chat.model, scope.usage_kind, usage)
             .await;
@@ -1049,6 +1048,7 @@ async fn run_chat_rounds(
             &retry_usage,
             &mut state,
             &mut reply,
+            completion.finish_reason.as_deref(),
         )
         .await;
         let calls = tool_calls(&reply, force_synthesis);
@@ -1662,6 +1662,7 @@ async fn retry_without_reasoning(
     usage: &RetryUsage<'_>,
     state: &mut ToolState,
     reply: &mut Value,
+    provider_finish_reason: Option<&str>,
 ) {
     if !request.reasoning
         || !chat.judge.mode.is_configured()
@@ -1670,12 +1671,7 @@ async fn retry_without_reasoning(
     {
         return;
     }
-    let finish_reason = log_fields::finish_kind(
-        reply
-            .get("finish_reason")
-            .and_then(Value::as_str)
-            .unwrap_or(""),
-    );
+    let finish_reason = log_fields::finish_kind(provider_finish_reason.unwrap_or(""));
     let raw_len = reply
         .get("content")
         .and_then(Value::as_str)
@@ -1696,18 +1692,15 @@ async fn retry_without_reasoning(
         Ok(Completion {
             message: retry,
             usage: retry_usage,
+            finish_reason: retry_reason,
         }) => {
             usage
                 .usage_site
                 .record(usage.pool, &chat.model, usage.kind, retry_usage)
                 .await;
             let recovered = !reply_is_empty(&retry);
-            let retry_finish_reason = log_fields::finish_kind(
-                retry
-                    .get("finish_reason")
-                    .and_then(Value::as_str)
-                    .unwrap_or(""),
-            );
+            let retry_finish_reason =
+                log_fields::finish_kind(retry_reason.as_deref().unwrap_or(""));
             let retry_raw_len = retry
                 .get("content")
                 .and_then(Value::as_str)

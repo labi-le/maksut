@@ -1845,8 +1845,10 @@ async fn empty_reasoning_reply_retries_without_reasoning() {
     .await
     .unwrap();
     let llm = mock_server(vec![
-        r#"{"choices":[{"message":{"role":"assistant","content":""}}]}"#.into(),
-        r#"{"choices":[{"message":{"role":"assistant","content":"ответ после повтора"}}]}"#.into(),
+        r#"{"choices":[{"finish_reason":"length","message":{"role":"assistant","content":""}}]}"#
+            .into(),
+        r#"{"choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"ответ после повтора"}}]}"#
+            .into(),
     ])
     .await;
     let config = ChatConfig::new(
@@ -1898,7 +1900,9 @@ async fn empty_reasoning_reply_retries_without_reasoning() {
     drop(requests);
     llm.task.abort();
     let logs = sink.text();
+    assert!(logs.contains("finish_reason=\"length\""), "{logs}");
     assert!(logs.contains("empty reply, retry finished"), "{logs}");
+    assert!(logs.contains("retry_finish_reason=\"stop\""), "{logs}");
     assert!(logs.contains("recovered=true"), "{logs}");
     assert!(logs.contains("chat turn finished"), "{logs}");
 }
@@ -6090,6 +6094,7 @@ async fn empty_reply_both_attempts_empty_returns_empty_error() {
     assert!(turn_error_text(true, "empty").contains("пустой"));
     llm.task.abort();
     let logs = sink.text();
+    assert!(logs.contains("retry_finish_reason=\"stop\""), "{logs}");
     assert!(logs.contains("empty reply, retry finished"), "{logs}");
     assert!(logs.contains("recovered=false"), "{logs}");
     assert!(logs.contains("Chat reply failed"), "{logs}");
