@@ -15,8 +15,6 @@ const MAX_LINES: usize = 60;
 const MAX_CHARS: usize = 10_000;
 /// Characters kept from one line.
 const LINE_CHARS: usize = 400;
-/// Newest in-window lines inspected for signals and their turn context.
-const MAX_SCAN_LINES: usize = 4_000;
 /// Neighboring lines kept on each side of a WARN/ERROR line.
 const CONTEXT_RADIUS: usize = 8;
 
@@ -37,8 +35,9 @@ pub(crate) async fn block_paths(since: i64, paths: &[String]) -> Option<String> 
             texts.push(text);
         }
     }
+    // The two durable log files are each capped at 4 MiB, so scanning the full window is bounded.
     let mut scanned: Vec<(bool, &str)> = Vec::new();
-    'texts: for text in &texts {
+    for text in &texts {
         for line in text.lines().rev() {
             let Some(stamp) = line.as_bytes().get(..19) else {
                 continue;
@@ -47,9 +46,6 @@ pub(crate) async fn block_paths(since: i64, paths: &[String]) -> Option<String> 
                 continue;
             }
             scanned.push((is_signal_line(line), line));
-            if scanned.len() >= MAX_SCAN_LINES {
-                break 'texts;
-            }
         }
     }
     let signals: Vec<usize> = scanned

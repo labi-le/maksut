@@ -1194,6 +1194,35 @@ async fn log_block_keeps_turn_context_and_prioritizes_warnings() {
     );
 }
 
+/// An old warning before a long INFO tail still reaches the audit block.
+///
+/// # Panics
+///
+/// Panics when the fixture or the assertion fails.
+#[cfg(unix)]
+#[tokio::test]
+async fn log_block_keeps_warning_before_large_info_tail() {
+    let dir = tempfile::tempdir().unwrap();
+    let now = unix_now();
+    let stamp = time_fmt::format_log_stamp(now);
+    let path = dir.path().join("maksut.log");
+    let mut text = format!("{stamp} WARN maksut::test: old warning before info tail");
+    text.push('\n');
+    for index in 0_i32..4_100_i32 {
+        writeln!(
+            text,
+            "{stamp} INFO maksut::log_fields: src/log_fields.rs:287: llm response finish_reason=\"stop\" index={index}"
+        )
+        .unwrap();
+    }
+    fs::write(&path, text).unwrap();
+    let paths = vec![path.to_string_lossy().into_owned()];
+    let logs = chat_audit_logs::block_paths(now - 60, &paths)
+        .await
+        .unwrap();
+    assert!(logs.contains("old warning before info tail"), "{logs}");
+}
+
 /// INFO-only windows do not create a log block or bypass the audit gate.
 ///
 /// # Panics
