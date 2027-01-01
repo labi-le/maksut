@@ -36,7 +36,7 @@ fn public_log_fields_hide_paths_and_chat_ids() {
         chat_audit_logs::public_fields(
             "WARN span{chat_id=-1001 message_id=7 user_id=-2002} path=\"/a b\" retry=2"
         ),
-        "WARN span{chat_id=[redacted] message_id=7 user_id=[redacted]} path=[redacted] retry=2"
+        "WARN span{chat_id=[redacted] message_id=[redacted] user_id=[redacted]} path=[redacted] retry=2"
     );
     assert_eq!(
         chat_audit_logs::public_fields("WARN (user_id=-2002), path=/a,b retry=2"),
@@ -52,7 +52,7 @@ fn public_log_fields_hide_paths_and_chat_ids() {
 #[test]
 fn public_log_fields_redact_nested_span_ids() {
     let line = "WARN handle_message{chat_id=[redacted] message_id=229923 user_id=[redacted] owner=true}:reply_with_chat{chat_id=-1002045081420 user_id=-2002 owner=true}:chat_reply_with_proposal{chat_id=-4680813787 user_id=[redacted] owner=true followup=false}";
-    let expected = "WARN handle_message{chat_id=[redacted] message_id=229923 user_id=[redacted] owner=true}:reply_with_chat{chat_id=[redacted] user_id=[redacted] owner=true}:chat_reply_with_proposal{chat_id=[redacted] user_id=[redacted] owner=true followup=false}";
+    let expected = "WARN handle_message{chat_id=[redacted] message_id=[redacted] user_id=[redacted] owner=true}:reply_with_chat{chat_id=[redacted] user_id=[redacted] owner=true}:chat_reply_with_proposal{chat_id=[redacted] user_id=[redacted] owner=true followup=false}";
     assert_eq!(chat_audit_logs::public_fields(line), expected);
 }
 
@@ -85,6 +85,33 @@ fn public_log_fields_preserve_nested_syntax_and_delimiters() {
             "WARN detail=path=/private host=chat_id=-1001 owner=true}:inner{chat_id=-1}"
         ),
         "WARN detail=path=/private host=chat_id=-1001 owner=true}:inner{chat_id=[redacted]}"
+    );
+}
+
+/// Owner identifiers and storage paths in INFO context stay private.
+///
+/// # Panics
+///
+/// Panics when an assertion fails.
+#[test]
+fn public_log_fields_hide_info_identifiers_and_paths() {
+    assert_eq!(
+        chat_audit_logs::public_fields(
+            "INFO maksut: bot identified username=maksut_bot owner_id=987654321 chat_enabled=true"
+        ),
+        "INFO maksut: bot identified username=maksut_bot owner_id=[redacted] chat_enabled=true"
+    );
+    assert_eq!(
+        chat_audit_logs::public_fields(
+            "INFO maksut: settings loaded database_file=Some(\"/data/maksut.db\") download_dir=/data/downloads chat_enabled=true"
+        ),
+        "INFO maksut: settings loaded database_file=[redacted]) download_dir=[redacted] chat_enabled=true"
+    );
+    assert_eq!(
+        chat_audit_logs::public_fields(
+            "INFO span{ownerId=42 task_id=9 databaseFile=/data/maksut.db downloadDir=/data/downloads}"
+        ),
+        "INFO span{ownerId=[redacted] task_id=[redacted] databaseFile=[redacted] downloadDir=[redacted]}"
     );
 }
 
@@ -1061,7 +1088,7 @@ async fn log_block_redacts_nested_span_fields() {
         .await
         .unwrap();
     assert!(logs.contains("owner=true"), "{logs}");
-    assert!(logs.contains("message_id=229923"), "{logs}");
+    assert!(logs.contains("message_id=[redacted]"), "{logs}");
     assert!(logs.contains("followup=false"), "{logs}");
     assert!(logs.contains("chat_id=[redacted]"), "{logs}");
     assert!(logs.contains("user_id=[redacted]"), "{logs}");
@@ -1069,6 +1096,7 @@ async fn log_block_redacts_nested_span_fields() {
     assert!(logs.contains("url_path=[redacted]"), "{logs}");
     assert!(!logs.contains("[[redacted]]"), "{logs}");
     for raw in [
+        "229923",
         "-1002045081420",
         "-4680813787",
         "-555",
@@ -1333,6 +1361,41 @@ async fn log_block_merges_signal_and_turn_logs_without_duplicates() {
     let warning_at = logs.find("duplicate warning marker").expect("warning");
     let after = logs.find("turn context after").expect("after context");
     assert!(before < warning_at && warning_at < after, "{logs}");
+}
+
+/// INFO context next to a warning redacts identifiers and storage paths.
+///
+/// # Panics
+///
+/// Panics when the fixture or the assertion fails.
+#[cfg(unix)]
+#[tokio::test]
+async fn log_block_redacts_info_context_identifiers_and_paths() {
+    let dir = tempfile::tempdir().unwrap();
+    let now = unix_now();
+    let stamp = time_fmt::format_log_stamp(now);
+    let path = dir.path().join("maksut-turns.log");
+    let text = format!(
+        "{stamp} INFO maksut: bot identified username=maksut_bot owner_id=987654321 chat_enabled=true\n\
+         {stamp} WARN maksut: unable to identify bot, retrying in 3s timeout=true\n\
+         {stamp} INFO maksut: settings loaded database_file=Some(\"/data/private/maksut.db\") download_dir=/srv/private/downloads chat_enabled=true\n"
+    );
+    fs::write(&path, text).unwrap();
+    let turn_paths = vec![path.to_string_lossy().into_owned()];
+    let logs = chat_audit_logs::block_logs(now - 60, &[], &turn_paths)
+        .await
+        .unwrap();
+    assert!(logs.contains("unable to identify bot"), "{logs}");
+    assert!(logs.contains("owner_id=[redacted]"), "{logs}");
+    assert!(logs.contains("database_file=[redacted]"), "{logs}");
+    assert!(logs.contains("download_dir=[redacted]"), "{logs}");
+    for raw in [
+        "987654321",
+        "/data/private/maksut.db",
+        "/srv/private/downloads",
+    ] {
+        assert!(!logs.contains(raw), "{raw} leaked: {logs}");
+    }
 }
 
 /// INFO-only windows do not create a log block or bypass the audit gate.

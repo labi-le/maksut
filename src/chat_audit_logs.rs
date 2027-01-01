@@ -7,6 +7,7 @@ use crate::log_redact::{sanitize_line, secret_values};
 use crate::logging::{AUDIT_LOG_PATH, AUDIT_TURN_LOG_PATH};
 use crate::time_fmt::format_log_stamp;
 use core::cmp::Ordering;
+use core::mem;
 use std::collections::HashSet;
 use tokio::fs::read_to_string;
 
@@ -364,7 +365,53 @@ fn key_start(token: &str, eq: usize) -> usize {
 
 /// Whether `key` names a field that must not reach a public issue.
 fn is_private_key(key: &str) -> bool {
-    matches!(key, "path" | "url_path" | "chat_id" | "user_id")
+    key_words(key).iter().any(|word| {
+        matches!(
+            word.as_str(),
+            "id" | "ids"
+                | "path"
+                | "paths"
+                | "file"
+                | "files"
+                | "filename"
+                | "filenames"
+                | "dir"
+                | "dirs"
+                | "directory"
+                | "directories"
+                | "folder"
+                | "folders"
+                | "url"
+                | "urls"
+                | "uri"
+                | "uris"
+        )
+    })
+}
+
+/// Splits a field key into lowercase words at separators and camelCase boundaries.
+fn key_words(key: &str) -> Vec<String> {
+    let mut words = Vec::new();
+    let mut word = String::new();
+    let mut previous_lower = false;
+    for ch in key.chars() {
+        if ch.is_ascii_uppercase() && previous_lower && !word.is_empty() {
+            words.push(mem::take(&mut word));
+        }
+        if ch.is_ascii_alphanumeric() {
+            word.push(ch.to_ascii_lowercase());
+            previous_lower = ch.is_ascii_lowercase() || ch.is_ascii_digit();
+        } else {
+            if !word.is_empty() {
+                words.push(mem::take(&mut word));
+            }
+            previous_lower = false;
+        }
+    }
+    if !word.is_empty() {
+        words.push(word);
+    }
+    words
 }
 
 /// Returns the end of a safe field value without inspecting its contents.
