@@ -183,9 +183,8 @@ fn select_block(scanned: &[(bool, &str)], secrets: &[String]) -> Option<String> 
             let _: bool = chosen.insert(neighbor);
         }
     }
-    let mut selected: Vec<String> = Vec::new();
-    let mut used = 0_usize;
-    for (index, (_, raw)) in scanned.iter().enumerate() {
+    let mut rendered: Vec<(usize, bool, String)> = Vec::new();
+    for (index, (signal, raw)) in scanned.iter().enumerate() {
         if !chosen.contains(&index) {
             continue;
         }
@@ -198,13 +197,28 @@ fn select_block(scanned: &[(bool, &str)], secrets: &[String]) -> Option<String> 
         if capped.is_empty() {
             continue;
         }
-        let cost = capped.chars().count().saturating_add(1);
-        if !selected.is_empty() && used.saturating_add(cost) > MAX_CHARS {
-            break;
-        }
-        used = used.saturating_add(cost);
-        selected.push(capped);
+        rendered.push((index, *signal, capped));
     }
+    let mut kept: HashSet<usize> = HashSet::new();
+    let mut used = 0_usize;
+    for want_signal in [true, false] {
+        for (index, signal, text) in &rendered {
+            if *signal != want_signal {
+                continue;
+            }
+            let cost = text.chars().count().saturating_add(1);
+            if used.saturating_add(cost) > MAX_CHARS {
+                continue;
+            }
+            used = used.saturating_add(cost);
+            let _: bool = kept.insert(*index);
+        }
+    }
+    let mut selected: Vec<&str> = rendered
+        .iter()
+        .filter(|(index, _, _)| kept.contains(index))
+        .map(|(_, _, text)| text.as_str())
+        .collect();
     if selected.is_empty() {
         return None;
     }

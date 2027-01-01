@@ -1251,6 +1251,38 @@ async fn log_block_keeps_warning_before_large_info_tail() {
     assert!(logs.contains("old warning before info tail"), "{logs}");
 }
 
+/// The character budget keeps warning lines ahead of newer turn context.
+///
+/// # Panics
+///
+/// Panics when the fixture or the assertion fails.
+#[cfg(unix)]
+#[tokio::test]
+async fn log_block_favors_signals_when_char_budget_binds() {
+    let dir = tempfile::tempdir().unwrap();
+    let now = unix_now();
+    let stamp = time_fmt::format_log_stamp(now);
+    let path = dir.path().join("maksut-turns.log");
+    let padding = "x".repeat(420);
+    let text: String = (0_i32..=48_i32)
+        .rev()
+        .map(|index| match index {
+            8_i32 => format!("{stamp} WARN maksut::test: newest warning marker {padding}\n"),
+            40_i32 => format!("{stamp} ERROR maksut::test: older warning marker {padding}\n"),
+            _ => format!("{stamp} INFO maksut::test: context index={index} {padding}\n"),
+        })
+        .collect();
+    fs::write(&path, text).unwrap();
+    let paths = vec![path.to_string_lossy().into_owned()];
+    let logs = chat_audit_logs::block_logs(now - 60, &[], &paths)
+        .await
+        .unwrap();
+    assert!(logs.contains("newest warning marker"), "{logs}");
+    assert!(logs.contains("older warning marker"), "{logs}");
+    assert!(logs.chars().count() <= 10_000, "{}", logs.chars().count());
+    assert!(logs.lines().count() <= 60, "{}", logs.lines().count());
+}
+
 /// A dense WARN/ERROR window still carries neighboring turn context.
 ///
 /// # Panics
