@@ -4,8 +4,9 @@ use crate::Url;
 use crate::chat_audit_render::redact;
 use crate::chat_text::is_bidi_or_control;
 use crate::log_redact::{sanitize_line, secret_values};
-use crate::logging::AUDIT_LOG_PATH;
+use crate::logging::{AUDIT_LOG_PATH, AUDIT_TURN_LOG_PATH};
 use crate::time_fmt::format_log_stamp;
+use core::cmp::Ordering;
 use std::collections::HashSet;
 use tokio::fs::read_to_string;
 
@@ -20,24 +21,51 @@ const CONTEXT_RADIUS: usize = 8;
 
 /// Returns redacted WARN/ERROR lines since `since` with their turn context, or `None` when the window has no warning or error.
 pub(crate) async fn block(since: i64) -> Option<String> {
-    let paths = [AUDIT_LOG_PATH.to_owned(), format!("{AUDIT_LOG_PATH}.1")];
-    block_paths(since, &paths).await
+    let signal_paths = durable_paths(AUDIT_LOG_PATH);
+    let turn_paths = durable_paths(AUDIT_TURN_LOG_PATH);
+    block_logs(since, &signal_paths, &turn_paths).await
 }
 
-/// Returns redacted WARN/ERROR lines from explicit log paths with their turn context.
-pub(crate) async fn block_paths(since: i64, paths: &[String]) -> Option<String> {
-    let since_stamp: String = format_log_stamp(since).chars().take(19).collect();
-    let since_bytes = since_stamp.as_bytes();
+/// Returns the current and rotated path for one durable log.
+fn durable_paths(base: &str) -> [String; 2] {
+    [base.to_owned(), format!("{base}.1")]
+}
+
+/// Returns redacted WARN/ERROR lines from the signal log merged with the full-turn log.
+pub(crate) async fn block_logs(
+    since: i64,
+    signal_paths: &[String],
+    turn_paths: &[String],
+) -> Option<String> {
+    let since_stamp = since_stamp(since);
     let secrets = secret_values();
-    let mut texts: Vec<String> = Vec::with_capacity(paths.len());
+    let signal_texts = read_texts(signal_paths).await;
+    let turn_texts = read_texts(turn_paths).await;
+    let signal_lines = window_lines(&signal_texts, since_stamp.as_bytes());
+    let turn_lines = window_lines(&turn_texts, since_stamp.as_bytes());
+    select_block(&merge_lines(turn_lines, signal_lines), &secrets)
+}
+
+/// Builds the 19-character timestamp prefix used for window filtering.
+fn since_stamp(since: i64) -> String {
+    format_log_stamp(since).chars().take(19).collect()
+}
+
+/// Reads existing files among `paths`, ignoring missing or unreadable ones.
+async fn read_texts(paths: &[String]) -> Vec<String> {
+    let mut texts = Vec::with_capacity(paths.len());
     for path in paths {
         if let Ok(text) = read_to_string(path).await {
             texts.push(text);
         }
     }
-    // The two durable log files are each capped at 4 MiB, so scanning the full window is bounded.
-    let mut scanned: Vec<(bool, &str)> = Vec::new();
-    for text in &texts {
+    texts
+}
+
+/// Returns lines in `texts` at or after `since_bytes`, newest first.
+fn window_lines<'text>(texts: &'text [String], since_bytes: &[u8]) -> Vec<&'text str> {
+    let mut lines = Vec::new();
+    for text in texts {
         for line in text.lines().rev() {
             let Some(stamp) = line.as_bytes().get(..19) else {
                 continue;
@@ -45,9 +73,89 @@ pub(crate) async fn block_paths(since: i64, paths: &[String]) -> Option<String> 
             if stamp < since_bytes {
                 continue;
             }
-            scanned.push((is_signal_line(line), line));
+            lines.push(line);
         }
     }
+    lines
+}
+
+/// Returns the 19-character timestamp prefix of a formatted log line.
+fn line_stamp(line: &str) -> &str {
+    line.get(..19).unwrap_or("")
+}
+
+/// Merges newest-first turn and signal lines, dropping duplicate warnings from the signal log.
+fn merge_lines<'text>(
+    turn_lines: Vec<&'text str>,
+    signal_lines: Vec<&'text str>,
+) -> Vec<(bool, &'text str)> {
+    let mut merged = Vec::with_capacity(turn_lines.len().saturating_add(signal_lines.len()));
+    let mut turns = turn_lines.into_iter().peekable();
+    let mut signals = signal_lines.into_iter().peekable();
+    loop {
+        let turn = turns.peek().copied();
+        let signal = signals.peek().copied();
+        match (turn, signal) {
+            (Some(turn_line), Some(signal_line)) => {
+                let turn_stamp = line_stamp(turn_line);
+                let signal_stamp = line_stamp(signal_line);
+                match signal_stamp.cmp(turn_stamp) {
+                    Ordering::Greater => {
+                        if let Some(line) = signals.next() {
+                            merged.push((is_signal_line(line), line));
+                        }
+                    }
+                    Ordering::Less => {
+                        if let Some(line) = turns.next() {
+                            merged.push((is_signal_line(line), line));
+                        }
+                    }
+                    Ordering::Equal => {
+                        let stamp = turn_stamp;
+                        let mut turn_group: Vec<&'text str> = Vec::new();
+                        while let Some(line) = turns.peek().copied() {
+                            if line_stamp(line) != stamp {
+                                break;
+                            }
+                            let Some(next) = turns.next() else {
+                                break;
+                            };
+                            merged.push((is_signal_line(next), next));
+                            turn_group.push(next);
+                        }
+                        let turn_set: HashSet<&str> = turn_group.into_iter().collect();
+                        while let Some(line) = signals.peek().copied() {
+                            if line_stamp(line) != stamp {
+                                break;
+                            }
+                            let Some(next) = signals.next() else {
+                                break;
+                            };
+                            if !turn_set.contains(next) {
+                                merged.push((is_signal_line(next), next));
+                            }
+                        }
+                    }
+                }
+            }
+            (Some(_), None) => {
+                if let Some(line) = turns.next() {
+                    merged.push((is_signal_line(line), line));
+                }
+            }
+            (None, Some(_)) => {
+                if let Some(line) = signals.next() {
+                    merged.push((is_signal_line(line), line));
+                }
+            }
+            (None, None) => break,
+        }
+    }
+    merged
+}
+
+/// Selects warnings with neighboring turn context, renders them and caps the block.
+fn select_block(scanned: &[(bool, &str)], secrets: &[String]) -> Option<String> {
     let signals: Vec<usize> = scanned
         .iter()
         .enumerate()
@@ -80,7 +188,7 @@ pub(crate) async fn block_paths(since: i64, paths: &[String]) -> Option<String> 
         if !chosen.contains(&index) {
             continue;
         }
-        let sanitized = sanitize_line(raw, &secrets);
+        let sanitized = sanitize_line(raw, secrets);
         let public = public_fields(&strip_controls(&sanitized));
         let shortened = shorten_urls(&public);
         let Some(capped) = redact(&shortened, LINE_CHARS) else {

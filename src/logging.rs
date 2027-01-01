@@ -22,17 +22,24 @@ use tracing_subscriber::fmt::time::FormatTime;
 pub(crate) const DEFAULT_LOG_LIMIT: usize = 50;
 /// Hard cap on the number of lines a single `read_logs` call may return.
 pub(crate) const MAX_LOG_LIMIT: usize = 200;
-/// Durable audit log that the chat audit attaches to issues.
+/// Durable WARN/ERROR log that opens chat-audit issues.
 pub(crate) const AUDIT_LOG_PATH: &str = "/data/logs/maksut.log";
-/// Rotation cap for the durable log.
+/// Durable INFO/WARN/ERROR full-turn log that supplies context around warnings/errors.
+pub(crate) const AUDIT_TURN_LOG_PATH: &str = "/data/logs/maksut-turns.log";
+/// Rotation cap for each durable log.
 const AUDIT_LOG_MAX_BYTES: u64 = 4 * 1024 * 1024;
-/// Writer queue depth; a full queue drops lines instead of blocking.
+/// Writer queue depth per durable log; a full queue drops lines instead of blocking.
 const AUDIT_LOG_QUEUE: usize = 256;
-/// Per-event byte cap for the durable log.
+/// Per-event byte cap for the durable logs.
 const AUDIT_LOG_LINE_MAX_BYTES: usize = 64 * 1024;
 
-/// Reports whether an event belongs in the durable audit log.
+/// Reports whether an event belongs in the durable WARN/ERROR log.
 pub(crate) const fn audits(level: tracing::Level) -> bool {
+    matches!(level, tracing::Level::WARN | tracing::Level::ERROR)
+}
+
+/// Reports whether an event belongs in the durable full-turn log.
+pub(crate) const fn audit_turns(level: tracing::Level) -> bool {
     matches!(
         level,
         tracing::Level::INFO | tracing::Level::WARN | tracing::Level::ERROR
@@ -179,8 +186,11 @@ impl LogRing {
 
 /// Global ring installed by `init`.
 static RING: Mutex<Option<LogRing>> = Mutex::new(None);
-/// Sender for the durable audit log.
-static AUDIT_LOG: LazyLock<SyncSender<String>> = LazyLock::new(start_audit_log);
+/// Sender for the durable WARN/ERROR log.
+static AUDIT_LOG: LazyLock<SyncSender<String>> = LazyLock::new(|| start_audit_log(AUDIT_LOG_PATH));
+/// Sender for the durable full-turn log.
+static AUDIT_TURN_LOG: LazyLock<SyncSender<String>> =
+    LazyLock::new(|| start_audit_log(AUDIT_TURN_LOG_PATH));
 
 /// Locks the global ring, recovering from a poisoned mutex.
 fn ring() -> MutexGuard<'static, Option<LogRing>> {
@@ -299,7 +309,7 @@ impl Drop for TeeWriter {
         if let Some(ring) = ring().as_mut() {
             ring.push(LogLine::new(level, &self.target, &self.buffer));
         }
-        if audits(level) {
+        if audit_turns(level) {
             let mut line = mem::take(&mut self.buffer);
             if line.len() > AUDIT_LOG_LINE_MAX_BYTES {
                 let mut cut = AUDIT_LOG_LINE_MAX_BYTES.saturating_sub(1);
@@ -309,21 +319,28 @@ impl Drop for TeeWriter {
                 line.truncate(cut);
                 line.push('\n');
             }
-            let _sent = AUDIT_LOG.try_send(line);
+            if audits(level) {
+                let _sent = AUDIT_LOG.try_send(line.clone());
+            }
+            let _sent = AUDIT_TURN_LOG.try_send(line);
         }
     }
 }
 
-/// Starts the writer thread for the durable log.
-fn start_audit_log() -> SyncSender<String> {
+/// Starts the writer thread for one durable log.
+fn start_audit_log(path: &'static str) -> SyncSender<String> {
     let (sender, receiver) = sync_channel(AUDIT_LOG_QUEUE);
-    let _writer = thread::spawn(move || audit_log_writer(&receiver));
+    let _writer = thread::spawn(move || audit_log_writer(&receiver, path));
     sender
 }
 
-/// Appends audit lines and rotates at the size cap.
-fn audit_log_writer(receiver: &Receiver<String>) {
-    let path = Path::new(AUDIT_LOG_PATH);
+/// Appends durable lines and rotates at the size cap.
+fn audit_log_writer(receiver: &Receiver<String>, log_path: &str) {
+    audit_log_writer_at(receiver, Path::new(log_path), AUDIT_LOG_MAX_BYTES);
+}
+
+/// Appends lines to `path` until the channel closes, rotating once at `max_bytes`.
+pub(crate) fn audit_log_writer_at(receiver: &Receiver<String>, path: &Path, max_bytes: u64) {
     let Some(dir) = path.parent() else {
         return;
     };
@@ -336,7 +353,7 @@ fn audit_log_writer(receiver: &Receiver<String>) {
     let mut written = file.metadata().map_or(0, |meta| meta.len());
     while let Ok(line) = receiver.recv() {
         let size = u64::try_from(line.len()).unwrap_or(u64::MAX);
-        if written.saturating_add(size) > AUDIT_LOG_MAX_BYTES {
+        if written.saturating_add(size) > max_bytes {
             let _renamed = fs::rename(path, path.with_extension("log.1"));
             let Ok(reopened) = fs::OpenOptions::new().create(true).append(true).open(path) else {
                 return;

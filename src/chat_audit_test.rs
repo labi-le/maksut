@@ -1002,7 +1002,7 @@ async fn log_only_jev_opens_gate_and_reaches_prompt() {
     );
     fs::write(&path, log).unwrap();
     let paths = vec![path.to_string_lossy().into_owned()];
-    let logs = chat_audit_logs::block_paths(now - 60, &paths)
+    let logs = chat_audit_logs::block_logs(now - 60, &[], &paths)
         .await
         .unwrap();
     assert!(logs.contains("jev request failed"), "{logs}");
@@ -1057,7 +1057,7 @@ async fn log_block_redacts_nested_span_fields() {
     );
     fs::write(&path, text).unwrap();
     let paths = vec![path.to_string_lossy().into_owned()];
-    let logs = chat_audit_logs::block_paths(now - 60, &paths)
+    let logs = chat_audit_logs::block_logs(now - 60, &[], &paths)
         .await
         .unwrap();
     assert!(logs.contains("owner=true"), "{logs}");
@@ -1118,7 +1118,7 @@ async fn log_block_redacts_secrets_ids_urls_and_controls() {
     .unwrap();
     fs::write(&path, text).unwrap();
     let paths = vec![path.to_string_lossy().into_owned()];
-    let logs = chat_audit_logs::block_paths(now - 60, &paths)
+    let logs = chat_audit_logs::block_logs(now - 60, &[], &paths)
         .await
         .unwrap();
     assert!(logs.lines().count() <= 60, "{}", logs.lines().count());
@@ -1174,7 +1174,7 @@ async fn log_block_keeps_turn_context_and_prioritizes_warnings() {
     }
     fs::write(&path, text).unwrap();
     let paths = vec![path.to_string_lossy().into_owned()];
-    let logs = chat_audit_logs::block_paths(now - 60, &paths)
+    let logs = chat_audit_logs::block_logs(now - 60, &[], &paths)
         .await
         .unwrap();
     assert!(logs.lines().count() <= 60, "{}", logs.lines().count());
@@ -1217,7 +1217,7 @@ async fn log_block_keeps_warning_before_large_info_tail() {
     }
     fs::write(&path, text).unwrap();
     let paths = vec![path.to_string_lossy().into_owned()];
-    let logs = chat_audit_logs::block_paths(now - 60, &paths)
+    let logs = chat_audit_logs::block_logs(now - 60, &[], &paths)
         .await
         .unwrap();
     assert!(logs.contains("old warning before info tail"), "{logs}");
@@ -1250,11 +1250,89 @@ async fn log_block_keeps_context_in_high_signal_window() {
     .unwrap();
     fs::write(&path, text).unwrap();
     let paths = vec![path.to_string_lossy().into_owned()];
-    let logs = chat_audit_logs::block_paths(now - 60, &paths)
+    let logs = chat_audit_logs::block_logs(now - 60, &[], &paths)
         .await
         .unwrap();
     assert!(logs.contains("chat turn finished outcome=\"ok\""), "{logs}");
     assert!(logs.lines().count() <= 60, "{}", logs.lines().count());
+}
+
+/// A signal survives INFO rotation when only its rotated warning file remains.
+///
+/// # Panics
+///
+/// Panics when the fixture or the assertion fails.
+#[cfg(unix)]
+#[tokio::test]
+async fn log_block_keeps_signal_when_turn_log_rotates() {
+    let dir = tempfile::tempdir().unwrap();
+    let now = unix_now();
+    let old_stamp = time_fmt::format_log_stamp(now - 300);
+    let stamp = time_fmt::format_log_stamp(now);
+    let signal_current = dir.path().join("maksut.log");
+    let signal_rotated = dir.path().join("maksut.log.1");
+    let turn_current = dir.path().join("maksut-turns.log");
+    fs::write(&signal_current, "").unwrap();
+    fs::write(
+        &signal_rotated,
+        format!("{old_stamp} WARN maksut::test: rotated warning marker\n"),
+    )
+    .unwrap();
+    let mut turn = String::new();
+    for index in 0_i32..4_100_i32 {
+        writeln!(turn, "{stamp} INFO maksut::test: info flood index={index}").unwrap();
+    }
+    fs::write(&turn_current, turn).unwrap();
+    let signal_paths = vec![
+        signal_current.to_string_lossy().into_owned(),
+        signal_rotated.to_string_lossy().into_owned(),
+    ];
+    let turn_paths = vec![turn_current.to_string_lossy().into_owned()];
+    let logs = chat_audit_logs::block_logs(now - 3_600, &signal_paths, &turn_paths)
+        .await
+        .unwrap();
+    assert!(logs.contains("rotated warning marker"), "{logs}");
+    assert!(logs.lines().count() <= 60, "{}", logs.lines().count());
+}
+
+/// Signal and turn logs merge chronologically without duplicating a warning.
+///
+/// # Panics
+///
+/// Panics when the fixture or the assertion fails.
+#[cfg(unix)]
+#[tokio::test]
+async fn log_block_merges_signal_and_turn_logs_without_duplicates() {
+    let dir = tempfile::tempdir().unwrap();
+    let now = unix_now();
+    let stamp = time_fmt::format_log_stamp(now);
+    let signal = dir.path().join("maksut.log");
+    let turn = dir.path().join("maksut-turns.log");
+    let warning = format!("{stamp} WARN maksut::test: duplicate warning marker");
+    fs::write(&signal, format!("{warning}\n")).unwrap();
+    fs::write(
+        &turn,
+        format!(
+            "{stamp} INFO maksut::test: turn context before\n\
+             {warning}\n\
+             {stamp} INFO maksut::test: turn context after\n"
+        ),
+    )
+    .unwrap();
+    let signal_paths = vec![signal.to_string_lossy().into_owned()];
+    let turn_paths = vec![turn.to_string_lossy().into_owned()];
+    let logs = chat_audit_logs::block_logs(now - 60, &signal_paths, &turn_paths)
+        .await
+        .unwrap();
+    assert_eq!(
+        logs.matches("duplicate warning marker").count(),
+        1,
+        "{logs}"
+    );
+    let before = logs.find("turn context before").expect("before context");
+    let warning_at = logs.find("duplicate warning marker").expect("warning");
+    let after = logs.find("turn context after").expect("after context");
+    assert!(before < warning_at && warning_at < after, "{logs}");
 }
 
 /// INFO-only windows do not create a log block or bypass the audit gate.
@@ -1276,7 +1354,7 @@ async fn log_block_ignores_info_only_window() {
     );
     fs::write(&path, text).unwrap();
     let paths = vec![path.to_string_lossy().into_owned()];
-    let logs = chat_audit_logs::block_paths(now - 60, &paths).await;
+    let logs = chat_audit_logs::block_logs(now - 60, &[], &paths).await;
     assert!(logs.is_none(), "{logs:?}");
     let digest = chat_audit_digest::build_digest(&settings, 0).await.unwrap();
     assert_eq!(

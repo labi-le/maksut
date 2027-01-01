@@ -1,4 +1,7 @@
 use crate::logging::*;
+use std::fs;
+use std::sync::mpsc::sync_channel;
+use std::thread;
 
 fn query<'text>(
     level: Option<&'text str>,
@@ -29,12 +32,39 @@ fn texts(ring: &LogRing, query: &LogQuery<'_>) -> Vec<String> {
 /// # Panics
 ///
 /// Panics when an assertion in the test body fails.
-fn durable_log_takes_turn_context_without_debug() {
+fn durable_logs_separate_warnings_from_turn_context() {
+    assert_ne!(AUDIT_LOG_PATH, AUDIT_TURN_LOG_PATH);
     assert!(audits(tracing::Level::ERROR));
     assert!(audits(tracing::Level::WARN));
-    assert!(audits(tracing::Level::INFO));
+    assert!(!audits(tracing::Level::INFO));
     assert!(!audits(tracing::Level::DEBUG));
     assert!(!audits(tracing::Level::TRACE));
+    assert!(audit_turns(tracing::Level::ERROR));
+    assert!(audit_turns(tracing::Level::WARN));
+    assert!(audit_turns(tracing::Level::INFO));
+    assert!(!audit_turns(tracing::Level::DEBUG));
+    assert!(!audit_turns(tracing::Level::TRACE));
+}
+
+#[test]
+/// # Panics
+///
+/// Panics when the assertion in the test body fails.
+fn durable_writer_rotates_into_one_backup() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("maksut.log");
+    let writer_path = path.clone();
+    let (sender, receiver) = sync_channel(8);
+    let writer = thread::spawn(move || audit_log_writer_at(&receiver, &writer_path, 10));
+    sender.send("123456\n".to_owned()).unwrap();
+    sender.send("abcdef\n".to_owned()).unwrap();
+    drop(sender);
+    writer.join().unwrap();
+    assert_eq!(fs::read_to_string(&path).unwrap(), "abcdef\n");
+    assert_eq!(
+        fs::read_to_string(path.with_extension("log.1")).unwrap(),
+        "123456\n"
+    );
 }
 
 #[test]
