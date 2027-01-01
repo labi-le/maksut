@@ -56,17 +56,13 @@ pub(crate) async fn block_paths(since: i64, paths: &[String]) -> Option<String> 
     if signals.is_empty() {
         return None;
     }
+    // Add each warning's turn context before the next warning so a dense signal window does not starve context.
     let mut chosen: HashSet<usize> = HashSet::new();
     for &index in &signals {
         if chosen.len() >= MAX_LINES {
             break;
         }
         let _: bool = chosen.insert(index);
-    }
-    for &index in &signals {
-        if chosen.len() >= MAX_LINES {
-            break;
-        }
         let start = index.saturating_sub(CONTEXT_RADIUS);
         let end = index
             .saturating_add(CONTEXT_RADIUS)
