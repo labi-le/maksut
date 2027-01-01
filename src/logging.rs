@@ -24,7 +24,7 @@ pub(crate) const DEFAULT_LOG_LIMIT: usize = 50;
 pub(crate) const MAX_LOG_LIMIT: usize = 200;
 /// Durable WARN/ERROR log that opens chat-audit issues.
 pub(crate) const AUDIT_LOG_PATH: &str = "/data/logs/maksut.log";
-/// Durable INFO/WARN/ERROR full-turn log that supplies context around warnings/errors.
+/// Durable INFO/WARN/ERROR full-turn log that supplies context around warnings/errors; INFO lines are written only when `log.level` allows INFO.
 pub(crate) const AUDIT_TURN_LOG_PATH: &str = "/data/logs/maksut-turns.log";
 /// Rotation cap for each durable log.
 const AUDIT_LOG_MAX_BYTES: u64 = 4 * 1024 * 1024;

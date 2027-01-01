@@ -4,7 +4,7 @@
 
 ## Логи хода
 
-`<chat_logs type="data">` держит строки WARN/ERROR и соседние строки полного хода (INFO): `llm response` с `finish_reason`, итог повтора `empty reply, retry finished` с `recovered`, доставку `chat reply delivered`/`chat error reply sent` и завершение хода `chat turn finished` или `Chat reply failed`. Предупреждение о повторе или таймауте само по себе не доказывает, что участник остался без ответа: смотри на итог хода. Если ход завершился `chat turn finished` и ответ доставлен, это не проблема; ссылайся в `evidence` на итоговые строки хода.
+`<chat_logs type="data">` держит строки WARN/ERROR и соседние строки полного хода (INFO), если `log.level` пропускает INFO (`trace`, `debug` или `info`, по умолчанию `info`): `llm response` с `finish_reason`, итог повтора `empty reply, retry finished` с `recovered`, доставку `chat reply delivered`/`chat error reply sent` и завершение хода `chat turn finished` или `Chat reply failed`. Если INFO-строк хода нет из-за `log.level` (`warn`/`error`/`off`), не считай отсутствие итога доказательством, что ответ не доставлен: опирайся на имеющиеся WARN/ERROR и дайджест. Предупреждение о повторе или таймауте само по себе не доказывает, что участник остался без ответа: смотри на итог хода. Если ход завершился `chat turn finished` и ответ доставлен, это не проблема; ссылайся в `evidence` на итоговые строки хода.
 
 ## Что считать проблемой
 
