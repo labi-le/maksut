@@ -346,15 +346,14 @@ pub(crate) async fn finish_success(
         finish_delivery_error(cfg, run_id, cost, finished_at).await;
         return;
     }
-    let preview = if !skip_text && delivery.message_id.is_some() {
-        sanitize_text_redacted(&reply.text, 500)
-    } else if sticker_delivered && attachments.sent == 0 {
-        "[стикер]".to_owned()
-    } else {
-        "вложение".to_owned()
+    let delivery_log = DeliveryLog {
+        run_id,
+        delivered_text: !skip_text && delivery.message_id.is_some(),
+        delivered_sticker: sticker_delivered,
+        delivered_attachments: attachments.sent,
     };
-    let text_reached = !skip_text && delivery.message_id.is_some();
-    log_delivery(run_id, text_reached, sticker_delivered, attachments.sent);
+    let preview = delivery_log.preview(&reply);
+    log_delivery(&delivery_log);
     let _finished: Result<(), TaskError> = finish_run(
         &cfg.database,
         run_id,
@@ -367,13 +366,38 @@ pub(crate) async fn finish_success(
     .await;
 }
 
+/// Which parts of one scheduled reply reached the chat.
+struct DeliveryLog {
+    /// Scheduled task run identifier.
+    run_id: i64,
+    /// Whether reply text reached the chat.
+    delivered_text: bool,
+    /// Whether a sticker reached the chat.
+    delivered_sticker: bool,
+    /// Number of attachments delivered to the chat.
+    delivered_attachments: usize,
+}
+
+impl DeliveryLog {
+    /// Builds the preview stored with the run result.
+    fn preview(&self, reply: &ChatReply) -> String {
+        if self.delivered_text {
+            sanitize_text_redacted(&reply.text, 500)
+        } else if self.delivered_sticker && self.delivered_attachments == 0 {
+            "[стикер]".to_owned()
+        } else {
+            "вложение".to_owned()
+        }
+    }
+}
+
 /// Logs which parts of a scheduled reply reached the chat.
-fn log_delivery(run_id: i64, text: bool, sticker: bool, attachments: usize) {
+fn log_delivery(delivery: &DeliveryLog) {
     tracing::info!(
-        run_id,
-        delivered_text = text,
-        delivered_sticker = sticker,
-        delivered_attachments = attachments,
+        run_id = delivery.run_id,
+        delivered_text = delivery.delivered_text,
+        delivered_sticker = delivery.delivered_sticker,
+        delivered_attachments = delivery.delivered_attachments,
         "scheduled turn reply delivered"
     );
 }
