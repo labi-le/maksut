@@ -7,6 +7,8 @@ pub(crate) struct Completion {
     pub message: Value,
     /// Token usage the provider reported, when it reported any.
     pub usage: Option<Usage>,
+    /// Provider `finish_reason` for this completion, when it returned one.
+    pub finish_reason: Option<String>,
 }
 
 /// The title generator's output; usage survives even when the reply is empty,

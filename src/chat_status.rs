@@ -507,7 +507,7 @@ pub(crate) async fn resolve_status_reply(
         author_name: ctx.sender_name.to_owned(),
     };
     let repaired = match ctx.chat.complete_with(&repair_request, false, false).await {
-        Ok(Completion { message, usage }) => {
+        Ok(Completion { message, usage, .. }) => {
             usage_site
                 .record(ctx.pool, &ctx.chat.model, KIND_STATUS_REPAIR, usage)
                 .await;

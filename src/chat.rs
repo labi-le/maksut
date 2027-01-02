@@ -259,7 +259,7 @@ struct TurnFinish {
     stub: Option<rich_message::MessageReceipt>,
 }
 
-/// Logs the finished turn and delivers either the reply or the error reply.
+/// Delivers either the successful reply or the error reply for a finished turn.
 async fn finish_chat_turn(
     bot: &Bot,
     message: &Message,
@@ -271,21 +271,11 @@ async fn finish_chat_turn(
 ) {
     match result {
         Ok(mut reply) => {
-            tracing::info!(
-                elapsed_ms = elapsed_ms(finish.started),
-                outcome = "ok",
-                "chat turn finished"
-            );
             reply.initiative = finish.initiative;
             reply.started_at = Some(finish.admitted_at);
             deliver_chat_reply(bot, message, cfg, chat, turn.followup, reply, finish.stub).await;
         }
         Err(reason) => {
-            tracing::error!(
-                reason = %reason,
-                elapsed_ms = elapsed_ms(finish.started),
-                "Chat reply failed"
-            );
             if reason == "empty" {
                 chat_incidents::record(
                     &cfg.database,
@@ -420,6 +410,38 @@ pub(crate) async fn chat_reply_with_proposal(
 /// request fails, a research reply cannot be styled, or the tool rounds end
 /// without a reply.
 async fn chat_reply_with_options(
+    chat: &ChatConfig,
+    pool: &SqlitePool,
+    stickers: &StickerReplies,
+    catalog: &StickerCatalog,
+    turn: &ChatTurn<'_>,
+    options: ChatTurnOptions<'_>,
+) -> Result<ChatReply, String> {
+    let started = time::Instant::now();
+    let result = chat_reply_inner(chat, pool, stickers, catalog, turn, options).await;
+    match &result {
+        Ok(_) => tracing::info!(
+            elapsed_ms = elapsed_ms(started),
+            outcome = "ok",
+            "chat turn finished"
+        ),
+        Err(reason) => tracing::error!(
+            reason = %reason,
+            elapsed_ms = elapsed_ms(started),
+            "Chat reply failed"
+        ),
+    }
+    result
+}
+
+/// Runs the shared chat turn body before completion logging.
+///
+/// # Errors
+///
+/// Returns a user-safe reason when the context cannot be loaded, the model
+/// request fails, a research reply cannot be styled, or the tool rounds end
+/// without a reply.
+async fn chat_reply_inner(
     chat: &ChatConfig,
     pool: &SqlitePool,
     stickers: &StickerReplies,
@@ -1016,10 +1038,9 @@ async fn run_chat_rounds(
             force_synthesis,
         );
         llm_round(round, max_tokens, request.reasoning, state.research.used);
-        let Completion {
-            message: mut reply,
-            usage,
-        } = complete_or_record(ctx, chat, turn, &request, force_synthesis, &mut state).await?;
+        let completion =
+            complete_or_record(ctx, chat, turn, &request, force_synthesis, &mut state).await?;
+        let (mut reply, usage) = (completion.message, completion.usage);
         usage_site
             .record(ctx.pool, &chat.model, scope.usage_kind, usage)
             .await;
@@ -1035,6 +1056,7 @@ async fn run_chat_rounds(
             &retry_usage,
             &mut state,
             &mut reply,
+            completion.finish_reason.as_deref(),
         )
         .await;
         let calls = tool_calls(&reply, force_synthesis);
@@ -1648,6 +1670,7 @@ async fn retry_without_reasoning(
     usage: &RetryUsage<'_>,
     state: &mut ToolState,
     reply: &mut Value,
+    provider_finish_reason: Option<&str>,
 ) {
     if !request.reasoning
         || !chat.judge.mode.is_configured()
@@ -1656,12 +1679,7 @@ async fn retry_without_reasoning(
     {
         return;
     }
-    let finish_reason = log_fields::finish_kind(
-        reply
-            .get("finish_reason")
-            .and_then(Value::as_str)
-            .unwrap_or(""),
-    );
+    let finish_reason = log_fields::finish_kind(provider_finish_reason.unwrap_or(""));
     let raw_len = reply
         .get("content")
         .and_then(Value::as_str)
@@ -1678,17 +1696,43 @@ async fn retry_without_reasoning(
     );
     state.reasoning_exhausted = true;
     *request = request.without_reasoning();
-    if let Ok(Completion {
-        message: retry,
-        usage: retry_usage,
-    }) = chat.complete_with(request, !force_synthesis, false).await
-    {
-        usage
-            .usage_site
-            .record(usage.pool, &chat.model, usage.kind, retry_usage)
-            .await;
-        if !reply_is_empty(&retry) {
-            *reply = retry;
+    match chat.complete_with(request, !force_synthesis, false).await {
+        Ok(Completion {
+            message: retry,
+            usage: retry_usage,
+            finish_reason: retry_reason,
+        }) => {
+            usage
+                .usage_site
+                .record(usage.pool, &chat.model, usage.kind, retry_usage)
+                .await;
+            let recovered = !reply_is_empty(&retry);
+            let retry_finish_reason =
+                log_fields::finish_kind(retry_reason.as_deref().unwrap_or(""));
+            let retry_raw_len = retry
+                .get("content")
+                .and_then(Value::as_str)
+                .map_or(0, |text| text.chars().count());
+            let retry_tool_calls = retry
+                .get("tool_calls")
+                .and_then(Value::as_array)
+                .is_some_and(|calls| !calls.is_empty());
+            tracing::info!(
+                retry_finish_reason,
+                retry_raw_len,
+                retry_tool_calls,
+                recovered,
+                "empty reply, retry finished"
+            );
+            if recovered {
+                *reply = retry;
+            }
+        }
+        Err(error) => {
+            tracing::warn!(
+                reason = %error.reason(),
+                "empty reply, retry failed"
+            );
         }
     }
 }

@@ -638,27 +638,22 @@ async fn completion_once(
     };
     let finish_reason = value
         .pointer("/choices/0/finish_reason")
-        .and_then(Value::as_str)
-        .unwrap_or("");
+        .and_then(Value::as_str);
     llm_response(
         started,
-        finish_reason,
+        finish_reason.unwrap_or(""),
         usage.map(|reported| u64::try_from(reported.input_tokens).unwrap_or_default()),
         usage.map(|reported| u64::try_from(reported.output_tokens).unwrap_or_default()),
     );
     if with_reasoning
         && chat.judge.mode.is_configured()
-        && let (Some(obj), Some(fr)) = (
-            msg.as_object_mut(),
-            value
-                .pointer("/choices/0/finish_reason")
-                .and_then(Value::as_str),
-        )
+        && let (Some(obj), Some(fr)) = (msg.as_object_mut(), finish_reason)
     {
         drop(obj.insert("finish_reason".to_owned(), Value::String(fr.to_owned())));
     }
     Ok(Completion {
         message: msg,
         usage,
+        finish_reason: finish_reason.map(str::to_owned),
     })
 }

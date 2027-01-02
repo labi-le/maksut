@@ -36,7 +36,7 @@ fn public_log_fields_hide_paths_and_chat_ids() {
         chat_audit_logs::public_fields(
             "WARN span{chat_id=-1001 message_id=7 user_id=-2002} path=\"/a b\" retry=2"
         ),
-        "WARN span{chat_id=[redacted] message_id=7 user_id=[redacted]} path=[redacted] retry=2"
+        "WARN span{chat_id=[redacted] message_id=[redacted] user_id=[redacted]} path=[redacted] retry=2"
     );
     assert_eq!(
         chat_audit_logs::public_fields("WARN (user_id=-2002), path=/a,b retry=2"),
@@ -52,7 +52,7 @@ fn public_log_fields_hide_paths_and_chat_ids() {
 #[test]
 fn public_log_fields_redact_nested_span_ids() {
     let line = "WARN handle_message{chat_id=[redacted] message_id=229923 user_id=[redacted] owner=true}:reply_with_chat{chat_id=-1002045081420 user_id=-2002 owner=true}:chat_reply_with_proposal{chat_id=-4680813787 user_id=[redacted] owner=true followup=false}";
-    let expected = "WARN handle_message{chat_id=[redacted] message_id=229923 user_id=[redacted] owner=true}:reply_with_chat{chat_id=[redacted] user_id=[redacted] owner=true}:chat_reply_with_proposal{chat_id=[redacted] user_id=[redacted] owner=true followup=false}";
+    let expected = "WARN handle_message{chat_id=[redacted] message_id=[redacted] user_id=[redacted] owner=true}:reply_with_chat{chat_id=[redacted] user_id=[redacted] owner=true}:chat_reply_with_proposal{chat_id=[redacted] user_id=[redacted] owner=true followup=false}";
     assert_eq!(chat_audit_logs::public_fields(line), expected);
 }
 
@@ -85,6 +85,33 @@ fn public_log_fields_preserve_nested_syntax_and_delimiters() {
             "WARN detail=path=/private host=chat_id=-1001 owner=true}:inner{chat_id=-1}"
         ),
         "WARN detail=path=/private host=chat_id=-1001 owner=true}:inner{chat_id=[redacted]}"
+    );
+}
+
+/// Owner identifiers and storage paths in INFO context stay private.
+///
+/// # Panics
+///
+/// Panics when an assertion fails.
+#[test]
+fn public_log_fields_hide_info_identifiers_and_paths() {
+    assert_eq!(
+        chat_audit_logs::public_fields(
+            "INFO maksut: bot identified username=maksut_bot owner_id=987654321 chat_enabled=true"
+        ),
+        "INFO maksut: bot identified username=maksut_bot owner_id=[redacted] chat_enabled=true"
+    );
+    assert_eq!(
+        chat_audit_logs::public_fields(
+            "INFO maksut: settings loaded database_file=Some(\"/data/maksut.db\") download_dir=/data/downloads chat_enabled=true"
+        ),
+        "INFO maksut: settings loaded database_file=[redacted]) download_dir=[redacted] chat_enabled=true"
+    );
+    assert_eq!(
+        chat_audit_logs::public_fields(
+            "INFO span{ownerId=42 task_id=9 databaseFile=/data/maksut.db downloadDir=/data/downloads}"
+        ),
+        "INFO span{ownerId=[redacted] task_id=[redacted] databaseFile=[redacted] downloadDir=[redacted]}"
     );
 }
 
@@ -291,7 +318,7 @@ fn issue_body_appends_logs_after_the_marker() {
     let marker = body
         .find("self-audit-fingerprint: 0123456789abcdef")
         .expect("marker");
-    let logs = body.find("## Логи (WARN/ERROR)").expect("logs");
+    let logs = body.find("## Логи").expect("logs");
     assert!(marker < logs, "{body}");
     assert!(body.contains("WARN chat: boom"), "{body}");
 }
@@ -1002,7 +1029,7 @@ async fn log_only_jev_opens_gate_and_reaches_prompt() {
     );
     fs::write(&path, log).unwrap();
     let paths = vec![path.to_string_lossy().into_owned()];
-    let logs = chat_audit_logs::block_paths(now - 60, &paths)
+    let logs = chat_audit_logs::block_logs(now - 60, &[], &paths)
         .await
         .unwrap();
     assert!(logs.contains("jev request failed"), "{logs}");
@@ -1057,11 +1084,11 @@ async fn log_block_redacts_nested_span_fields() {
     );
     fs::write(&path, text).unwrap();
     let paths = vec![path.to_string_lossy().into_owned()];
-    let logs = chat_audit_logs::block_paths(now - 60, &paths)
+    let logs = chat_audit_logs::block_logs(now - 60, &[], &paths)
         .await
         .unwrap();
     assert!(logs.contains("owner=true"), "{logs}");
-    assert!(logs.contains("message_id=229923"), "{logs}");
+    assert!(logs.contains("message_id=[redacted]"), "{logs}");
     assert!(logs.contains("followup=false"), "{logs}");
     assert!(logs.contains("chat_id=[redacted]"), "{logs}");
     assert!(logs.contains("user_id=[redacted]"), "{logs}");
@@ -1069,6 +1096,7 @@ async fn log_block_redacts_nested_span_fields() {
     assert!(logs.contains("url_path=[redacted]"), "{logs}");
     assert!(!logs.contains("[[redacted]]"), "{logs}");
     for raw in [
+        "229923",
         "-1002045081420",
         "-4680813787",
         "-555",
@@ -1082,7 +1110,7 @@ async fn log_block_redacts_nested_span_fields() {
     }
     assert!(!logs.contains('\n') || logs.lines().count() <= 2, "{logs}");
     for line in logs.lines() {
-        assert!(line.chars().count() <= 300, "{}", line.chars().count());
+        assert!(line.chars().count() <= 400, "{}", line.chars().count());
     }
     let prompt =
         chat_audit_llm::prompt_input("<chat_digest type=\"data\">\n</chat_digest>\n", Some(&logs));
@@ -1118,13 +1146,13 @@ async fn log_block_redacts_secrets_ids_urls_and_controls() {
     .unwrap();
     fs::write(&path, text).unwrap();
     let paths = vec![path.to_string_lossy().into_owned()];
-    let logs = chat_audit_logs::block_paths(now - 60, &paths)
+    let logs = chat_audit_logs::block_logs(now - 60, &[], &paths)
         .await
         .unwrap();
-    assert!(logs.lines().count() <= 40, "{}", logs.lines().count());
-    assert!(logs.chars().count() <= 6_000, "{}", logs.chars().count());
+    assert!(logs.lines().count() <= 60, "{}", logs.lines().count());
+    assert!(logs.chars().count() <= 10_000, "{}", logs.chars().count());
     for line in logs.lines() {
-        assert!(line.chars().count() <= 300, "{}", line.chars().count());
+        assert!(line.chars().count() <= 400, "{}", line.chars().count());
     }
     assert!(!logs.contains("secret/path"), "{logs}");
     assert!(!logs.contains("?token"), "{logs}");
@@ -1136,6 +1164,336 @@ async fn log_block_redacts_secrets_ids_urls_and_controls() {
     assert!(!logs.contains('\u{202e}'), "{logs}");
     assert!(logs.contains("jev request failed"), "{logs}");
     assert!(logs.contains("question=\"effort\""), "{logs}");
+}
+
+/// Warnings keep their surrounding turn lines but never disappear behind INFO.
+///
+/// # Panics
+///
+/// Panics when the fixture or the assertion fails.
+#[cfg(unix)]
+#[tokio::test]
+async fn log_block_keeps_turn_context_and_prioritizes_warnings() {
+    let dir = tempfile::tempdir().unwrap();
+    let now = unix_now();
+    let stamp = time_fmt::format_log_stamp(now);
+    let path = dir.path().join("maksut.log");
+    let mut text = String::new();
+    writeln!(
+        text,
+        "{stamp} ERROR maksut::download: src/download.rs:224: download failed stage=\"yt-dlp\" detail=\"Timeout\""
+    )
+    .unwrap();
+    for index in 0_i32..80_i32 {
+        writeln!(
+            text,
+            "{stamp} INFO maksut::log_fields: src/log_fields.rs:287: llm response finish_reason=\"stop\" index={index}"
+        )
+        .unwrap();
+    }
+    for line in [
+        "INFO maksut::log_fields: src/log_fields.rs:287: llm response elapsed_ms=10 finish_reason=\"length\"",
+        "WARN maksut::chat: src/chat.rs:1677: empty reply, retrying without reasoning finish_reason=\"length\" raw_len=0 tool_calls=false",
+        "INFO maksut::chat: src/chat.rs:1707: empty reply, retry finished retry_finish_reason=\"stop\" retry_raw_len=12 retry_tool_calls=false recovered=true",
+        "INFO maksut::log_fields: src/log_fields.rs:265: chat reply delivered delivered=true text=true",
+        "INFO maksut::chat: src/chat.rs:274: chat turn finished elapsed_ms=120 outcome=\"ok\"",
+    ] {
+        writeln!(text, "{stamp} {line}").unwrap();
+    }
+    fs::write(&path, text).unwrap();
+    let paths = vec![path.to_string_lossy().into_owned()];
+    let logs = chat_audit_logs::block_logs(now - 60, &[], &paths)
+        .await
+        .unwrap();
+    assert!(logs.lines().count() <= 60, "{}", logs.lines().count());
+    assert!(logs.contains("download failed stage=\"yt-dlp\""), "{logs}");
+    assert!(
+        logs.contains("empty reply, retrying without reasoning"),
+        "{logs}"
+    );
+    assert!(logs.contains("recovered=true"), "{logs}");
+    assert!(logs.contains("chat reply delivered"), "{logs}");
+    assert!(logs.contains("chat turn finished"), "{logs}");
+    assert!(!logs.contains("index=40"), "{logs}");
+    assert!(
+        logs.find("download failed").expect("download line")
+            < logs.find("empty reply").expect("retry line"),
+        "{logs}"
+    );
+}
+
+/// An old warning before a long INFO tail still reaches the audit block.
+///
+/// # Panics
+///
+/// Panics when the fixture or the assertion fails.
+#[cfg(unix)]
+#[tokio::test]
+async fn log_block_keeps_warning_before_large_info_tail() {
+    let dir = tempfile::tempdir().unwrap();
+    let now = unix_now();
+    let stamp = time_fmt::format_log_stamp(now);
+    let path = dir.path().join("maksut.log");
+    let mut text = format!("{stamp} WARN maksut::test: old warning before info tail");
+    text.push('\n');
+    for index in 0_i32..4_100_i32 {
+        writeln!(
+            text,
+            "{stamp} INFO maksut::log_fields: src/log_fields.rs:287: llm response finish_reason=\"stop\" index={index}"
+        )
+        .unwrap();
+    }
+    fs::write(&path, text).unwrap();
+    let paths = vec![path.to_string_lossy().into_owned()];
+    let logs = chat_audit_logs::block_logs(now - 60, &[], &paths)
+        .await
+        .unwrap();
+    assert!(logs.contains("old warning before info tail"), "{logs}");
+}
+
+/// The character budget keeps warning lines ahead of newer turn context.
+///
+/// # Panics
+///
+/// Panics when the fixture or the assertion fails.
+#[cfg(unix)]
+#[tokio::test]
+async fn log_block_favors_signals_when_char_budget_binds() {
+    let dir = tempfile::tempdir().unwrap();
+    let now = unix_now();
+    let stamp = time_fmt::format_log_stamp(now);
+    let path = dir.path().join("maksut-turns.log");
+    let padding = "x".repeat(420);
+    let text: String = (0_i32..=48_i32)
+        .rev()
+        .map(|index| match index {
+            8_i32 => format!("{stamp} WARN maksut::test: newest warning marker {padding}\n"),
+            40_i32 => format!("{stamp} ERROR maksut::test: older warning marker {padding}\n"),
+            _ => format!("{stamp} INFO maksut::test: context index={index} {padding}\n"),
+        })
+        .collect();
+    fs::write(&path, text).unwrap();
+    let paths = vec![path.to_string_lossy().into_owned()];
+    let logs = chat_audit_logs::block_logs(now - 60, &[], &paths)
+        .await
+        .unwrap();
+    assert!(logs.contains("newest warning marker"), "{logs}");
+    assert!(logs.contains("older warning marker"), "{logs}");
+    assert!(logs.chars().count() <= 10_000, "{}", logs.chars().count());
+    assert!(logs.lines().count() <= 60, "{}", logs.lines().count());
+}
+
+/// Spaced warnings all stay in the block before context fills the rest.
+///
+/// # Panics
+///
+/// Panics when the fixture or the assertion fails.
+#[cfg(unix)]
+#[tokio::test]
+async fn log_block_keeps_spaced_signals_before_context() {
+    let dir = tempfile::tempdir().unwrap();
+    let now = unix_now();
+    let stamp = time_fmt::format_log_stamp(now);
+    let path = dir.path().join("maksut-turns.log");
+    let signals: [i32; 6] = [8, 26, 44, 62, 80, 98];
+    let text: String = (0_i32..=106_i32)
+        .rev()
+        .map(|index| {
+            signals
+                .iter()
+                .position(|signal| *signal == index)
+                .map_or_else(
+                    || format!("{stamp} INFO maksut::test: context index={index}\n"),
+                    |position| format!("{stamp} WARN maksut::test: spaced warning {position}\n"),
+                )
+        })
+        .collect();
+    fs::write(&path, text).unwrap();
+    let paths = vec![path.to_string_lossy().into_owned()];
+    let logs = chat_audit_logs::block_logs(now - 60, &[], &paths)
+        .await
+        .unwrap();
+    for position in 0_usize..6 {
+        let marker = format!("spaced warning {position}");
+        assert!(logs.contains(&marker), "missing {marker}: {logs}");
+    }
+    assert!(logs.chars().count() <= 10_000, "{}", logs.chars().count());
+    assert!(logs.lines().count() <= 60, "{}", logs.lines().count());
+}
+
+/// A dense WARN/ERROR window still carries neighboring turn context.
+///
+/// # Panics
+///
+/// Panics when the fixture or the assertion fails.
+#[cfg(unix)]
+#[tokio::test]
+async fn log_block_keeps_context_in_high_signal_window() {
+    let dir = tempfile::tempdir().unwrap();
+    let now = unix_now();
+    let stamp = time_fmt::format_log_stamp(now);
+    let path = dir.path().join("maksut.log");
+    let mut text = String::new();
+    for index in 0_i32..60_i32 {
+        writeln!(
+            text,
+            "{stamp} WARN maksut::test: provider error index={index}"
+        )
+        .unwrap();
+    }
+    writeln!(
+        text,
+        "{stamp} INFO maksut::chat: chat turn finished outcome=\"ok\""
+    )
+    .unwrap();
+    fs::write(&path, text).unwrap();
+    let paths = vec![path.to_string_lossy().into_owned()];
+    let logs = chat_audit_logs::block_logs(now - 60, &[], &paths)
+        .await
+        .unwrap();
+    assert!(logs.contains("chat turn finished outcome=\"ok\""), "{logs}");
+    assert!(logs.lines().count() <= 60, "{}", logs.lines().count());
+}
+
+/// A signal survives INFO rotation when only its rotated warning file remains.
+///
+/// # Panics
+///
+/// Panics when the fixture or the assertion fails.
+#[cfg(unix)]
+#[tokio::test]
+async fn log_block_keeps_signal_when_turn_log_rotates() {
+    let dir = tempfile::tempdir().unwrap();
+    let now = unix_now();
+    let old_stamp = time_fmt::format_log_stamp(now - 300);
+    let stamp = time_fmt::format_log_stamp(now);
+    let signal_current = dir.path().join("maksut.log");
+    let signal_rotated = dir.path().join("maksut.log.1");
+    let turn_current = dir.path().join("maksut-turns.log");
+    fs::write(&signal_current, "").unwrap();
+    fs::write(
+        &signal_rotated,
+        format!("{old_stamp} WARN maksut::test: rotated warning marker\n"),
+    )
+    .unwrap();
+    let mut turn = String::new();
+    for index in 0_i32..4_100_i32 {
+        writeln!(turn, "{stamp} INFO maksut::test: info flood index={index}").unwrap();
+    }
+    fs::write(&turn_current, turn).unwrap();
+    let signal_paths = vec![
+        signal_current.to_string_lossy().into_owned(),
+        signal_rotated.to_string_lossy().into_owned(),
+    ];
+    let turn_paths = vec![turn_current.to_string_lossy().into_owned()];
+    let logs = chat_audit_logs::block_logs(now - 3_600, &signal_paths, &turn_paths)
+        .await
+        .unwrap();
+    assert!(logs.contains("rotated warning marker"), "{logs}");
+    assert!(logs.lines().count() <= 60, "{}", logs.lines().count());
+}
+
+/// Signal and turn logs merge chronologically without duplicating a warning.
+///
+/// # Panics
+///
+/// Panics when the fixture or the assertion fails.
+#[cfg(unix)]
+#[tokio::test]
+async fn log_block_merges_signal_and_turn_logs_without_duplicates() {
+    let dir = tempfile::tempdir().unwrap();
+    let now = unix_now();
+    let stamp = time_fmt::format_log_stamp(now);
+    let signal = dir.path().join("maksut.log");
+    let turn = dir.path().join("maksut-turns.log");
+    let warning = format!("{stamp} WARN maksut::test: duplicate warning marker");
+    fs::write(&signal, format!("{warning}\n")).unwrap();
+    fs::write(
+        &turn,
+        format!(
+            "{stamp} INFO maksut::test: turn context before\n\
+             {warning}\n\
+             {stamp} INFO maksut::test: turn context after\n"
+        ),
+    )
+    .unwrap();
+    let signal_paths = vec![signal.to_string_lossy().into_owned()];
+    let turn_paths = vec![turn.to_string_lossy().into_owned()];
+    let logs = chat_audit_logs::block_logs(now - 60, &signal_paths, &turn_paths)
+        .await
+        .unwrap();
+    assert_eq!(
+        logs.matches("duplicate warning marker").count(),
+        1,
+        "{logs}"
+    );
+    let before = logs.find("turn context before").expect("before context");
+    let warning_at = logs.find("duplicate warning marker").expect("warning");
+    let after = logs.find("turn context after").expect("after context");
+    assert!(before < warning_at && warning_at < after, "{logs}");
+}
+
+/// INFO context next to a warning redacts identifiers and storage paths.
+///
+/// # Panics
+///
+/// Panics when the fixture or the assertion fails.
+#[cfg(unix)]
+#[tokio::test]
+async fn log_block_redacts_info_context_identifiers_and_paths() {
+    let dir = tempfile::tempdir().unwrap();
+    let now = unix_now();
+    let stamp = time_fmt::format_log_stamp(now);
+    let path = dir.path().join("maksut-turns.log");
+    let text = format!(
+        "{stamp} INFO maksut: bot identified username=maksut_bot owner_id=987654321 chat_enabled=true\n\
+         {stamp} WARN maksut: unable to identify bot, retrying in 3s timeout=true\n\
+         {stamp} INFO maksut: settings loaded database_file=Some(\"/data/private/maksut.db\") download_dir=/srv/private/downloads chat_enabled=true\n"
+    );
+    fs::write(&path, text).unwrap();
+    let turn_paths = vec![path.to_string_lossy().into_owned()];
+    let logs = chat_audit_logs::block_logs(now - 60, &[], &turn_paths)
+        .await
+        .unwrap();
+    assert!(logs.contains("unable to identify bot"), "{logs}");
+    assert!(logs.contains("owner_id=[redacted]"), "{logs}");
+    assert!(logs.contains("database_file=[redacted]"), "{logs}");
+    assert!(logs.contains("download_dir=[redacted]"), "{logs}");
+    for raw in [
+        "987654321",
+        "/data/private/maksut.db",
+        "/srv/private/downloads",
+    ] {
+        assert!(!logs.contains(raw), "{raw} leaked: {logs}");
+    }
+}
+
+/// INFO-only windows do not create a log block or bypass the audit gate.
+///
+/// # Panics
+///
+/// Panics when the fixture or the assertion fails.
+#[cfg(unix)]
+#[tokio::test]
+async fn log_block_ignores_info_only_window() {
+    let dir = tempfile::tempdir().unwrap();
+    let settings = fake_settings(dir.path(), "#!/bin/sh\nexit 1\n").await;
+    let now = unix_now();
+    let stamp = time_fmt::format_log_stamp(now);
+    let path = dir.path().join("maksut.log");
+    let text = format!(
+        "{stamp} INFO maksut::log_fields: src/log_fields.rs:287: llm response finish_reason=\"stop\"\n\
+         {stamp} INFO maksut::chat: src/chat.rs:274: chat turn finished elapsed_ms=120 outcome=\"ok\"\n"
+    );
+    fs::write(&path, text).unwrap();
+    let paths = vec![path.to_string_lossy().into_owned()];
+    let logs = chat_audit_logs::block_logs(now - 60, &[], &paths).await;
+    assert!(logs.is_none(), "{logs:?}");
+    let digest = chat_audit_digest::build_digest(&settings, 0).await.unwrap();
+    assert_eq!(
+        chat_audit::gate_skip(&digest, logs.as_deref(), 1),
+        Some("аудит: нет данных за окно")
+    );
 }
 
 /// The log data wrapper cannot be closed from inside a log line.

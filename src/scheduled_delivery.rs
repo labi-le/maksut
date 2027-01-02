@@ -39,6 +39,7 @@ pub(crate) async fn notify_attachment_failure(bot: &Bot, chat_id: i64, failed: u
 
 /// Records a scheduled turn that produced no visible output.
 pub(crate) async fn finish_empty_error(cfg: &Settings, run_id: i64, cost: i64, finished_at: i64) {
+    tracing::warn!(run_id, "scheduled turn finished with empty reply");
     let _finished: Result<(), TaskError> = finish_run(
         &cfg.database,
         run_id,
@@ -58,6 +59,7 @@ pub(crate) async fn finish_delivery_error(
     cost: i64,
     finished_at: i64,
 ) {
+    tracing::warn!(run_id, "scheduled turn reply delivery failed");
     let _finished: Result<(), TaskError> = finish_run(
         &cfg.database,
         run_id,
@@ -77,6 +79,11 @@ pub(crate) async fn finish_chat_unavailable(
     task: &ScheduledTask,
     finish: RunFinish,
 ) {
+    tracing::warn!(
+        run_id = finish.run_id,
+        task_id = task.id,
+        "scheduled chat unavailable"
+    );
     let _disabled: Result<(), TaskError> = disable(&cfg.database, task.id).await;
     notify_owner(
         bot,

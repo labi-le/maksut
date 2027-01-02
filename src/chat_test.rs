@@ -1835,6 +1835,8 @@ async fn discovered_urls_persist_across_turns_in_same_chat() {
 /// When an empty reasoning reply is not retried without reasoning.
 #[tokio::test]
 async fn empty_reasoning_reply_retries_without_reasoning() {
+    let sink = ChatLogSink::default();
+    let _guard = capture_chat_info_logs(&sink);
     let dir = tempfile::tempdir().unwrap();
     let pool = open_database(&format!(
         "sqlite://{}",
@@ -1843,8 +1845,10 @@ async fn empty_reasoning_reply_retries_without_reasoning() {
     .await
     .unwrap();
     let llm = mock_server(vec![
-        r#"{"choices":[{"message":{"role":"assistant","content":""}}]}"#.into(),
-        r#"{"choices":[{"message":{"role":"assistant","content":"ответ после повтора"}}]}"#.into(),
+        r#"{"choices":[{"finish_reason":"length","message":{"role":"assistant","content":""}}]}"#
+            .into(),
+        r#"{"choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"ответ после повтора"}}]}"#
+            .into(),
     ])
     .await;
     let config = ChatConfig::new(
@@ -1895,6 +1899,12 @@ async fn empty_reasoning_reply_retries_without_reasoning() {
     );
     drop(requests);
     llm.task.abort();
+    let logs = sink.text();
+    assert!(logs.contains("finish_reason=\"length\""), "{logs}");
+    assert!(logs.contains("empty reply, retry finished"), "{logs}");
+    assert!(logs.contains("retry_finish_reason=\"stop\""), "{logs}");
+    assert!(logs.contains("recovered=true"), "{logs}");
+    assert_eq!(logs.matches("chat turn finished").count(), 1, "{logs}");
 }
 
 async fn reasoning_exhaustion_mock() -> MockServer {
@@ -5875,6 +5885,15 @@ fn capture_chat_logs(sink: &ChatLogSink) -> subscriber::DefaultGuard {
     subscriber::set_default(subscriber)
 }
 
+fn capture_chat_info_logs(sink: &ChatLogSink) -> subscriber::DefaultGuard {
+    let subscriber = tracing_subscriber::fmt()
+        .with_max_level(LevelFilter::INFO)
+        .with_ansi(false)
+        .with_writer(sink.clone())
+        .finish();
+    subscriber::set_default(subscriber)
+}
+
 /// A client-side request timeout must reach callers and scheduled runs as `timeout`.
 #[tokio::test]
 async fn client_timeout_is_classified_as_timeout_without_url_leak() {
@@ -6021,6 +6040,8 @@ async fn outer_deadline_timeout_is_classified_as_timeout() {
 /// When both empty attempts are not reported as an empty failure.
 #[tokio::test]
 async fn empty_reply_both_attempts_empty_returns_empty_error() {
+    let sink = ChatLogSink::default();
+    let _guard = capture_chat_info_logs(&sink);
     let dir = tempfile::tempdir().unwrap();
     let pool = open_database(&format!(
         "sqlite://{}",
@@ -6072,6 +6093,11 @@ async fn empty_reply_both_attempts_empty_returns_empty_error() {
     drop(requests);
     assert!(turn_error_text(true, "empty").contains("пустой"));
     llm.task.abort();
+    let logs = sink.text();
+    assert!(logs.contains("retry_finish_reason=\"stop\""), "{logs}");
+    assert!(logs.contains("empty reply, retry finished"), "{logs}");
+    assert!(logs.contains("recovered=false"), "{logs}");
+    assert_eq!(logs.matches("Chat reply failed").count(), 1, "{logs}");
 }
 
 /// # Panics

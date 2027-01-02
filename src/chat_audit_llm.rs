@@ -1,7 +1,7 @@
 //! One model call for the chat audit and the strict JSONL parser behind it.
 //!
 //! The prompt owns the search criteria; this module supplies the digest and
-//! the sanitized WARN/ERROR block, calls the configured model, and rejects
+//! the sanitized log block, calls the configured model, and rejects
 //! malformed lines without losing the valid ones.
 
 use crate::improve_store::truncate_chars;

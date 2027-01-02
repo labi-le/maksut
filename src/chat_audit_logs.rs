@@ -4,36 +4,69 @@ use crate::Url;
 use crate::chat_audit_render::redact;
 use crate::chat_text::is_bidi_or_control;
 use crate::log_redact::{sanitize_line, secret_values};
-use crate::logging::AUDIT_LOG_PATH;
+use crate::logging::{AUDIT_LOG_PATH, AUDIT_TURN_LOG_PATH};
 use crate::time_fmt::format_log_stamp;
+use core::cmp::Ordering;
+use core::mem;
+use std::collections::HashSet;
 use tokio::fs::read_to_string;
 
 /// Lines kept for one issue.
-const MAX_LINES: usize = 40;
+const MAX_LINES: usize = 60;
 /// Characters kept for one issue.
-const MAX_CHARS: usize = 6_000;
+const MAX_CHARS: usize = 10_000;
 /// Characters kept from one line.
-const LINE_CHARS: usize = 300;
+const LINE_CHARS: usize = 400;
+/// Neighboring lines kept on each side of a WARN/ERROR line.
+const CONTEXT_RADIUS: usize = 8;
 
-/// Returns redacted WARN/ERROR lines since `since`, or `None`.
+/// Returns redacted WARN/ERROR lines since `since` with their turn context, or `None` when the window has no warning or error.
 pub(crate) async fn block(since: i64) -> Option<String> {
-    let paths = [AUDIT_LOG_PATH.to_owned(), format!("{AUDIT_LOG_PATH}.1")];
-    block_paths(since, &paths).await
+    let signal_paths = durable_paths(AUDIT_LOG_PATH);
+    let turn_paths = durable_paths(AUDIT_TURN_LOG_PATH);
+    block_logs(since, &signal_paths, &turn_paths).await
 }
 
-/// Returns redacted WARN/ERROR lines from explicit log paths.
-pub(crate) async fn block_paths(since: i64, paths: &[String]) -> Option<String> {
-    let since_stamp: String = format_log_stamp(since).chars().take(19).collect();
-    let since_bytes = since_stamp.as_bytes();
+/// Returns the current and rotated path for one durable log.
+fn durable_paths(base: &str) -> [String; 2] {
+    [base.to_owned(), format!("{base}.1")]
+}
+
+/// Returns redacted WARN/ERROR lines from the signal log merged with the full-turn log.
+pub(crate) async fn block_logs(
+    since: i64,
+    signal_paths: &[String],
+    turn_paths: &[String],
+) -> Option<String> {
+    let since_stamp = since_stamp(since);
     let secrets = secret_values();
-    let mut kept: Vec<String> = Vec::with_capacity(MAX_LINES);
+    let signal_texts = read_texts(signal_paths).await;
+    let turn_texts = read_texts(turn_paths).await;
+    let signal_lines = window_lines(&signal_texts, since_stamp.as_bytes());
+    let turn_lines = window_lines(&turn_texts, since_stamp.as_bytes());
+    select_block(&merge_lines(turn_lines, signal_lines), &secrets)
+}
+
+/// Builds the 19-character timestamp prefix used for window filtering.
+fn since_stamp(since: i64) -> String {
+    format_log_stamp(since).chars().take(19).collect()
+}
+
+/// Reads existing files among `paths`, ignoring missing or unreadable ones.
+async fn read_texts(paths: &[String]) -> Vec<String> {
+    let mut texts = Vec::with_capacity(paths.len());
     for path in paths {
-        if kept.len() >= MAX_LINES {
-            break;
+        if let Ok(text) = read_to_string(path).await {
+            texts.push(text);
         }
-        let Ok(text) = read_to_string(path).await else {
-            continue;
-        };
+    }
+    texts
+}
+
+/// Returns lines in `texts` at or after `since_bytes`, newest first.
+fn window_lines<'text>(texts: &'text [String], since_bytes: &[u8]) -> Vec<&'text str> {
+    let mut lines = Vec::new();
+    for text in texts {
         for line in text.lines().rev() {
             let Some(stamp) = line.as_bytes().get(..19) else {
                 continue;
@@ -41,36 +74,172 @@ pub(crate) async fn block_paths(since: i64, paths: &[String]) -> Option<String> 
             if stamp < since_bytes {
                 continue;
             }
-            let sanitized = sanitize_line(line, &secrets);
-            let public = public_fields(&strip_controls(&sanitized));
-            let shortened = shorten_urls(&public);
-            let Some(capped) = redact(&shortened, LINE_CHARS) else {
-                continue;
-            };
-            if capped.is_empty() {
-                continue;
-            }
-            kept.push(capped);
-            if kept.len() >= MAX_LINES {
-                break;
-            }
+            lines.push(line);
         }
     }
-    if kept.is_empty() {
+    lines
+}
+
+/// Returns the 19-character timestamp prefix of a formatted log line.
+fn line_stamp(line: &str) -> &str {
+    line.get(..19).unwrap_or("")
+}
+
+/// Merges newest-first turn and signal lines, dropping duplicate warnings from the signal log.
+fn merge_lines<'text>(
+    turn_lines: Vec<&'text str>,
+    signal_lines: Vec<&'text str>,
+) -> Vec<(bool, &'text str)> {
+    let mut merged = Vec::with_capacity(turn_lines.len().saturating_add(signal_lines.len()));
+    let mut turns = turn_lines.into_iter().peekable();
+    let mut signals = signal_lines.into_iter().peekable();
+    loop {
+        let turn = turns.peek().copied();
+        let signal = signals.peek().copied();
+        match (turn, signal) {
+            (Some(turn_line), Some(signal_line)) => {
+                let turn_stamp = line_stamp(turn_line);
+                let signal_stamp = line_stamp(signal_line);
+                match signal_stamp.cmp(turn_stamp) {
+                    Ordering::Greater => {
+                        if let Some(line) = signals.next() {
+                            merged.push((is_signal_line(line), line));
+                        }
+                    }
+                    Ordering::Less => {
+                        if let Some(line) = turns.next() {
+                            merged.push((is_signal_line(line), line));
+                        }
+                    }
+                    Ordering::Equal => {
+                        let stamp = turn_stamp;
+                        let mut turn_group: Vec<&'text str> = Vec::new();
+                        while let Some(line) = turns.peek().copied() {
+                            if line_stamp(line) != stamp {
+                                break;
+                            }
+                            let Some(next) = turns.next() else {
+                                break;
+                            };
+                            merged.push((is_signal_line(next), next));
+                            turn_group.push(next);
+                        }
+                        let turn_set: HashSet<&str> = turn_group.into_iter().collect();
+                        while let Some(line) = signals.peek().copied() {
+                            if line_stamp(line) != stamp {
+                                break;
+                            }
+                            let Some(next) = signals.next() else {
+                                break;
+                            };
+                            if !turn_set.contains(next) {
+                                merged.push((is_signal_line(next), next));
+                            }
+                        }
+                    }
+                }
+            }
+            (Some(_), None) => {
+                if let Some(line) = turns.next() {
+                    merged.push((is_signal_line(line), line));
+                }
+            }
+            (None, Some(_)) => {
+                if let Some(line) = signals.next() {
+                    merged.push((is_signal_line(line), line));
+                }
+            }
+            (None, None) => break,
+        }
+    }
+    merged
+}
+
+/// Selects warnings with neighboring turn context, renders them and caps the block.
+fn select_block(scanned: &[(bool, &str)], secrets: &[String]) -> Option<String> {
+    let signals: Vec<usize> = scanned
+        .iter()
+        .enumerate()
+        .filter_map(|(index, (signal, _))| signal.then_some(index))
+        .collect();
+    if signals.is_empty() {
         return None;
     }
-    let mut selected: Vec<&str> = Vec::new();
-    let mut used = 0_usize;
-    for line in &kept {
-        let cost = line.chars().count().saturating_add(1);
-        if !selected.is_empty() && used.saturating_add(cost) > MAX_CHARS {
+    // Keep every signal when they fit, then spend the remaining lines on context.
+    // A dense signal window reserves space so context is not starved.
+    let context_window = CONTEXT_RADIUS.saturating_mul(2).saturating_add(1);
+    let signal_limit = if signals.len() >= MAX_LINES {
+        MAX_LINES.saturating_sub(context_window)
+    } else {
+        signals.len()
+    };
+    let mut chosen: HashSet<usize> = HashSet::new();
+    for &index in signals.iter().take(signal_limit) {
+        let _: bool = chosen.insert(index);
+    }
+    for &index in &signals {
+        if chosen.len() >= MAX_LINES {
             break;
         }
-        used = used.saturating_add(cost);
-        selected.push(line);
+        let start = index.saturating_sub(CONTEXT_RADIUS);
+        let end = index
+            .saturating_add(CONTEXT_RADIUS)
+            .min(scanned.len().saturating_sub(1));
+        for neighbor in start..=end {
+            if chosen.len() >= MAX_LINES {
+                break;
+            }
+            let _: bool = chosen.insert(neighbor);
+        }
+    }
+    let mut rendered: Vec<(usize, bool, String)> = Vec::new();
+    for (index, (signal, raw)) in scanned.iter().enumerate() {
+        if !chosen.contains(&index) {
+            continue;
+        }
+        let sanitized = sanitize_line(raw, secrets);
+        let public = public_fields(&strip_controls(&sanitized));
+        let shortened = shorten_urls(&public);
+        let Some(capped) = redact(&shortened, LINE_CHARS) else {
+            continue;
+        };
+        if capped.is_empty() {
+            continue;
+        }
+        rendered.push((index, *signal, capped));
+    }
+    let mut kept: HashSet<usize> = HashSet::new();
+    let mut used = 0_usize;
+    for want_signal in [true, false] {
+        for (index, signal, text) in &rendered {
+            if *signal != want_signal {
+                continue;
+            }
+            let cost = text.chars().count().saturating_add(1);
+            if used.saturating_add(cost) > MAX_CHARS {
+                continue;
+            }
+            used = used.saturating_add(cost);
+            let _: bool = kept.insert(*index);
+        }
+    }
+    let mut selected: Vec<&str> = rendered
+        .iter()
+        .filter(|(index, _, _)| kept.contains(index))
+        .map(|(_, _, text)| text.as_str())
+        .collect();
+    if selected.is_empty() {
+        return None;
     }
     selected.reverse();
     Some(selected.join("\n"))
+}
+
+/// Whether a formatted line carries WARN or ERROR after the timestamp and zone.
+fn is_signal_line(line: &str) -> bool {
+    line.split_whitespace()
+        .nth(3)
+        .is_some_and(|level| matches!(level, "WARN" | "ERROR"))
 }
 
 /// Replaces control and bidi characters so one log line cannot rewrite the block.
@@ -219,7 +388,53 @@ fn key_start(token: &str, eq: usize) -> usize {
 
 /// Whether `key` names a field that must not reach a public issue.
 fn is_private_key(key: &str) -> bool {
-    matches!(key, "path" | "url_path" | "chat_id" | "user_id")
+    key_words(key).iter().any(|word| {
+        matches!(
+            word.as_str(),
+            "id" | "ids"
+                | "path"
+                | "paths"
+                | "file"
+                | "files"
+                | "filename"
+                | "filenames"
+                | "dir"
+                | "dirs"
+                | "directory"
+                | "directories"
+                | "folder"
+                | "folders"
+                | "url"
+                | "urls"
+                | "uri"
+                | "uris"
+        )
+    })
+}
+
+/// Splits a field key into lowercase words at separators and camelCase boundaries.
+fn key_words(key: &str) -> Vec<String> {
+    let mut words = Vec::new();
+    let mut word = String::new();
+    let mut previous_lower = false;
+    for ch in key.chars() {
+        if ch.is_ascii_uppercase() && previous_lower && !word.is_empty() {
+            words.push(mem::take(&mut word));
+        }
+        if ch.is_ascii_alphanumeric() {
+            word.push(ch.to_ascii_lowercase());
+            previous_lower = ch.is_ascii_lowercase() || ch.is_ascii_digit();
+        } else {
+            if !word.is_empty() {
+                words.push(mem::take(&mut word));
+            }
+            previous_lower = false;
+        }
+    }
+    if !word.is_empty() {
+        words.push(word);
+    }
+    words
 }
 
 /// Returns the end of a safe field value without inspecting its contents.

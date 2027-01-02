@@ -221,7 +221,7 @@ pub(crate) fn issue_body(finding: &Finding, fingerprint: &str, log_block: Option
     body.push_str(fingerprint);
     body.push('\n');
     if let Some(logs) = log_block.filter(|block| !block.is_empty()) {
-        body.push_str("\n## Логи (WARN/ERROR)\n\n");
+        body.push_str("\n## Логи\n\n");
         body.push_str(logs);
         body.push('\n');
     }
