@@ -141,7 +141,7 @@ pub(crate) async fn run(
     let Some((outcome, usage)) =
         transcribe_bytes(&bytes, mime, &ctx.chat.api_key, &ctx.chat.base_url).await
     else {
-        return "не удалось получить транскрипцию изображения".to_owned();
+        return "анализ изображения временно недоступен, попробуйте позже".to_owned();
     };
     let site = UsageSite {
         chat_id: ctx.chat_id,
