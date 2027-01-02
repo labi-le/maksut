@@ -79,9 +79,7 @@ pub(crate) async fn vision_request(
     let attempts = config().retry.llm.attempts;
     let now = time::Instant::now();
     let deadline = now
-        .checked_add(
-            Duration::from_secs(config().llm.request_timeout_secs).saturating_mul(attempts),
-        )
+        .checked_add(timeout.saturating_mul(attempts))
         .unwrap_or(now);
     let max_resp = config().llm.max_response_bytes.max(1024);
     let (text, usage) = vision_once(deadline, &endpoint, api_key, &payload, timeout, max_resp)
