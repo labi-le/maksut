@@ -224,6 +224,8 @@ fn log_download_outcome(result: &DownloadResult, target_url: &Url, started: time
             tracing::error!(
                 stage = diagnostic.stage,
                 detail = diagnostic.detail,
+                host = target_url.host_str(),
+                path = target_url.path(),
                 exit_code = diagnostic.exit_code,
                 "download failed"
             );
@@ -231,6 +233,8 @@ fn log_download_outcome(result: &DownloadResult, target_url: &Url, started: time
             tracing::warn!(
                 stage = diagnostic.stage,
                 detail = diagnostic.detail,
+                host = target_url.host_str(),
+                path = target_url.path(),
                 files,
                 "download partially failed"
             );
@@ -238,6 +242,7 @@ fn log_download_outcome(result: &DownloadResult, target_url: &Url, started: time
     }
     tracing::info!(
         host = target_url.host_str(),
+        path = target_url.path(),
         files = result.selection.files.len(),
         skipped = result.selection.skipped,
         elapsed_ms = elapsed_ms(started),

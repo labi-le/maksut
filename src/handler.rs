@@ -666,6 +666,8 @@ async fn download_media(job: &DeliveryJob<'_>) -> Option<(tempfile::TempDir, Dow
             download_failed(
                 failure.diagnostic.stage,
                 failure.diagnostic.detail,
+                job.url,
+                &failure.reason,
                 job.download_started,
             );
             record_failure_with_events(
@@ -783,7 +785,7 @@ async fn reject_empty_selection(
         )
     });
     let mut events = result.events;
-    media_not_selected(diagnostic.stage, diagnostic.detail);
+    media_not_selected(diagnostic.stage, diagnostic.detail, job.url);
     if events.is_empty() {
         trace_event(&mut events, diagnostic);
     }
