@@ -230,13 +230,13 @@ pub(crate) fn download_failed(
     reason: &str,
     started: time::Instant,
 ) {
-    let reason = sanitize_text(reason);
+    let sanitized = sanitize_text(reason);
     tracing::warn!(
         stage,
         detail,
         host = url.host_str(),
         path = url.path(),
-        reason = reason.as_str(),
+        reason = sanitized.as_str(),
         elapsed_ms = elapsed_ms(started),
         "download failed"
     );

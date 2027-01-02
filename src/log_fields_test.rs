@@ -4,7 +4,7 @@ use crate::log_sanitize::text::sanitize_text_with_limit;
 use crate::log_sanitize::{MAX_JSON_CHARS, MAX_TEXT_CHARS, mask_secret};
 use crate::*;
 use serde_json::json;
-use std::io::Result as IoResult;
+use std::io::{Error as IoError, Result as IoResult};
 use std::sync::Mutex;
 use tracing::subscriber;
 use tracing_subscriber::filter::LevelFilter;
@@ -14,7 +14,7 @@ use tracing_subscriber::fmt::MakeWriter;
 struct LogSink(Arc<Mutex<Vec<u8>>>);
 
 impl<'writer> MakeWriter<'writer> for LogSink {
-    type Writer = LogSink;
+    type Writer = Self;
 
     fn make_writer(&'writer self) -> Self::Writer {
         self.clone()
@@ -23,7 +23,10 @@ impl<'writer> MakeWriter<'writer> for LogSink {
 
 impl Write for LogSink {
     fn write(&mut self, buf: &[u8]) -> IoResult<usize> {
-        self.0.lock().unwrap().extend_from_slice(buf);
+        let Ok(mut bytes) = self.0.lock() else {
+            return Err(IoError::other("log sink poisoned"));
+        };
+        bytes.extend_from_slice(buf);
         Ok(buf.len())
     }
 

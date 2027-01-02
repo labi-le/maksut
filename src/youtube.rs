@@ -279,11 +279,19 @@ async fn run_probe(cmd: &mut Command, url: &Url, deadline: time::Instant) -> Opt
 /// Spawns the probe process and wraps it for output capture.
 fn spawn_probe(cmd: &mut Command, url: &Url) -> Option<DownloadProcess> {
     let Ok(child) = cmd.spawn() else {
-        tracing::warn!(host = url.host_str(), "youtube probe spawn failed");
+        tracing::warn!(
+            host = url.host_str(),
+            path = url.path(),
+            "youtube probe spawn failed"
+        );
         return None;
     };
     let Ok(process) = DownloadProcess::new(child) else {
-        tracing::warn!(host = url.host_str(), "youtube probe process init failed");
+        tracing::warn!(
+            host = url.host_str(),
+            path = url.path(),
+            "youtube probe process init failed"
+        );
         return None;
     };
     Some(process)
@@ -293,7 +301,11 @@ fn spawn_probe(cmd: &mut Command, url: &Url) -> Option<DownloadProcess> {
 fn probe_stdout(process: &mut DownloadProcess, url: &Url) -> Option<Take<ChildStdout>> {
     let Ok(stdout) = process.take_stdout(config().media.max_metadata_bytes.saturating_add(1))
     else {
-        tracing::error!(host = url.host_str(), "youtube probe stdout unavailable");
+        tracing::error!(
+            host = url.host_str(),
+            path = url.path(),
+            "youtube probe stdout unavailable"
+        );
         return None;
     };
     Some(stdout)
@@ -329,6 +341,7 @@ async fn capture_probe(
     let Ok(Some((bytes, status))) = timed else {
         tracing::warn!(
             host = url.host_str(),
+            path = url.path(),
             "youtube probe timed out or returned nothing"
         );
         return None;
@@ -336,6 +349,7 @@ async fn capture_probe(
     if !status.success() {
         tracing::warn!(
             host = url.host_str(),
+            path = url.path(),
             exit_code = status.code(),
             "youtube probe failed"
         );
@@ -353,6 +367,7 @@ fn classify_probe(url: &Url, bytes: &[u8], max_bytes: u64) -> Result<Option<Stri
     let Ok(info) = serde_json::from_slice::<Value>(bytes) else {
         tracing::warn!(
             host = url.host_str(),
+            path = url.path(),
             bytes = bytes.len(),
             "youtube probe returned invalid JSON"
         );

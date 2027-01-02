@@ -471,7 +471,12 @@ async fn command_turn(turn: &mut RoutedMessage<'_>, log_text: &str) -> ResponseR
 async fn handle_link(job: &LinkJob<'_>) -> ResponseResult<()> {
     let user_semaphore = job.cfg.user_rate_limit(job.sender.id).await;
     let Ok(_user_permit) = user_semaphore.try_acquire_owned() else {
-        tracing::warn!(reason = "rate limit", "download rejected");
+        tracing::warn!(
+            host = job.url.host_str(),
+            path = job.url.path(),
+            reason = "rate limit",
+            "download rejected"
+        );
         record_failure(
             &job.cfg.database,
             job.url,
@@ -486,7 +491,12 @@ async fn handle_link(job: &LinkJob<'_>) -> ResponseResult<()> {
         return Ok(());
     }
     let Ok(_permit) = job.cfg.downloads.acquire().await else {
-        tracing::warn!(reason = "download slot closed", "download rejected");
+        tracing::warn!(
+            host = job.url.host_str(),
+            path = job.url.path(),
+            reason = "download slot closed",
+            "download rejected"
+        );
         record_failure(
             &job.cfg.database,
             job.url,

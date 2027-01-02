@@ -271,6 +271,7 @@ async fn prepare_download_cookies(
     if !valid {
         tracing::warn!(
             host = url.host_str(),
+            path = url.path(),
             source = cookie_source(url),
             refresh_configured = cfg.cookie_refresh_url.is_some(),
             "cookie jar invalid before download"
@@ -420,6 +421,7 @@ async fn recover_twitter_photos(
                 let mut refresh_events = Vec::new();
                 tracing::warn!(
                     host = target_url.host_str(),
+                    path = target_url.path(),
                     source = "twitter",
                     "refreshing cookies after auth failure"
                 );
