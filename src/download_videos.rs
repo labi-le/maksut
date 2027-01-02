@@ -40,6 +40,7 @@ pub(crate) async fn download_videos(
         Err(failure) => {
             tracing::error!(
                 host = url.host_str(),
+                path = url.path(),
                 stage = "yt-dlp",
                 "video download failed"
             );
@@ -112,6 +113,7 @@ async fn probe_format(
         Err(detail) => {
             tracing::warn!(
                 host = url.host_str(),
+                path = url.path(),
                 detail,
                 "youtube probe rejected video"
             );

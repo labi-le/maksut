@@ -81,6 +81,7 @@ pub(crate) fn log_limit_skip(url: &Url, diagnostic: &FailureDiagnostic) {
         stage = diagnostic.stage,
         detail = diagnostic.detail,
         host = url.host_str(),
+        path = url.path(),
         "media skipped silently by limit"
     );
 }
@@ -200,6 +201,7 @@ pub(crate) async fn record_failure_with_events(
             stage = failure.stage,
             detail = failure.detail,
             host = url.host_str(),
+            path = url.path(),
             events = events.len(),
             "download failure recorded"
         );
@@ -207,6 +209,8 @@ pub(crate) async fn record_failure_with_events(
         tracing::error!(
             stage = failure.stage,
             detail = failure.detail,
+            host = url.host_str(),
+            path = url.path(),
             "unable to record download failure"
         );
     }

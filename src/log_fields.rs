@@ -209,16 +209,34 @@ pub(crate) fn telegraph_fallback(chars: usize) {
     );
 }
 
-/// Logs why a media candidate was not selected, with sanitized detail.
-pub(crate) fn media_not_selected(stage: &str, detail: &str) {
-    tracing::warn!(stage, detail, "media not selected");
-}
-
-/// Logs a failed download stage with sanitized detail and elapsed time.
-pub(crate) fn download_failed(stage: &str, detail: &str, started: time::Instant) {
+/// Logs why a media candidate was not selected, with sanitized detail and URL
+/// path (never query).
+pub(crate) fn media_not_selected(stage: &str, detail: &str, url: &Url) {
     tracing::warn!(
         stage,
         detail,
+        host = url.host_str(),
+        path = url.path(),
+        "media not selected"
+    );
+}
+
+/// Logs a failed download stage with sanitized detail, URL path (never query),
+/// internal reason and elapsed time.
+pub(crate) fn download_failed(
+    stage: &str,
+    detail: &str,
+    url: &Url,
+    reason: &str,
+    started: time::Instant,
+) {
+    let sanitized = sanitize_text(reason);
+    tracing::warn!(
+        stage,
+        detail,
+        host = url.host_str(),
+        path = url.path(),
+        reason = sanitized.as_str(),
         elapsed_ms = elapsed_ms(started),
         "download failed"
     );

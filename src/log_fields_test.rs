@@ -1,8 +1,88 @@
 use crate::chat_text::is_bidi_or_control;
-use crate::log_sanitize::json::{sanitize_json, sanitize_json_text};
-use crate::log_sanitize::text::{sanitize_text, sanitize_text_with_limit};
+use crate::log_sanitize::json::sanitize_json;
+use crate::log_sanitize::text::sanitize_text_with_limit;
 use crate::log_sanitize::{MAX_JSON_CHARS, MAX_TEXT_CHARS, mask_secret};
+use crate::*;
 use serde_json::json;
+use std::io::{Error as IoError, Result as IoResult};
+use std::sync::Mutex;
+use tracing::subscriber;
+use tracing_subscriber::filter::LevelFilter;
+use tracing_subscriber::fmt::MakeWriter;
+
+#[derive(Clone, Default)]
+struct LogSink(Arc<Mutex<Vec<u8>>>);
+
+impl<'writer> MakeWriter<'writer> for LogSink {
+    type Writer = Self;
+
+    fn make_writer(&'writer self) -> Self::Writer {
+        self.clone()
+    }
+}
+
+impl Write for LogSink {
+    fn write(&mut self, buf: &[u8]) -> IoResult<usize> {
+        let Ok(mut bytes) = self.0.lock() else {
+            return Err(IoError::other("log sink poisoned"));
+        };
+        bytes.extend_from_slice(buf);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> IoResult<()> {
+        Ok(())
+    }
+}
+
+/// # Panics
+///
+/// Panics when a failure log omits the URL path or reason, or leaks the query.
+#[test]
+fn download_failure_logs_host_path_and_reason_without_query() {
+    let sink = LogSink::default();
+    let subscriber = tracing_subscriber::fmt()
+        .with_max_level(LevelFilter::INFO)
+        .with_ansi(false)
+        .with_writer(sink.clone())
+        .finish();
+    let _guard = subscriber::set_default(subscriber);
+    let url = Url::parse(
+        "https://www.tiktok.com/@user/photo/123456?is_from_webapp=1&sender_device=pc#top",
+    )
+    .unwrap();
+    download_failed(
+        "photo-page",
+        "Photo metadata failed",
+        &url,
+        "Некорректные метаданные фото TikTok",
+        time::Instant::now(),
+    );
+    media_not_selected("selection", "No sendable media", &url);
+    let logs = String::from_utf8(sink.0.lock().unwrap().clone()).unwrap();
+    let failed = logs
+        .lines()
+        .find(|line| line.contains("download failed"))
+        .unwrap();
+    let skipped = logs
+        .lines()
+        .find(|line| line.contains("media not selected"))
+        .unwrap();
+    for line in [failed, skipped] {
+        assert!(line.contains("host=\"www.tiktok.com\""), "{line}");
+        assert!(line.contains("path=\"/@user/photo/123456\""), "{line}");
+        assert!(
+            !line.contains("is_from_webapp")
+                && !line.contains("sender_device")
+                && !line.contains("#top"),
+            "{line}"
+        );
+    }
+    assert!(
+        failed.contains("reason=\"Некорректные метаданные фото TikTok\""),
+        "{failed}"
+    );
+}
 
 /// Masks every secret regardless of its length.
 ///
