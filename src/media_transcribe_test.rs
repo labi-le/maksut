@@ -1,7 +1,9 @@
 use crate::garage::GarageClient;
 use crate::media_store::{self, MediaBinding};
 use crate::media_transcribe::{has_digits, run};
-use crate::test_support::{body_of, mock_byte_server, mock_server, test_pool};
+use crate::test_support::{
+    body_of, mock_byte_server, mock_server, mock_server_with_statuses, test_pool,
+};
 use crate::*;
 
 /// Stored bytes returned by the fake Garage endpoint.
@@ -493,4 +495,68 @@ async fn a_blob_over_the_image_cap_is_refused_before_the_download() {
     assert_eq!(out, "изображение слишком большое для транскрипции");
     assert!(llm.requests.lock().unwrap().is_empty());
     assert!(bytes.requests.lock().unwrap().is_empty());
+}
+
+/// # Panics
+///
+/// Panics when the mock servers or database are unavailable.
+#[tokio::test]
+async fn a_transient_502_is_retried_and_returns_the_transcription() {
+    let llm = mock_server_with_statuses(vec![
+        (502, "bad gateway".to_owned()),
+        (502, "bad gateway".to_owned()),
+        (200, response("Цена 12.5")),
+    ])
+    .await;
+    let bytes = mock_server(vec![IMAGE_BYTES.to_owned()]).await;
+    let fixture = fixture(llm.url.clone()).await;
+    let key = "ab".repeat(32);
+    seed(&fixture.pool, 1, 60, "photo", &key, 10).await;
+    let garage = garage(&bytes.url);
+    let ctx = context(&fixture);
+
+    let out = run(&ctx, Some(&garage), None).await;
+
+    assert!(
+        out.contains("12.5"),
+        "transcription must survive two 502s: {out}"
+    );
+    assert_eq!(llm.requests.lock().unwrap().len(), 3);
+    assert!(
+        media_store::blob_transcription(&fixture.pool, &key)
+            .await
+            .unwrap()
+            .is_some()
+    );
+}
+
+/// # Panics
+///
+/// Panics when the mock servers or database are unavailable.
+#[tokio::test]
+async fn exhausted_502_retries_report_vision_unavailable_without_caching() {
+    let attempts = config().retry.llm.attempts;
+    let count = usize::try_from(attempts).unwrap_or(usize::MAX);
+    let responses = vec![(502, "bad gateway".to_owned()); count];
+    let llm = mock_server_with_statuses(responses).await;
+    let bytes = mock_server(vec![IMAGE_BYTES.to_owned()]).await;
+    let fixture = fixture(llm.url.clone()).await;
+    let key = "ac".repeat(32);
+    seed(&fixture.pool, 1, 61, "photo", &key, 10).await;
+    let garage = garage(&bytes.url);
+    let ctx = context(&fixture);
+
+    let out = run(&ctx, Some(&garage), None).await;
+
+    assert_eq!(
+        out,
+        "анализ изображения временно недоступен, попробуйте позже"
+    );
+    assert_eq!(llm.requests.lock().unwrap().len(), count);
+    assert!(
+        media_store::blob_transcription(&fixture.pool, &key)
+            .await
+            .unwrap()
+            .is_none()
+    );
 }
